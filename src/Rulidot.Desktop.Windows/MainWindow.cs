@@ -125,8 +125,10 @@ internal sealed class MainWindow : Window
 
     /// <summary>
     /// --distro NAME, --mem MIB, --cpus N, --data FILE, --no-precompile, --no-gl (GL apps render in software), --cpu-engine interpreter|il|jit
-    /// (how the kernel's CPU engine runs guest code, as the CLI's option); --run CMD and --run-root CMD run commands once the
-    /// guest is up (in order, each after the last one ended; a Wayland app's command ends when the app does, so put it last).
+    /// (how the kernel's CPU engine runs guest code, as the CLI's option), --tz NAME|none (the time zone of the commands
+    /// run in the guest: by default the host's, none for the guest's own); --run CMD and --run-root CMD run commands once
+    /// the guest is up (in order, each after the last one ended; a Wayland app's command ends when the app does, so put
+    /// it last).
     /// </summary>
     private SessionOptions ParseOptions(string[] args)
     {
@@ -143,6 +145,12 @@ internal sealed class MainWindow : Window
                 case "--cpu-engine" when i + 1 < args.Length && Enum.TryParse(args[i + 1], ignoreCase: true, out Rulidot.Host.GuestCpuEngine engine) && engine != Rulidot.Host.GuestCpuEngine.Default:
                     o = o with { CpuEngine = engine }; i++; break;
                 case "--no-gl": o = o with { Gl = false }; break;
+                case "--tz" when i + 1 < args.Length:
+                {
+                    string zone = args[++i];
+                    o = o with { TimeZone = zone is "none" or "" ? null : zone };
+                    break;
+                }
                 case "--run" when i + 1 < args.Length: _startup.Add((args[++i], false)); break;
                 case "--run-root" when i + 1 < args.Length: _startup.Add((args[++i], true)); break;
                 case "--verbose": _host.Compositor.Verbose = true; break;
