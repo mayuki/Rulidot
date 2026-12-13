@@ -6,14 +6,14 @@ The upstream JavaScript host is rewritten in C#, so Linux boots from managed cod
 
 ```text
 $ dotnet run --project src/Rulidot.Cli -c Release
-[    0.000000] Linux version 7.3.8+ (unkernel@unkernel) (clang version 22.1.8 ...
+[    0.000000] Linux version 7.3.8-rulidot-0.1.0-gf23d7e64f8d0 (unkernel@unkernel) (clang version 22.1.8 ...
 ...
 [    0.377477] kwblk: wda: 3 MiB, ro
 ...
 [    0.752467] erofs (device wda): mounted with root inode @ nid 128.
 Welcome to Alpine Linux v3.24 on unkernel (aarch64)
 ~ ⇒ uname -a
-Linux unkernel 7.3.8+ #f1ffc885cd96 Sun Dec  6 00:19:17 UTC 2026 aarch64 Linux
+Linux unkernel 7.3.8-rulidot-0.1.0-gf23d7e64f8d0 #f4f23b1ef649 Thu Dec 10 17:13:54 UTC 2026 aarch64 Linux
 ```
 
 The guest user space is aarch64 (Alpine, Debian or the BusyBox base shell). Upstream's kernel executes it with kwemu,
