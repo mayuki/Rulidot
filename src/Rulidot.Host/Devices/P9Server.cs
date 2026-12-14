@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Text;
 using Rulidot.Host;
@@ -8,13 +9,15 @@ namespace Rulidot.Devices;
 /// A file system offered to the guest under a made-up attach name (fs1, fs2, ...). The first connection that attaches
 /// to it owns it; another gets EBUSY.
 /// </summary>
-internal sealed class P9Export(string name, IP9FileSystem fileSystem, bool readOnly, string? guestPath = null)
+internal sealed class P9Export(string name, ManagedFileSystem fileSystem, bool readOnly, string? guestPath = null)
 {
     public string Name { get; } = name;
-    public IP9FileSystem FileSystem { get; } = fileSystem;
+    public ManagedFileSystem FileSystem { get; } = fileSystem;
     public bool ReadOnly { get; } = readOnly;
     /// <summary>Where the guest mounts it (LinuxMachine.MountAsync), which a snapshot keeps; null for an export of another kind.</summary>
     public string? GuestPath { get; } = guestPath;
+    /// <summary>The times a file system leaves out.</summary>
+    public DateTimeOffset Created { get; } = DateTimeOffset.UtcNow;
     public bool Attached { get; set; }
     public bool Removed { get; set; }
     public VsockConnection? Connection { get; set; }
@@ -27,21 +30,33 @@ internal sealed class P9Export(string name, IP9FileSystem fileSystem, bool readO
 /// aname=NAME, so the guest kernel's 9p client talks to this server directly.
 /// </summary>
 /// <remarks>
-/// Each connection is served one request at a time, in order (the host calls are short), so a Tflush always arrives
-/// after the request it names was answered. A fid holds the path it was walked to; once the guest removes that path or
-/// a directory above it (unlink, rmdir, the target of a rename), the fid's path operations answer ESTALE, so the guest
-/// cannot replace a kept directory with a symlink and reach out of the export through the fid.
+/// Requests run concurrently, as upstream's (docs/managed-file-systems.md): up to <see cref="Window"/> of a connection
+/// at once, the next ones waiting in arrival order, and past <see cref="QueueLimit"/> waiting the reader stops reading
+/// (the guest's vsock credit then stops its sends). Each is answered as it finishes. A request whose handler completes
+/// synchronously (a host directory's, always) is answered on the reader, before the next frame is read. A Tflush is
+/// handled as it is read: a waiting request is dropped, a running one's token is cancelled, Rflush goes out at once,
+/// and the flushed request's late reply is dropped. Removes and renames run alone among the requests that resolve a
+/// path (the path gate), and one fid's writes, truncations and fsyncs run in order.
 /// <para>
-/// Snapshots (upstream js/core/9p.ts and mounts.ts): at a snapshot's consistent point a quiet session (every request
-/// answered, nothing on the way) is saved as its fids, their paths and how their files were opened, with its vsock
-/// connection's counters. A restore takes the connection over (<see cref="VsockHost.Adopt"/>), the restored kernel
-/// keeps its socket, and the files are opened again by path; one that cannot be, or that the guest had unlinked while
-/// it was open, answers ESTALE.
+/// A fid holds the path it was walked to; once the guest removes that path or a directory above it (unlink, rmdir, the
+/// target of a rename), the fid's path operations answer ESTALE, so the guest cannot replace a kept directory with a
+/// symlink and reach out of the export through the fid.
+/// </para>
+/// <para>
+/// Snapshots (upstream js/core/9p.ts and mounts.ts): at a snapshot's consistent point a quiet session of a host
+/// directory (every request answered, nothing on the way) is saved as its fids, their paths and how their files were
+/// opened, with its vsock connection's counters. A restore takes the connection over (<see cref="VsockHost.Adopt"/>),
+/// the restored kernel keeps its socket, and the files are opened again by path; one that cannot be, or that the guest
+/// had unlinked while it was open, answers ESTALE. A mount of a managed file system is not saved (the snapshot is refused).
 /// </para>
 /// </remarks>
 internal sealed class P9Server : IDisposable
 {
     public const uint Port = 564;
+    /// <summary>The requests of a connection that run at once.</summary>
+    public const int Window = 64;
+    /// <summary>The requests of a connection that wait for the window; past this the reader stops reading.</summary>
+    public const int QueueLimit = 256;
     private const int MaxMessage = 128 * 1024;
     private const int Header = 7;
     private const string Version = "9P2000.L";
@@ -51,8 +66,6 @@ internal sealed class P9Server : IDisposable
         Treadlink = 22, Tgetattr = 24, Tsetattr = 26, Txattrwalk = 30, Txattrcreate = 32, Treaddir = 40, Tfsync = 50,
         Tlock = 52, Tgetlock = 54, Tlink = 70, Tmkdir = 72, Trenameat = 74, Tunlinkat = 76, Tversion = 100, Tauth = 102,
         Tattach = 104, Tflush = 108, Twalk = 110, Tread = 116, Twrite = 118, Tclunk = 120, Tremove = 122;
-
-    private static readonly HashSet<byte> Mutating = [Tlcreate, Tsymlink, Tmknod, Trename, Tsetattr, Txattrcreate, Tlink, Tmkdir, Trenameat, Tunlinkat, Twrite];
 
     private readonly VsockListener _listener;
     private readonly Action<string> _log;
@@ -68,7 +81,7 @@ internal sealed class P9Server : IDisposable
         _listener = vsock.Listen(Port, connection => _ = ServeAsync(connection));
     }
 
-    public P9Export Add(IP9FileSystem fileSystem, bool readOnly, string? guestPath = null)
+    public P9Export Add(ManagedFileSystem fileSystem, bool readOnly, string? guestPath = null)
     {
         lock (_lock)
         {
@@ -78,7 +91,7 @@ internal sealed class P9Server : IDisposable
         }
     }
 
-    /// <summary>Drops an export: its connection is reset.</summary>
+    /// <summary>Drops an export: its connection is reset, which cancels its running requests and closes its files.</summary>
     public void Remove(P9Export export)
     {
         lock (_lock)
@@ -99,14 +112,179 @@ internal sealed class P9Server : IDisposable
 
     // ---- Connections ----
 
-    /// <summary>A connection being served: its session once attached, and the bytes of the guest's requests answered.</summary>
+    /// <summary>A request read from the guest, from its arrival to its reply (or its drop).</summary>
+    private sealed class Request(byte[] frame)
+    {
+        public readonly byte[] Frame = frame;
+        public readonly CancellationTokenSource Cancel = new();
+        /// <summary>Flushed, or its session ended: its reply is dropped, and what it opens is closed again.</summary>
+        public volatile bool Dead;
+        /// <summary>Its place among the waiting requests; null once it runs.</summary>
+        public LinkedListNode<Request>? Node;
+
+        public byte Type => Frame[4];
+        public ushort Tag => BinaryPrimitives.ReadUInt16LittleEndian(Frame.AsSpan(5));
+    }
+
+    /// <summary>
+    /// A connection being served: its session once attached, its requests, and the bytes of the guest's requests that
+    /// were answered or dropped (a snapshot compares them with what the connection received).
+    /// </summary>
     private sealed class Link(VsockConnection connection)
     {
         public readonly VsockConnection Connection = connection;
         public Session? Session;
         public int MessageSize = MaxMessage;
-        /// <summary>Bytes of requests answered (wrapping, as the connection counts what it received).</summary>
+        /// <summary>Bytes of requests done (wrapping, as the connection counts what it received).</summary>
         public uint Handled;
+
+        // The window, under Lock. The reply of a request is queued on the connection under it too, so that a reply and
+        // the Rflush of its request never pass each other.
+        public readonly Lock Lock = new();
+        private readonly HashSet<Request> _running = [];
+        private readonly LinkedList<Request> _waiting = new();
+        private readonly Dictionary<ushort, Request> _byTag = [];
+        private TaskCompletionSource? _room;
+        private bool _ended;
+
+        public bool QueueFull => Volatile.Read(ref _waitingCount) >= QueueLimit;
+        private int _waitingCount;
+
+        /// <summary>Requests running or waiting.</summary>
+        public bool Busy
+        {
+            get { lock (Lock) return _running.Count > 0 || _waiting.Count > 0; }
+        }
+
+        public void AddHandled(int bytes) => Interlocked.Add(ref Handled, (uint)bytes);
+
+        /// <summary>Starts <paramref name="request"/> if the window has room (true: the caller runs it), else queues it.</summary>
+        public bool Admit(Request request)
+        {
+            lock (Lock)
+            {
+                if (_ended) return false;
+                _byTag[request.Tag] = request;
+                if (_running.Count < Window && _waiting.Count == 0)
+                {
+                    _running.Add(request);
+                    return true;
+                }
+                request.Node = _waiting.AddLast(request);
+                _waitingCount = _waiting.Count;
+                return false;
+            }
+        }
+
+        /// <summary>A request finished: the next one waiting takes its slot (returned, for the caller to run), else the slot is free.</summary>
+        public Request? Done(Request request)
+        {
+            TaskCompletionSource? room = null;
+            Request? next = null;
+            lock (Lock)
+            {
+                _running.Remove(request);
+                if (_byTag.TryGetValue(request.Tag, out var r) && r == request) _byTag.Remove(request.Tag);
+                AddHandled(request.Frame.Length);
+                if (!_ended && _waiting.First is { } first)
+                {
+                    _waiting.RemoveFirst();
+                    _waitingCount = _waiting.Count;
+                    next = first.Value;
+                    next.Node = null;
+                    _running.Add(next);
+                    room = TakeRoom();
+                }
+            }
+            room?.TrySetResult();
+            return next;
+        }
+
+        /// <summary>
+        /// Tflush(<paramref name="old"/>): drops the request if it waits, cancels it if it runs, and queues the Rflush
+        /// (<paramref name="reply"/>) at once; the flushed request's reply is never sent after it.
+        /// </summary>
+        public Task Flush(ushort old, ReadOnlyMemory<byte> reply)
+        {
+            Request? cancel = null;
+            TaskCompletionSource? room = null;
+            Task sent;
+            lock (Lock)
+            {
+                if (_byTag.Remove(old, out var r))
+                {
+                    r.Dead = true;
+                    if (r.Node is { } node)
+                    {
+                        _waiting.Remove(node);
+                        _waitingCount = _waiting.Count;
+                        r.Node = null;
+                        AddHandled(r.Frame.Length);
+                        room = TakeRoom();
+                    }
+                    else cancel = r;
+                }
+                sent = Connection.WriteAsync(reply);
+            }
+            room?.TrySetResult();
+            // Cancellation callbacks run on the thread pool, not on the reader
+            if (cancel is not null) _ = cancel.Cancel.CancelAsync();
+            return sent;
+        }
+
+        /// <summary>Queues a reply unless its request was flushed; null when dropped.</summary>
+        public Task? Reply(Request request, ReadOnlyMemory<byte> reply)
+        {
+            lock (Lock) return request.Dead ? null : Connection.WriteAsync(reply);
+        }
+
+        /// <summary>
+        /// Every request is cancelled and its reply dropped (a second Tversion; <paramref name="final"/>: the connection
+        /// ended, and no request starts any more).
+        /// </summary>
+        public void CancelAll(bool final)
+        {
+            Request[] cancel;
+            TaskCompletionSource? room;
+            lock (Lock)
+            {
+                if (final) _ended = true;
+                foreach (var r in _waiting)
+                {
+                    r.Dead = true;
+                    r.Node = null;
+                    AddHandled(r.Frame.Length);
+                }
+                _waiting.Clear();
+                _waitingCount = 0;
+                _byTag.Clear();
+                foreach (var r in _running) r.Dead = true;
+                cancel = [.. _running];
+                room = _room;
+                _room = null;
+            }
+            room?.TrySetResult();
+            foreach (var r in cancel) _ = r.Cancel.CancelAsync();
+        }
+
+        /// <summary>Completes once the waiting queue has room (or the connection ended).</summary>
+        public Task RoomAsync()
+        {
+            lock (Lock)
+            {
+                if (_ended || _waiting.Count < QueueLimit) return Task.CompletedTask;
+                _room ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                return _room.Task;
+            }
+        }
+
+        private TaskCompletionSource? TakeRoom()
+        {
+            if (_room is null || _waiting.Count >= QueueLimit) return null;
+            var room = _room;
+            _room = null;
+            return room;
+        }
     }
 
     private async Task ServeAsync(VsockConnection connection, Link? restored = null)
@@ -118,31 +296,33 @@ internal sealed class P9Server : IDisposable
         {
             while (true)
             {
-                if (length == pending.Length) throw new InvalidDataException("9p: message buffer overflow");
-                int n = await connection.ReadAsync(pending.AsMemory(length)).ConfigureAwait(false);
-                if (n == 0) break;
-                length += n;
+                // The complete requests read, while the waiting queue has room
                 int at = 0;
-                while (length - at >= 4)
+                while (length - at >= 4 && !link.QueueFull)
                 {
                     int size = (int)BinaryPrimitives.ReadUInt32LittleEndian(pending.AsSpan(at));
                     if (size < Header || size > MaxMessage) throw new InvalidDataException($"9p: a message of {size} bytes");
                     if (length - at < size) break;
                     var frame = pending.AsSpan(at, size).ToArray();
                     at += size;
-                    long served = HostProfile.Now();
-                    byte[]? reply = Dispatch(link, frame);
-                    long written = HostProfile.Now();
-                    if (HostProfile.Enabled) HostProfile.P9Served(frame[4], served, written, reply?.Length ?? 0);
-                    if (reply is not null) await connection.WriteAsync(reply).ConfigureAwait(false);
-                    if (HostProfile.Enabled) HostProfile.P9Written(written);
-                    Volatile.Write(ref link.Handled, link.Handled + (uint)size);
+                    Receive(link, frame);
                 }
                 if (at > 0)
                 {
                     pending.AsSpan(at, length - at).CopyTo(pending);
                     length -= at;
                 }
+                if (link.QueueFull)
+                {
+                    // Backpressure: the guest's sends stop at the vsock credit it was given
+                    await Task.WhenAny(link.RoomAsync(), connection.Closed).ConfigureAwait(false);
+                    if (connection.Closed.IsCompleted) break;
+                    continue;
+                }
+                if (length == pending.Length) throw new InvalidDataException("9p: message buffer overflow");
+                int n = await connection.ReadAsync(pending.AsMemory(length)).ConfigureAwait(false);
+                if (n == 0) break;
+                length += n;
             }
         }
         catch (VsockException)
@@ -157,6 +337,7 @@ internal sealed class P9Server : IDisposable
         finally
         {
             connection.Close();
+            link.CancelAll(final: true);
             if (link.Session is { } session)
             {
                 session.Destroy();
@@ -169,62 +350,180 @@ internal sealed class P9Server : IDisposable
         }
     }
 
-    private byte[]? Dispatch(Link link, byte[] frame)
+    /// <summary>A frame read from the guest: answered here (Tflush, Tversion, a refused attach), or started as a request.</summary>
+    private void Receive(Link link, byte[] frame)
     {
         byte type = frame[4];
         ushort tag = BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(5));
-        if (type == Tflush) return new Writer().Finish((byte)(Tflush + 1), tag); // requests run in order: the old one was answered
-        if (link.Session is null)
+        if (type == Tflush)
+        {
+            ushort old = frame.Length >= Header + 2 ? BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(Header)) : (ushort)0xFFFF;
+            var reply = new Writer().Finish(Tflush + 1, tag);
+            Task sent;
+            try
+            {
+                sent = link.Flush(old, reply.Memory);
+            }
+            finally
+            {
+                reply.Return();
+            }
+            Sent(link, sent, frame.Length);
+            return;
+        }
+        var session = link.Session;
+        if (session is null)
         {
             if (type == Tversion)
             {
-                var r = new Reader(frame);
-                link.MessageSize = (int)Math.Clamp(r.U32(), 4096u, MaxMessage);
-                string version = r.Str();
-                return new Writer().U32((uint)link.MessageSize).Str(version.StartsWith(Version, StringComparison.Ordinal) ? Version : "unknown").Finish(Tversion + 1, tag);
-            }
-            if (type != Tattach) return Error(tag, type == Tauth ? Errno.EOPNOTSUPP : Errno.EBADF);
-            // The first attach binds the connection to the file system it names
-            P9Export? export;
-            try
-            {
-                var r = new Reader(frame);
-                r.U32();
-                r.U32();
-                r.Str();
-                string aname = r.Str();
-                lock (_lock) _exports.TryGetValue(aname, out export);
-            }
-            catch (P9Exception)
-            {
-                export = null;
-            }
-            if (export is null || export.Removed)
-            {
-                _log("[9p] attach to a file system that is not served");
-                return Error(tag, Errno.ENOENT);
-            }
-            lock (_lock)
-            {
-                if (export.Connection is not null)
+                Answer(link, frame, () =>
                 {
-                    _log($"[9p] {export.Name}: attach from a second connection refused");
-                    return Error(tag, Errno.EBUSY);
-                }
-                export.Connection = link.Connection;
-                export.Attached = true;
-                link.Session = new Session(export, link.MessageSize, _log);
-                _links[export.Name] = link;
+                    var r = new Reader(frame);
+                    link.MessageSize = (int)Math.Clamp(r.U32(), 4096u, MaxMessage);
+                    string version = r.Str();
+                    return new Writer().U32((uint)link.MessageSize).Str(version.StartsWith(Version, StringComparison.Ordinal) ? Version : "unknown").Finish(Tversion + 1, tag);
+                });
+                return;
+            }
+            if (type != Tattach)
+            {
+                Answer(link, frame, () => Error(tag, type == Tauth ? LinuxErrno.EOPNOTSUPP : LinuxErrno.EBADF));
+                return;
+            }
+            // The first attach binds the connection to the file system it names; the attach itself runs as a request
+            if (Bind(link, frame) is { } refused)
+            {
+                Answer(link, frame, () => Error(tag, refused));
+                return;
             }
         }
-        return link.Session.Handle(type, tag, frame);
+        else if (type == Tversion)
+        {
+            // A second Tversion: a new session on this connection, without the requests of the old one
+            link.CancelAll(final: false);
+            Answer(link, frame, () => session.Reset(new Reader(frame), tag));
+            return;
+        }
+        var request = new Request(frame);
+        if (link.Admit(request)) _ = RunAsync(link, request);
+    }
+
+    /// <summary>The first Tattach of a connection: binds it to the export it names, or the errno refusing it.</summary>
+    private LinuxErrno? Bind(Link link, byte[] frame)
+    {
+        P9Export? export;
+        try
+        {
+            var r = new Reader(frame);
+            r.U32();
+            r.U32();
+            r.Str();
+            string aname = r.Str();
+            lock (_lock) _exports.TryGetValue(aname, out export);
+        }
+        catch (FileSystemException)
+        {
+            export = null;
+        }
+        if (export is null || export.Removed)
+        {
+            _log("[9p] attach to a file system that is not served");
+            return LinuxErrno.ENOENT;
+        }
+        lock (_lock)
+        {
+            if (export.Connection is not null)
+            {
+                _log($"[9p] {export.Name}: attach from a second connection refused");
+                return LinuxErrno.EBUSY;
+            }
+            export.Connection = link.Connection;
+            export.Attached = true;
+            link.Session = new Session(export, link.MessageSize, _log);
+            _links[export.Name] = link;
+        }
+        return null;
+    }
+
+    /// <summary>Answers a frame on the reader (no request of the window).</summary>
+    private static void Answer(Link link, byte[] frame, Func<Reply> answer)
+    {
+        Reply reply;
+        try
+        {
+            reply = answer();
+        }
+        catch (FileSystemException ex)
+        {
+            reply = Error(BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(5)), ex.Error);
+        }
+        Task sent;
+        try
+        {
+            sent = link.Connection.WriteAsync(reply.Memory);
+        }
+        finally
+        {
+            reply.Return();
+        }
+        Sent(link, sent, frame.Length);
+    }
+
+    /// <summary>A reply of the reader's was queued: the frame is done (a reset connection fails the write, which ends it anyway).</summary>
+    private static void Sent(Link link, Task sent, int frameLength)
+    {
+        link.AddHandled(frameLength);
+        if (!sent.IsCompleted) sent.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        else _ = sent.Exception;
+    }
+
+    /// <summary>
+    /// Runs a request in a slot of the window, then the requests that wait for one. Synchronously as far as the
+    /// handlers complete synchronously (the reader then answers before reading on).
+    /// </summary>
+    private async Task RunAsync(Link link, Request? request)
+    {
+        var session = link.Session!;
+        while (request is not null)
+        {
+            try
+            {
+                long served = HostProfile.Now();
+                var reply = await session.CallAsync(request).ConfigureAwait(false);
+                long written = HostProfile.Now();
+                if (HostProfile.Enabled) HostProfile.P9Served(request.Type, served, written, reply.Length);
+                Task? sent;
+                try
+                {
+                    sent = reply.Buffer is not null ? link.Reply(request, reply.Memory) : null;
+                }
+                finally
+                {
+                    reply.Return();
+                }
+                if (sent is not null)
+                {
+                    await sent.ConfigureAwait(false);
+                    if (HostProfile.Enabled) HostProfile.P9Written(written);
+                }
+            }
+            catch (VsockException)
+            {
+                // The connection ended: its reader ends the session
+            }
+            catch (Exception ex)
+            {
+                _log($"[9p] {session.Export.Name}: {ex.Message}");
+            }
+            request = link.Done(request);
+        }
     }
 
     // ---- Snapshots ----
 
     /// <summary>
-    /// At a snapshot's consistent point: why the mounts cannot be saved now (one being mounted, a request in flight),
-    /// or null. Every guest task is parked, so a quiet session stays quiet.
+    /// At a snapshot's consistent point: why the mounts cannot be saved now (one being mounted, a managed file system,
+    /// a request in flight), or null. Every guest task is parked, so a quiet session stays quiet.
     /// </summary>
     public string? SnapshotBlocker()
     {
@@ -232,7 +531,9 @@ internal sealed class P9Server : IDisposable
         {
             string what = export.GuestPath ?? export.Name;
             if (export.GuestPath is null) return $"{what} is not a mount";
+            if (export.FileSystem is not HostDirectoryFileSystem) return $"the mount at {what} is served by a {nameof(ManagedFileSystem)}";
             if (link?.Session is null) return $"{what} is being mounted";
+            if (link.Busy) return $"the mount at {what}: a request in flight";
             if (link.Connection.SnapshotBlocker(Volatile.Read(ref link.Handled)) is { } why) return $"the mount at {what}: {why}";
         }
         return null;
@@ -266,7 +567,7 @@ internal sealed class P9Server : IDisposable
     /// A restore, before the kernel runs: serves <paramref name="fileSystem"/> as the saved mount on
     /// <paramref name="connection"/>, the connection <see cref="VsockHost.Adopt"/> took over, with the saved fids.
     /// </summary>
-    public P9Export Restore(MountSnapshot saved, IP9FileSystem fileSystem, VsockConnection connection)
+    public P9Export Restore(MountSnapshot saved, ManagedFileSystem fileSystem, VsockConnection connection)
     {
         var export = new P9Export(saved.Export, fileSystem, saved.ReadOnly, saved.GuestPath) { Connection = connection, Attached = true };
         var session = Session.Restore(export, Math.Clamp(saved.MessageSize, 4096, MaxMessage), saved.Fids, _log);
@@ -286,19 +587,41 @@ internal sealed class P9Server : IDisposable
         return export;
     }
 
-    private static byte[] Error(ushort tag, int errno) => new Writer().U32((uint)errno).Finish(Rlerror, tag);
+    private static Reply Error(ushort tag, LinuxErrno errno) => new Writer(Header + 4).U32((uint)errno).Finish(Rlerror, tag);
 
     // ---- Encoding ----
 
-    private sealed class Writer
+    /// <summary>A reply: a frame at the start of a pooled buffer (<see cref="Return"/> it once queued or dropped).</summary>
+    private readonly record struct Reply(byte[]? Buffer, int Length)
     {
-        private byte[] _buffer = new byte[256];
+        public ReadOnlyMemory<byte> Memory => Buffer.AsMemory(0, Length);
+
+        public void Return()
+        {
+            if (Buffer is not null) ArrayPool<byte>.Shared.Return(Buffer);
+        }
+    }
+
+    /// <summary>A reply being written, in a pooled buffer.</summary>
+    private sealed class Writer(int capacity = 256)
+    {
+        private byte[]? _buffer = ArrayPool<byte>.Shared.Rent(capacity);
 
         public int Length { get; private set; } = Header;
 
+        private void Grow(int n)
+        {
+            var buffer = _buffer ?? throw new InvalidOperationException("9p: a reply written after it was finished");
+            if (Length + n <= buffer.Length) return;
+            var bigger = ArrayPool<byte>.Shared.Rent(Math.Max(buffer.Length * 2, Length + n));
+            buffer.AsSpan(0, Length).CopyTo(bigger);
+            ArrayPool<byte>.Shared.Return(buffer);
+            _buffer = bigger;
+        }
+
         private Span<byte> Take(int n)
         {
-            if (Length + n > _buffer.Length) Array.Resize(ref _buffer, Math.Max(_buffer.Length * 2, Length + n));
+            Grow(n);
             var span = _buffer.AsSpan(Length, n);
             Length += n;
             return span;
@@ -309,18 +632,49 @@ internal sealed class P9Server : IDisposable
         public Writer U32(uint v) { BinaryPrimitives.WriteUInt32LittleEndian(Take(4), v); return this; }
         public Writer U64(ulong v) { BinaryPrimitives.WriteUInt64LittleEndian(Take(8), v); return this; }
         public Writer Bytes(ReadOnlySpan<byte> b) { b.CopyTo(Take(b.Length)); return this; }
-        public Writer Str(string s) { var b = Encoding.UTF8.GetBytes(s); return U16((ushort)b.Length).Bytes(b); }
+        public Writer Str(string s)
+        {
+            int n = Encoding.UTF8.GetByteCount(s);
+            U16((ushort)n);
+            Encoding.UTF8.GetBytes(s, Take(n));
+            return this;
+        }
         public Writer Qid(Qid q) => U8(q.Type).U32(q.Version).U64(q.Path);
+
+        /// <summary>A time as seconds and nanoseconds since 1970 (none before).</summary>
+        public Writer Time(DateTimeOffset t)
+        {
+            long ticks = t.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks;
+            return U64((ulong)Math.Max(0, ticks / TimeSpan.TicksPerSecond)).U64((ulong)Math.Max(0, ticks % TimeSpan.TicksPerSecond * 100));
+        }
+
+        /// <summary>The next <paramref name="n"/> bytes, to fill before <see cref="Advance"/>.</summary>
+        public Memory<byte> Space(int n)
+        {
+            Grow(n);
+            return _buffer.AsMemory(Length, n);
+        }
+
+        public void Advance(int n) => Length += n;
 
         /// <summary>Overwrites a u32 written earlier at <paramref name="at"/>.</summary>
         public void PatchU32(int at, uint v) => BinaryPrimitives.WriteUInt32LittleEndian(_buffer.AsSpan(at), v);
 
-        public byte[] Finish(byte type, ushort tag)
+        public Reply Finish(byte type, ushort tag)
         {
-            BinaryPrimitives.WriteUInt32LittleEndian(_buffer, (uint)Length);
-            _buffer[4] = type;
-            BinaryPrimitives.WriteUInt16LittleEndian(_buffer.AsSpan(5), tag);
-            return _buffer.AsSpan(0, Length).ToArray();
+            var buffer = _buffer ?? throw new InvalidOperationException("9p: a reply finished twice");
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer, (uint)Length);
+            buffer[4] = type;
+            BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(5), tag);
+            _buffer = null;
+            return new Reply(buffer, Length);
+        }
+
+        /// <summary>A reply not sent after all (its request failed): its buffer goes back.</summary>
+        public void Discard()
+        {
+            if (_buffer is { } buffer) ArrayPool<byte>.Shared.Return(buffer);
+            _buffer = null;
         }
     }
 
@@ -328,19 +682,25 @@ internal sealed class P9Server : IDisposable
     {
         private int _at = Header;
 
-        private ReadOnlySpan<byte> Take(int n)
+        private int Skip(int n)
         {
-            if (_at + n > buffer.Length) throw new P9Exception(Errno.EPROTO, "a message shorter than its fields");
-            var span = buffer.AsSpan(_at, n);
+            if (_at + n > buffer.Length) throw new FileSystemException(LinuxErrno.EPROTO, "a message shorter than its fields");
+            int at = _at;
             _at += n;
-            return span;
+            return at;
         }
+
+        private ReadOnlySpan<byte> Take(int n) => buffer.AsSpan(Skip(n), n);
+
+        public int Remaining => buffer.Length - _at;
 
         public byte U8() => Take(1)[0];
         public ushort U16() => BinaryPrimitives.ReadUInt16LittleEndian(Take(2));
         public uint U32() => BinaryPrimitives.ReadUInt32LittleEndian(Take(4));
         public ulong U64() => BinaryPrimitives.ReadUInt64LittleEndian(Take(8));
-        public ReadOnlySpan<byte> Bytes(int n) => Take(n);
+
+        /// <summary>The next <paramref name="n"/> bytes, in the frame (valid while the request runs).</summary>
+        public ReadOnlyMemory<byte> Bytes(int n) => buffer.AsMemory(Skip(n), n);
 
         /// <summary>A string where bad UTF-8 does no harm (user and attach names).</summary>
         public string Str() => Encoding.UTF8.GetString(Take(U16()));
@@ -355,7 +715,7 @@ internal sealed class P9Server : IDisposable
             }
             catch (DecoderFallbackException)
             {
-                throw new P9Exception(Errno.EILSEQ, "a name that is not UTF-8");
+                throw new FileSystemException(LinuxErrno.EILSEQ, "a name that is not UTF-8");
             }
         }
 
@@ -366,17 +726,161 @@ internal sealed class P9Server : IDisposable
 
     // ---- A protocol session over a file system ----
 
+    /// <summary>A file a fid opened, with the calls using it (it is disposed after the last of them, once closed).</summary>
+    private sealed class OpenFile(ManagedFile file, bool read, bool write)
+    {
+        public readonly ManagedFile File = file;
+        /// <summary>How it was opened (a restore opens it again so; a write needs it).</summary>
+        public readonly bool Read = read, Write = write;
+        /// <summary>Calls using it, and whether the guest closed it (under the session's lock).</summary>
+        public int Users;
+        public bool Closed;
+    }
+
     private sealed class Fid
     {
         public required string Path;
-        public required P9FileType Type;
-        public IP9File? File;
-        /// <summary>How <see cref="File"/> was opened (a restore opens it again so).</summary>
-        public bool OpenRead, OpenWrite;
+        public required ManagedFileType Type;
+        /// <summary>The guest user of the attach the fid comes from (Tattach's n_uname).</summary>
+        public uint UserId;
+        public OpenFile? File;
         /// <summary>The guest removed or replaced this path or a directory above it: path operations answer ESTALE.</summary>
         public bool PathGone;
         /// <summary>The listing taken at readdir offset 0 (with . and ..).</summary>
-        public List<(string Name, P9FileType Type)>? Listing;
+        public List<ManagedDirectoryEntry>? Listing;
+        /// <summary>Writes, truncations and fsyncs through the fid, one at a time in order (kept when the fid is walked over).</summary>
+        public Turn Turn = new();
+    }
+
+    /// <summary>One at a time, in arrival order; a waiter whose token is cancelled leaves the line.</summary>
+    private sealed class Turn
+    {
+        private readonly Lock _lock = new();
+        private readonly LinkedList<TaskCompletionSource> _waiting = new();
+        private bool _held;
+
+        public ValueTask EnterAsync(CancellationToken cancellationToken)
+        {
+            LinkedListNode<TaskCompletionSource> node;
+            lock (_lock)
+            {
+                if (!_held)
+                {
+                    _held = true;
+                    return default;
+                }
+                node = _waiting.AddLast(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            }
+            return WaitAsync(node, cancellationToken);
+        }
+
+        private async ValueTask WaitAsync(LinkedListNode<TaskCompletionSource> node, CancellationToken cancellationToken)
+        {
+            using (cancellationToken.Register(() =>
+            {
+                bool left;
+                lock (_lock)
+                {
+                    left = node.List is not null;
+                    if (left) _waiting.Remove(node);
+                }
+                if (left) node.Value.TrySetCanceled(cancellationToken);
+            }))
+            {
+                await node.Value.Task.ConfigureAwait(false);
+            }
+        }
+
+        public void Leave()
+        {
+            TaskCompletionSource? next = null;
+            lock (_lock)
+            {
+                if (_waiting.First is { } first)
+                {
+                    _waiting.RemoveFirst();
+                    next = first.Value;
+                }
+                else _held = false;
+            }
+            next?.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// A session's path operations against its removes and renames (upstream's PathGate): those run one at a time and
+    /// alone, the others together, in arrival order. A fid's check that its path is still there and the file system's
+    /// resolving of that path are then one step as far as the guest's own swaps go. Reads and writes of open files do
+    /// not pass here.
+    /// </summary>
+    private sealed class PathGate
+    {
+        private readonly Lock _lock = new();
+        private readonly LinkedList<(bool Alone, TaskCompletionSource Go)> _waiting = new();
+        private int _shared;
+        private bool _alone;
+
+        public ValueTask EnterAsync(bool alone, CancellationToken cancellationToken)
+        {
+            LinkedListNode<(bool, TaskCompletionSource)> node;
+            lock (_lock)
+            {
+                if (_waiting.Count == 0 && !_alone && !(alone && _shared > 0))
+                {
+                    if (alone) _alone = true;
+                    else _shared++;
+                    return default;
+                }
+                node = _waiting.AddLast((alone, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)));
+            }
+            return WaitAsync(node, cancellationToken);
+        }
+
+        private async ValueTask WaitAsync(LinkedListNode<(bool Alone, TaskCompletionSource Go)> node, CancellationToken cancellationToken)
+        {
+            using (cancellationToken.Register(() =>
+            {
+                bool left;
+                lock (_lock)
+                {
+                    left = node.List is not null;
+                    if (left) _waiting.Remove(node);
+                }
+                if (!left) return;
+                node.Value.Go.TrySetCanceled(cancellationToken);
+                Wake(); // the ones behind it may go now
+            }))
+            {
+                await node.Value.Go.Task.ConfigureAwait(false);
+            }
+        }
+
+        public void Leave(bool alone)
+        {
+            lock (_lock)
+            {
+                if (alone) _alone = false;
+                else _shared--;
+            }
+            Wake();
+        }
+
+        private void Wake()
+        {
+            List<TaskCompletionSource>? go = null;
+            lock (_lock)
+            {
+                while (_waiting.First is { } first && !_alone && !(first.Value.Alone && _shared > 0))
+                {
+                    _waiting.RemoveFirst();
+                    if (first.Value.Alone) _alone = true;
+                    else _shared++;
+                    (go ??= []).Add(first.Value.Go);
+                }
+            }
+            if (go is not null)
+                foreach (var g in go) g.TrySetResult();
+        }
     }
 
     private sealed class Session(P9Export export, int msize, Action<string> log)
@@ -385,31 +889,40 @@ internal sealed class P9Server : IDisposable
         private const uint SIfDir = 0x4000, SIfReg = 0x8000, SIfLnk = 0xA000;
         private const byte DtDir = 4, DtReg = 8, DtLnk = 10;
         private const uint AtRemoveDir = 0x200;
-        private const uint OAccMode = 3, OExcl = 0x80, OTrunc = 0x200;
+        private const uint OAccMode = 3, OExcl = 0x80, OTrunc = 0x200, OAppend = 0x400;
         private const ulong StatsBasic = 0x7FF;
         private const uint V9fsMagic = 0x01021997;
-        private const uint DefaultOwner = 1000;
+        private const uint DefaultOwner = 1000, NoUid = uint.MaxValue;
 
+        // The fids, and each fid's fields and open file
+        private readonly Lock _lock = new();
         private readonly Dictionary<uint, Fid> _fids = [];
+        private readonly PathGate _gate = new();
         private int _msize = msize;
-        private IP9FileSystem Fs => export.FileSystem;
+
+        private ManagedFileSystem Fs => export.FileSystem;
 
         public P9Export Export => export;
 
-        public int MessageSize => _msize;
+        public int MessageSize => Volatile.Read(ref _msize);
 
         /// <summary>The fids, as a snapshot keeps them (at its consistent point: nothing in flight).</summary>
         public IReadOnlyList<P9FidSnapshot> Save()
-            => [.. _fids.OrderBy(p => p.Key).Select(p => new P9FidSnapshot(p.Key, p.Value.Path, p.Value.Type)
+        {
+            lock (_lock)
             {
-                Open = p.Value.File is not null,
-                Read = p.Value.OpenRead,
-                Write = p.Value.OpenWrite,
-                // Unlinked or replaced while open: the restored host has no handle to it
-                Orphan = p.Value.File is not null && (p.Value.PathGone || p.Value.File is StaleFile),
-                Gone = p.Value.PathGone,
-                Listing = p.Value.Listing is { } l ? [.. l] : null,
-            })];
+                return [.. _fids.OrderBy(p => p.Key).Select(p => new P9FidSnapshot(p.Key, p.Value.Path, p.Value.Type)
+                {
+                    Open = p.Value.File is not null,
+                    Read = p.Value.File?.Read ?? false,
+                    Write = p.Value.File?.Write ?? false,
+                    // Unlinked or replaced while open: the restored host has no handle to it
+                    Orphan = p.Value.File is not null && (p.Value.PathGone || p.Value.File.File is StaleFile),
+                    Gone = p.Value.PathGone,
+                    Listing = p.Value.Listing is { } l ? [.. l.Select(e => (e.Name, e.Type))] : null,
+                })];
+            }
+        }
 
         /// <summary>
         /// A restore: the saved fids, with open files opened again by path. A file that is gone or is no longer a
@@ -420,48 +933,82 @@ internal sealed class P9Server : IDisposable
             var session = new Session(export, msize, log);
             foreach (var s in saved)
             {
-                var f = new Fid { Path = s.Path, Type = s.Type, PathGone = s.Gone, Listing = s.Listing is { } l ? [.. l] : null };
-                if (s.Open)
+                var f = new Fid
                 {
-                    (f.OpenRead, f.OpenWrite) = (s.Read, s.Write);
-                    f.File = s.Orphan ? new StaleFile(s.Path, "it was unlinked before the snapshot") : Reopen(export, s);
-                }
+                    Path = s.Path,
+                    Type = s.Type,
+                    UserId = DefaultOwner,
+                    PathGone = s.Gone,
+                    Listing = s.Listing is { } l ? [.. l.Select(e => new ManagedDirectoryEntry(e.Name, e.Type))] : null,
+                };
+                if (s.Open) f.File = new OpenFile(s.Orphan ? new StaleFile(s.Path, "it was unlinked before the snapshot") : Reopen(export, s), s.Read, s.Write);
                 session._fids[s.Fid] = f;
             }
             return session;
         }
 
-        private static IP9File Reopen(P9Export export, P9FidSnapshot s)
+        private static ManagedFile Reopen(P9Export export, P9FidSnapshot s)
         {
             try
             {
-                if (export.FileSystem.GetAttr(s.Path).Type != P9FileType.File) return new StaleFile(s.Path, "it is no longer a file");
-                return export.FileSystem.Open(s.Path, s.Read, s.Write && !export.ReadOnly, truncate: false);
+                if (Wait(export.FileSystem.GetInfoAsync(s.Path, default)).Type != ManagedFileType.File) return new StaleFile(s.Path, "it is no longer a file");
+                bool write = s.Write && !export.ReadOnly;
+                var access = write ? (s.Read ? FileAccess.ReadWrite : FileAccess.Write) : FileAccess.Read;
+                return Wait(export.FileSystem.OpenAsync(s.Path, new ManagedFileOpenContext(access, false, DefaultOwner), default));
             }
-            catch (Exception ex) when (ex is P9Exception or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 return new StaleFile(s.Path, ex.Message);
             }
         }
 
+        /// <summary>A host directory's call, which completes synchronously (a restore runs before the kernel does).</summary>
+        private static T Wait<T>(ValueTask<T> task) => task.IsCompletedSuccessfully ? task.Result : task.AsTask().GetAwaiter().GetResult();
+
+        /// <summary>The session ended: every fid goes, and its file is closed (after the calls still using it).</summary>
         public void Destroy()
         {
-            foreach (var f in _fids.Values) f.File?.Dispose();
-            _fids.Clear();
+            List<ManagedFile> dispose = [];
+            lock (_lock)
+            {
+                foreach (var f in _fids.Values)
+                    if (Detach(f) is { } file) dispose.Add(file);
+                _fids.Clear();
+            }
+            foreach (var file in dispose) _ = DisposeQuietlyAsync(file);
         }
 
-        public byte[] Handle(byte type, ushort tag, byte[] frame)
+        /// <summary>A second Tversion: the fids go, and the message size is agreed again.</summary>
+        public Reply Reset(Reader r, ushort tag)
         {
+            uint size = r.U32();
+            string version = r.Str();
+            Destroy();
+            int agreed = (int)Math.Clamp(size, 4096u, (uint)MessageSize);
+            Volatile.Write(ref _msize, agreed);
+            return new Writer().U32((uint)agreed).Str(version.StartsWith(P9Server.Version, StringComparison.Ordinal) ? P9Server.Version : "unknown").Finish(Tversion + 1, tag);
+        }
+
+        /// <summary>Runs a request; its reply, or none once the request was flushed (or its session ended).</summary>
+        public async ValueTask<Reply> CallAsync(Request request)
+        {
+            byte type = request.Type;
+            ushort tag = request.Tag;
             Interlocked.Increment(ref export.Requests);
             try
             {
-                var w = Run(type, new Reader(frame));
+                var w = await RunAsync(type, new Reader(request.Frame), request).ConfigureAwait(false);
                 return w.Finish((byte)(type + 1), tag);
+            }
+            catch (OperationCanceledException) when (request.Dead)
+            {
+                return default; // the guest was answered (Rflush) already
             }
             catch (Exception ex)
             {
-                int errno = Errno.Of(ex);
-                if (errno == Errno.EIO && ex is not P9Exception) log($"[9p] {export.Name}: {Name(type)}: {ex.Message}");
+                if (request.Dead) return default;
+                var errno = Errno.Of(ex, out bool unexpected);
+                if (unexpected) log($"[9p] {export.Name}: {Name(type)}: {ex.GetType().Name}: {ex.Message}");
                 Interlocked.Increment(ref export.Errors);
                 return Error(tag, errno);
             }
@@ -475,11 +1022,40 @@ internal sealed class P9Server : IDisposable
             Tread => "read", Twrite => "write", Tclunk => "clunk", Tremove => "remove", _ => type.ToString(System.Globalization.CultureInfo.InvariantCulture),
         };
 
-        private Fid GetFid(uint n) => _fids.TryGetValue(n, out var f) ? f : throw new P9Exception(Errno.EBADF, $"unknown fid {n}");
+        /// <summary>Requests that resolve a path through the file system.</summary>
+        private static bool ResolvesPath(byte type) => type is Tattach or Twalk or Tlopen or Tlcreate or Tmkdir or Tsymlink or Tlink
+            or Treadlink or Tgetattr or Tsetattr or Treaddir or Tremove or Tunlinkat or Trename or Trenameat;
+
+        /// <summary>Requests that remove or replace a name: they run alone.</summary>
+        private static bool SwapsPath(byte type) => type is Tremove or Tunlinkat or Trename or Trenameat;
+
+        private static bool Mutating(byte type) => type is Tlcreate or Tsymlink or Tmknod or Trename or Tsetattr or Txattrcreate
+            or Tlink or Tmkdir or Trenameat or Tunlinkat or Twrite;
+
+        /// <summary>Runs a request, the ones that resolve a path inside the path gate (a remove or rename alone).</summary>
+        private async ValueTask<Writer> RunAsync(byte type, Reader r, Request request)
+        {
+            if (!ResolvesPath(type)) return await RunCoreAsync(type, r, request).ConfigureAwait(false);
+            bool alone = SwapsPath(type);
+            await _gate.EnterAsync(alone, request.Cancel.Token).ConfigureAwait(false);
+            try
+            {
+                return await RunCoreAsync(type, r, request).ConfigureAwait(false);
+            }
+            finally
+            {
+                _gate.Leave(alone);
+            }
+        }
+
+        private Fid GetFid(uint n)
+        {
+            lock (_lock) return _fids.TryGetValue(n, out var f) ? f : throw new FileSystemException(LinuxErrno.EBADF, $"unknown fid {n}");
+        }
 
         private static void Fresh(Fid f)
         {
-            if (f.PathGone) throw new P9Exception(Errno.ESTALE, $"{f.Path}: the directory it named is gone");
+            if (Volatile.Read(ref f.PathGone)) throw new FileSystemException(LinuxErrno.ESTALE, $"{f.Path}: the directory it named is gone");
         }
 
         /// <summary>A fid that must be a directory the guest has not removed since (names are made below it).</summary>
@@ -487,15 +1063,19 @@ internal sealed class P9Server : IDisposable
         {
             var f = GetFid(n);
             Fresh(f);
-            if (f.Type != P9FileType.Directory) throw new P9Exception(Errno.ENOTDIR);
+            if (f.Type != ManagedFileType.Directory) throw new FileSystemException(LinuxErrno.ENOTDIR);
             return f;
         }
 
         private static void CheckName(string name)
         {
-            if (name.Length == 0 || name is "." or ".." || name.Contains('/') || name.Contains('\0')) throw new P9Exception(Errno.EINVAL, $"bad name {name}");
-            if (Encoding.UTF8.GetByteCount(name) > 255) throw new P9Exception(Errno.ENAMETOOLONG);
+            if (name.Length == 0 || name is "." or ".." || name.Contains('/') || name.Contains('\0')) throw new FileSystemException(LinuxErrno.EINVAL, $"bad name {name}");
+            if (Encoding.UTF8.GetByteCount(name) > 255) throw new FileSystemException(LinuxErrno.ENAMETOOLONG);
         }
+
+        /// <summary>A name a file system listed that the guest can use (another is left out of the listing).</summary>
+        private static bool Listable(string? name)
+            => !string.IsNullOrEmpty(name) && name is not ("." or "..") && !name.Contains('/') && !name.Contains('\0') && Encoding.UTF8.GetByteCount(name) <= 255;
 
         private static string Join(string dir, string name) => dir == "/" ? "/" + name : dir + "/" + name;
 
@@ -508,7 +1088,7 @@ internal sealed class P9Server : IDisposable
         private static bool Under(string path, string prefix)
             => prefix == "/" || path == prefix || (path.StartsWith(prefix, StringComparison.Ordinal) && path[prefix.Length] == '/');
 
-        /// <summary>qid.path: a 63-bit hash of the path with the top bit set (the host gives no inode numbers to .NET).</summary>
+        /// <summary>qid.path: a 63-bit hash of the path with the top bit set (for a file system without inode numbers).</summary>
         private static ulong Inode(string path)
         {
             uint a = 0x811C9DC5, b = 0x050C5D1F;
@@ -520,63 +1100,176 @@ internal sealed class P9Server : IDisposable
             return 1UL << 63 | (ulong)((a >> 1) | 0x40000000) << 32 | b;
         }
 
-        private static byte QidType(P9FileType t) => t switch { P9FileType.Directory => QtDir, P9FileType.Symlink => QtSymlink, _ => QtFile };
+        private static byte QidType(ManagedFileType t) => t switch { ManagedFileType.Directory => QtDir, ManagedFileType.SymbolicLink => QtSymlink, _ => QtFile };
 
-        private static Qid QidOf(string path, P9Attr a)
+        /// <summary>
+        /// A file's qid: its version is the file's own, 0 without one (the guest then reads and writes it without its
+        /// page cache); a directory's or a link's comes from its time and size, as the guest's cache of names wants.
+        /// </summary>
+        private Qid QidOf(string path, ManagedFileInfo a)
         {
-            uint version = (uint)(a.ModifyTime.Ticks / 10) ^ (uint)a.Size * 0x9E3779B1;
-            return new Qid(QidType(a.Type), version == 0 ? 1 : version, Inode(path));
+            uint version = a.Type == ManagedFileType.File
+                ? a.Version ?? 0
+                : HostDirectoryFileSystem.VersionOf((a.LastWriteTime ?? export.Created).UtcDateTime, a.Size);
+            return new Qid(QidType(a.Type), version, a.InodeNumber ?? Inode(path));
         }
 
         /// <summary>The guest removed or replaced <paramref name="path"/>: fids at it or below it lose their path.</summary>
         private void Invalidate(string path)
         {
-            foreach (var f in _fids.Values)
-                if (Under(f.Path, path)) f.PathGone = true;
+            lock (_lock)
+            {
+                foreach (var f in _fids.Values)
+                    if (Under(f.Path, path)) f.PathGone = true;
+            }
         }
 
         /// <summary>A rename: fids below <paramref name="from"/> follow it.</summary>
         private void Renamed(string from, string to)
         {
-            foreach (var f in _fids.Values)
-                if (Under(f.Path, from)) f.Path = to + f.Path[from.Length..];
+            lock (_lock)
+            {
+                foreach (var f in _fids.Values)
+                    if (Under(f.Path, from)) f.Path = to + f.Path[from.Length..];
+            }
         }
 
-        private Writer Run(byte type, Reader r)
+        /// <summary>Under the lock: the fid's file is the fid's no more; returns it if no call uses it (to dispose now).</summary>
+        private static ManagedFile? Detach(Fid f)
         {
+            var open = f.File;
+            f.File = null;
+            if (open is null || open.Closed) return null;
+            open.Closed = true;
+            return open.Users == 0 ? open.File : null;
+        }
+
+        /// <summary>Sets a fid; one replaced (newfid in use, or walked in place) closes its open file and passes on its order.</summary>
+        private void Replace(uint n, Fid f)
+        {
+            ManagedFile? dispose = null;
+            lock (_lock)
+            {
+                if (_fids.TryGetValue(n, out var old) && !ReferenceEquals(old, f))
+                {
+                    dispose = Detach(old);
+                    f.Turn = old.Turn;
+                }
+                _fids[n] = f;
+            }
+            if (dispose is not null) _ = DisposeQuietlyAsync(dispose);
+        }
+
+        /// <summary>Gives the fid the file a request opened; false (and the file closed) if the request was flushed meanwhile.</summary>
+        private bool Attach(Fid f, OpenFile open, Request request, string? path = null)
+        {
+            ManagedFile? dispose;
+            lock (_lock)
+            {
+                if (request.Dead) dispose = open.File;
+                else
+                {
+                    dispose = Detach(f);
+                    f.File = open;
+                    if (path is not null)
+                    {
+                        // Tlcreate: the directory's fid becomes the new file's
+                        f.Path = path;
+                        f.Type = ManagedFileType.File;
+                        f.Listing = null;
+                    }
+                }
+            }
+            if (dispose is not null) _ = DisposeQuietlyAsync(dispose);
+            return !request.Dead;
+        }
+
+        /// <summary>A call starts using the fid's file; null when it has none. Pair with <see cref="Release"/>.</summary>
+        private OpenFile? Use(Fid f)
+        {
+            lock (_lock)
+            {
+                var open = f.File;
+                if (open is not null) open.Users++;
+                return open;
+            }
+        }
+
+        private void Release(OpenFile? open)
+        {
+            if (open is null) return;
+            bool dispose;
+            lock (_lock) dispose = --open.Users == 0 && open.Closed;
+            if (dispose) _ = DisposeQuietlyAsync(open.File);
+        }
+
+        private async Task DisposeQuietlyAsync(ManagedFile file)
+        {
+            try
+            {
+                await file.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                log($"[9p] {export.Name}: closing a file: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        /// <summary>The info of an open file, or of its path when the file gives none.</summary>
+        private async ValueTask<ManagedFileInfo> InfoOf(Fid f, OpenFile open, string path, CancellationToken cancellationToken)
+        {
+            if (await open.File.GetInfoAsync(cancellationToken).ConfigureAwait(false) is { } info) return info;
+            Fresh(f);
+            return await Fs.GetInfoAsync(path, cancellationToken).ConfigureAwait(false);
+        }
+
+        private static ManagedFileType Expect(ManagedFileInfo a) => a.Type is ManagedFileType.File or ManagedFileType.Directory or ManagedFileType.SymbolicLink
+            ? a.Type
+            : throw new InvalidOperationException($"a file type of {(int)a.Type}");
+
+        private static DateTimeOffset TimeOf(ulong seconds, ulong nanoseconds)
+        {
+            const ulong max = 253402300799 - 62135596800; // 9999-12-31, in seconds since 1970
+            if (seconds > max || nanoseconds >= 1_000_000_000) throw new FileSystemException(LinuxErrno.EINVAL, "a time out of range");
+            return DateTimeOffset.UnixEpoch.AddTicks((long)seconds * TimeSpan.TicksPerSecond + (long)nanoseconds / 100);
+        }
+
+        private static long OffsetOf(ulong offset) => offset <= long.MaxValue ? (long)offset : throw new FileSystemException(LinuxErrno.EINVAL, "an offset out of range");
+
+        private async ValueTask<Writer> RunCoreAsync(byte type, Reader r, Request request)
+        {
+            var ct = request.Cancel.Token;
             if (export.ReadOnly)
             {
-                if (Mutating.Contains(type)) throw new P9Exception(Errno.EROFS);
+                if (Mutating(type)) throw new FileSystemException(LinuxErrno.EROFS);
                 if (type == Tremove)
                 {
                     // The fid goes away as Tremove's would, and the answer is EROFS
                     uint n = r.U32();
-                    if (_fids.Remove(n, out var gone)) gone.File?.Dispose();
-                    throw new P9Exception(Errno.EROFS);
+                    ManagedFile? dispose = null;
+                    lock (_lock)
+                    {
+                        if (_fids.Remove(n, out var gone)) dispose = Detach(gone);
+                    }
+                    if (dispose is not null) await DisposeQuietlyAsync(dispose).ConfigureAwait(false);
+                    throw new FileSystemException(LinuxErrno.EROFS);
                 }
             }
             switch (type)
             {
-                case Tversion:
-                {
-                    // A second Tversion: a new session on this connection
-                    _msize = (int)Math.Clamp(r.U32(), 4096u, (uint)_msize);
-                    string version = r.Str();
-                    Destroy();
-                    return new Writer().U32((uint)_msize).Str(version.StartsWith(P9Server.Version, StringComparison.Ordinal) ? P9Server.Version : "unknown");
-                }
                 case Tauth:
-                    throw new P9Exception(Errno.EOPNOTSUPP);
+                    throw new FileSystemException(LinuxErrno.EOPNOTSUPP);
                 case Tattach:
                 {
                     // The guest attaches again for each uid it acts as (access=client), naming the same file system
                     uint fid = r.U32();
                     r.U32();
                     r.Str();
-                    if (r.Str() != export.Name) throw new P9Exception(Errno.ENOENT, "an attach to another file system on this connection");
-                    var a = Fs.GetAttr("/");
-                    if (a.Type != P9FileType.Directory) throw new P9Exception(Errno.ENOTDIR);
-                    Replace(fid, new Fid { Path = "/", Type = P9FileType.Directory });
+                    if (r.Str() != export.Name) throw new FileSystemException(LinuxErrno.ENOENT, "an attach to another file system on this connection");
+                    uint uid = r.Remaining >= 4 ? r.U32() : NoUid;
+                    var a = await Fs.GetInfoAsync("/", ct).ConfigureAwait(false);
+                    if (Expect(a) != ManagedFileType.Directory) throw new FileSystemException(LinuxErrno.ENOTDIR, "the file system's root is not a directory");
+                    if (!request.Dead) Replace(fid, new Fid { Path = "/", Type = ManagedFileType.Directory, UserId = uid == NoUid ? DefaultOwner : uid });
                     return new Writer().Qid(QidOf("/", a));
                 }
                 case Twalk:
@@ -587,22 +1280,23 @@ internal sealed class P9Server : IDisposable
                     Fresh(f);
                     string path = f.Path;
                     var ftype = f.Type;
-                    var qids = new List<Qid>();
+                    var qids = new List<Qid>(count);
                     for (int i = 0; i < count; i++)
                     {
-                        P9Attr a;
+                        ManagedFileInfo a;
                         string next;
                         try
                         {
                             string name = r.Name();
-                            if (ftype != P9FileType.Directory) throw new P9Exception(Errno.ENOTDIR);
+                            if (ftype != ManagedFileType.Directory) throw new FileSystemException(LinuxErrno.ENOTDIR);
                             if (name == "..") next = Parent(path);
                             else
                             {
                                 CheckName(name);
                                 next = Join(path, name);
                             }
-                            a = Fs.GetAttr(next);
+                            a = await Fs.GetInfoAsync(next, ct).ConfigureAwait(false);
+                            Expect(a);
                         }
                         catch (Exception) when (i > 0)
                         {
@@ -612,8 +1306,8 @@ internal sealed class P9Server : IDisposable
                         qids.Add(QidOf(path, a));
                         ftype = a.Type;
                     }
-                    if (qids.Count == count) Replace(newFid, new Fid { Path = path, Type = ftype });
-                    var w = new Writer().U16((ushort)qids.Count);
+                    if (qids.Count == count && !request.Dead) Replace(newFid, new Fid { Path = path, Type = ftype, UserId = f.UserId });
+                    var w = new Writer(Header + 2 + 13 * qids.Count).U16((ushort)qids.Count);
                     foreach (var q in qids) w.Qid(q);
                     return w;
                 }
@@ -621,16 +1315,22 @@ internal sealed class P9Server : IDisposable
                 case Tremove:
                 {
                     uint n = r.U32();
-                    var f = GetFid(n);
-                    _fids.Remove(n);
-                    f.File?.Dispose();
-                    f.File = null;
+                    Fid f;
+                    ManagedFile? dispose;
+                    lock (_lock)
+                    {
+                        f = _fids.TryGetValue(n, out var found) ? found : throw new FileSystemException(LinuxErrno.EBADF, $"unknown fid {n}");
+                        _fids.Remove(n);
+                        dispose = Detach(f);
+                    }
+                    // The close(2) is answered once the file is disposed, unless a call still uses it (that one disposes it)
+                    if (dispose is not null) await DisposeQuietlyAsync(dispose).ConfigureAwait(false);
                     if (type == Tremove)
                     {
                         // The fid is dropped either way; only the name resolution may fail
-                        if (f.Path == "/") throw new P9Exception(Errno.EBUSY);
+                        if (f.Path == "/") throw new FileSystemException(LinuxErrno.EBUSY);
                         Fresh(f);
-                        Fs.Remove(f.Path, f.Type == P9FileType.Directory);
+                        await Fs.DeleteAsync(f.Path, f.Type == ManagedFileType.Directory, ct).ConfigureAwait(false);
                         Invalidate(f.Path);
                     }
                     return new Writer();
@@ -638,29 +1338,37 @@ internal sealed class P9Server : IDisposable
                 case Tstatfs:
                 {
                     GetFid(r.U32());
-                    var (blocks, free, available, bsize) = Fs.StatFs();
-                    return new Writer().U32(V9fsMagic).U32(bsize).U64(blocks).U64(free).U64(available).U64(0).U64(0).U64(0).U32(255);
+                    var s = await Fs.GetStatsAsync(ct).ConfigureAwait(false);
+                    return new Writer().U32(V9fsMagic).U32(s.BlockSize).U64(s.Blocks).U64(s.FreeBlocks).U64(s.AvailableBlocks).U64(0).U64(0).U64(0).U32(255);
                 }
                 case Tlopen:
                 {
                     var f = GetFid(r.U32());
                     Fresh(f);
                     uint flags = r.U32();
-                    if (export.ReadOnly && ((flags & OAccMode) != 0 || (flags & OTrunc) != 0)) throw new P9Exception(Errno.EROFS);
-                    var a = Fs.GetAttr(f.Path);
-                    if ((a.Type == P9FileType.Directory) != (f.Type == P9FileType.Directory))
-                        throw new P9Exception(Errno.ESTALE, $"{f.Path}: {(a.Type == P9FileType.Directory ? "a directory now" : "no longer a directory")}");
-                    f.Type = a.Type;
-                    if (a.Type == P9FileType.File)
+                    if (export.ReadOnly && ((flags & OAccMode) != 0 || (flags & OTrunc) != 0)) throw new FileSystemException(LinuxErrno.EROFS);
+                    var a = await Fs.GetInfoAsync(f.Path, ct).ConfigureAwait(false);
+                    if ((Expect(a) == ManagedFileType.Directory) != (f.Type == ManagedFileType.Directory))
+                        throw new FileSystemException(LinuxErrno.ESTALE, $"{f.Path}: {(a.Type == ManagedFileType.Directory ? "a directory now" : "no longer a directory")}");
+                    if (a.Type == ManagedFileType.File)
                     {
-                        bool write = (flags & OAccMode) != 0, read = (flags & OAccMode) != 1, truncate = (flags & OTrunc) != 0;
-                        var file = Fs.Open(f.Path, read, write, truncate);
-                        f.File?.Dispose();
-                        f.File = file;
-                        (f.OpenRead, f.OpenWrite) = (read, write);
-                        if (truncate) a = file.GetAttr();
+                        bool write = (flags & OAccMode) != 0, read = (flags & OAccMode) != 1;
+                        var access = write ? (read ? FileAccess.ReadWrite : FileAccess.Write) : FileAccess.Read;
+                        var file = await Fs.OpenAsync(f.Path, new ManagedFileOpenContext(access, (flags & OAppend) != 0, f.UserId), ct).ConfigureAwait(false);
+                        var open = new OpenFile(file, read, write);
+                        if (!Attach(f, open, request)) return new Writer();
+                        // The Linux client truncates with a setattr after the open; another client may ask here
+                        if ((flags & OTrunc) != 0)
+                        {
+                            await TruncateAsync(f, open, ct).ConfigureAwait(false);
+                            a = await InfoOf(f, open, f.Path, ct).ConfigureAwait(false);
+                        }
                     }
-                    f.Listing = null;
+                    lock (_lock)
+                    {
+                        f.Type = a.Type;
+                        f.Listing = null;
+                    }
                     return new Writer().Qid(QidOf(f.Path, a)).U32(0);
                 }
                 case Tlcreate:
@@ -670,24 +1378,27 @@ internal sealed class P9Server : IDisposable
                     uint flags = r.U32(), mode = r.U32();
                     CheckName(name);
                     string path = Join(f.Path, name);
-                    IP9File file;
+                    bool write = (flags & OAccMode) != 0, read = (flags & OAccMode) != 1;
+                    var context = new ManagedFileOpenContext(write ? (read ? FileAccess.ReadWrite : FileAccess.Write) : FileAccess.Read, (flags & OAppend) != 0, f.UserId);
+                    ManagedFile file;
+                    bool truncate = false;
                     try
                     {
-                        file = Fs.Create(path, mode & 0xFFF);
+                        file = await Fs.CreateAsync(path, (UnixFileMode)(mode & 0xFFF), context, ct).ConfigureAwait(false);
                     }
-                    catch (P9Exception ex) when (ex.Errno == Errno.EEXIST && (flags & OExcl) == 0)
+                    catch (Exception ex) when ((flags & OExcl) == 0 && Errno.Of(ex) == LinuxErrno.EEXIST)
                     {
                         // The guest believed the name missing; if it exists now (made on the host meanwhile), open it
-                        var existing = Fs.GetAttr(path);
-                        if (existing.Type != P9FileType.File) throw new P9Exception(existing.Type == P9FileType.Directory ? Errno.EISDIR : Errno.EEXIST);
-                        file = Fs.Open(path, (flags & OAccMode) != 1, true, (flags & OTrunc) != 0);
+                        var existing = await Fs.GetInfoAsync(path, ct).ConfigureAwait(false);
+                        if (Expect(existing) != ManagedFileType.File) throw new FileSystemException(existing.Type == ManagedFileType.Directory ? LinuxErrno.EISDIR : LinuxErrno.EEXIST);
+                        file = await Fs.OpenAsync(path, context, ct).ConfigureAwait(false);
+                        truncate = (flags & OTrunc) != 0;
                     }
-                    f.File?.Dispose();
-                    f.File = file;
-                    (f.OpenRead, f.OpenWrite) = (true, true); // created or opened for reading and writing
-                    f.Path = path;
-                    f.Type = P9FileType.File;
-                    return new Writer().Qid(QidOf(path, file.GetAttr())).U32(0);
+                    var open = new OpenFile(file, read, write);
+                    if (!Attach(f, open, request, path)) return new Writer();
+                    if (truncate) await TruncateAsync(f, open, ct).ConfigureAwait(false);
+                    var a = await InfoOf(f, open, path, ct).ConfigureAwait(false);
+                    return new Writer().Qid(QidOf(path, a)).U32(0);
                 }
                 case Tmkdir:
                 case Tsymlink:
@@ -696,17 +1407,19 @@ internal sealed class P9Server : IDisposable
                     string name = r.Name();
                     CheckName(name);
                     string path = Join(f.Path, name);
-                    if (type == Tmkdir) Fs.Mkdir(path, r.U32() & 0xFFF);
-                    else Fs.Symlink(path, r.Name());
-                    return new Writer().Qid(QidOf(path, Fs.GetAttr(path)));
+                    if (type == Tmkdir) await Fs.CreateDirectoryAsync(path, (UnixFileMode)(r.U32() & 0xFFF), ct).ConfigureAwait(false);
+                    else await Fs.CreateSymbolicLinkAsync(path, r.Name(), ct).ConfigureAwait(false);
+                    var a = await Fs.GetInfoAsync(path, ct).ConfigureAwait(false);
+                    Expect(a);
+                    return new Writer().Qid(QidOf(path, a));
                 }
                 case Tlink:
-                    // .NET has no hard links
+                    // There are no hard links
                     GetDir(r.U32());
                     GetFid(r.U32());
-                    throw new P9Exception(Errno.EPERM, "hard links are not supported");
+                    throw new FileSystemException(LinuxErrno.EPERM, "hard links are not supported");
                 case Tmknod:
-                    throw new P9Exception(Errno.EOPNOTSUPP);
+                    throw new FileSystemException(LinuxErrno.EOPNOTSUPP);
                 case Tunlinkat:
                 {
                     var f = GetDir(r.U32());
@@ -714,7 +1427,7 @@ internal sealed class P9Server : IDisposable
                     uint flags = r.U32();
                     CheckName(name);
                     string path = Join(f.Path, name);
-                    Fs.Remove(path, (flags & AtRemoveDir) != 0);
+                    await Fs.DeleteAsync(path, (flags & AtRemoveDir) != 0, ct).ConfigureAwait(false);
                     Invalidate(path);
                     return new Writer();
                 }
@@ -743,11 +1456,11 @@ internal sealed class P9Server : IDisposable
                         from = f.Path;
                         to = Join(d.Path, name);
                     }
-                    if (from == "/") throw new P9Exception(Errno.EBUSY);
-                    if (Under(to, from) && to != from) throw new P9Exception(Errno.EINVAL);
+                    if (from == "/") throw new FileSystemException(LinuxErrno.EBUSY);
+                    if (Under(to, from) && to != from) throw new FileSystemException(LinuxErrno.EINVAL);
                     if (from != to)
                     {
-                        Fs.Rename(from, to);
+                        await Fs.RenameAsync(from, to, ct).ConfigureAwait(false);
                         Invalidate(to);
                         Renamed(from, to);
                     }
@@ -757,45 +1470,80 @@ internal sealed class P9Server : IDisposable
                 {
                     var f = GetFid(r.U32());
                     Fresh(f);
-                    return new Writer().Str(Fs.ReadLink(f.Path));
+                    return new Writer().Str(await Fs.ReadSymbolicLinkAsync(f.Path, ct).ConfigureAwait(false));
                 }
                 case Tgetattr:
                 {
                     var f = GetFid(r.U32());
-                    if (f.File is null) Fresh(f);
-                    var a = f.File?.GetAttr() ?? Fs.GetAttr(f.Path);
-                    uint format = a.Type switch { P9FileType.Directory => SIfDir, P9FileType.Symlink => SIfLnk, _ => SIfReg };
-                    var w = new Writer().U64(StatsBasic).Qid(QidOf(f.Path, a)).U32(format | (a.Mode & 0xFFF))
-                        .U32(DefaultOwner).U32(DefaultOwner).U64(a.Nlink).U64(0).U64((ulong)a.Size).U64(4096)
-                        .U64((ulong)((a.Size + 511) / 512));
-                    foreach (var t in new[] { a.AccessTime, a.ModifyTime, a.ChangeTime })
+                    var open = Use(f);
+                    ManagedFileInfo a;
+                    try
                     {
-                        long ticks = (t.ToUniversalTime() - DateTime.UnixEpoch).Ticks;
-                        w.U64((ulong)Math.Max(0, ticks / TimeSpan.TicksPerSecond)).U64((ulong)Math.Max(0, ticks % TimeSpan.TicksPerSecond * 100));
+                        if (open is null) Fresh(f);
+                        a = open is not null
+                            ? await InfoOf(f, open, f.Path, ct).ConfigureAwait(false)
+                            : await Fs.GetInfoAsync(f.Path, ct).ConfigureAwait(false);
                     }
-                    return w.U64(0).U64(0).U64(0).U64(0); // btime, gen, data_version
+                    finally
+                    {
+                        Release(open);
+                    }
+                    var ftype = Expect(a);
+                    uint format = ftype switch { ManagedFileType.Directory => SIfDir, ManagedFileType.SymbolicLink => SIfLnk, _ => SIfReg };
+                    uint mode = (uint)(a.Mode ?? (UnixFileMode)(ftype switch { ManagedFileType.Directory => 0x1ED, ManagedFileType.SymbolicLink => 0x1FF, _ => 0x1A4 })) & 0xFFF;
+                    ulong size = (ulong)Math.Max(0, a.Size);
+                    var w = new Writer(Header + 160).U64(StatsBasic).Qid(QidOf(f.Path, a)).U32(format | mode)
+                        .U32(a.UserId).U32(a.GroupId).U64(ftype == ManagedFileType.Directory ? 2u : 1u).U64(0).U64(size).U64(4096)
+                        .U64((size + 511) / 512);
+                    var modified = a.LastWriteTime ?? export.Created;
+                    return w.Time(a.LastAccessTime ?? export.Created).Time(modified).Time(a.ChangeTime ?? modified)
+                        .U64(0).U64(0).U64(0).U64(0); // btime, gen, data_version
                 }
                 case Tsetattr:
                 {
                     var f = GetFid(r.U32());
-                    uint valid = r.U32(), mode = r.U32();
-                    r.U32();
-                    r.U32();
+                    uint valid = r.U32(), mode = r.U32(), uid = r.U32(), gid = r.U32();
                     ulong size = r.U64(), aSec = r.U64(), aNsec = r.U64(), mSec = r.U64(), mNsec = r.U64();
-                    uint? newMode = (valid & 1) != 0 ? mode & 0xFFF : null;
-                    long? newSize = (valid & 8) != 0 ? (long)size : null;
-                    DateTime? atime = (valid & 16) != 0 ? (valid & 128) != 0 ? DateTime.UnixEpoch.AddTicks((long)aSec * TimeSpan.TicksPerSecond + (long)aNsec / 100) : DateTime.UtcNow : null;
-                    DateTime? mtime = (valid & 32) != 0 ? (valid & 256) != 0 ? DateTime.UnixEpoch.AddTicks((long)mSec * TimeSpan.TicksPerSecond + (long)mNsec / 100) : DateTime.UtcNow : null;
-                    // uid and gid (2, 4) are accepted and ignored: host and guest ids mean different users
-                    if (newSize is { } s && f.File is { CanWrite: true } open)
+                    long? newSize = (valid & 8) != 0 ? OffsetOf(size) : null;
+                    // A time "now" that comes with a size change is the change's own (truncate(2) sets it): the file
+                    // system's write time follows its data, so only a time given (utimensat) or set alone is passed on
+                    bool implied = newSize is not null;
+                    var changes = new ManagedFileChanges
                     {
-                        open.SetSize(s);
-                        newSize = null;
+                        Mode = (valid & 1) != 0 ? (UnixFileMode)(mode & 0xFFF) : null,
+                        UserId = (valid & 2) != 0 ? uid : null,
+                        GroupId = (valid & 4) != 0 ? gid : null,
+                        LastAccessTime = (valid & 16) == 0 ? null : (valid & 128) != 0 ? TimeOf(aSec, aNsec) : implied ? null : DateTimeOffset.UtcNow,
+                        LastWriteTime = (valid & 32) == 0 ? null : (valid & 256) != 0 ? TimeOf(mSec, mNsec) : implied ? null : DateTimeOffset.UtcNow,
+                    };
+                    var open = Use(f);
+                    try
+                    {
+                        // An open file's truncation (ftruncate(2), O_TRUNC) is the file's, in order with its writes
+                        if (newSize is { } length && open is { Write: true })
+                        {
+                            await f.Turn.EnterAsync(ct).ConfigureAwait(false);
+                            try
+                            {
+                                await open.File.SetLengthAsync(length, ct).ConfigureAwait(false);
+                            }
+                            finally
+                            {
+                                f.Turn.Leave();
+                            }
+                            newSize = null;
+                        }
+                        changes = changes with { Size = newSize };
+                        if (changes.Mode is not null || changes.UserId is not null || changes.GroupId is not null || changes.Size is not null
+                            || changes.LastAccessTime is not null || changes.LastWriteTime is not null)
+                        {
+                            Fresh(f);
+                            await Fs.SetInfoAsync(f.Path, changes, ct).ConfigureAwait(false);
+                        }
                     }
-                    if (newMode is not null || newSize is not null || atime is not null || mtime is not null)
+                    finally
                     {
-                        Fresh(f);
-                        Fs.SetAttr(f.Path, newMode, newSize, atime, mtime);
+                        Release(open);
                     }
                     return new Writer();
                 }
@@ -804,22 +1552,34 @@ internal sealed class P9Server : IDisposable
                     var f = GetFid(r.U32());
                     ulong offset = r.U64();
                     uint count = r.U32();
-                    if (f.Type != P9FileType.Directory) throw new P9Exception(Errno.ENOTDIR);
+                    if (f.Type != ManagedFileType.Directory) throw new FileSystemException(LinuxErrno.ENOTDIR);
                     Fresh(f);
-                    if (offset == 0 || f.Listing is null)
-                        f.Listing = [(".", P9FileType.Directory), ("..", P9FileType.Directory), .. Fs.ReadDir(f.Path)];
-                    int max = (int)Math.Min(count, (uint)(_msize - Header - 4));
-                    var w = new Writer().U32(0);
-                    int start = w.Length;
-                    for (int i = (int)Math.Min(offset, (ulong)f.Listing.Count); i < f.Listing.Count; i++)
+                    List<ManagedDirectoryEntry>? listing;
+                    lock (_lock) listing = offset == 0 ? null : f.Listing;
+                    if (listing is null)
                     {
-                        var (name, ftype) = f.Listing[i];
-                        int nameLength = Encoding.UTF8.GetByteCount(name);
+                        var entries = await Fs.ReadDirectoryAsync(f.Path, ct).ConfigureAwait(false);
+                        listing = new List<ManagedDirectoryEntry>(entries.Count + 2)
+                        {
+                            new(".", ManagedFileType.Directory),
+                            new("..", ManagedFileType.Directory),
+                        };
+                        foreach (var e in entries)
+                            if (Listable(e.Name)) listing.Add(e);
+                        lock (_lock) f.Listing = listing;
+                    }
+                    int max = (int)Math.Min(count, (uint)(MessageSize - Header - 4));
+                    var w = new Writer(Header + 4 + Math.Min(max, 65536)).U32(0);
+                    int start = w.Length;
+                    for (int i = (int)Math.Min(offset, (ulong)listing.Count); i < listing.Count; i++)
+                    {
+                        var e = listing[i];
+                        int nameLength = Encoding.UTF8.GetByteCount(e.Name);
                         if (w.Length - start + 24 + nameLength > max) break;
-                        string path = name == "." ? f.Path : name == ".." ? Parent(f.Path) : Join(f.Path, name);
-                        w.U8(QidType(ftype)).U32(0).U64(Inode(path));
-                        w.U64((ulong)i + 1).U8(ftype switch { P9FileType.Directory => DtDir, P9FileType.Symlink => DtLnk, _ => DtReg });
-                        w.Str(name);
+                        string path = e.Name == "." ? f.Path : e.Name == ".." ? Parent(f.Path) : Join(f.Path, e.Name);
+                        w.U8(QidType(e.Type)).U32(0).U64(i < 2 ? Inode(path) : e.InodeNumber ?? Inode(path));
+                        w.U64((ulong)i + 1).U8(e.Type switch { ManagedFileType.Directory => DtDir, ManagedFileType.SymbolicLink => DtLnk, _ => DtReg });
+                        w.Str(e.Name);
                     }
                     w.PatchU32(Header, (uint)(w.Length - start));
                     return w;
@@ -827,29 +1587,87 @@ internal sealed class P9Server : IDisposable
                 case Tread:
                 {
                     var f = GetFid(r.U32());
-                    ulong offset = r.U64();
-                    int count = (int)Math.Min(r.U32(), (uint)(_msize - Header - 4));
-                    var file = f.File ?? throw new P9Exception(f.Type == P9FileType.Directory ? Errno.EISDIR : Errno.EBADF);
-                    var data = new byte[count];
-                    int n = file.Read((long)offset, data);
-                    Interlocked.Add(ref export.BytesRead, n);
-                    return new Writer().U32((uint)n).Bytes(data.AsSpan(0, n));
+                    long offset = OffsetOf(r.U64());
+                    int count = (int)Math.Min(r.U32(), (uint)(MessageSize - Header - 4));
+                    var open = Use(f) ?? throw new FileSystemException(f.Type == ManagedFileType.Directory ? LinuxErrno.EISDIR : LinuxErrno.EBADF);
+                    try
+                    {
+                        // The reply's buffer is the one the file reads into
+                        var w = new Writer(Header + 4 + count).U32(0);
+                        int n;
+                        try
+                        {
+                            n = await open.File.ReadAsync(offset, w.Space(count), ct).ConfigureAwait(false);
+                            if (n < 0 || n > count) throw new InvalidOperationException($"a read of {count} bytes returned {n}");
+                        }
+                        catch
+                        {
+                            w.Discard();
+                            throw;
+                        }
+                        w.Advance(n);
+                        w.PatchU32(Header, (uint)n);
+                        Interlocked.Add(ref export.BytesRead, n);
+                        return w;
+                    }
+                    finally
+                    {
+                        Release(open);
+                    }
                 }
                 case Twrite:
                 {
                     var f = GetFid(r.U32());
-                    ulong offset = r.U64();
+                    long offset = OffsetOf(r.U64());
                     int count = (int)r.U32();
                     var data = r.Bytes(count);
-                    var file = f.File ?? throw new P9Exception(f.Type == P9FileType.Directory ? Errno.EISDIR : Errno.EBADF);
-                    if (!file.CanWrite) throw new P9Exception(Errno.EBADF);
-                    int n = file.Write((long)offset, data);
-                    Interlocked.Add(ref export.BytesWritten, n);
-                    return new Writer().U32((uint)n);
+                    var open = Use(f) ?? throw new FileSystemException(f.Type == ManagedFileType.Directory ? LinuxErrno.EISDIR : LinuxErrno.EBADF);
+                    try
+                    {
+                        if (!open.Write) throw new FileSystemException(LinuxErrno.EBADF);
+                        int n;
+                        await f.Turn.EnterAsync(ct).ConfigureAwait(false);
+                        try
+                        {
+                            n = await open.File.WriteAsync(offset, data, ct).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            f.Turn.Leave();
+                        }
+                        if (n < 0 || n > count) throw new InvalidOperationException($"a write of {count} bytes returned {n}");
+                        Interlocked.Add(ref export.BytesWritten, n);
+                        return new Writer().U32((uint)n);
+                    }
+                    finally
+                    {
+                        Release(open);
+                    }
                 }
                 case Tfsync:
-                    GetFid(r.U32()).File?.Flush();
-                    return new Writer();
+                {
+                    // A directory, or no file: nothing to do on this side
+                    var f = GetFid(r.U32());
+                    var open = Use(f);
+                    if (open is null) return new Writer();
+                    try
+                    {
+                        await f.Turn.EnterAsync(ct).ConfigureAwait(false);
+                        try
+                        {
+                            await open.File.FlushAsync(ct).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            f.Turn.Leave();
+                        }
+                        return new Writer();
+                    }
+                    finally
+                    {
+                        Release(open);
+                    }
+                }
                 case Tlock:
                     // Locks are the guest's own: its kernel checks conflicts before asking
                     GetFid(r.U32());
@@ -865,23 +1683,30 @@ internal sealed class P9Server : IDisposable
                 }
                 case Txattrwalk:
                 case Txattrcreate:
-                    throw new P9Exception(Errno.EOPNOTSUPP); // no extended attributes
+                    throw new FileSystemException(LinuxErrno.EOPNOTSUPP); // no extended attributes
                 default:
-                    throw new P9Exception(Errno.EOPNOTSUPP, $"unknown message type {type}");
+                    throw new FileSystemException(LinuxErrno.EOPNOTSUPP, $"unknown message type {type}");
             }
         }
 
-        /// <summary>Sets a fid; one replaced (newfid in use, or walked in place) closes its open file.</summary>
-        private void Replace(uint n, Fid f)
+        /// <summary>O_TRUNC of an open: the file's truncation to 0, in order with its writes.</summary>
+        private static async ValueTask TruncateAsync(Fid f, OpenFile open, CancellationToken cancellationToken)
         {
-            if (_fids.TryGetValue(n, out var old) && old.File is { } file && !ReferenceEquals(old, f)) file.Dispose();
-            _fids[n] = f;
+            await f.Turn.EnterAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await open.File.SetLengthAsync(0, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                f.Turn.Leave();
+            }
         }
     }
 }
 
 /// <summary>A fid as a snapshot keeps it (upstream P9FidSnapshot).</summary>
-internal sealed record P9FidSnapshot(uint Fid, string Path, P9FileType Type)
+internal sealed record P9FidSnapshot(uint Fid, string Path, ManagedFileType Type)
 {
     /// <summary>An open regular file, and how it was opened.</summary>
     public bool Open { get; init; }
@@ -892,18 +1717,16 @@ internal sealed record P9FidSnapshot(uint Fid, string Path, P9FileType Type)
     /// <summary>The guest removed or replaced its path or a directory above it: its path operations answer ESTALE.</summary>
     public bool Gone { get; init; }
     /// <summary>A directory listing being read.</summary>
-    public IReadOnlyList<(string Name, P9FileType Type)>? Listing { get; init; }
+    public IReadOnlyList<(string Name, ManagedFileType Type)>? Listing { get; init; }
 }
 
 /// <summary>A file open before a snapshot that a restore could not open again: every operation answers ESTALE.</summary>
-internal sealed class StaleFile(string path, string why) : IP9File
+internal sealed class StaleFile(string path, string why) : ManagedFile
 {
-    private P9Exception Stale() => new(Errno.ESTALE, $"{path}: the file open before the snapshot cannot be opened again ({why})");
-    public bool CanWrite => true;
-    public int Read(long offset, Span<byte> buffer) => throw Stale();
-    public int Write(long offset, ReadOnlySpan<byte> data) => throw Stale();
-    public P9Attr GetAttr() => throw Stale();
-    public void SetSize(long size) => throw Stale();
-    public void Flush() => throw Stale();
-    public void Dispose() { }
+    private FileSystemException Stale() => new(LinuxErrno.ESTALE, $"{path}: the file open before the snapshot cannot be opened again ({why})");
+    public override ValueTask<int> ReadAsync(long offset, Memory<byte> buffer, CancellationToken cancellationToken) => ValueTask.FromException<int>(Stale());
+    public override ValueTask<int> WriteAsync(long offset, ReadOnlyMemory<byte> data, CancellationToken cancellationToken) => ValueTask.FromException<int>(Stale());
+    public override ValueTask<ManagedFileInfo?> GetInfoAsync(CancellationToken cancellationToken) => ValueTask.FromException<ManagedFileInfo?>(Stale());
+    public override ValueTask SetLengthAsync(long length, CancellationToken cancellationToken) => ValueTask.FromException(Stale());
+    public override ValueTask FlushAsync(CancellationToken cancellationToken) => ValueTask.FromException(Stale());
 }

@@ -41,6 +41,10 @@ Milestones M0–M7 of the design document work, and the precompiled kernel of M8
 - **Network** (kwnet): a user-mode NAT of TCP and UDP over host sockets, with DHCP, DNS and ping to the gateway; UDP
   ports of the guest are reachable from the host too (UDP port forwarding).
 - **Host directories** in the guest: a 9P2000.L server over vsock, read-write or read-only.
+- **Managed file systems**: file trees that the host serves in C# (`MountAsync` of a `ManagedFileSystem`), in the
+  Plan 9 way: directories listed when the guest lists them, files computed when they are read, files that answer what
+  was written to them, reads that wait for data, over the same 9p server (see
+  [docs/managed-file-systems.md](docs/managed-file-systems.md)).
 - **Host commands**: methods of the C# host that the guest runs as programs, by name (`myapp`, from `/run/kw/bin`,
   first on `PATH`) or at a path (`/usr/local/bin/myapp`, `/bin/myapp`), with their arguments, environment, working
   directory, stdin, stdout, stderr and exit status relayed by the guest's kwcmd (upstream's protocol, vsock port 1020);
@@ -430,7 +434,7 @@ var ping = await redis.ExecAsync(["redis-cli", "ping"]);
 | `src/Rulidot.Desktop.Windows` | The desktop app for Windows (WPF): boots the guest, serves its Wayland relay, a window per app window |
 | `src/Rulidot.Tools.Inspect` | Prints the imports, exports and instruction statistics of a Wasm module as JSON |
 | `tests/Rulidot.Runtime.Test` | Compiler unit tests (Wasm modules built in C#) |
-| `tests/Rulidot.Host.Test` | Task switcher, block device, vsock, 9p backend, network stack, virtio transport, graphics card and snapshot format unit tests |
+| `tests/Rulidot.Host.Test` | Task switcher, block device, vsock, 9p server and backend, network stack, virtio transport, graphics card and snapshot format unit tests |
 | `tests/Rulidot.Test` | Integration tests that boot the kernel (skipped without the kernel), and the host commands' sessions against a scripted kwcmd |
 | `tests/Rulidot.Containers.Test` | Containers tests: references, credentials, pulls against a registry in memory, containers in real machines, networks, the Docker Engine API with raw requests and Testcontainers (skipped without the kernel) |
 | `samples/Rulidot.Containers.AspireCheck` | An Aspire AppHost that checks itself against `rulic daemon` (not in the solution: it needs the Aspire CLI and the `docker` CLI) |

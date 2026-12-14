@@ -104,9 +104,9 @@ public class SnapshotTests
                             MessageSize = 131072,
                             Fids =
                             [
-                                new P9FidSnapshot(0, "/", P9FileType.Directory) { Listing = [(".", P9FileType.Directory), ("a", P9FileType.Symlink)] },
-                                new P9FidSnapshot(4, "/held.txt", P9FileType.File) { Open = true, Read = true },
-                                new P9FidSnapshot(5, "/gone.txt", P9FileType.File) { Open = true, Write = true, Orphan = true, Gone = true },
+                                new P9FidSnapshot(0, "/", ManagedFileType.Directory) { Listing = [(".", ManagedFileType.Directory), ("a", ManagedFileType.SymbolicLink)] },
+                                new P9FidSnapshot(4, "/held.txt", ManagedFileType.File) { Open = true, Read = true },
+                                new P9FidSnapshot(5, "/gone.txt", ManagedFileType.File) { Open = true, Write = true, Orphan = true, Gone = true },
                             ],
                         },
                     ],
@@ -145,7 +145,7 @@ public class SnapshotTests
         Assert.Equal(("/mnt/share", "/home/me/share", true, "fs2", 131072), (mount.GuestPath, mount.HostDirectory, mount.ReadOnly, mount.Export, mount.MessageSize));
         Assert.Equal(savedMount.Connection, mount.Connection);
         Assert.Equal(3, mount.Fids.Count);
-        Assert.Equal([(".", P9FileType.Directory), ("a", P9FileType.Symlink)], mount.Fids[0].Listing!);
+        Assert.Equal([(".", ManagedFileType.Directory), ("a", ManagedFileType.SymbolicLink)], mount.Fids[0].Listing!);
         Assert.Equal(savedMount.Fids[1], mount.Fids[1]);
         Assert.Equal(savedMount.Fids[2] with { Write = false }, mount.Fids[2] with { Listing = null }); // an orphan is not opened again
         Assert.Equal(["myapp", "plain"], read.Devices.Vsock.Commands.Select(c => c.Name));

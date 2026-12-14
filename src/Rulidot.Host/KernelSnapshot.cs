@@ -667,9 +667,9 @@ public sealed record MountSnapshot(string GuestPath, string HostDirectory, bool 
         };
     }
 
-    private static string TypeName(P9FileType t) => t switch { P9FileType.Directory => "dir", P9FileType.Symlink => "symlink", _ => "file" };
+    private static string TypeName(ManagedFileType t) => t switch { ManagedFileType.Directory => "dir", ManagedFileType.SymbolicLink => "symlink", _ => "file" };
 
-    private static P9FileType TypeOf(string? name) => name switch { "dir" => P9FileType.Directory, "symlink" => P9FileType.Symlink, _ => P9FileType.File };
+    private static ManagedFileType TypeOf(string? name) => name switch { "dir" => ManagedFileType.Directory, "symlink" => ManagedFileType.SymbolicLink, _ => ManagedFileType.File };
 }
 
 /// <summary>A host directory for a mount a snapshot has (<see cref="KernelOptions.RestoreMounts"/>): the mount at <see cref="GuestPath"/> continues on <see cref="HostDirectory"/>.</summary>

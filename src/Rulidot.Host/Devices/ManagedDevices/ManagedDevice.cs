@@ -283,6 +283,7 @@ public enum LinuxErrno
     EHOSTUNREACH = 113,
     EALREADY = 114,
     EINPROGRESS = 115,
+    ESTALE = 116,
     ENOMEDIUM = 123,
     ECANCELED = 125,
 }
