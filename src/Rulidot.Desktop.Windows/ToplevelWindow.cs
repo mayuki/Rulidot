@@ -39,29 +39,14 @@ internal sealed class ToplevelWindow : SurfaceWindow
         Render();
         Loaded += (_, _) => ApplyMinMax();
 
-        toplevel.Updated += _ => OnUpdated();
-        toplevel.PropertiesChanged += _ => ApplyProperties();
-        toplevel.MoveRequested += _ => StartSystemLoop(Native.HTCAPTION);
-        toplevel.ResizeRequested += (_, edges) => StartSystemLoop(edges switch
-        {
-            1 => Native.HTTOP,
-            2 => Native.HTBOTTOM,
-            4 => Native.HTLEFT,
-            8 => Native.HTRIGHT,
-            5 => Native.HTTOPLEFT,
-            9 => Native.HTTOPRIGHT,
-            6 => Native.HTBOTTOMLEFT,
-            10 => Native.HTBOTTOMRIGHT,
-            _ => 0,
-        });
-        toplevel.MaximizeRequested += (_, on) =>
-        {
-            if (on) StopSizingToContent();
-            WindowState = on ? WindowState.Maximized : WindowState.Normal;
-        };
-        toplevel.MinimizeRequested += _ => WindowState = WindowState.Minimized;
-        toplevel.FullscreenRequested += (_, on) => SetFullscreen(on);
-        toplevel.WindowMenuRequested += (_, x, y) => ShowSystemMenu(x, y);
+        toplevel.Updated += OnUpdated;
+        toplevel.PropertiesChanged += OnPropertiesChanged;
+        toplevel.MoveRequested += OnMoveRequested;
+        toplevel.ResizeRequested += OnResizeRequested;
+        toplevel.MaximizeRequested += OnMaximizeRequested;
+        toplevel.MinimizeRequested += OnMinimizeRequested;
+        toplevel.FullscreenRequested += OnFullscreenRequested;
+        toplevel.WindowMenuRequested += OnWindowMenuRequested;
 
         Activated += (_, _) => OnActivation(true);
         Deactivated += (_, _) => OnActivation(false);
@@ -111,8 +96,52 @@ internal sealed class ToplevelWindow : SurfaceWindow
         else SizeToContent = SizeToContent.WidthAndHeight;
     }
 
-    private void OnUpdated()
+    protected override void DetachFromApp()
     {
+        _toplevel.Updated -= OnUpdated;
+        _toplevel.PropertiesChanged -= OnPropertiesChanged;
+        _toplevel.MoveRequested -= OnMoveRequested;
+        _toplevel.ResizeRequested -= OnResizeRequested;
+        _toplevel.MaximizeRequested -= OnMaximizeRequested;
+        _toplevel.MinimizeRequested -= OnMinimizeRequested;
+        _toplevel.FullscreenRequested -= OnFullscreenRequested;
+        _toplevel.WindowMenuRequested -= OnWindowMenuRequested;
+        // Closed some other way than by the app (the guest went away): the toplevel no longer points here
+        if (_toplevel.Tag == this) _toplevel.Tag = null;
+    }
+
+    private void OnPropertiesChanged(XdgToplevel _) => ApplyProperties();
+
+    private void OnMoveRequested(XdgToplevel _) => StartSystemLoop(Native.HTCAPTION);
+
+    private void OnResizeRequested(XdgToplevel _, uint edges) => StartSystemLoop(edges switch
+    {
+        1 => Native.HTTOP,
+        2 => Native.HTBOTTOM,
+        4 => Native.HTLEFT,
+        8 => Native.HTRIGHT,
+        5 => Native.HTTOPLEFT,
+        9 => Native.HTTOPRIGHT,
+        6 => Native.HTBOTTOMLEFT,
+        10 => Native.HTBOTTOMRIGHT,
+        _ => 0,
+    });
+
+    private void OnMaximizeRequested(XdgToplevel _, bool on)
+    {
+        if (on) StopSizingToContent();
+        WindowState = on ? WindowState.Maximized : WindowState.Normal;
+    }
+
+    private void OnMinimizeRequested(XdgToplevel _) => WindowState = WindowState.Minimized;
+
+    private void OnFullscreenRequested(XdgToplevel _, bool on) => SetFullscreen(on);
+
+    private void OnWindowMenuRequested(XdgToplevel _, int x, int y) => ShowSystemMenu(x, y);
+
+    private void OnUpdated(XdgToplevel _)
+    {
+        if (IsClosed) return;
         Geometry = _toplevel.XdgSurface.WindowGeometry;
         Render();
         FollowAppSize();
@@ -210,7 +239,8 @@ internal sealed class ToplevelWindow : SurfaceWindow
     /// <summary>Tells the app the window's state, and its size once the window decides it (resized, maximized).</summary>
     private void SendConfigure()
     {
-        if (_toplevel.IsDestroyed) return;
+        // A closed window (a late BeginInvoke) must not configure a toplevel that another window may show now
+        if (IsClosed || _toplevel.IsDestroyed) return;
         _toplevel.SetStates(new ToplevelStates(
             Maximized: WindowState == WindowState.Maximized && !_fullscreen,
             Fullscreen: _fullscreen,
@@ -229,7 +259,7 @@ internal sealed class ToplevelWindow : SurfaceWindow
     /// <summary>Popups are kept inside the work area of the window's monitor (window geometry coordinates).</summary>
     private void UpdateConstraints()
     {
-        if (Hwnd == 0 || !IsLoaded) return;
+        if (IsClosed || Hwnd == 0 || !IsLoaded) return;
         var work = Native.WorkArea(Hwnd);
         var origin = View.PointToScreen(new Point(0, 0));
         _toplevel.ConstraintArea = new RectI(

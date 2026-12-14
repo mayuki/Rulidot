@@ -55,10 +55,18 @@ internal sealed class SurfaceTreeView : Canvas
         }
     }
 
+    /// <summary>Lets go of every layer and its bitmap.</summary>
     public void Clear()
     {
+        foreach (var layer in _layers.Values)
+        {
+            layer.Brush.ImageSource = null;
+            layer.Bitmap = null;
+            layer.Content = null;
+        }
         Children.Clear();
         _layers.Clear();
+        _seen.Clear();
     }
 
     private void AddTree(WlSurface surface, int x, int y, ref int z)

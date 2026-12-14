@@ -27,8 +27,8 @@ internal sealed class PopupWindow : SurfaceWindow
         Owner = parent;
         Geometry = popup.XdgSurface.WindowGeometry;
         Render();
-        popup.Updated += _ => OnUpdated();
-        popup.Moved += _ => Place();
+        popup.Updated += OnUpdated;
+        popup.Moved += OnMoved;
         SizeChanged += (_, _) => Place();
     }
 
@@ -44,17 +44,27 @@ internal sealed class PopupWindow : SurfaceWindow
         Place();
     }
 
-    private void OnUpdated()
+    protected override void DetachFromApp()
     {
+        _popup.Updated -= OnUpdated;
+        _popup.Moved -= OnMoved;
+        if (_popup.Tag == this) _popup.Tag = null;
+    }
+
+    private void OnUpdated(XdgPopup _)
+    {
+        if (IsClosed) return;
         Geometry = _popup.XdgSurface.WindowGeometry;
         Render();
         Place();
     }
 
+    private void OnMoved(XdgPopup _) => Place();
+
     /// <summary>Puts the window where the popup's configure says, relative to the parent's window geometry.</summary>
     public void Place()
     {
-        if (Hwnd == 0 || !ParentWindow.IsLoaded || _popup.IsDestroyed) return;
+        if (IsClosed || Hwnd == 0 || !ParentWindow.IsLoaded || _popup.IsDestroyed) return;
         var g = _popup.Geometry;
         var origin = ParentWindow.ViewOrigin();
         int x = (int)Math.Round(origin.X + g.X * ParentWindow.Scale);

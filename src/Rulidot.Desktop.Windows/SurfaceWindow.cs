@@ -64,6 +64,25 @@ internal abstract class SurfaceWindow : Window
     /// <summary>The DPI scale of the window's monitor.</summary>
     public double Scale { get; private set; } = 1.0;
 
+    /// <summary>The window closed: it shows nothing more and hears nothing more from the app.</summary>
+    protected bool IsClosed { get; private set; }
+
+    /// <summary>
+    /// Stops listening to the app's object (its toplevel or popup), which outlives the window when the app unmaps it
+    /// and maps it again: a handler left behind would keep the closed window, its layers and their bitmaps alive.
+    /// </summary>
+    protected abstract void DetachFromApp();
+
+    protected override void OnClosed(EventArgs e)
+    {
+        IsClosed = true;
+        DetachFromApp();
+        _grab = null;
+        _buttonsDown = 0;
+        View.Clear();
+        base.OnClosed(e);
+    }
+
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
@@ -100,7 +119,7 @@ internal abstract class SurfaceWindow : Window
     /// <summary>Shows the tree as it is now.</summary>
     protected void Render()
     {
-        if (RootSurface.IsDestroyed) return;
+        if (IsClosed || RootSurface.IsDestroyed) return;
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         View.Width = Math.Max(1, Geometry.Width);
         View.Height = Math.Max(1, Geometry.Height);
