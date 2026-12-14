@@ -944,7 +944,10 @@ transfers through the relay's pipes). A protocol error ends the app's connection
 **The Windows desktop app** (`Rulidot.Desktop.Windows`, WPF) boots Debian with the relay, kwshm and the network
 (`--cpus N` on the SMP kernel: see Several CPUs) and, where the host can and `--no-gl` does not say otherwise, the
 graphics card with 3D (`VirglMode.Required`: without 3D the guest gets no card, and its init starts the relay
-without dmabufs, as before). It listens on vsock port 1023 and shows what the compositor maps:
+without dmabufs, as before). The commands it runs in the guest get the host's time zone as `TZ` (Windows' zone
+converted to its IANA name, `SessionOptions.TimeZone`; `--tz` for another, or none): the guest's own is UTC, and
+only those commands and what they start see the host's, not the guest's services. It listens on vsock port 1023 and
+shows what the compositor maps:
 
 - A toplevel gets a window. An app that lets the host decorate it (xdg-decoration server side: foot, weston's clients)
   gets a normal Windows frame; the others (GTK) draw their own and get a borderless window (WindowChrome) showing their

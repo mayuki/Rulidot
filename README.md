@@ -214,6 +214,8 @@ dotnet run --project src/Rulidot.Desktop.Windows -c Release -- --run-root "apt-g
 The desktop app for Windows boots Debian with the Wayland relay (`kw.wayland=1`), kwshm and the network, and opens a window with
 the guest's console log and a command box: a command runs in the guest as `user` with the Wayland environment
 (`apt-get ...` runs as root), and each window the app opens shows up as a window of its own on the Windows desktop.
+Commands run in the host's time zone (`TZ`, such as `Asia/Tokyo`), so that `date`, file times and apps' clocks show
+the host's local time rather than the guest's UTC; `--tz` picks another zone or keeps the guest's.
 Installed packages stay on the data disk (`%LOCALAPPDATA%\Rulidot\desktop\debian-data.img`), and the log is written
 next to it (`desktop.log`).
 
@@ -233,6 +235,7 @@ rasterization on `virgl`. Without the library, or with `--no-gl`, apps render in
 | `--data FILE` | The data disk (default above) |
 | `--no-precompile` | Run the kernel compiled at start-up instead of the precompiled one |
 | `--no-gl` | No graphics card for the guest: GL apps render in software (by default they render on the host's GPU when virglrenderer is there) |
+| `--tz NAME\|none` | The time zone of the commands run in the guest, an IANA name such as `UTC` or `America/New_York` (default: the host's); `none` leaves them the guest's own (UTC) |
 | `--verbose` | Log the compositor's protocol traces (window, pointer and state changes) |
 | `--control` | Listen on the named pipe `rulidot-desktop` for commands from scripts: `run`, `exec CMD`, `windows`, `screenshot DIR`, `stats`, `counters`, `type TEXT`, `key NAME`, `click X Y`, `wheel X Y VALUE120 [COUNT [INTERVAL]]` |
 

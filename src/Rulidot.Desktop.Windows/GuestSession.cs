@@ -26,6 +26,20 @@ internal sealed record SessionOptions
     /// there (virglrenderer; without it, or without this, there is no card and GL apps render in software).
     /// </summary>
     public bool Gl { get; init; } = true;
+    /// <summary>
+    /// The time zone of the commands the desktop runs in the guest (<see cref="GuestSession.RunAsync"/>): an IANA name
+    /// such as Asia/Tokyo, given to them as TZ, so that their local time is the host's. By default the host's
+    /// (<see cref="HostTimeZone"/>); null leaves them the guest's own (UTC in the distro images).
+    /// </summary>
+    public string? TimeZone { get; init; } = HostTimeZone();
+
+    /// <summary>The host's time zone as an IANA name, or null when Windows' zone has none.</summary>
+    public static string? HostTimeZone()
+    {
+        var local = TimeZoneInfo.Local;
+        if (local.HasIanaId) return local.Id;
+        return TimeZoneInfo.TryConvertWindowsIdToIanaId(local.Id, out string? iana) ? iana : null;
+    }
 }
 
 /// <summary>
@@ -42,6 +56,8 @@ internal sealed class GuestSession(CompositorHost host) : IAsyncDisposable
     private LinuxMachine? _machine;
     private NetStack? _network;
     private VsockListener? _listener;
+    // SessionOptions.TimeZone, for the commands RunAsync runs
+    private string? _timeZone;
 
     /// <summary>Log lines (on any thread).</summary>
     public event Action<string>? Log;
@@ -94,6 +110,8 @@ internal sealed class GuestSession(CompositorHost host) : IAsyncDisposable
         Log?.Invoke($"[host] {_machine.Banner}");
         // What runs the guest's code: the kernel's CPU engine and its instruction set
         Log?.Invoke($"[host] guest code: {_machine.GuestCodeRunner}");
+        _timeZone = options.TimeZone;
+        Log?.Invoke(_timeZone is { } tz ? $"[host] commands run in the time zone {tz} (TZ)" : "[host] commands run in the guest's own time zone");
 
         var shm = _machine.Shm ?? throw new InvalidOperationException("the kernel has no kwshm device");
         var buffers = new KwshmBufferSource(shm);
@@ -109,14 +127,20 @@ internal sealed class GuestSession(CompositorHost host) : IAsyncDisposable
 
     /// <summary>
     /// Runs a shell command in the guest with the Wayland session's environment (wland sets XDG_RUNTIME_DIR,
-    /// WAYLAND_DISPLAY and the toolkit hints), its output going to <paramref name="output"/> line by line.
+    /// WAYLAND_DISPLAY and the toolkit hints) and the session's time zone (TZ, <see cref="SessionOptions.TimeZone"/>),
+    /// its output going to <paramref name="output"/> line by line.
     /// </summary>
     public async Task<int> RunAsync(string command, Action<string> output, bool wayland = true, string? user = null, CancellationToken cancellationToken = default)
     {
         var machine = _machine ?? throw new InvalidOperationException("the guest is not running");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cts.Token);
         string[] args = wayland ? ["wland", "sh", "-lc", command] : ["sh", "-lc", command];
-        await using var process = await machine.SpawnAsync(args[0], args[1..], new GuestProcessOptions { User = user }, linked.Token).ConfigureAwait(false);
+        var processOptions = new GuestProcessOptions
+        {
+            User = user,
+            Environment = _timeZone is { } tz ? new Dictionary<string, string> { ["TZ"] = tz } : null,
+        };
+        await using var process = await machine.SpawnAsync(args[0], args[1..], processOptions, linked.Token).ConfigureAwait(false);
         await process.StandardInput.DisposeAsync().ConfigureAwait(false);
         var stdout = PumpAsync(process.StandardOutput, output, linked.Token);
         var stderr = PumpAsync(process.StandardError, output, linked.Token);
