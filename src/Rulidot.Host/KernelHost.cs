@@ -95,6 +95,13 @@ public sealed record KernelOptions
     /// kernel needs the rlcdev driver.
     /// </summary>
     public ManagedDevicesOptions? ManagedDevices { get; init; }
+    /// <summary>
+    /// Offer a virtio balloon for free page reporting alone (<see cref="VirtioBalloon"/>; on by default): the guest's
+    /// kernel names the memory its page allocator holds free, and the host gives the physical memory behind it back
+    /// to the operating system, so that the process's working set follows what the guest uses instead of growing to
+    /// the size of its memory. The kernel needs the <c>virtio_balloon</c> driver; a kernel without it ignores the device.
+    /// </summary>
+    public bool FreePageReporting { get; init; } = true;
     /// <summary>The guest's Ethernet device (kwnet), e.g. a <see cref="NetStack"/>; null for no network.</summary>
     public INetworkDevice? Network { get; init; }
     /// <summary>
@@ -175,6 +182,8 @@ public sealed class KernelHost : IDisposable
     private readonly NetDevice _net;
     private readonly ShmDevice _shm;
     private readonly VirtioHost _virtio;
+    private readonly VirtioBalloon? _balloon;
+    private readonly int _balloonIndex;
     // The parts of the kernel that its side brings (KernelPart): CPU 0's instance's; every other CPU has its own
     // (SecondaryCpu)
     private readonly List<KernelPart> _parts = [];
@@ -223,6 +232,11 @@ public sealed class KernelHost : IDisposable
         {
             ManagedDevices = new ManagedDeviceCollection(devices, Log);
             _virtio.Add(ManagedDevices.Transport);
+        }
+        if (options.FreePageReporting)
+        {
+            _balloon = new VirtioBalloon(() => Memory);
+            _balloonIndex = _virtio.Add(_balloon);
         }
         // What the kernel's side brings of the kernel (KernelPart; the repository's kernel has its CPU for guest code
         // so). Those of assemblies beside the application are found here, for the kernel's imports; the kernel's
@@ -365,6 +379,12 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>The nodes of rlcdev, or null when the kernel is offered none (<see cref="KernelOptions.ManagedDevices"/>).</summary>
     public ManagedDeviceCollection? ManagedDevices { get; }
+
+    /// <summary>
+    /// What free page reporting gave back to the operating system, or null when the kernel is offered no balloon
+    /// (<see cref="KernelOptions.FreePageReporting"/>).
+    /// </summary>
+    public FreePageReportingStatistics? FreePageReporting => _balloon?.Statistics;
 
     /// <summary>The kernel has kwvirtio and asked for the host's virtio devices.</summary>
     internal bool VirtioProbed => _virtio.Probed;
@@ -861,6 +881,7 @@ public sealed class KernelHost : IDisposable
         {
             _block.Busy ? "block requests in flight" : null,
             _shm.SnapshotBlocker() is { } shm ? $"{shm} in flight" : null,
+            _virtio.SnapshotBlocker() is { } virtio ? $"{virtio} in flight" : null,
             mounts ? fileServer!.SnapshotBlocker() : null,
             mounts && _vsockDevice.HasQueued ? "vsock packets on the way to the guest" : null,
         }.OfType<string>()];
@@ -899,6 +920,7 @@ public sealed class KernelHost : IDisposable
                     : null,
                 Network = _net.SaveState(),
                 Shm = _shm.SaveState(),
+                Balloon = _balloon is not null ? new BalloonSnapshot(_virtio.SaveState(_balloonIndex), _balloon.Actual) : null,
             },
         };
         Trace($"[host] snapshot: {snapshot.Memory.StoredBytes / 1048576.0:F1} MiB of {snapshot.Memory.Size / 1048576} MiB kept ({freeBytes / 1048576.0:F1} MiB free left out), copied in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F0} ms");
@@ -975,7 +997,8 @@ public sealed class KernelHost : IDisposable
             throw new SnapshotException($"snapshot: the snapshot has {snapshot.Cpus} CPU{(snapshot.Cpus == 1 ? "" : "s")}, this machine has {Cpus}{(_smp ? "" : " (the kernel is not an SMP kernel)")}");
         if (DiskSnapshots.Mismatch(snapshot.Disks, _options.Disks) is { } disks) throw new SnapshotException($"snapshot: {disks}");
         var network = _options.Network;
-        if (snapshot.Devices.Mismatch(_options.EnableVsock, network is not null, network is not null ? network.MacAddress : default, _options.EnableShm) is { } devices)
+        if (snapshot.Devices.Mismatch(_options.EnableVsock, network is not null, network is not null ? network.MacAddress : default, _options.EnableShm,
+            _options.FreePageReporting) is { } devices)
             throw new SnapshotException($"snapshot: {devices}");
         if (_options.Gpu is not null) throw new SnapshotException("snapshot: the snapshot has no graphics card, but this machine is given one");
         if (_options.ManagedDevices is not null) throw new SnapshotException("snapshot: the snapshot has no managed devices, but this machine is given some");
@@ -1024,6 +1047,11 @@ public sealed class KernelHost : IDisposable
         }
         if (snapshot.Devices.Network is { } network) _net.RestoreState(network);
         if (snapshot.Devices.Shm is { } shm) _shm.RestoreState(shm);
+        if (snapshot.Devices.Balloon is { } balloon && _balloon is not null)
+        {
+            _virtio.RestoreState(_balloonIndex, balloon.Transport);
+            _balloon.Actual = balloon.Actual;
+        }
         if (snapshot.Input.Length > 0) SendInput(snapshot.Input);
         _restored = true;
     }

@@ -633,6 +633,36 @@ and `SIGIO` use without asking it. `ManagedDeviceTransport` is the host's model:
 ring inside the notification and runs its handler on the thread pool (or inline, for handlers that never block),
 whose answer comes back at the kernel's next interrupt. Snapshots of a machine with managed devices are refused.
 
+### Free page reporting (virtio balloon)
+
+The guest's memory is one region of the host's (Guarded memory, above), and a page of it that the guest has touched
+stays in the host process's working set: the guest freeing it (a file deleted from a tmpfs, a program that ended, a
+browser's renderer that closed) told the host nothing, so the process grew to the size of the guest's memory and
+stayed there (`--mem 1024`, 500 MiB written to `/tmp` and deleted: the guest had 995 MiB free and the process 541 MiB
+of the guest's memory, for as long as it ran).
+
+Linux has what a host needs for that, free page reporting (`mm/page_reporting.c`): the page allocator hands blocks
+of free pages to a driver that tells its host about them, and keeps them off its free lists until the host is done.
+The driver is the stock `virtio_balloon` with VIRTIO_BALLOON_F_REPORTING (`CONFIG_VIRTIO_BALLOON=y` in kw_defconfig,
+which selects `CONFIG_PAGE_REPORTING`: `kernel/patches/0008-*`), over kwvirtio. `VirtioBalloon` is the host's model
+(`KernelOptions.FreePageReporting`, `LinuxMachineOptions.FreePageReporting`, on by default; CLI
+`--no-free-page-reporting`): it offers that feature alone and a balloon that never inflates (`num_pages` 0), and
+for each report, a chain of device-writable buffers that each name a range of free pages, it gives the physical
+memory behind the whole host pages of each range back to the operating system (`LinearMemory.Discard`: `madvise`
+with `MADV_DONTNEED` on Linux, `DiscardVirtualMemory` on Windows) and returns the chain inside the notification.
+The range stays committed and accessible: what it reads is undefined until the guest writes it (zero on Linux),
+which Linux does not mind of a free page. A kernel that poisons or zeroes what it frees (`init_on_free`,
+`page_poison`) needs the content of free pages kept: its driver turns reporting off by itself, since the device does
+not offer VIRTIO_BALLOON_F_PAGE_POISON. A kernel without the driver leaves the device alone.
+
+The kernel reports blocks of 2^`page_reporting_order` pages (its `pageblock_order` by default) once they have been
+free for a while (two seconds after the last report), so the process gives back what the guest has freed a few
+seconds after it did, in blocks large enough to cost nothing to find again. `LinuxMachine.FreePageReporting` counts
+the reports and the bytes given back (`-v` prints them). The measurement above again: the guest's memory held
+539 MiB of the process after the 500 MiB were written, 283 MiB two seconds after they were deleted and 35 MiB two
+seconds later, and so after each round of 300 MiB more (343, then 43 MiB). A snapshot keeps the balloon's queues
+(`DeviceSnapshots.Balloon`), and a restore needs the device offered as it was.
+
 ## The guest's CPU
 
 The kernel calls its CPU for guest code through the imports of the module `kw_emu` (`kernel/cpu/kw_emu.c`,

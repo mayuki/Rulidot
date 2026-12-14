@@ -213,6 +213,7 @@ await using var machine = LinuxMachine.Create(new LinuxMachineOptions
     },
     EnableVsock = !opts.NoVsock,
     EnableShm = opts.Shm,
+    FreePageReporting = !opts.NoFreePageReporting,
     Gpu = opts.Gl ? new VirtioGpuOptions { Virgl = VirglMode.Preferred } : opts.Gpu ? new VirtioGpuOptions() : null,
     CpuEngine = opts.CpuEngine,
     Cpus = opts.Cpus,
@@ -376,6 +377,8 @@ static void PrintStatistics(LinuxMachine machine, Stopwatch sw)
     // (what the kernel's CPU reports of itself, as its side words it)
     if (machine.GuestCpuReport is { } cpuLines)
         foreach (string line in cpuLines) Console.Error.WriteLine(line);
+    if (machine.FreePageReporting is { Reports: > 0 } fpr)
+        Console.Error.WriteLine($"[host] free page reporting: {fpr.Reports} reports of {fpr.ReportedBytes / 1048576.0:F1} MiB, {fpr.DiscardedBytes / 1048576.0:F1} MiB given back");
 }
 
 static Action<KernelPrecompileProgress> PrecompileProgress()
@@ -438,6 +441,7 @@ internal sealed record CliOptions
     public bool Gpu { get; init; }
     public bool Gl { get; init; }
     public bool NoNet { get; init; }
+    public bool NoFreePageReporting { get; init; }
     public GuestCpuEngine CpuEngine { get; init; }
     public int Cpus { get; init; } = 1;
     public bool NoKernelSplit { get; init; }
@@ -470,6 +474,9 @@ internal sealed record CliOptions
           --user NAME        the guest user --exec runs as (default: the distro's, root in the base shell)
           --no-vsock         do not offer the vsock device
           --shm              offer kwshm (/dev/kwshm: guest shmem files the host reads in place)
+          --no-free-page-reporting
+                             do not offer the virtio balloon by which the guest reports its free memory, which
+                             the host gives back to the operating system
           --gpu              offer a virtio-gpu device (/dev/dri/card0 and renderD128; the guest renders in software)
           --gl               that device with 3D: the guest's Mesa (its virtio_gpu driver) renders on the host's
                              OpenGL through virglrenderer (Windows; eng/fetch-virglrenderer gets the native library).
@@ -509,9 +516,10 @@ internal sealed record CliOptions
                              {save=FILE} = save a snapshot of the machine to FILE and run on, {suspend=FILE} = save
                              it and stop)
           --restore FILE     resume a snapshot instead of booting: the same kernel, --disk and --data images (unchanged
-                             since), devices (--no-net, --no-vsock, --shm) and CPUs, and a --mount for each of its
-                             mounts (the same guest path, :ro as it was); the distro image is the one the snapshot
-                             names unless --distro is given; --mem, --initrd and --append do not apply
+                             since), devices (--no-net, --no-vsock, --shm, --no-free-page-reporting) and CPUs,
+                             and a --mount for each of its mounts (the same guest path, :ro as it was); the distro
+                             image is the one the snapshot names unless --distro is given; --mem, --initrd and
+                             --append do not apply
           --timeout SECONDS  stop after SECONDS (exit code 124)
           -v, --verbose      timings and statistics
           --save-assembly PATH
@@ -558,6 +566,7 @@ internal sealed record CliOptions
                     "--gpu" => o with { Gpu = true },
                     "--gl" => o with { Gl = true },
                     "--no-net" => o with { NoNet = true },
+                    "--no-free-page-reporting" => o with { NoFreePageReporting = true },
                     "--cpu-engine" => o with
                     {
                         CpuEngine = Next() switch

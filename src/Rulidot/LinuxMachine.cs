@@ -86,6 +86,13 @@ public sealed record LinuxMachineOptions
     /// </summary>
     public ManagedDevicesOptions? ManagedDevices { get; init; }
     /// <summary>
+    /// Offer a virtio balloon for free page reporting (on by default; <see cref="LinuxMachine.FreePageReporting"/>):
+    /// the guest's kernel tells the host which of its memory is free, and the host gives the physical memory behind it
+    /// back to the operating system. Without it, memory the guest used once stays in this process's working set while
+    /// the machine runs, up to <see cref="MemoryMiB"/>, though the guest has freed it.
+    /// </summary>
+    public bool FreePageReporting { get; init; } = true;
+    /// <summary>
     /// The guest's Ethernet device, e.g. <c>new NetStack(new NetStackOptions { HostLoopback = true })</c> (a user-mode
     /// NAT: the guest is 10.0.2.15 and reaches what this process can reach). Null for no network. The caller keeps
     /// ownership and disposes it.
@@ -147,7 +154,7 @@ public sealed record LinuxMachineOptions
     /// Resume this snapshot (<see cref="LinuxMachine.SnapshotAsync"/>) instead of booting. It needs the same kernel, the
     /// same disks unchanged (<see cref="DistroImage"/>, <see cref="Disks"/> and <see cref="DataDiskPath"/> as they were;
     /// <see cref="KernelSnapshot.DistroDisk"/> names the distro image) and the same devices (<see cref="EnableVsock"/>,
-    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>; no <see cref="Gpu"/>), and runs on the
+    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="FreePageReporting"/>; no <see cref="Gpu"/>), and runs on the
     /// snapshot's CPUs: <see cref="Cpus"/>, <see cref="MemoryMiB"/>, <see cref="CommandLine"/>,
     /// <see cref="ExtraCommandLine"/> and <see cref="Initrd"/> do not apply. <see cref="LinuxMachine.StartAsync"/> fails
     /// with a <see cref="SnapshotException"/> naming what does not match. Mounts survive, given their directories again
@@ -270,6 +277,7 @@ public sealed class LinuxMachine : IAsyncDisposable
             Disks = disks,
             EnableVsock = options.EnableVsock,
             EnableShm = options.EnableShm,
+            FreePageReporting = options.FreePageReporting,
             Gpu = options.Gpu,
             ManagedDevices = options.ManagedDevices,
             Network = options.Network,
@@ -600,6 +608,12 @@ public sealed class LinuxMachine : IAsyncDisposable
 
     /// <summary>The host's end of kwshm, or null when it is disabled (<see cref="LinuxMachineOptions.EnableShm"/>).</summary>
     public ShmDevice? Shm => _host.Shm;
+
+    /// <summary>
+    /// What free page reporting gave back to the operating system so far, or null without it
+    /// (<see cref="LinuxMachineOptions.FreePageReporting"/>).
+    /// </summary>
+    public FreePageReportingStatistics? FreePageReporting => _host.FreePageReporting;
 
     /// <summary>The virtio-gpu device, or null when the guest is offered none (<see cref="LinuxMachineOptions.Gpu"/>).</summary>
     public VirtioGpu? Gpu => _host.Gpu;

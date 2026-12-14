@@ -38,7 +38,7 @@ assembly to be in.
 
 ## What is changed of upstream (`patches/`)
 
-Two things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
+Three things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
 memory for each CPU) one page where upstream has 9 MiB. kwemu keeps its TLBs, its decoded blocks and its JIT's
 tables there; this kernel's CPU keeps its own outside the kernel's memory and uses 144 bytes of the block (the
 public fields of `struct kw_cpu`, and the optional parts of the instruction set that the kernel left on, for a
@@ -49,7 +49,14 @@ And `0007` adds a driver to Linux: rlcdev, the guest's side of managed devices
 operations its C# code answers. It adds a patch to unkernel's Linux series (`kernel/patches/linux/`, after
 `kw_defconfig`) with the driver (`drivers/char/rlcdev.c`), its wire format (`include/uapi/linux/virtio_rlcdev.h`)
 and `CONFIG_RLCDEV=y`. The device is a virtio device of a private ID on kwvirtio; a host that does not offer it
-gets the kernel it had. Linux but that driver, the base initramfs and everything else are as upstream has them.
+gets the kernel it had.
+
+And `0008` turns on Linux's free page reporting: `CONFIG_VIRTIO_BALLOON=y` in `kw_defconfig` (which selects
+`CONFIG_PAGE_REPORTING`), by a patch to unkernel's Linux series after rlcdev's. The stock `virtio_balloon` driver
+then tells a host that offers a balloon over kwvirtio which blocks of pages are free, and Rulidot's host gives their
+memory back to the operating system ([../docs/architecture.md](../docs/architecture.md), Free page reporting); a
+host that does not offer it gets the kernel it had. Linux but those two, the base initramfs and everything else are
+as upstream has them.
 
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next
