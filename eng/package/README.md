@@ -14,6 +14,7 @@ guest's aarch64 user space (Alpine, Debian or a BusyBox shell) runs on a CPU eng
 | `Rulidot.Runtime` | The WebAssembly-to-CIL compiler and the runtime the kernel runs on |
 | `Rulidot.Containers` | OCI containers in Rulidot guests: images, registries, containers, volumes and networks |
 | `Rulidot.Containers.DockerApi` | A Docker Engine API server over `Rulidot.Containers` |
+| `Rulidot.Aspire.Hosting` | Aspire with no Docker: `builder.UseRulidotContainers()` runs an AppHost's containers on Rulidot, in its own process |
 | `Rulidot.Cli` | The `rulidot` command (a .NET tool): boot the kernel with a console |
 | `rulic` | The `rulic` command (a .NET tool): a Docker-like CLI and daemon for containers |
 
@@ -21,6 +22,23 @@ guest's aarch64 user space (Alpine, Debian or a BusyBox shell) runs on a CPU eng
 dotnet tool install -g Rulidot.Cli   # rulidot
 dotnet tool install -g rulic         # rulic
 ```
+
+## Aspire
+
+Reference `Rulidot.Aspire.Hosting` from the AppHost and call `UseRulidotContainers()`: the containers run on Rulidot
+in the AppHost's process, with no Docker installed and no daemon to start. Images are linux/arm64.
+
+```csharp
+var builder = DistributedApplication.CreateBuilder(args);
+builder.UseRulidotContainers();
+
+var cache = builder.AddRedis("cache");
+builder.AddProject<Projects.Api>("api").WithReference(cache).WaitFor(cache);
+
+builder.Build().Run();
+```
+
+`--Rulidot:Containers:Enabled=false` (or `Rulidot__Containers__Enabled=false`) runs the same AppHost on Docker.
 
 ## Licenses
 

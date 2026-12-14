@@ -1,5 +1,5 @@
-# Releases Rulidot: runs the tests, packs the NuGet packages (eng/pack.sh), pushes them to nuget.org and creates the
-# GitHub release v<version> with the packages attached. Run by hand (Actions → Release → Run workflow) on the commit to
+# Releases Rulidot: builds Rulidot's docker for each platform (Native AOT), runs the tests, packs the NuGet packages
+# (eng/pack.sh), pushes them to nuget.org and creates the GitHub release v<version> with the packages attached. Run by hand (Actions → Release → Run workflow) on the commit to
 # release, normally main.
 #
 # Set up once:
@@ -41,8 +41,51 @@ env:
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "true"
 
 jobs:
+  # Rulidot's docker for Rulidot.Aspire.Hosting, with Native AOT: it builds only for the operating system it runs on
+  # (other architectures of it on Windows and macOS), so each on a runner of its own (eng/build-docker-cli.sh).
+  # Linux on 22.04, so that the files run on the glibc of older distributions too.
+  docker-cli:
+    name: docker for ${{ matrix.rid }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { rid: linux-x64, os: ubuntu-22.04, runs: true }
+          - { rid: linux-arm64, os: ubuntu-22.04-arm, runs: true }
+          - { rid: osx-arm64, os: macos-latest, runs: true }
+          - { rid: osx-x64, os: macos-latest, runs: false }
+          - { rid: win-x64, os: windows-latest, runs: true }
+          - { rid: win-arm64, os: windows-latest, runs: false }
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish
+        shell: bash
+        run: eng/build-docker-cli.sh "${{ matrix.rid }}"
+
+      - name: Check
+        if: matrix.runs
+        shell: bash
+        run: |
+          docker_cli="artifacts/docker-cli/${{ matrix.rid }}/docker"
+          [[ -f "$docker_cli.exe" ]] && docker_cli="$docker_cli.exe"
+          "$docker_cli" --version | grep -q '^Docker version .*-rulidot'
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: docker-cli-${{ matrix.rid }}
+          path: artifacts/docker-cli/
+          if-no-files-found: error
+
   pack:
     name: Test and pack
+    needs: docker-cli
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -86,6 +129,13 @@ jobs:
             echo "::endgroup::"
           done
 
+      # artifacts/docker-cli/<rid>/docker(.exe), packed into Rulidot.Aspire.Hosting by eng/pack.sh
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: docker-cli-*
+          path: artifacts/docker-cli
+          merge-multiple: true
+
       - name: Pack
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -96,7 +146,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           cd artifacts/packages
-          for id in Rulidot.Runtime Rulidot.Host Rulidot.Kernel Rulidot Rulidot.Containers Rulidot.Containers.DockerApi Rulidot.Cli rulic; do
+          for id in Rulidot.Runtime Rulidot.Host Rulidot.Kernel Rulidot Rulidot.Containers Rulidot.Containers.DockerApi Rulidot.Aspire.Hosting Rulidot.Cli rulic; do
             test -f "$id.$VERSION.nupkg" || { echo "::error::$id.$VERSION.nupkg is missing"; exit 1; }
           done
           # The kernel's package carries the kernel; the host's (MIT) carries nothing of it
@@ -106,6 +156,14 @@ jobs:
             echo "::error::Rulidot.Host carries the kernel's CPU"; exit 1
           fi
           unzip -p "Rulidot.$VERSION.nupkg" Rulidot.nuspec | grep -q "id=\"Rulidot.Kernel\" version=\"$VERSION\""
+          # The Aspire integration carries its docker: framework-dependent, and native for each runtime identifier
+          unzip -l "Rulidot.Aspire.Hosting.$VERSION.nupkg" | grep -q 'tools/docker/any/docker.dll'
+          for rid in linux-x64 linux-arm64 osx-arm64 osx-x64; do
+            unzip -l "Rulidot.Aspire.Hosting.$VERSION.nupkg" | grep -q "tools/docker/$rid/docker$" || { echo "::error::no docker for $rid"; exit 1; }
+          done
+          for rid in win-x64 win-arm64; do
+            unzip -l "Rulidot.Aspire.Hosting.$VERSION.nupkg" | grep -q "tools/docker/$rid/docker.exe" || { echo "::error::no docker for $rid"; exit 1; }
+          done
 
       - uses: actions/upload-artifact@v5
         with:

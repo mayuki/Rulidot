@@ -1,0 +1,25 @@
+<!-- An Aspire AppHost whose containers run on Rulidot in its own process (see docs/containers.md, Aspire). Not in the
+     solution: it needs the Aspire CLI (or its DCP). It pins its own Aspire versions.
+
+     An app of your own references the package, and that is all:
+       <PackageReference Include="Rulidot.Aspire.Hosting" Version="..." />
+     In the repository, the project and the package's build targets stand in for it. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <UserSecretsId>rulidot-aspire-sample</UserSecretsId>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.Redis" Version="17.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rulidot.Aspire.Hosting\Rulidot.Aspire.Hosting.csproj" />
+  </ItemGroup>
+  <PropertyGroup>
+    <RulidotDockerCliFrameworkDirectory>$(MSBuildThisFileDirectory)../../src/Rulidot.Containers.DockerCli/bin/$(Configuration)/$(TargetFramework)/</RulidotDockerCliFrameworkDirectory>
+  </PropertyGroup>
+  <Import Project="..\..\src\Rulidot.Aspire.Hosting\buildTransitive\Rulidot.Aspire.Hosting.targets" />
+</Project>
