@@ -836,6 +836,36 @@ Verdict: feasible for apps whose containers have linux/arm64 images (PostgreSQL,
 MongoDB, MySQL, Kafka, Azurite, the Service Bus and Event Hubs emulators, Keycloak, Seq, ...). Start-up takes seconds
 per container rather than Docker's fraction of a second, and the container tunnel stays off.
 
+### Without the Docker CLI (prototype)
+
+`src/Rulidot.Containers.DockerCli` builds a `docker` of Rulidot's own: a thin client of the Engine API (only the base
+class library, Native AOT) that answers the commands above with the Docker CLI's output and exit codes, so that DCP
+finds a runtime with no Docker installed. Put its directory first on `PATH` (it reads `DOCKER_HOST` and `-H` as the
+Docker CLI does); nothing else changes.
+
+```bash
+dotnet publish src/Rulidot.Containers.DockerCli -c Release -r linux-x64 -p:PublishAot=true -o ~/.rulidot/bin
+export PATH=$HOME/.rulidot/bin:$PATH             # `docker --version`: Docker version 28.0.4-rulidot, build rulidot
+```
+
+What it matches, checked against the Docker CLI 29.9.3 on the same daemon (every form DCP runs, from DCP's
+`cli_orchestrator.go`): stdout, stderr and the exit code of each, including the partial failures DCP reads
+(`start`/`stop`/`inspect`/`rm` of several objects with one missing, `network rm`'s `exit status 1`, `--force`
+ignoring missing containers); the rows of `container ls`/`network ls --format "{{json .}}"` field for field (Go's
+escaping of `<>&` in rows and not in `inspect`, sorted labels, `DisplayablePorts`, `HealthStatus`); attached `start`,
+`run` and `exec` with the container's or process's exit code and stdout and stderr apart; `cp -` with a tar on stdin;
+`events` as JSON lines; the implicit pull of `create --pull missing` on stderr only. `inspect` passes the daemon's
+JSON through, so fields the Docker CLI adds (zero values of its Go types) or drops are not there; DCP reads none of
+them. Not there: `build` (an error), `compose`, `buildx`, contexts other than the default, terminals in raw mode.
+
+Verified with DCP itself: a Go test run inside a DCP checkout (`eng/dcp/rulidot_shim_test.go`) drives DCP's real
+`DockerCliOrchestrator` through status, networks, volumes, images, create/start/inspect/list, a published port, exec
+with stdin, `CreateFiles`, logs, network connect, attached start, run, stop, remove and both event streams; it passes
+with the Docker CLI and with this `docker` alike. An AppHost on Aspire 17.0.1 and its DCP (Redis, nginx and a
+container reaching `cache.dev.internal`, images from `mirror.gcr.io`) ran, checked and cleaned up with this `docker`
+first on `PATH`. Started as DCP starts it every 5 s (`network ls --no-trunc --format "{{json .}}"`), the Native AOT
+build takes 3 ms a run, the Docker CLI 15 ms, the JIT build 58 ms.
+
 ## Testcontainers
 
 What Testcontainers for .NET 4.17 (and `main`, 4.18) requires, from its sources and its client's
@@ -926,6 +956,7 @@ Docker shapes (inspect JSON, filters) in `Rulidot.Containers.DockerApi` rather t
 | `src/Rulidot.Containers` | The engine: image references, registry client, store, layer conversion, sandboxes, networks, volumes | health checks and restart policies (7): `ContainerHealthCheck`, `ContainerHealth`, `ContainerRestartPolicy`, `ContainerStatus.Restarting`, `Container.WaitUntilHealthyAsync`/`UpdateRestartPolicyAsync`, `ContainerService.StartByRestartPolicyAsync`, `HealthMonitor`; images (milestone 1): `ContainerEngine`, `ImageService`, `RegistryClient`, `DockerConfigCredentials`; containers (milestone 2): `ContainerService`, `Container`, `ContainerSpec`, `ContainerProcess`, `Sandbox` and the shell agent; helper processes (2b): `ContainerSandboxHelper`, `SandboxHelperCommand`, and kept ready (7): `ContainerEngineOptions.WarmSandboxHelpers`, `HelperPool`, the helper's `--pool`; storage (3): `VolumeService`, `ContainerMount`, `Container.CopyToAsync`/`CopyFromAsync`/`StatPathAsync`, `DataDisk`; networks (5): `NetworkService`, `ContainerNetworkBackend`, `ContainerSpec.NetworkMode`/`Networks`, the helper's `connect`; terminals (7): `ContainerSpec.Tty`/`ConsoleSize`, `TerminalSize`, `ContainerExecOptions.Tty`/`ConsoleSize`, `Container.ResizeAsync`, `ContainerProcess.IsTerminal`/`ResizeAsync`, the helper's `resize` |
 | `src/Rulidot.Containers.Cli` | `rulic`, the Docker-like CLI (System.CommandLine) | images: `pull`, `images`, `rmi`, `tag`, `image ...`; containers: `run [-d]`, `create`, `start [-a]`, `stop`, `kill`, `restart`, `rm`, `ps`, `logs`, `exec`, `attach`, `port`, `wait`, `inspect`, `container ...`, with each container in a helper process (`rulic __sandbox`); storage: `-v`, `--mount`, `--tmpfs`, `volume create`/`ls`/`inspect`/`rm`/`prune`, `cp`; `daemon` (`--warm-helpers`, 7), `context`, `system info`/`df`/`prune`; networks: `network create`/`ls`/`inspect`/`connect`/`disconnect`/`rm`/`prune`, `--network`, `--network-alias`, `--ip`; terminals (7): `-t`, `--detach-keys`, raw mode and window sizes (`ConsoleTerminal`, `TerminalAttachment`); `--restart`, `--health-*`, `--no-healthcheck`, `update --restart`, health in `ps` |
 | `src/Rulidot.Containers.DockerApi` | The Engine API daemon (its own HTTP/1.1 server, no ASP.NET Core) | milestone 4: `DockerApiServer`, `DockerApiOptions`, `DockerShapes` (Docker's JSON for images, containers, volumes; the CLI's `inspect` uses it), `DockerSpecs` (create bodies and `-v` binds to specs), the endpoints, the Ryuk emulation; milestone 5: the network endpoints and events, API 1.48; milestone 7: terminals, the resize endpoints, `DetachKeys`; health and restart policies in create, inspect, `ps` and events, `update`, the start by restart policy (`DockerApiOptions.StartContainersByRestartPolicy`) |
+| `src/Rulidot.Containers.DockerCli` | `docker`, a Docker CLI look-alike over the Engine API for Aspire's DCP (base class library only, Native AOT) | prototype: the commands and output DCP reads (`create`/`run`/`start [--attach]`/`stop`/`rm`/`ls`/`inspect`/`logs`/`exec`/`attach`/`cp`/`wait`, `network ...`, `volume ...`, `image pull`/`inspect`/`rm`, `images`, `version`, `info`, `events`), Go's JSON and template subset, `DOCKER_HOST`/`-H` |
 | `tests/Rulidot.Containers.Test` | Unit tests, and tests that boot sandboxes (skipped without the kernel) | references, credentials, pulls against a registry in memory; containers of an image made from the guest's own BusyBox (layers, whiteouts, users, environment, ports, exec, stop, restart, tmpfs, bind mounts, volumes, copying files), in process and in helper processes reached by other engines, and helpers kept ready (taken, given back, ended with the pool); networks (names, aliases, addresses, the bridge, the gateway, `none`) in process and in helper processes; terminals (sizes, `TERM`, resizes, input, Ctrl-C) in process, in helper processes and over the Engine API; health checks and restart policies (Docker's rules without a machine, then in process, in helper processes, over the Engine API and with Testcontainers); the Engine API with raw requests and with Testcontainers |
 | `samples/Rulidot.Containers.AspireCheck` | An Aspire AppHost that checks itself against the daemon (not in the solution: it needs the Aspire CLI and the `docker` CLI) | milestone 5 |
 
