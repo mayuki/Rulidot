@@ -786,7 +786,10 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// (docs/managed-file-systems.md). Read-only answers every change with EROFS before the file system sees it. One
     /// file system may be mounted several times, in one machine or several. Waits for the guest while it boots.
     /// </summary>
-    /// <remarks>A machine with a mount of a managed file system cannot take a snapshot.</remarks>
+    /// <remarks>
+    /// A snapshot keeps the mount (when no request of it is in flight); a restore is given the file system again
+    /// (<see cref="LinuxMachineOptions.RestoreMounts"/>).
+    /// </remarks>
     /// <exception cref="GuestMountException">The guest could not mount it (its message says why).</exception>
     public async Task<GuestMount> MountAsync(ManagedFileSystem fileSystem, string guestPath, bool readOnly = false, CancellationToken cancellationToken = default)
     {

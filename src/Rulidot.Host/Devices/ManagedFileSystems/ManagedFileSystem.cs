@@ -120,9 +120,10 @@ public abstract class ManagedFile : IAsyncDisposable
     /// and an exception from it is the guest's next read's error (a <see cref="FileSystemException"/>'s errno, else EIO).
     /// </summary>
     /// <remarks>
-    /// The file system's stat of the path should give no <see cref="ManagedFileInfo.Version"/> (the default), so that the
-    /// guest reads and writes it without its page cache. Read the input without the token to get all of it after the
-    /// guest closed the file.
+    /// The file system's stat of the path should give no <see cref="ManagedFileInfo.Version"/> and a
+    /// <see cref="ManagedFileInfo.Size"/> of 0 (the defaults): the guest then reads and writes it without its page
+    /// cache, and a read returns what the output had (below a size, the guest would read on and wait for more). Read
+    /// the input without the token to get all of it after the guest closed the file.
     /// </remarks>
     /// <param name="options">The pipes' options (their pause thresholds); <see cref="PipeOptions.Default"/> when null.</param>
     public static ManagedFile FromPipe(Func<IDuplexPipe, CancellationToken, Task> serve, PipeOptions? options = null)
@@ -158,7 +159,11 @@ public sealed record ManagedFileInfo(ManagedFileType Type)
     /// <summary>Permission bits (with set-user-ID, set-group-ID and sticky); null: 0644 for a file, 0755 for a directory, 0777 for a link.</summary>
     public UnixFileMode? Mode { get; init; }
 
-    /// <summary>The size stat(2) shows (of a link: its target's length). A file without a <see cref="Version"/> is read past it.</summary>
+    /// <summary>
+    /// The size stat(2) shows (of a link: its target's length). A file without a <see cref="Version"/> is read past it,
+    /// but the guest reads a short read that ends below this size again: a file whose reads stop short to wait for data
+    /// (a stream, an exchange) leaves it 0, as the files of <see cref="ManagedFileTree.AddFile(string, Func{ManagedFileOpenContext, ManagedFile}, UnixFileMode?)"/> do.
+    /// </summary>
     public long Size { get; init; }
 
     /// <summary>The owner the guest's permission checks use (1000, the distro images' user, by default).</summary>

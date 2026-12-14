@@ -610,7 +610,7 @@ public sealed record MountSnapshot(string GuestPath, string HostDirectory, bool 
             json.WriteString("path", f.Path);
             json.WriteString("type", TypeName(f.Type));
             json.WriteNumber("uid", f.UserId);
-            if (f.Open && !f.Orphan)
+            if (f.Open)
             {
                 json.WriteStartObject("open");
                 json.WriteBoolean("read", f.Read);

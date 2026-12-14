@@ -160,7 +160,7 @@ public class SnapshotTests
         Assert.Equal(3, mount.Fids.Count);
         Assert.Equal([(".", ManagedFileType.Directory), ("a", ManagedFileType.SymbolicLink)], mount.Fids[0].Listing!);
         Assert.Equal(savedMount.Fids[1], mount.Fids[1]);
-        Assert.Equal(savedMount.Fids[2] with { Write = false }, mount.Fids[2] with { Listing = null }); // an orphan is not opened again
+        Assert.Equal(savedMount.Fids[2], mount.Fids[2]); // an orphan keeps how it was opened (its writes answer ESTALE, not EBADF)
         Assert.Equal(["myapp", "plain"], read.Devices.Vsock.Commands.Select(c => c.Name));
         Assert.Equal([new("/usr/local/bin/myapp", CommandPathKind.Boot), new CommandPathSnapshot("/opt/x/myapp", CommandPathKind.Bind)], read.Devices.Vsock.Commands[0].Paths);
         Assert.Empty(read.Devices.Vsock.Commands[1].Paths);

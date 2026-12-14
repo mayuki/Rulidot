@@ -48,6 +48,8 @@ public class ManagedFileSystemTests(BootedMachine booted) : IClassFixture<Booted
             cat <&3
             exec 3>&-
             echo pong > /mnt/tree/echo
+            cat /mnt/tree/sized | wc -c
+            dd bs=64 count=1 < /mnt/tree/sized 2>/dev/null | wc -c
             """);
         Assert.True(r.ExitCode == 0, r.StandardError);
         Assert.Equal("""
@@ -56,6 +58,8 @@ public class ManagedFileSystemTests(BootedMachine booted) : IClassFixture<Booted
             open 1
             open 2
             echo: ping
+            100
+            64
 
             """.ReplaceLineEndings("\n"), r.StandardOutput);
         Assert.Contains("pong\n", fs.Written);
@@ -199,7 +203,8 @@ public class ManagedFileSystemTests(BootedMachine booted) : IClassFixture<Booted
 
     /// <summary>
     /// A tree of the host's: now (computed at each open, says it is empty), echo (answers what was written through the
-    /// same descriptor), held (a read the test releases) and forever (a read that waits until it is cancelled).
+    /// same descriptor), held (a read the test releases) and forever (a read that waits until it is cancelled); and,
+    /// not listed, sized (100 bytes without a version that says it has them: read uncached up to its size).
     /// </summary>
     private sealed class TreeFileSystem : ManagedFileSystem
     {
@@ -220,6 +225,7 @@ public class ManagedFileSystemTests(BootedMachine booted) : IClassFixture<Booted
 
         public override ValueTask<ManagedFileInfo> GetInfoAsync(string path, CancellationToken cancellationToken)
             => path == "/" ? new(new ManagedFileInfo(ManagedFileType.Directory))
+                : path == "/sized" ? new(new ManagedFileInfo(ManagedFileType.File) { Size = 100 })
                 : Names.Contains(path[1..]) ? new(new ManagedFileInfo(ManagedFileType.File))
                 : throw new FileSystemException(LinuxErrno.ENOENT);
 
@@ -235,6 +241,7 @@ public class ManagedFileSystemTests(BootedMachine booted) : IClassFixture<Booted
                 "/echo" => new EchoFile(this),
                 "/held" => new HeldFile(this),
                 "/forever" => new ForeverFile(this),
+                "/sized" => new BytesFile(new byte[100]),
                 _ => throw new FileSystemException(LinuxErrno.ENOENT),
             });
         }

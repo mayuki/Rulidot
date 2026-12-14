@@ -335,7 +335,7 @@ public sealed class ManagedFileTree : ManagedFileSystem
 
         static void Count(Node n, ref long bytes)
         {
-            bytes += n.Data?.Length ?? 0;
+            if (n.Data is not null) bytes += n.Size;
             if (n.Children is { } children)
                 foreach (var c in children.Values) Count(c, ref bytes);
         }

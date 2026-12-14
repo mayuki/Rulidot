@@ -165,6 +165,12 @@ What a managed file system has to know about the guest's 9p client:
   end of the file. Found in the guest (a `dd bs=64 count=1` of an exchange waited for the rest of its 64 bytes); only
   for files read without the page cache, where a short read is a file's own answer. A `read(2)` of more than one
   message (128 KiB) of a stream that has exactly a message ready asks again, and that ask waits for data as any read.
+- **Below the size.** `v9fs_issue_read` marks the end of the file only at the size the guest knows or at a read of 0,
+  and netfs reads a short read that ends below that size again (`netfs_read_subreq_terminated`: a partial read is
+  retried). That read reaches the file, and waits as any read of it. So a file whose reads stop short to wait for
+  data (a stream, an exchange) gives size 0, the default, as the helpers' files do; a file that gives a size returns
+  its bytes up to it (and 0 past its end, which ends the retry too). Found by a review on Linux: a stream that said
+  it had 100 bytes and gave 10 held `dd bs=64 count=1` until its timeout.
 - **Truncation.** The guest's 9p client never sends O_TRUNC with an open (`v9fs_open_to_dotl_flags` has no such
   flag): the VFS truncates after the open with a setattr of the size, and the times "now", on the open file
   (`handle_truncate`). So a shell's `>` reaches `ManagedFile.SetLengthAsync(0)` after `OpenAsync`, which a file that
@@ -261,7 +267,7 @@ public sealed record ManagedFileInfo(ManagedFileType Type)
 {
     /// <summary>Permission bits; null: 0644 for a file, 0755 for a directory, 0777 for a link.</summary>
     public UnixFileMode? Mode { get; init; }
-    /// <summary>The size stat(2) shows; a file without a version is read past it.</summary>
+    /// <summary>The size stat(2) shows; a file without a version is read past it (one whose reads wait for data gives 0).</summary>
     public long Size { get; init; }
     public uint UserId { get; init; } = 1000;
     public uint GroupId { get; init; } = 1000;
@@ -483,7 +489,9 @@ Upstream's model (`js/core/9p.ts`: the window, `PathGate`, the ordered chain of 
   Trenameat) alone, the others shared, in arrival order, so no request resolves a name while the guest swaps it and
   the ESTALE marking of fids (`Invalidate`, `Renamed`) stays sound. Reads and writes of open files do not take it.
 - **One fid's changes in order.** Twrite, a Tsetattr of the size on an open file, Tfsync and Tclunk through one
-  fid run after the earlier ones of that fid (a chain per fid). Treads run as they come.
+  fid run after the earlier ones of that fid (a chain per fid), in the order they start: those the reader starts
+  keep the order they arrived in, and two that waited for the window, which the guest sent by calls made at once,
+  may start in either order. Treads run as they come.
 - **Short reads.** An open file remembers whether its open's qid.version was 0 (the guest reads it without its page
   cache). After a read of it that returned fewer bytes than asked, but some, the next Tread of the fid at the offset
   after them, for no more than the rest, is the client's ask for the rest ([The guest's side](#the-guests-side-unchanged)):
@@ -504,8 +512,9 @@ one has its own content").
   received exactly when nothing is in flight. A guest task waiting for a 9p answer does not park either, so a read
   the host holds fails a snapshot at the park first (its task did not park). The snapshot keeps the mount as a host
   directory's (`MountSnapshot`, with an empty `HostDirectory`: `IsManaged`), and each fid's user (Tattach's
-  n_uname) and, for an open file, `O_APPEND` and whether the guest reads it without its page cache: a restored
-  session needs them to open the file again as it was opened, and to answer the guest's short reads as before.
+  n_uname) and, for an open file, how it was opened (a file the guest unlinked while open too, whose calls then
+  answer ESTALE), `O_APPEND` and whether the guest reads it without its page cache: a restored session needs them to
+  open the file again as it was opened, and to answer the guest's short reads as before.
 - **Restoring one.** `RestoreMounts` gives a file system for each saved mount, by guest path and read-only as it
   was: a host directory (`new HostMount(directory, guestPath)`) or a `ManagedFileSystem` (`new HostMount(fileSystem,
   guestPath)`), either for either kind of saved mount. Without one the restore is refused ("the snapshot has a
@@ -585,8 +594,9 @@ which `eng/fetch-guest-sdk.sh` fetches, was not where this was built).
   cancelled), EROFS from a read-only mount, one file system in two mounts. A `ManagedFileTree` in the guest: files of
   the host and their change seen within a second, a computed file at each `cat`, an exchange over `FromPipe` read with
   `head -n 1` (one `read(2)`), `mkdir`, `>`, `>>`, `mv`, `ln -s` reported to the host, a write to a computed file
-  refused. Snapshots: a quiet managed mount saved, a held read failing one; a tree's mount restored with a file of
-  bytes and a file opened asynchronously held open by the shell (both read on from where they were), refused without
+  refused; a file without a version that gives its size read up to it (`cat`, `dd bs=64 count=1`). Snapshots: a
+  quiet managed mount saved, a held read failing one; a tree's mount restored with a file of bytes and a file opened
+  asynchronously held open by the shell (both read on from where they were), refused without
   the file system, and the host's and guest's changes there after it. The host directory tests as they are.
 
 ## Milestones
