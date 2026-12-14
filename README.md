@@ -72,6 +72,12 @@ Milestones M0–M7 of the design document work, and the precompiled kernel of M8
   its own, with menus and popups, the keyboard and mouse, high DPI and window controls. foot, GTK 3 and weston's
   clients run, and with the graphics card's 3D, GL apps render on the host's GPU (linux-dmabuf): Chromium composites
   and rasterizes there.
+- **Free page reporting**: memory the guest frees goes back to the host's operating system. The kernel's stock
+  `virtio_balloon` driver reports the blocks of pages its allocator holds free to a balloon of the host's (over
+  kwvirtio), which gives their memory back (`madvise`, `DiscardVirtualMemory`), so the process's working set
+  follows what the guest uses instead of growing to the size of its memory: 500 MiB written to a tmpfs and deleted
+  in a 1 GiB machine leave the process in four seconds, where they used to stay as long as it ran
+  (`LinuxMachineOptions.FreePageReporting`, on by default; `--no-free-page-reporting`).
 - **Snapshots**: a running machine is saved (its memory without the pages the kernel reports free: 23 MiB of a
   256 MiB base shell, in 25 ms) and resumed in another machine or process, its programs where they were, host
   directories still mounted with the files the guest has open. Disks are not copied but checked: a restore refuses a

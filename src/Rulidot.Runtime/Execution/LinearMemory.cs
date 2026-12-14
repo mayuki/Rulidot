@@ -136,6 +136,25 @@ public sealed unsafe class LinearMemory : IDisposable
         Interlocked.Or(ref *(uint*)At(address, 4), bits);
     }
 
+    /// <summary>
+    /// Gives the host's physical memory behind the whole host pages of a range back to the operating system (free
+    /// page reporting: the guest does not need the range's content). The range stays accessible; what it reads
+    /// afterwards is undefined until written (zero on Linux). Only a guarded memory (<see cref="IsGuarded"/>), which
+    /// the operating system mapped by itself, and on Linux any memory: elsewhere nothing is done. Returns the bytes
+    /// given back.
+    /// </summary>
+    public ulong Discard(ulong address, ulong length)
+    {
+        At(address, length);
+        if (!IsGuarded && !OperatingSystem.IsLinux()) return 0;
+        // The host pages wholly inside the range (a host page may be larger than the guest's)
+        ulong page = (ulong)Environment.SystemPageSize;
+        ulong start = ((ulong)_base + address + page - 1) & ~(page - 1);
+        ulong end = ((ulong)_base + address + length) & ~(page - 1);
+        if (end <= start) return 0;
+        return VirtualMemory.Discard((byte*)start, end - start) ? end - start : 0;
+    }
+
     public void Dispose()
     {
         var p = _base;

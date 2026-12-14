@@ -14,6 +14,7 @@ internal static unsafe partial class VirtualMemory
     private const int MapAnonymousLinux = 0x20, MapNoReserveLinux = 0x4000;
     private const int MapAnonymousBsd = 0x1000; // macOS and the BSDs
     private const int MadvHugePage = 14; // Linux
+    private const int MadvDontNeed = 4; // Linux: private anonymous pages read as zero again
     // VirtualAlloc and VirtualFree
     private const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000;
     private const uint PageNoAccess = 0x01, PageReadWrite = 0x04;
@@ -43,6 +44,21 @@ internal static unsafe partial class VirtualMemory
         if (OperatingSystem.IsLinux()) _ = madvise((nint)address, (nuint)size, MadvHugePage);
     }
 
+    /// <summary>
+    /// Gives the physical memory behind a committed range back to the operating system, keeping the range committed
+    /// and accessible: on Linux it reads as zero afterwards (<c>madvise</c> with <c>MADV_DONTNEED</c>), on Windows its
+    /// content is undefined until written (<c>DiscardVirtualMemory</c>). <paramref name="address"/> and
+    /// <paramref name="size"/> are multiples of <see cref="Environment.SystemPageSize"/>. False where the system has no
+    /// such call or refused: the range is then as it was.
+    /// </summary>
+    public static bool Discard(byte* address, ulong size)
+    {
+        if (size == 0) return true;
+        if (OperatingSystem.IsWindows()) return DiscardVirtualMemory(address, (nuint)size) == 0;
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsAndroid()) return madvise((nint)address, (nuint)size, MadvDontNeed) == 0;
+        return false;
+    }
+
     /// <summary>Gives a whole reservation back.</summary>
     public static void Release(byte* address, ulong size)
     {
@@ -65,6 +81,9 @@ internal static unsafe partial class VirtualMemory
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial void* VirtualAlloc(void* address, nuint size, uint allocationType, uint protection);
+
+    [LibraryImport("kernel32.dll")]
+    private static partial uint DiscardVirtualMemory(void* address, nuint size);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

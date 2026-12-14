@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Rulidot.Runtime.Execution;
+using Rulidot.Host;
 
 namespace Rulidot.Devices;
 
@@ -88,7 +89,7 @@ internal sealed class Virtqueue
     public ulong Avail { get; }
     public ulong Used { get; }
     /// <summary>The next slot of the available ring the device has not taken.</summary>
-    public ushort LastAvail { get; private set; }
+    public ushort LastAvail { get; internal set; }
 
     /// <summary>
     /// False once the driver reset the device or took the queue down: its rings may be freed memory now, so nothing
@@ -346,6 +347,50 @@ internal sealed class VirtioHost
             d.Answers.Clear();
             d.Awaited = false;
         }
+    }
+
+    /// <summary>
+    /// What the transport knows of a device for a snapshot: the driver's status and features and its queues' rings.
+    /// Only for a device whose model keeps nothing else (the balloon), at the snapshot's consistent point, when no
+    /// answer is kept (<see cref="SnapshotBlocker"/>).
+    /// </summary>
+    public VirtioDeviceSnapshot SaveState(int dev)
+    {
+        var d = Device(dev) ?? throw new ArgumentOutOfRangeException(nameof(dev));
+        int status;
+        lock (_lock) status = d.Status;
+        return new VirtioDeviceSnapshot(d.Model.DeviceId, status, d.Features,
+            [.. d.Queues.OfType<Virtqueue>().Select(q => new VirtqueueSnapshot(q.Index, q.Size, q.Desc, q.Avail, q.Used, q.LastAvail))]);
+    }
+
+    /// <summary>Gives a device what <see cref="SaveState"/> recorded, before the restored kernel runs.</summary>
+    public void RestoreState(int dev, VirtioDeviceSnapshot state)
+    {
+        var d = Device(dev) ?? throw new ArgumentOutOfRangeException(nameof(dev));
+        if (state.DeviceId != d.Model.DeviceId) throw new InvalidOperationException($"virtio device {dev} is {d.Model.DeviceId}, the snapshot's {state.DeviceId}");
+        Probed = true;
+        DropQueues(d);
+        lock (_lock)
+        {
+            d.Status = state.Status;
+            d.Interrupts = 0;
+        }
+        d.Features = state.Features;
+        if (state.Features != 0) d.Model.SetFeatures(state.Features);
+        foreach (var q in state.Queues)
+        {
+            if ((uint)q.Index >= (uint)d.Queues.Length) throw new InvalidOperationException($"virtio device {dev} has no queue {q.Index}");
+            d.Queues[q.Index] = new Virtqueue(q.Index, q.Size, q.Desc, q.Avail, q.Used, _memory, (queue, chain, response) => Complete(d, queue, chain, response))
+            {
+                LastAvail = q.LastAvail,
+            };
+        }
+    }
+
+    /// <summary>Why the devices cannot be in a snapshot now (answers kept for the kernel), or null.</summary>
+    public string? SnapshotBlocker()
+    {
+        lock (_lock) return _devices.Any(d => d.Answers.Count > 0) ? "virtio answers" : null;
     }
 
     /// <summary>wasm_driver_virtio_init(index): the device's virtio ID, or 0 past the last device.</summary>

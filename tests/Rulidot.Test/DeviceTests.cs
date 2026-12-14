@@ -85,10 +85,36 @@ public class DeviceTests
         Assert.True(m.Gpu.Statistics.Commands >= 2); // the display info and the EDID at least
     }
 
+    /// <summary>
+    /// Free page reporting: the guest's virtio_balloon driver reports what its page allocator holds free, and the host
+    /// gives that memory back to the operating system, so what the guest freed leaves the process's working set.
+    /// </summary>
+    [Fact]
+    public async Task WhatTheGuestFreesIsGivenBackToTheHost()
+    {
+        await using var m = BootedMachine.CreateOrSkip(o => o with { MemoryMiB = 256 });
+        await m.StartAsync(Token);
+        var r = await m.ExecuteAsync("sh", ["-c", "readlink /sys/bus/virtio/devices/*/driver | sed 's|.*/||'; " +
+            "cat /sys/bus/virtio/devices/*/features | cut -c6"], cancellationToken: Token);
+        Assert.Equal("virtio_balloon\n1\n", r.StandardOutput);
+        var before = m.FreePageReporting!.Value;
+
+        // 96 MiB in a tmpfs, deleted: the pages are free again, and reported once they have been for a while
+        r = await m.ExecuteAsync("sh", ["-c", "dd if=/dev/zero of=/tmp/fill bs=1M count=96 2>/dev/null && rm /tmp/fill && echo ok"], cancellationToken: Token);
+        Assert.Equal("ok\n", r.StandardOutput);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+        while (m.FreePageReporting!.Value.DiscardedBytes - before.DiscardedBytes < 64L << 20 && DateTime.UtcNow < deadline)
+            await Task.Delay(250, Token);
+        var after = m.FreePageReporting!.Value;
+        Assert.True(after.DiscardedBytes - before.DiscardedBytes >= 64L << 20,
+            $"{(after.DiscardedBytes - before.DiscardedBytes) >> 20} MiB given back in {after.Reports - before.Reports} reports");
+    }
+
     [Fact]
     public async Task AGuestThatIsOfferedNoGraphicsCardHasNone()
     {
-        await using var m = BootedMachine.CreateOrSkip();
+        // (and no balloon: no virtio device at all)
+        await using var m = BootedMachine.CreateOrSkip(o => o with { FreePageReporting = false });
         await m.StartAsync(Token);
         Assert.Null(m.Gpu);
         var r = await m.ExecuteAsync("sh", ["-c", "ls /dev/dri /sys/bus/virtio/devices 2>&1; dmesg | grep -c -i -E 'kwvirtio|drm'"], cancellationToken: Token);

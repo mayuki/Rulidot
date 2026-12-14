@@ -338,6 +338,8 @@ public sealed record DeviceSnapshots
     public NetworkSnapshot? Network { get; init; }
     /// <summary>kwshm, or null when the machine did not offer it.</summary>
     public ShmSnapshot? Shm { get; init; }
+    /// <summary>The virtio balloon of free page reporting, or null when the machine did not offer it.</summary>
+    public BalloonSnapshot? Balloon { get; init; }
 
     internal void Write(Utf8JsonWriter json)
     {
@@ -405,6 +407,27 @@ public sealed record DeviceSnapshots
                 json.WriteEndObject();
             }
         }
+        if (Balloon is { } balloon)
+        {
+            json.WriteStartObject("balloon");
+            json.WriteNumber("actual", balloon.Actual);
+            json.WriteNumber("status", balloon.Transport.Status);
+            json.WriteNumber("features", balloon.Transport.Features);
+            json.WriteStartArray("queues");
+            foreach (var q in balloon.Transport.Queues)
+            {
+                json.WriteStartObject();
+                json.WriteNumber("index", q.Index);
+                json.WriteNumber("size", q.Size);
+                json.WriteNumber("desc", q.Desc);
+                json.WriteNumber("avail", q.Avail);
+                json.WriteNumber("used", q.Used);
+                json.WriteNumber("lastAvail", q.LastAvail);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
         json.WriteEndObject();
     }
 
@@ -446,17 +469,26 @@ public sealed record DeviceSnapshots
             }
             shm = new ShmSnapshot(s.ValueKind == JsonValueKind.Object, exports);
         }
-        return new DeviceSnapshots { Vsock = vsock, Network = network, Shm = shm };
+        BalloonSnapshot? balloon = null;
+        if (d.TryGetProperty("balloon", out var b) && b.ValueKind == JsonValueKind.Object)
+        {
+            balloon = new BalloonSnapshot(new VirtioDeviceSnapshot(VirtioBalloon.Id, b.GetProperty("status").GetInt32(), b.GetProperty("features").GetUInt64(),
+                [.. b.GetProperty("queues").EnumerateArray().Select(q => new VirtqueueSnapshot(q.GetProperty("index").GetInt32(), q.GetProperty("size").GetInt32(),
+                    q.GetProperty("desc").GetUInt64(), q.GetProperty("avail").GetUInt64(), q.GetProperty("used").GetUInt64(), q.GetProperty("lastAvail").GetUInt16()))]),
+                b.GetProperty("actual").GetUInt32());
+        }
+        return new DeviceSnapshots { Vsock = vsock, Network = network, Shm = shm, Balloon = balloon };
     }
 
     /// <summary>
     /// Why a machine with these devices configured (<paramref name="vsock"/>, <paramref name="network"/> with the MAC
-    /// <paramref name="mac"/>, <paramref name="shm"/>) cannot resume a snapshot with these, or null if it can: the
-    /// restored kernel has exactly the drivers it had.
+    /// <paramref name="mac"/>, <paramref name="shm"/>, the balloon of free page reporting <paramref name="balloon"/>)
+    /// cannot resume a snapshot with these, or null if it can: the restored kernel has exactly the drivers it had.
     /// </summary>
-    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm)
+    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon = false)
     {
-        foreach (var (kind, had, present) in (ReadOnlySpan<(string, bool, bool)>)[("vsock", Vsock is not null, vsock), ("network", Network is not null, network), ("shm", Shm is not null, shm)])
+        foreach (var (kind, had, present) in (ReadOnlySpan<(string, bool, bool)>)[("vsock", Vsock is not null, vsock), ("network", Network is not null, network), ("shm", Shm is not null, shm),
+            ("free page reporting (virtio balloon)", Balloon is not null, balloon)])
         {
             if (had && !present) return $"the snapshot has a {kind} device, which this machine is not given";
             if (!had && present) return $"the snapshot has no {kind} device, but this machine is given one";
@@ -465,6 +497,15 @@ public sealed record DeviceSnapshots
         return null;
     }
 }
+
+/// <summary>The virtio balloon of free page reporting in a snapshot: its transport, and the size its driver said it has.</summary>
+public sealed record BalloonSnapshot(VirtioDeviceSnapshot Transport, uint Actual);
+
+/// <summary>A kwvirtio device's transport in a snapshot: its virtio ID, the driver's status and features, and its queues.</summary>
+public sealed record VirtioDeviceSnapshot(int DeviceId, int Status, ulong Features, IReadOnlyList<VirtqueueSnapshot> Queues);
+
+/// <summary>A split virtqueue in a snapshot: its rings in the kernel's memory and the next available slot the device takes.</summary>
+public sealed record VirtqueueSnapshot(int Index, int Size, ulong Desc, ulong Avail, ulong Used, ushort LastAvail);
 
 /// <summary>kwvsock's host side in a snapshot: the guest's CID and the largest packet it takes, once its driver started.</summary>
 public sealed record VsockSnapshot(bool Started, uint GuestCid, uint RxMax)
