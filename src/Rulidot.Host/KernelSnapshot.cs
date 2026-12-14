@@ -566,9 +566,9 @@ public sealed record CommandSnapshot(string Name)
 public sealed record CommandPathSnapshot(string Path, CommandPathKind Kind);
 
 /// <summary>
-/// A host directory mounted in the guest (<c>LinuxMachine.MountAsync</c>), as a snapshot keeps it: where, from which
-/// directory (for messages: a restore is given the directory again), and its 9p session with its open files and vsock
-/// connection, which a restore takes over.
+/// A file system mounted in the guest (<c>LinuxMachine.MountAsync</c>), as a snapshot keeps it: where, from which host
+/// directory (for messages: a restore is given the file system again; empty for a <see cref="ManagedFileSystem"/>), and
+/// its 9p session with its open files and vsock connection, which a restore takes over.
 /// </summary>
 public sealed record MountSnapshot(string GuestPath, string HostDirectory, bool ReadOnly)
 {
@@ -577,7 +577,11 @@ public sealed record MountSnapshot(string GuestPath, string HostDirectory, bool 
     internal int MessageSize { get; init; }
     internal IReadOnlyList<P9FidSnapshot> Fids { get; init; } = [];
 
-    // The layout of upstream's mounts (path, readOnly, export: name, conn, msize, fids), with the host directory
+    /// <summary>It was served by a <see cref="ManagedFileSystem"/> (it has no <see cref="HostDirectory"/>).</summary>
+    public bool IsManaged => HostDirectory.Length == 0;
+
+    // The layout of upstream's mounts (path, readOnly, export: name, conn, msize, fids), with the host directory and
+    // each fid's user
     internal void Write(Utf8JsonWriter json)
     {
         json.WriteStartObject();
@@ -605,12 +609,14 @@ public sealed record MountSnapshot(string GuestPath, string HostDirectory, bool 
             json.WriteNumber("fid", f.Fid);
             json.WriteString("path", f.Path);
             json.WriteString("type", TypeName(f.Type));
+            json.WriteNumber("uid", f.UserId);
             if (f.Open && !f.Orphan)
             {
                 json.WriteStartObject("open");
                 json.WriteBoolean("read", f.Read);
                 json.WriteBoolean("write", f.Write);
-                json.WriteBoolean("append", false);
+                json.WriteBoolean("append", f.Append);
+                if (f.Direct) json.WriteBoolean("direct", true);
                 json.WriteEndObject();
             }
             if (f.Orphan) json.WriteBoolean("orphan", true);
@@ -645,9 +651,12 @@ public sealed record MountSnapshot(string GuestPath, string HostDirectory, bool 
             bool orphan = f.TryGetProperty("orphan", out var or) && or.ValueKind == JsonValueKind.True;
             fids.Add(new P9FidSnapshot(f.GetProperty("fid").GetUInt32(), f.GetProperty("path").GetString() ?? "/", TypeOf(f.GetProperty("type").GetString()))
             {
+                UserId = f.TryGetProperty("uid", out var uid) && uid.ValueKind == JsonValueKind.Number ? uid.GetUInt32() : 1000,
                 Open = open || orphan,
                 Read = open && o.TryGetProperty("read", out var r) && r.ValueKind == JsonValueKind.True,
                 Write = open && o.TryGetProperty("write", out var w) && w.ValueKind == JsonValueKind.True,
+                Append = open && o.TryGetProperty("append", out var a) && a.ValueKind == JsonValueKind.True,
+                Direct = open && o.TryGetProperty("direct", out var direct) && direct.ValueKind == JsonValueKind.True,
                 Orphan = orphan,
                 Gone = f.TryGetProperty("gone", out var g) && g.ValueKind == JsonValueKind.True,
                 Listing = f.TryGetProperty("dir", out var d) && d.ValueKind == JsonValueKind.Array
@@ -672,8 +681,23 @@ public sealed record MountSnapshot(string GuestPath, string HostDirectory, bool 
     private static ManagedFileType TypeOf(string? name) => name switch { "dir" => ManagedFileType.Directory, "symlink" => ManagedFileType.SymbolicLink, _ => ManagedFileType.File };
 }
 
-/// <summary>A host directory for a mount a snapshot has (<see cref="KernelOptions.RestoreMounts"/>): the mount at <see cref="GuestPath"/> continues on <see cref="HostDirectory"/>.</summary>
-public sealed record HostMount(string HostDirectory, string GuestPath, bool ReadOnly = false);
+/// <summary>
+/// A file system for a mount a snapshot has (<see cref="KernelOptions.RestoreMounts"/>): the mount at
+/// <see cref="GuestPath"/> continues on the host directory <see cref="HostDirectory"/>, or on <see cref="FileSystem"/>.
+/// Either may be given for either kind of mount the snapshot has.
+/// </summary>
+public sealed record HostMount(string HostDirectory, string GuestPath, bool ReadOnly = false)
+{
+    /// <summary>The mount at <paramref name="guestPath"/> continues on <paramref name="fileSystem"/>.</summary>
+    public HostMount(ManagedFileSystem fileSystem, string guestPath, bool readOnly = false)
+        : this("", guestPath, readOnly)
+    {
+        FileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
+    }
+
+    /// <summary>The file system the mount continues on (its open files are opened again on it by path); null for <see cref="HostDirectory"/>.</summary>
+    public ManagedFileSystem? FileSystem { get; init; }
+}
 
 /// <summary>kwnet's host side in a snapshot: the MAC the guest's driver got, or null if it had not started.</summary>
 public sealed record NetworkSnapshot(byte[]? Mac);

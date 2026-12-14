@@ -359,4 +359,62 @@ public class SnapshotTests
             Directory.Delete(other, recursive: true);
         }
     }
+
+    /// <summary>
+    /// A mount of a managed file system survives a restore given the file system again: the guest's open files are
+    /// opened again on it by path (one whose open completes only later included), and the tree keeps what the guest
+    /// and the host changed.
+    /// </summary>
+    [Fact]
+    public async Task AManagedMountSurvivesARestore()
+    {
+        var tree = new ManagedFileTree();
+        tree.WriteFile("/held.txt", "held-1\nheld-2\n");
+        int opens = 0;
+        // Opened after a while: at the restore, the kernel starts before this file is open again
+        tree.AddFile("/slow", async (context, ct) =>
+        {
+            Interlocked.Increment(ref opens);
+            await Task.Delay(300, ct);
+            return ManagedFile.FromBytes("slow-1\nslow-2\n"u8.ToArray());
+        });
+        KernelSnapshot snapshot;
+        await using (var m = await StartWithShellAsync())
+        {
+            await m.MountAsync(tree, "/srv/tree", cancellationToken: Token);
+            await RunAsync(m, "echo before > /srv/tree/made.txt");
+            m.SkipConsoleOutput();
+            m.SendConsoleInput("exec 3< /srv/tree/held.txt 4< /srv/tree/slow; read -r l <&3; read -r s <&4; echo got-$l-$s\r");
+            await m.WaitForConsoleOutputAsync("got-held-1-slow-1", BootedMachine.CommandTimeout, Token);
+            await m.WaitForConsoleOutputAsync(BootedMachine.Prompt, BootedMachine.CommandTimeout, Token);
+            snapshot = RoundTrip(await m.SnapshotAsync(new SnapshotOptions { Stop = true }, Token));
+        }
+        var saved = Assert.Single(snapshot.Devices.Vsock!.Mounts);
+        Assert.Equal(("/srv/tree", true, false), (saved.GuestPath, saved.IsManaged, saved.ReadOnly));
+        Assert.Equal(1, opens);
+
+        await using (var m = BootedMachine.CreateOrSkip(o => o with { Restore = snapshot }))
+        {
+            var e = await Assert.ThrowsAsync<SnapshotException>(() => m.StartAsync(Token));
+            Assert.Contains($"a {nameof(ManagedFileSystem)} mounted at /srv/tree", e.Message);
+        }
+
+        tree.WriteFile("/host.txt", "from-host\n"); // the host changes it meanwhile
+        await using (var m = BootedMachine.CreateOrSkip(o => o with { Restore = snapshot, RestoreMounts = [new HostMount(tree, "/srv/tree")] }))
+        {
+            await m.StartAsync(Token);
+            var mount = Assert.Single(m.Mounts);
+            Assert.Equal(("/srv/tree", (string?)null), (mount.GuestPath, mount.HostPath));
+            Assert.Same(tree, mount.FileSystem);
+            // The open files read on from where they were
+            m.SkipConsoleOutput();
+            m.SendConsoleInput("read -r l <&3; read -r s <&4; echo got-$l-$s; exec 3<&- 4<&-\r");
+            await m.WaitForConsoleOutputAsync("got-held-2-slow-2", BootedMachine.CommandTimeout, Token);
+            await m.WaitForConsoleOutputAsync(BootedMachine.Prompt, BootedMachine.CommandTimeout, Token);
+            Assert.Equal(2, opens);
+            Assert.Equal("before\nfrom-host\n", await RunAsync(m, "cat /srv/tree/made.txt /srv/tree/host.txt"));
+            await RunAsync(m, "echo after > /srv/tree/new.txt");
+            Assert.Equal("after\n", tree.ReadText("/new.txt"));
+        }
+    }
 }

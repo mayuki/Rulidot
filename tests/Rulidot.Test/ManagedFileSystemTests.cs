@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.IO.Pipelines;
 using System.Text;
 using Rulidot.Devices;
 using Rulidot.Host;
@@ -101,21 +103,98 @@ public class ManagedFileSystemTests(BootedMachine booted) : IClassFixture<Booted
         Assert.Equal("", fs.Written);
     }
 
-    /// <summary>A snapshot is refused while a managed file system is mounted, and taken once it is not.</summary>
+    /// <summary>
+    /// A tree in memory: files the host wrote (and changes later), a computed file, an exchange over a pipe, and what
+    /// the guest makes in it, which the host reads and is told of.
+    /// </summary>
     [Fact]
-    public async Task ASnapshotIsRefusedWithAManagedMount()
+    public async Task TheGuestUsesATreeInMemory()
+    {
+        var tree = new ManagedFileTree();
+        tree.WriteFile("/etc/motd", "hello from the host\n");
+        int calls = 0;
+        tree.WriteFile("/now", () => $"call {Interlocked.Increment(ref calls)}\n");
+        tree.AddFile("/upper", _ => ManagedFile.FromPipe(UpperAsync));
+        var changes = new ConcurrentQueue<ManagedFileTreeChange>();
+        tree.Changed += (_, c) => changes.Enqueue(c);
+        await using var mount = await Machine.MountAsync(tree, "/mnt/mem", cancellationToken: Token);
+
+        var r = await ShellAsync("""
+            cat /mnt/mem/etc/motd
+            cat /mnt/mem/now; cat /mnt/mem/now
+            stat -c '%a %u' /mnt/mem/now
+            mkdir /mnt/mem/work
+            echo one > /mnt/mem/work/a.txt
+            echo two >> /mnt/mem/work/a.txt
+            mv /mnt/mem/work/a.txt /mnt/mem/work/b.txt
+            ln -s b.txt /mnt/mem/work/link
+            cat /mnt/mem/work/link
+            exec 3<>/mnt/mem/upper
+            echo shout >&3
+            head -n 1 <&3
+            exec 3>&-
+            echo x 2>/dev/null > /mnt/mem/now || echo refused
+            ls /mnt/mem/work | xargs
+            """);
+        Assert.True(r.ExitCode == 0, r.StandardError);
+        Assert.Equal("""
+            hello from the host
+            call 1
+            call 2
+            444 1000
+            one
+            two
+            SHOUT
+            refused
+            b.txt link
+
+            """.ReplaceLineEndings("\n"), r.StandardOutput);
+        Assert.Equal("one\ntwo\n", tree.ReadText("/work/b.txt"));
+        Assert.Contains(changes, c => c is { Kind: ManagedFileTreeChangeKind.DirectoryCreated, Path: "/work" });
+        Assert.Contains(changes, c => c is { Kind: ManagedFileTreeChangeKind.Created, Path: "/work/a.txt" });
+        Assert.Contains(changes, c => c is { Kind: ManagedFileTreeChangeKind.Renamed, Path: "/work/a.txt", NewPath: "/work/b.txt" });
+        Assert.Contains(changes, c => c is { Kind: ManagedFileTreeChangeKind.SymbolicLinkCreated, Path: "/work/link", LinkTarget: "b.txt" });
+
+        // The host's change shows once the guest's attributes of the file are a second old
+        tree.WriteFile("/etc/motd", "changed\n");
+        Assert.Equal("changed\n", (await ShellAsync("sleep 1.2; cat /mnt/mem/etc/motd")).StandardOutput);
+    }
+
+    /// <summary>The exchange of <see cref="TheGuestUsesATreeInMemory"/>: what is written comes back in capitals.</summary>
+    private static async Task UpperAsync(IDuplexPipe pipe, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var r = await pipe.Input.ReadAsync(cancellationToken);
+            foreach (var segment in r.Buffer)
+                await pipe.Output.WriteAsync(Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(segment.Span).ToUpperInvariant()), cancellationToken);
+            pipe.Input.AdvanceTo(r.Buffer.End);
+            if (r.IsCompleted) return;
+        }
+    }
+
+    /// <summary>
+    /// A snapshot keeps a quiet managed mount (<see cref="SnapshotTests.AManagedMountSurvivesARestore"/> restores one),
+    /// and fails while a read the host holds keeps its guest task from parking.
+    /// </summary>
+    [Fact]
+    public async Task ASnapshotNeedsTheMountQuiet()
     {
         await using var m = BootedMachine.CreateOrSkip();
         await m.StartAsync(Token);
         await BootedMachine.WaitForShellAsync(m);
-        await using (var mount = await m.MountAsync(new TreeFileSystem(), "/mnt/tree", cancellationToken: Token))
-        {
-            var e = await Assert.ThrowsAsync<SnapshotException>(() => m.SnapshotAsync(cancellationToken: Token));
-            Assert.Contains("ManagedFileSystem", e.Message);
-            Assert.Contains("/mnt/tree", e.Message);
-        }
+        var fs = new TreeFileSystem();
+        await using var mount = await m.MountAsync(fs, "/mnt/tree", cancellationToken: Token);
+        var held = m.ExecuteAsync("cat", ["/mnt/tree/held"], cancellationToken: Token);
+        await fs.HeldStarted.Task.WaitAsync(Wait, Token);
+        var e = await Assert.ThrowsAsync<SnapshotException>(() => m.SnapshotAsync(cancellationToken: Token));
+        Assert.Matches("did not park|in flight", e.Message);
+
+        fs.Release.SetResult();
+        Assert.Equal("released\n", (await held.WaitAsync(Wait, Token)).StandardOutput);
         var snapshot = await m.SnapshotAsync(cancellationToken: Token);
-        Assert.Empty(snapshot.Devices.Vsock!.Mounts);
+        var saved = Assert.Single(snapshot.Devices.Vsock!.Mounts);
+        Assert.Equal(("/mnt/tree", true), (saved.GuestPath, saved.IsManaged));
     }
 
     /// <summary>

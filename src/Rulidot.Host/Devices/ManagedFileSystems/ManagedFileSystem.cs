@@ -1,3 +1,5 @@
+using System.IO.Pipelines;
+
 namespace Rulidot.Devices;
 
 /// <summary>
@@ -99,6 +101,46 @@ public abstract class ManagedFile : IAsyncDisposable
 
     /// <summary>The guest closed the file, or the mount went away; after every other call has returned.</summary>
     public virtual ValueTask DisposeAsync() => default;
+
+    /// <summary>
+    /// A read-only file of <paramref name="data"/>: a read at an offset gets those bytes, and 0 past their end (writes
+    /// fail with EINVAL). Its stat is the path's (<see cref="GetInfoAsync"/> gives null).
+    /// </summary>
+    /// <param name="data">The file's bytes, kept (not copied) for the life of the file.</param>
+    public static ManagedFile FromBytes(ReadOnlyMemory<byte> data) => new BytesFile(data);
+
+    /// <summary>
+    /// A file that is an exchange or a stream rather than a store of bytes, over a byte pipe in both directions:
+    /// <paramref name="serve"/> runs from the open on, with a pipe whose <see cref="IDuplexPipe.Input"/> is what the guest
+    /// writes through the file and whose <see cref="IDuplexPipe.Output"/> is what it reads, whatever the offsets. A read
+    /// waits for output and returns what has been flushed (up to the guest's count); its end of file (a read of 0) is
+    /// <paramref name="serve"/> returning or completing the output. A write is taken whole, and the next one waits while
+    /// the input is past its pause threshold. When the guest closes the file, the input is completed (its end, after
+    /// what was written) and the token is cancelled; a write after <paramref name="serve"/> returned fails with EPIPE,
+    /// and an exception from it is the guest's next read's error (a <see cref="FileSystemException"/>'s errno, else EIO).
+    /// </summary>
+    /// <remarks>
+    /// The file system's stat of the path should give no <see cref="ManagedFileInfo.Version"/> (the default), so that the
+    /// guest reads and writes it without its page cache. Read the input without the token to get all of it after the
+    /// guest closed the file.
+    /// </remarks>
+    /// <param name="options">The pipes' options (their pause thresholds); <see cref="PipeOptions.Default"/> when null.</param>
+    public static ManagedFile FromPipe(Func<IDuplexPipe, CancellationToken, Task> serve, PipeOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(serve);
+        return new PipeManagedFile(serve, options ?? PipeOptions.Default);
+    }
+
+    private sealed class BytesFile(ReadOnlyMemory<byte> data) : ManagedFile
+    {
+        public override ValueTask<int> ReadAsync(long offset, Memory<byte> buffer, CancellationToken cancellationToken)
+        {
+            if (offset >= data.Length) return new(0);
+            int n = Math.Min(data.Length - (int)offset, buffer.Length);
+            data.Span.Slice((int)offset, n).CopyTo(buffer.Span);
+            return new(n);
+        }
+    }
 }
 
 /// <summary>What a name in a <see cref="ManagedFileSystem"/> is.</summary>

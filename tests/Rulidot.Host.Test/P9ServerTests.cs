@@ -319,6 +319,33 @@ public sealed class P9ServerTests : IDisposable
         Assert.Equal([".", "..", "quick", "plain", "dir"], names);
     }
 
+    /// <summary>
+    /// The Linux client asks again at once for the rest of a short read of a file without the page cache (it stops at a
+    /// full buffer or a read of 0): that ask is answered 0 without the file, so the program's read(2) returns what the
+    /// file gave. A file the guest caches is asked every time.
+    /// </summary>
+    [Fact]
+    public void TheRestOfAShortReadIsAnsweredWithoutTheFile()
+    {
+        Mount();
+        Open(1, "quick"); // no version: read without the page cache
+        _guest.Send(Read(10, 1, 0, 4096));
+        Assert.Equal("quick", DataOf(_guest.Expect(Tread, 10)));
+        _guest.Send(Read(11, 1, 5, 4091)); // the client's ask for the rest
+        Assert.Equal("", DataOf(_guest.Expect(Tread, 11)));
+        Assert.Equal(["read /quick 0"], _fs.Events.Where(e => e.StartsWith("read", StringComparison.Ordinal)));
+        _guest.Send(Read(12, 1, 5, 4096)); // the program's next read(2)
+        Assert.Equal("", DataOf(_guest.Expect(Tread, 12)));
+        Assert.Equal(["read /quick 0", "read /quick 5"], _fs.Events.Where(e => e.StartsWith("read", StringComparison.Ordinal)));
+
+        Open(2, "versioned");
+        _guest.Send(Read(20, 2, 0, 4096));
+        Assert.Equal("abc", DataOf(_guest.Expect(Tread, 20)));
+        _guest.Send(Read(21, 2, 3, 4093));
+        Assert.Equal("", DataOf(_guest.Expect(Tread, 21)));
+        Assert.Equal(["read /versioned 0", "read /versioned 3"], _fs.Events.Where(e => e.StartsWith("read /versioned", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void TheEndOfTheConnectionCancelsItsRequestsAndClosesItsFiles()
     {
@@ -384,9 +411,13 @@ public sealed class P9ServerTests : IDisposable
 
         public override async ValueTask<int> ReadAsync(long offset, Memory<byte> buffer, CancellationToken cancellationToken)
         {
+            fs.Events.Enqueue($"read {path} {offset}");
             byte[] data;
             switch (path)
             {
+                case "/versioned":
+                    data = "abc"u8.ToArray();
+                    break;
                 case "/held":
                     try
                     {

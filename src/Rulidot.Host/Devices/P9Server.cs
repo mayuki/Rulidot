@@ -43,11 +43,12 @@ internal sealed class P9Export(string name, ManagedFileSystem fileSystem, bool r
 /// symlink and reach out of the export through the fid.
 /// </para>
 /// <para>
-/// Snapshots (upstream js/core/9p.ts and mounts.ts): at a snapshot's consistent point a quiet session of a host
-/// directory (every request answered, nothing on the way) is saved as its fids, their paths and how their files were
-/// opened, with its vsock connection's counters. A restore takes the connection over (<see cref="VsockHost.Adopt"/>),
-/// the restored kernel keeps its socket, and the files are opened again by path; one that cannot be, or that the guest
-/// had unlinked while it was open, answers ESTALE. A mount of a managed file system is not saved (the snapshot is refused).
+/// Snapshots (upstream js/core/9p.ts and mounts.ts): at a snapshot's consistent point a quiet session (every request
+/// answered, nothing on the way) is saved as its fids, their paths, users and how their files were opened, with its
+/// vsock connection's counters. A restore is given a file system for it again (the host directory, or a
+/// <see cref="ManagedFileSystem"/>), takes the connection over (<see cref="VsockHost.Adopt"/>), the restored kernel keeps
+/// its socket, and the files are opened again by path; one that cannot be, or that the guest had unlinked while it was
+/// open, answers ESTALE. What an open file held is the file system's to keep: nothing of it is in the snapshot.
 /// </para>
 /// </remarks>
 internal sealed class P9Server : IDisposable
@@ -522,8 +523,8 @@ internal sealed class P9Server : IDisposable
     // ---- Snapshots ----
 
     /// <summary>
-    /// At a snapshot's consistent point: why the mounts cannot be saved now (one being mounted, a managed file system,
-    /// a request in flight), or null. Every guest task is parked, so a quiet session stays quiet.
+    /// At a snapshot's consistent point: why the mounts cannot be saved now (one being mounted, a request in flight, as
+    /// a read a managed file system holds), or null. Every guest task is parked, so a quiet session stays quiet.
     /// </summary>
     public string? SnapshotBlocker()
     {
@@ -531,7 +532,6 @@ internal sealed class P9Server : IDisposable
         {
             string what = export.GuestPath ?? export.Name;
             if (export.GuestPath is null) return $"{what} is not a mount";
-            if (export.FileSystem is not HostDirectoryFileSystem) return $"the mount at {what} is served by a {nameof(ManagedFileSystem)}";
             if (link?.Session is null) return $"{what} is being mounted";
             if (link.Busy) return $"the mount at {what}: a request in flight";
             if (link.Connection.SnapshotBlocker(Volatile.Read(ref link.Handled)) is { } why) return $"the mount at {what}: {why}";
@@ -553,7 +553,10 @@ internal sealed class P9Server : IDisposable
         }
     }
 
-    /// <summary>At a snapshot's consistent point (<see cref="SnapshotBlocker"/> was null): each mount's session and connection.</summary>
+    /// <summary>
+    /// At a snapshot's consistent point (<see cref="SnapshotBlocker"/> was null): each mount's session and connection,
+    /// and its host directory (empty for a <see cref="ManagedFileSystem"/>).
+    /// </summary>
     public IReadOnlyList<MountSnapshot> Save()
         => [.. Mounts().Select(m => new MountSnapshot(m.Export.GuestPath!, (m.Export.FileSystem as HostDirectoryFileSystem)?.Root ?? "", m.Export.ReadOnly)
         {
@@ -727,14 +730,46 @@ internal sealed class P9Server : IDisposable
     // ---- A protocol session over a file system ----
 
     /// <summary>A file a fid opened, with the calls using it (it is disposed after the last of them, once closed).</summary>
-    private sealed class OpenFile(ManagedFile file, bool read, bool write)
+    private sealed class OpenFile(ManagedFile file, bool read, bool write, bool append)
     {
         public readonly ManagedFile File = file;
         /// <summary>How it was opened (a restore opens it again so; a write needs it).</summary>
-        public readonly bool Read = read, Write = write;
+        public readonly bool Read = read, Write = write, Append = append;
         /// <summary>Calls using it, and whether the guest closed it (under the session's lock).</summary>
         public int Users;
         public bool Closed;
+        /// <summary>The guest reads and writes it without its page cache (its open's qid.version was 0).</summary>
+        public volatile bool Direct;
+        // The read the guest's client sends after a short one (offset, and the range of its count), under the file's lock
+        private readonly Lock _gate = new();
+        private long _continueAt = -1;
+        private uint _continueMin, _continueMax;
+
+        /// <summary>
+        /// A read of a file without the page cache returned <paramref name="n"/> of <paramref name="count"/> bytes. The
+        /// Linux client's p9_client_read asks again for the rest at once (it stops only at a full buffer or a read of
+        /// 0), so a short read would not return to the program: its next read here is answered with 0 instead.
+        /// </summary>
+        public void ReadReturned(long offset, uint count, int n)
+        {
+            lock (_gate)
+            {
+                if (Direct && n > 0 && n < count)
+                    (_continueAt, _continueMin, _continueMax) = (offset + n, count - (uint)n, count);
+                else _continueAt = -1;
+            }
+        }
+
+        /// <summary>This read is the client's ask for the rest of a short one (<see cref="ReadReturned"/>): its answer is 0.</summary>
+        public bool IsContinuation(long offset, uint count)
+        {
+            lock (_gate)
+            {
+                bool continuation = offset == _continueAt && count >= _continueMin && count <= _continueMax;
+                _continueAt = -1;
+                return continuation;
+            }
+        }
     }
 
     private sealed class Fid
@@ -913,11 +948,14 @@ internal sealed class P9Server : IDisposable
             {
                 return [.. _fids.OrderBy(p => p.Key).Select(p => new P9FidSnapshot(p.Key, p.Value.Path, p.Value.Type)
                 {
+                    UserId = p.Value.UserId,
                     Open = p.Value.File is not null,
                     Read = p.Value.File?.Read ?? false,
                     Write = p.Value.File?.Write ?? false,
+                    Append = p.Value.File?.Append ?? false,
+                    Direct = p.Value.File?.Direct ?? false,
                     // Unlinked or replaced while open: the restored host has no handle to it
-                    Orphan = p.Value.File is not null && (p.Value.PathGone || p.Value.File.File is StaleFile),
+                    Orphan = p.Value.File is not null && (p.Value.PathGone || p.Value.File.File is StaleFile or ReopeningFile { Stale: true }),
                     Gone = p.Value.PathGone,
                     Listing = p.Value.Listing is { } l ? [.. l.Select(e => (e.Name, e.Type))] : null,
                 })];
@@ -925,8 +963,9 @@ internal sealed class P9Server : IDisposable
         }
 
         /// <summary>
-        /// A restore: the saved fids, with open files opened again by path. A file that is gone or is no longer a
-        /// file, one the guest had unlinked while open, or one that does not open, leaves its fid stale (ESTALE).
+        /// A restore: the saved fids, with open files opened again by path, as the user who opened them. A file that is
+        /// gone or is no longer a file, one the guest had unlinked while open, or one that does not open, leaves its fid
+        /// stale (ESTALE). An open that does not complete at once goes on while the kernel runs: the file's calls wait for it.
         /// </summary>
         public static Session Restore(P9Export export, int msize, IReadOnlyList<P9FidSnapshot> saved, Action<string> log)
         {
@@ -937,11 +976,12 @@ internal sealed class P9Server : IDisposable
                 {
                     Path = s.Path,
                     Type = s.Type,
-                    UserId = DefaultOwner,
+                    UserId = s.UserId,
                     PathGone = s.Gone,
                     Listing = s.Listing is { } l ? [.. l.Select(e => new ManagedDirectoryEntry(e.Name, e.Type))] : null,
                 };
-                if (s.Open) f.File = new OpenFile(s.Orphan ? new StaleFile(s.Path, "it was unlinked before the snapshot") : Reopen(export, s), s.Read, s.Write);
+                if (s.Open)
+                    f.File = new OpenFile(s.Orphan ? new StaleFile(s.Path, "it was unlinked before the snapshot") : Reopen(export, s), s.Read, s.Write, s.Append) { Direct = s.Direct };
                 session._fids[s.Fid] = f;
             }
             return session;
@@ -949,21 +989,27 @@ internal sealed class P9Server : IDisposable
 
         private static ManagedFile Reopen(P9Export export, P9FidSnapshot s)
         {
+            var cancel = new CancellationTokenSource();
+            var opening = ReopenAsync(export, s, cancel.Token);
+            // A host directory's (and a tree's) open completes here
+            return opening.IsCompletedSuccessfully ? opening.Result : new ReopeningFile(opening, cancel);
+        }
+
+        private static async Task<ManagedFile> ReopenAsync(P9Export export, P9FidSnapshot s, CancellationToken cancellationToken)
+        {
             try
             {
-                if (Wait(export.FileSystem.GetInfoAsync(s.Path, default)).Type != ManagedFileType.File) return new StaleFile(s.Path, "it is no longer a file");
+                var info = await export.FileSystem.GetInfoAsync(s.Path, cancellationToken).ConfigureAwait(false);
+                if (info.Type != ManagedFileType.File) return new StaleFile(s.Path, "it is no longer a file");
                 bool write = s.Write && !export.ReadOnly;
                 var access = write ? (s.Read ? FileAccess.ReadWrite : FileAccess.Write) : FileAccess.Read;
-                return Wait(export.FileSystem.OpenAsync(s.Path, new ManagedFileOpenContext(access, false, DefaultOwner), default));
+                return await export.FileSystem.OpenAsync(s.Path, new ManagedFileOpenContext(access, s.Append, s.UserId), cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex)
             {
                 return new StaleFile(s.Path, ex.Message);
             }
         }
-
-        /// <summary>A host directory's call, which completes synchronously (a restore runs before the kernel does).</summary>
-        private static T Wait<T>(ValueTask<T> task) => task.IsCompletedSuccessfully ? task.Result : task.AsTask().GetAwaiter().GetResult();
 
         /// <summary>The session ended: every fid goes, and its file is closed (after the calls still using it).</summary>
         public void Destroy()
@@ -1350,12 +1396,13 @@ internal sealed class P9Server : IDisposable
                     var a = await Fs.GetInfoAsync(f.Path, ct).ConfigureAwait(false);
                     if ((Expect(a) == ManagedFileType.Directory) != (f.Type == ManagedFileType.Directory))
                         throw new FileSystemException(LinuxErrno.ESTALE, $"{f.Path}: {(a.Type == ManagedFileType.Directory ? "a directory now" : "no longer a directory")}");
+                    OpenFile? opened = null;
                     if (a.Type == ManagedFileType.File)
                     {
                         bool write = (flags & OAccMode) != 0, read = (flags & OAccMode) != 1;
                         var access = write ? (read ? FileAccess.ReadWrite : FileAccess.Write) : FileAccess.Read;
                         var file = await Fs.OpenAsync(f.Path, new ManagedFileOpenContext(access, (flags & OAppend) != 0, f.UserId), ct).ConfigureAwait(false);
-                        var open = new OpenFile(file, read, write);
+                        var open = opened = new OpenFile(file, read, write, (flags & OAppend) != 0);
                         if (!Attach(f, open, request)) return new Writer();
                         // The Linux client truncates with a setattr after the open; another client may ask here
                         if ((flags & OTrunc) != 0)
@@ -1369,7 +1416,10 @@ internal sealed class P9Server : IDisposable
                         f.Type = a.Type;
                         f.Listing = null;
                     }
-                    return new Writer().Qid(QidOf(f.Path, a)).U32(0);
+                    var qid = QidOf(f.Path, a);
+                    // The guest's client opens a file whose qid.version is 0 without its page cache (v9fs_fid_add_modes)
+                    if (opened is not null) opened.Direct = qid.Version == 0;
+                    return new Writer().Qid(qid).U32(0);
                 }
                 case Tlcreate:
                 {
@@ -1394,11 +1444,13 @@ internal sealed class P9Server : IDisposable
                         file = await Fs.OpenAsync(path, context, ct).ConfigureAwait(false);
                         truncate = (flags & OTrunc) != 0;
                     }
-                    var open = new OpenFile(file, read, write);
+                    var open = new OpenFile(file, read, write, context.Append);
                     if (!Attach(f, open, request, path)) return new Writer();
                     if (truncate) await TruncateAsync(f, open, ct).ConfigureAwait(false);
                     var a = await InfoOf(f, open, path, ct).ConfigureAwait(false);
-                    return new Writer().Qid(QidOf(path, a)).U32(0);
+                    var qid = QidOf(path, a);
+                    open.Direct = qid.Version == 0;
+                    return new Writer().Qid(qid).U32(0);
                 }
                 case Tmkdir:
                 case Tsymlink:
@@ -1592,6 +1644,8 @@ internal sealed class P9Server : IDisposable
                     var open = Use(f) ?? throw new FileSystemException(f.Type == ManagedFileType.Directory ? LinuxErrno.EISDIR : LinuxErrno.EBADF);
                     try
                     {
+                        // The client's ask for the rest of a short read: the program gets the short read
+                        if (open.IsContinuation(offset, (uint)count)) return new Writer(Header + 4).U32(0);
                         // The reply's buffer is the one the file reads into
                         var w = new Writer(Header + 4 + count).U32(0);
                         int n;
@@ -1605,6 +1659,7 @@ internal sealed class P9Server : IDisposable
                             w.Discard();
                             throw;
                         }
+                        open.ReadReturned(offset, (uint)count, n);
                         w.Advance(n);
                         w.PatchU32(Header, (uint)n);
                         Interlocked.Add(ref export.BytesRead, n);
@@ -1708,10 +1763,15 @@ internal sealed class P9Server : IDisposable
 /// <summary>A fid as a snapshot keeps it (upstream P9FidSnapshot).</summary>
 internal sealed record P9FidSnapshot(uint Fid, string Path, ManagedFileType Type)
 {
+    /// <summary>The guest user of the attach the fid comes from.</summary>
+    public uint UserId { get; init; } = 1000;
     /// <summary>An open regular file, and how it was opened.</summary>
     public bool Open { get; init; }
     public bool Read { get; init; }
     public bool Write { get; init; }
+    public bool Append { get; init; }
+    /// <summary>The guest reads and writes it without its page cache.</summary>
+    public bool Direct { get; init; }
     /// <summary>The guest unlinked or replaced it while open: ESTALE after a restore.</summary>
     public bool Orphan { get; init; }
     /// <summary>The guest removed or replaced its path or a directory above it: its path operations answer ESTALE.</summary>
@@ -1729,4 +1789,42 @@ internal sealed class StaleFile(string path, string why) : ManagedFile
     public override ValueTask<ManagedFileInfo?> GetInfoAsync(CancellationToken cancellationToken) => ValueTask.FromException<ManagedFileInfo?>(Stale());
     public override ValueTask SetLengthAsync(long length, CancellationToken cancellationToken) => ValueTask.FromException(Stale());
     public override ValueTask FlushAsync(CancellationToken cancellationToken) => ValueTask.FromException(Stale());
+}
+
+/// <summary>
+/// A file open before a snapshot whose open again by path was still running when the restored kernel started (a
+/// <see cref="ManagedFileSystem"/> that opens asynchronously): each call waits for it, then goes to the file it opened.
+/// </summary>
+internal sealed class ReopeningFile(Task<ManagedFile> opening, CancellationTokenSource cancel) : ManagedFile
+{
+    /// <summary>It could not be opened again (a snapshot keeps it as unlinked).</summary>
+    public bool Stale => opening.IsCompletedSuccessfully && opening.Result is StaleFile;
+
+    // The open never fails: a file it could not open is a StaleFile
+    private async ValueTask<ManagedFile> FileAsync(CancellationToken cancellationToken)
+        => await opening.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+    public override async ValueTask<int> ReadAsync(long offset, Memory<byte> buffer, CancellationToken cancellationToken)
+        => await (await FileAsync(cancellationToken).ConfigureAwait(false)).ReadAsync(offset, buffer, cancellationToken).ConfigureAwait(false);
+
+    public override async ValueTask<int> WriteAsync(long offset, ReadOnlyMemory<byte> data, CancellationToken cancellationToken)
+        => await (await FileAsync(cancellationToken).ConfigureAwait(false)).WriteAsync(offset, data, cancellationToken).ConfigureAwait(false);
+
+    public override async ValueTask<ManagedFileInfo?> GetInfoAsync(CancellationToken cancellationToken)
+        => await (await FileAsync(cancellationToken).ConfigureAwait(false)).GetInfoAsync(cancellationToken).ConfigureAwait(false);
+
+    public override async ValueTask SetLengthAsync(long length, CancellationToken cancellationToken)
+        => await (await FileAsync(cancellationToken).ConfigureAwait(false)).SetLengthAsync(length, cancellationToken).ConfigureAwait(false);
+
+    public override async ValueTask FlushAsync(CancellationToken cancellationToken)
+        => await (await FileAsync(cancellationToken).ConfigureAwait(false)).FlushAsync(cancellationToken).ConfigureAwait(false);
+
+    public override async ValueTask DisposeAsync()
+    {
+        // An open still running is given up
+        cancel.Cancel();
+        var file = await opening.ConfigureAwait(false);
+        await file.DisposeAsync().ConfigureAwait(false);
+        cancel.Dispose();
+    }
 }

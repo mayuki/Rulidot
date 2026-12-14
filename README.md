@@ -43,7 +43,8 @@ Milestones M0–M7 of the design document work, and the precompiled kernel of M8
 - **Host directories** in the guest: a 9P2000.L server over vsock, read-write or read-only.
 - **Managed file systems**: file trees that the host serves in C# (`MountAsync` of a `ManagedFileSystem`), in the
   Plan 9 way: directories listed when the guest lists them, files computed when they are read, files that answer what
-  was written to them, reads that wait for data, over the same 9p server (see
+  was written to them, reads that wait for data, over the same 9p server; a tree in memory (`ManagedFileTree`) and
+  files over a pipe (`ManagedFile.FromPipe`) as helpers, and a sample (see
   [docs/managed-file-systems.md](docs/managed-file-systems.md)).
 - **Host commands**: methods of the C# host that the guest runs as programs, by name (`myapp`, from `/run/kw/bin`,
   first on `PATH`) or at a path (`/usr/local/bin/myapp`, `/bin/myapp`), with their arguments, environment, working
@@ -335,8 +336,9 @@ The console API (`SendConsoleInput`, `WaitForConsoleOutputAsync`) automates the 
 unrestorable with that disk), with `Stop` it stops right after the copy, and with `Commit` it waits at the snapshot
 point while the snapshot is stored and stops only once that succeeded (a failed or timed-out commit throws
 `SnapshotCommitException` and the machine runs on). Disks in a snapshot are `ISnapshotBlockDevice`s: `FileBlockDevice`,
-and a `MemoryBlockDevice` as long as nothing wrote it. A restore continues the snapshot's mounts on the directories
-given in `RestoreMounts` (`new HostMount(hostDirectory, guestPath)`), listed in `machine.Mounts`.
+and a `MemoryBlockDevice` as long as nothing wrote it. A restore continues the snapshot's mounts on the file systems
+given in `RestoreMounts` (`new HostMount(hostDirectory, guestPath)`, or `new HostMount(managedFileSystem, guestPath)`),
+listed in `machine.Mounts`.
 Host commands (`HostCommand`: a name or path and a handler) run once per guest process: the handler's
 `HostCommandContext` has the process's arguments, environment, working directory, terminal state and stdio
 (`StandardInput` is pulled a guest read at a time; `Out` and `Error` are UTF-8 writers), `Aborted` for a process that
@@ -434,10 +436,11 @@ var ping = await redis.ExecAsync(["redis-cli", "ping"]);
 | `src/Rulidot.Desktop.Windows` | The desktop app for Windows (WPF): boots the guest, serves its Wayland relay, a window per app window |
 | `src/Rulidot.Tools.Inspect` | Prints the imports, exports and instruction statistics of a Wasm module as JSON |
 | `tests/Rulidot.Runtime.Test` | Compiler unit tests (Wasm modules built in C#) |
-| `tests/Rulidot.Host.Test` | Task switcher, block device, vsock, 9p server and backend, network stack, virtio transport, graphics card and snapshot format unit tests |
+| `tests/Rulidot.Host.Test` | Task switcher, block device, vsock, 9p server and back ends, managed file system helpers, network stack, virtio transport, graphics card and snapshot format unit tests |
 | `tests/Rulidot.Test` | Integration tests that boot the kernel (skipped without the kernel), and the host commands' sessions against a scripted kwcmd |
 | `tests/Rulidot.Containers.Test` | Containers tests: references, credentials, pulls against a registry in memory, containers in real machines, networks, the Docker Engine API with raw requests and Testcontainers (skipped without the kernel) |
 | `samples/Rulidot.Containers.AspireCheck` | An Aspire AppHost that checks itself against `rulic daemon` (not in the solution: it needs the Aspire CLI and the `docker` CLI) |
+| `samples/Rulidot.Samples.FileSystems` | Managed file systems in the shapes of issue #14: a tree in memory with an exchange and a live log, a cache listed as directories, a wormhole between two machines |
 | `tests/Rulidot.Wayland.Test` | Compositor unit tests against a scripted relay (no guest) |
 | `tests/guest` | .NET programs for the guest (runtime checks, an ASP.NET Core app), built into `artifacts/guest` |
 | `kernel/` | The kernel (`unkernel.wasm`: upstream's, built with the patches in `patches/`) and its CIL (`unkernel.cil.dll`, and `unkernel.smp.cil.dll` for several CPUs), GPL-2.0, with where their source is (`SOURCE.md`) |

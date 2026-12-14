@@ -157,17 +157,19 @@ public sealed record LinuxMachineOptions
     /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="FreePageReporting"/>; no <see cref="Gpu"/>), and runs on the
     /// snapshot's CPUs: <see cref="Cpus"/>, <see cref="MemoryMiB"/>, <see cref="CommandLine"/>,
     /// <see cref="ExtraCommandLine"/> and <see cref="Initrd"/> do not apply. <see cref="LinuxMachine.StartAsync"/> fails
-    /// with a <see cref="SnapshotException"/> naming what does not match. Mounts survive, given their directories again
+    /// with a <see cref="SnapshotException"/> naming what does not match. Mounts survive, given their file systems again
     /// (<see cref="RestoreMounts"/>); programs and port forwards of the old machine do not (their vsock connections are
     /// reset in the guest), nor do the guest's TCP connections.
     /// </summary>
     public KernelSnapshot? Restore { get; init; }
     /// <summary>
-    /// With <see cref="Restore"/>: the host directory for each mount the snapshot has (<see cref="VsockSnapshot.Mounts"/>),
-    /// by guest path and read-only as it was. Each continues where it was, with the guest's open files opened again by
-    /// path, and is in <see cref="LinuxMachine.Mounts"/> once the machine started. A restore without one for each mount of
-    /// the snapshot, or with one for a path the snapshot has nothing mounted at, is refused
-    /// (<see cref="LinuxMachine.MountAsync(string, string, bool, CancellationToken)"/> mounts more).
+    /// With <see cref="Restore"/>: the file system for each mount the snapshot has (<see cref="VsockSnapshot.Mounts"/>), by
+    /// guest path and read-only as it was: a host directory (<c>new HostMount(directory, guestPath)</c>) or a
+    /// <see cref="ManagedFileSystem"/> (<c>new HostMount(fileSystem, guestPath)</c>). Each continues where it was, with
+    /// the guest's open files opened again on it by path (what a <see cref="ManagedFile"/> held is not in the snapshot:
+    /// the file system keeps what it needs), and is in <see cref="LinuxMachine.Mounts"/> once the machine started. A
+    /// restore without one for each mount of the snapshot, or with one for a path the snapshot has nothing mounted at,
+    /// is refused (<see cref="LinuxMachine.MountAsync(string, string, bool, CancellationToken)"/> mounts more).
     /// </summary>
     public IReadOnlyList<HostMount> RestoreMounts { get; init; } = [];
 

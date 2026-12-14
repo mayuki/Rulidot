@@ -4,21 +4,25 @@ This document is the design for file systems that the host serves to the guest f
 host mounts a `ManagedFileSystem` at a guest path, and every lookup, listing, `open`, `read`, `write` and change a
 guest program makes below it is answered by C# code of the host. The files need not exist anywhere: they are
 whatever the code says, as in Plan 9 (a directory listed from a cache, a file computed when it is read, a file that
-answers what was written to it, a log that never ends). The first milestone (the server and the API) is built; the
-helpers and snapshots are not ([Milestones](#milestones)).
+answers what was written to it, a log that never ends). The three milestones are built: the server and the API, the
+helpers with a sample, and snapshots ([Milestones](#milestones)).
 
 ## In short
 
-- **The transport is the 9p server that host directories use.** `LinuxMachine.MountAsync` already serves a host
-  directory over 9P2000.L on vsock (`P9Server`, `HostDirectoryFileSystem` behind the internal `IP9FileSystem`),
-  and the guest's `kwbox 9p` mounts it. A managed file system is another back end of the same server: no kernel
-  change, no guest program, no change to kw9p.
+- **The transport is the 9p server that host directories use.** `LinuxMachine.MountAsync` serves a host directory
+  over 9P2000.L on vsock (`P9Server`, with the internal `HostDirectoryFileSystem` behind it), and the guest's
+  `kwbox 9p` mounts it. A managed file system is another back end of the same server: no kernel change, no guest
+  program, no change to kw9p.
 - **A public, path-based, async abstraction.** `ManagedFileSystem` answers `GetInfoAsync`, `ReadDirectoryAsync`
   and `OpenAsync` by path, and changes (`CreateAsync`, `DeleteAsync`, `RenameAsync`, ...) if it wants them; a
-  `ManagedFile` answers `ReadAsync` and `WriteAsync` at an offset. It replaces `IP9FileSystem`, and
-  `HostDirectoryFileSystem` becomes one implementation of it. It follows upstream's public `Fs` interface
+  `ManagedFile` answers `ReadAsync` and `WriteAsync` at an offset. It replaced the internal `IP9FileSystem`, and
+  `HostDirectoryFileSystem` is one implementation of it. It follows upstream's public `Fs` interface
   (`js/core/fs.ts`), which Rulidot did not port, in the shape of the managed devices' API (a guest signal is the
   `CancellationToken`, an errno is an exception with a `LinuxErrno`).
+- **Helpers.** `ManagedFileTree` is a tree in memory (upstream's `MemoryFs`) that the host fills and reads and the
+  guest reads and changes, with computed files and files the application opens itself; `ManagedFile.FromBytes`
+  and `ManagedFile.FromPipe` are open files of bytes and of a pipe (an exchange or a stream). The sample
+  `samples/Rulidot.Samples.FileSystems` has the issue's shapes.
 - **The server runs requests concurrently.** Rulidot's port serves each connection one request at a time, in
   order, which is right for host directories and wrong for handlers that take seconds or wait for data. The server
   gets upstream's request window back: requests run at once and are answered as they finish, a Tflush cancels the
@@ -27,9 +31,11 @@ helpers and snapshots are not ([Milestones](#milestones)).
   so host directories cost what they cost now.
 - **Uncached by default.** A file whose `Version` is null gets qid.version 0, which makes the guest's 9p client read
   and write it without its page cache (`v9fs_fid_add_modes` in `fs/9p/fid.h`): each `read(2)` reaches `ReadAsync`,
-  whatever size the file gave. A file that gives a version is cached as a host file is.
-- **Not in snapshots (first milestone).** A snapshot of a machine with a managed mount is refused, as it is with
-  managed devices; host directories keep working as they do.
+  whatever size the file gave, and returns what it returned, a short read included. A file that gives a version is
+  cached as a host file is.
+- **In snapshots.** A managed mount with no request in flight is saved as a host directory's is; a restore is given
+  the file system again (`new HostMount(fileSystem, guestPath)`), and the guest's open files are opened again on it by
+  path.
 
 ## What it looks like
 
@@ -88,8 +94,21 @@ sealed class DemoFileSystem(ChannelReader<string> events) : ManagedFileSystem
 ```
 
 In the guest, `cat /srv/demo/events` prints each line as the host writes it and never ends by itself; `ls -l`
-shows both files with size 0, mode 0644, owner 1000. (`ManagedFile.FromBytes` is one of the helpers of the second
-milestone.)
+shows both files with size 0, mode 0644, owner 1000.
+
+The same tree with the helpers, where the guest may also make files and directories of its own:
+
+```csharp
+var tree = new ManagedFileTree();
+tree.WriteFile("/now", () => DateTimeOffset.Now.ToString("O") + "\n"); // evaluated at each open
+tree.AddFile("/events", _ => ManagedFile.FromPipe(async (pipe, ct) =>
+{
+    await foreach (string line in events.Reader.ReadAllAsync(ct))
+        await pipe.Output.WriteAsync(Encoding.UTF8.GetBytes(line), ct);
+}));
+tree.Changed += (_, change) => Console.WriteLine($"{change.Kind} {change.Path}");
+await using var mount = await machine.MountAsync(tree, "/srv/demo");
+```
 
 ## Requirements
 
@@ -136,9 +155,16 @@ What a managed file system has to know about the guest's 9p client:
 - **Data.** A file whose qid.version is 0 is opened for direct I/O (`P9L_DIRECT`): reads and writes go to the
   server as the program makes them, split at the message size (128 KiB less the header), and a read is not cut at the
   size the file gave (`v9fs_issue_read` sets no `CLEAR_TAIL` for direct reads; checked in mainline's source, and in
-  the guest by the tests: `cat` of a file that says it is empty prints what the host gives). A read that returns
-  fewer bytes than asked returns them to the program; 0 is its end of file. Any other version: the guest reads
-  through its page cache up to the file's size, and keeps the data while the version stays the same.
+  the guest by the tests: `cat` of a file that says it is empty prints what the host gives). Any other version: the
+  guest reads through its page cache up to the file's size, and keeps the data while the version stays the same.
+- **Short reads.** The client's `p9_client_read` (`net/9p/client.c`) reads on until the buffer is full or a read
+  returns 0: after a short read it asks at once for the rest. Left alone, a `read(2)` of a stream would wait until
+  the stream filled the program's whole buffer, and an exchange's answer would never come back on its own. So the
+  server answers that ask (the next read of the fid, at the offset after the short one, for at most the rest) with 0,
+  without the file: the program's `read(2)` returns what `ReadAsync` returned, and a 0 from `ReadAsync` itself is the
+  end of the file. Found in the guest (a `dd bs=64 count=1` of an exchange waited for the rest of its 64 bytes); only
+  for files read without the page cache, where a short read is a file's own answer. A `read(2)` of more than one
+  message (128 KiB) of a stream that has exactly a message ready asks again, and that ask waits for data as any read.
 - **Truncation.** The guest's 9p client never sends O_TRUNC with an open (`v9fs_open_to_dotl_flags` has no such
   flag): the VFS truncates after the open with a setattr of the size, and the times "now", on the open file
   (`handle_truncate`). So a shell's `>` reaches `ManagedFile.SetLengthAsync(0)` after `OpenAsync`, which a file that
@@ -222,6 +248,11 @@ public abstract class ManagedFile : IAsyncDisposable
     public virtual ValueTask FlushAsync(CancellationToken cancellationToken);   // nothing
     /// <summary>The guest closed it, or the mount went away.</summary>
     public virtual ValueTask DisposeAsync();   // nothing
+
+    /// <summary>A read-only file of the bytes (its stat is the path's).</summary>
+    public static ManagedFile FromBytes(ReadOnlyMemory<byte> data);
+    /// <summary>An exchange or a stream: serve runs from the open on, Input is what the guest writes, Output what it reads.</summary>
+    public static ManagedFile FromPipe(Func<IDuplexPipe, CancellationToken, Task> serve, PipeOptions? options = null);
 }
 
 public enum ManagedFileType { File, Directory, SymbolicLink }
@@ -309,6 +340,78 @@ public sealed class GuestMount
 `HostPath` becoming nullable changes no binary and only adds warnings to callers that dereference it; the package is
 0.1.
 
+In `Rulidot.Host`, for a restore ([Snapshots](#snapshots)):
+
+```csharp
+public sealed record HostMount(string HostDirectory, string GuestPath, bool ReadOnly = false)
+{
+    /// <summary>The mount at guestPath continues on fileSystem (HostDirectory is then empty).</summary>
+    public HostMount(ManagedFileSystem fileSystem, string guestPath, bool readOnly = false);
+    public ManagedFileSystem? FileSystem { get; init; }
+}
+
+public sealed record MountSnapshot(string GuestPath, string HostDirectory, bool ReadOnly)
+{
+    /// <summary>A ManagedFileSystem's mount (it has no HostDirectory).</summary>
+    public bool IsManaged { get; }
+}
+```
+
+### Helpers
+
+```csharp
+/// <summary>A file system in memory that the host fills and reads and the guest reads and changes.</summary>
+public sealed class ManagedFileTree : ManagedFileSystem
+{
+    // The host's side: paths from the tree's root, parents made, nothing reported
+    public void WriteFile(string path, string text, UnixFileMode? mode = null);            // UTF-8, 0644
+    public void WriteFile(string path, ReadOnlySpan<byte> data, UnixFileMode? mode = null);
+    public void WriteFile(string path, Func<string> compute, UnixFileMode? mode = null);   // computed, 0444
+    public void WriteFile(string path, Func<byte[]> compute, UnixFileMode? mode = null);
+    public void AddFile(string path, Func<ManagedFileOpenContext, ManagedFile> open, UnixFileMode? mode = null);
+    public void AddFile(string path, Func<ManagedFileOpenContext, CancellationToken, ValueTask<ManagedFile>> open, UnixFileMode? mode = null);
+    public byte[] ReadFile(string path);
+    public string ReadText(string path);
+    public void CreateDirectory(string path, UnixFileMode? mode = null);                  // mkdir -p
+    public void CreateSymbolicLink(string path, string target);
+    public bool Delete(string path, bool recursive = false);
+    public void Move(string from, string to);
+    public IReadOnlyList<string> GetNames(string path = "/");
+    public ManagedFileInfo? GetInfo(string path);
+    public bool Exists(string path);
+
+    /// <summary>What the guest changed (Created, Written, Truncated, AttributesChanged, DirectoryCreated, SymbolicLinkCreated, Deleted, Renamed).</summary>
+    public event EventHandler<ManagedFileTreeChange>? Changed;
+}
+
+public sealed record ManagedFileTreeChange(ManagedFileTreeChangeKind Kind, string Path)
+{
+    public string? NewPath { get; init; }      // Renamed
+    public string? LinkTarget { get; init; }   // SymbolicLinkCreated
+}
+```
+
+- **A tree in memory** (upstream's `MemoryFs` and its plain object trees, which C# writes as calls). Its files are
+  of three kinds. A file of bytes is the guest's to read and write, and has a version that changes with its data, so
+  the guest caches it as it does a host file. A computed file is evaluated once per open, and the open file serves
+  that result; it says it is empty by path, as the files of /proc do (upstream evaluates it for a stat; here a stat
+  costs nothing, and the open file's fstat gives the size of what it serves), and it is read-only for the guest
+  (EACCES). A file the application opens is whatever its `ManagedFile` does: an exchange, a stream, a sink. Neither of
+  the last two has a version, so each of the guest's reads reaches it. Every guest method completes synchronously
+  (the open of a file added with an asynchronous open awaits it), so a tree is served on the connection's reader as
+  a host directory is.
+- The host's write of a path that is a file keeps that file (its inode number and the guest's open files) and gives
+  it the new content; an open file keeps its file after the path is renamed or deleted; `O_APPEND` writes at the end
+  the tree has, which may be ahead of the guest's idea of it. Names are owned by 1000:1000, as upstream's
+  (`FS_DEFAULT_OWNER`); the guest's chown changes them.
+- **`Changed`** reports what the guest did, on the thread of its request after the change and outside the tree's
+  lock; the host's own changes are not reported, and an exception from a handler is ignored.
+- **`FromBytes`** serves bytes at an offset (0 past their end). **`FromPipe`** is `ManagedDevice.FromPipe` for a file:
+  offsets are ignored, a read waits for output and returns what has been flushed, a write is taken whole and the next
+  waits while the input is past its pause threshold. The end of the file is `serve` returning; an exception from it
+  is the next read's error. When the guest closes the file its input is completed (after what was written) and its
+  token cancelled, so an application that wants all of a sink's input reads it without the token.
+
 ### Errors
 
 | The handler | The guest's call |
@@ -381,6 +484,10 @@ Upstream's model (`js/core/9p.ts`: the window, `PathGate`, the ordered chain of 
   the ESTALE marking of fids (`Invalidate`, `Renamed`) stays sound. Reads and writes of open files do not take it.
 - **One fid's changes in order.** Twrite, a Tsetattr of the size on an open file, Tfsync and Tclunk through one
   fid run after the earlier ones of that fid (a chain per fid). Treads run as they come.
+- **Short reads.** An open file remembers whether its open's qid.version was 0 (the guest reads it without its page
+  cache). After a read of it that returned fewer bytes than asked, but some, the next Tread of the fid at the offset
+  after them, for no more than the rest, is the client's ask for the rest ([The guest's side](#the-guests-side-unchanged)):
+  it is answered with 0 at once, without the file. Any other read clears that.
 - **Lifetimes.** A clunked fid's file is disposed once its calls in flight have returned (a read flushed before the
   clunk may still be running). A second Tversion, the end of the connection, or `P9Server.Remove` cancels every
   running request and disposes every file the same way.
@@ -388,11 +495,27 @@ Upstream's model (`js/core/9p.ts`: the window, `PathGate`, the ordered chain of 
 
 ### Snapshots
 
-`SnapshotBlocker` refuses a mount of a managed file system ("the mount at /srv/demo is served by a
-ManagedFileSystem") and, for a host directory, a session with requests running or waiting ("a request in flight").
-The connection's handled byte count becomes the bytes of the requests answered or dropped, which still equals what
-the connection received exactly when nothing is in flight. A guest task waiting for a 9p answer does not park
-either, so a blocking read fails a snapshot at the park first.
+As upstream's: a mount of a managed file system is saved and restored as a host directory's is, and the file system
+is the application's to give again, with what it keeps ("a `MemoryFs` passed again keeps the guest's changes; a new
+one has its own content").
+
+- **Taking one.** `SnapshotBlocker` refuses a session with requests running or waiting ("a request in flight"); the
+  connection's handled byte count is the bytes of the requests answered or dropped, which equals what the connection
+  received exactly when nothing is in flight. A guest task waiting for a 9p answer does not park either, so a read
+  the host holds fails a snapshot at the park first (its task did not park). The snapshot keeps the mount as a host
+  directory's (`MountSnapshot`, with an empty `HostDirectory`: `IsManaged`), and each fid's user (Tattach's
+  n_uname) and, for an open file, `O_APPEND` and whether the guest reads it without its page cache: a restored
+  session needs them to open the file again as it was opened, and to answer the guest's short reads as before.
+- **Restoring one.** `RestoreMounts` gives a file system for each saved mount, by guest path and read-only as it
+  was: a host directory (`new HostMount(directory, guestPath)`) or a `ManagedFileSystem` (`new HostMount(fileSystem,
+  guestPath)`), either for either kind of saved mount. Without one the restore is refused ("the snapshot has a
+  ManagedFileSystem mounted at /srv/tree, which this machine is not given"). The CLI can give only directories, and
+  says so for a managed mount.
+- **Open files** are opened again on it by path, before the kernel runs, as the user and with the access they were
+  opened with (`O_TRUNC` aside); one that is gone, no longer a file, fails to open, or was unlinked by the guest
+  while open answers ESTALE. An open that does not complete at once (an asynchronous `OpenAsync`) goes on while the
+  kernel runs, and the file's calls wait for it. What a `ManagedFile` held (a position of its own, data not yet
+  read) is not in the snapshot: the restored file starts from its open, at the guest's offsets.
 
 ### Host commands
 
@@ -422,8 +545,23 @@ caches dropped before each step; three of each, in two runs alternating with the
 | `cat` of 2000 files of 4 KiB in 20 directories | 5.0 to 6.0 s | 5.0 to 5.6 s |
 | `ls -lR` of them | 3.0 to 3.1 s | 2.5 to 3.2 s |
 
-The .NET SDK numbers of [dotnet-guest-performance.md](dotnet-guest-performance.md) were not measured again (the SDK
-was not fetched where this was built).
+The same files in a `ManagedFileTree` and in a host directory, both mounted read-only in one machine (Windows, x64,
+Release; the base shell, 256 MiB; the guest's caches dropped before each step, which the host timed; three of each,
+alternating; the guest read the same bytes from both):
+
+| | host directory | `ManagedFileTree` |
+|---|---|---|
+| `cat` of a 64 MiB file | 0.10 to 0.15 s | 0.08 to 0.13 s |
+| `cat` of 2000 files of 4 KiB in 20 directories | 3.1 to 3.6 s | 0.16 to 0.18 s |
+| `ls -lR` of them | 1.1 to 1.2 s | 0.06 to 0.07 s |
+
+The guest and the 9p round trips are the small part: the tree answers each request from memory, synchronously on
+the connection's reader, and the host directory's requests are file system calls of Windows (each also checks every
+directory on its path for a link), about 0.1 ms each for the 20,000 requests of these steps. A large file's reads
+are the guest copying 128 KiB at a time in both.
+
+The .NET SDK numbers of [dotnet-guest-performance.md](dotnet-guest-performance.md) were not measured again (the SDK,
+which `eng/fetch-guest-sdk.sh` fetches, was not where this was built).
 
 ## Testing
 
@@ -433,12 +571,23 @@ was not fetched where this was built).
   the late reply dropped) and of a waiting one; a file opened after its request was flushed, disposed; a remove that
   waits for the path requests before it and holds back those after it; writes of one fid in order; dispose after the
   calls in flight; the window full (the 257th waiting request stops the reader, which resumes); qid.version 0 for a
-  file without a version; errors as in the table. `HostDirectoryFileSystemTests` stay, on the new methods.
+  file without a version; the rest of a short read answered without the file (and asked of a cached one); errors as
+  in the table. `HostDirectoryFileSystemTests` stay, on the new methods. `ManagedFileTreeTests`: the host's side of a
+  tree (parents made, a write that keeps the file, moves and deletes), the guest's (holes and truncation filled with
+  zeros, `O_APPEND` at the tree's end, the rules of rename and delete, an open file that outlives its name, the
+  changes reported), computed files (once per open, empty and uncached by path, read-only), files the application
+  opens (synchronously and awaited); `FromBytes`; `FromPipe` as an exchange (the answer to the next read, all of the
+  input at the close, a cancelled read) and as a stream (its end, EPIPE after it, its error, the token at the
+  close). The snapshot format with a managed mount's fids (user, `O_APPEND`, direct).
 - **Integration tests** (`tests/Rulidot.Test`): a managed file system in the guest: `ls` of a listing that changes,
   `cat` of a computed file with size 0, `stat` of mode and owner, a write and a read through one descriptor (`exec
   3<>`), a read the host holds while another shell lists the mount, `timeout` killing a held read (the token
-  cancelled), EROFS from a read-only mount, one file system in two mounts; a snapshot refused with a managed mount;
-  the host directory tests as they are.
+  cancelled), EROFS from a read-only mount, one file system in two mounts. A `ManagedFileTree` in the guest: files of
+  the host and their change seen within a second, a computed file at each `cat`, an exchange over `FromPipe` read with
+  `head -n 1` (one `read(2)`), `mkdir`, `>`, `>>`, `mv`, `ln -s` reported to the host, a write to a computed file
+  refused. Snapshots: a quiet managed mount saved, a held read failing one; a tree's mount restored with a file of
+  bytes and a file opened asynchronously held open by the shell (both read on from where they were), refused without
+  the file system, and the host's and guest's changes there after it. The host directory tests as they are.
 
 ## Milestones
 
@@ -446,12 +595,17 @@ was not fetched where this was built).
    on them; `MountAsync` of a managed file system, `GuestMount.FileSystem`; snapshots refused; `TryGetHostPath`;
    the tests (`P9ServerTests`, `ManagedFileSystemTests`); [architecture.md](architecture.md) (Host directories: the
    departure from upstream's window goes) and the Public API list.
-2. **Helpers and a sample.** A tree in memory (`ManagedFileTree`: names to bytes, text, computed files and
-   subtrees, as upstream's plain object trees and `MemoryFs`), `ManagedFile.FromBytes`, `FromPipe` (an exchange or a
-   stream over `System.IO.Pipelines`, as `ManagedDevice.FromPipe`), a sample in `samples/` with the issue's shapes,
-   and the measurements of [Performance](#performance).
-3. **Snapshots** as upstream's: `RestoreMounts` given a `ManagedFileSystem` for a guest path, the session restored
-   on it and its files opened again by path (what they held is the file system's to keep).
+2. **Helpers and a sample** (done). A tree in memory (`ManagedFileTree`: files of bytes and text, computed files,
+   files the application opens, directories and links, as upstream's plain object trees and `MemoryFs`),
+   `ManagedFile.FromBytes`, `FromPipe` (an exchange or a stream over `System.IO.Pipelines`, as
+   `ManagedDevice.FromPipe`); the server's answer to the rest of a short read, which an exchange needed; the sample
+   `samples/Rulidot.Samples.FileSystems` with the issue's shapes (a tree with an exchange and a live log, a cache
+   listed as directories and serialized at each read, a wormhole between two machines over a `Channel<T>`); the
+   measurements of [Performance](#performance), but the .NET SDK's.
+3. **Snapshots** (done) as upstream's: a quiet managed mount saved, `RestoreMounts` given a `ManagedFileSystem`
+   (`HostMount(fileSystem, guestPath)`) for a guest path, the session restored on it and its files opened again by
+   path, as their users, without blocking the start on an asynchronous open (what they held is the file system's to
+   keep).
 
 ## Open questions
 
