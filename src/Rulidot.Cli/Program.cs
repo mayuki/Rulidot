@@ -497,9 +497,10 @@ internal sealed record CliOptions
                              whether the kernel's CPU runs the guest's code in a virtual machine of the host's
                              hypervisor: auto where this process can have one (the log says why not where it
                              cannot), required or the machine does not start. On Windows on x64 with
-                             the Windows Hypervisor Platform turned on, and on macOS on Apple silicon
-                             (Hypervisor.framework; an executable signed for it), with jit or no --cpu-engine.
-                             Default: RULIDOT_HYPERVISOR, else off
+                             the Windows Hypervisor Platform turned on, on Linux on x64 with KVM (/dev/kvm
+                             that the user may open), and on macOS on Apple silicon (Hypervisor.framework; an
+                             executable signed for it), with jit or no --cpu-engine. Default:
+                             RULIDOT_HYPERVISOR, else off
           --hypervisor-mode latency|efficiency
                              with a hypervisor: latency (no exits; a core beside the kernel's while the guest
                              runs) or efficiency (microseconds for each system call and fault; no core waits).

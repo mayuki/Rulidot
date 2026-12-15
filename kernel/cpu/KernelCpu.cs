@@ -93,8 +93,9 @@ public sealed unsafe partial class KernelCpu : IDisposable
     /// Whether the engine's code runs in a virtual machine of the host's hypervisor (<see cref="Hypervisors"/>):
     /// "off"; "auto", where this process can have one, and as ever where not (<see cref="Notes"/> says why);
     /// "required", and the CPU is not made where it cannot (it is for Windows on x64 with the Windows Hypervisor
-    /// Platform, machine code, and for macOS on Apple silicon, where it is the guest's own code that runs there, by
-    /// Hypervisor.framework, where the process has the entitlement for it). Null: what RULIDOT_HYPERVISOR says, or "off".
+    /// Platform and Linux on x64 with KVM, machine code, and for macOS on Apple silicon, where it is the guest's own
+    /// code that runs there, by Hypervisor.framework, where the process has the entitlement for it). Null: what
+    /// RULIDOT_HYPERVISOR says, or "off".
     /// </param>
     /// <param name="hypervisorMode">
     /// With a hypervisor, how the engine and the machine hand work to each other (<see cref="HypervisorModes"/>):
@@ -134,6 +135,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             throw new ArgumentException($"{(hypervisor is null ? "RULIDOT_HYPERVISOR" : "hypervisor")}: no such choice: {use} ({string.Join(", ", Hypervisors)})");
         if (!HypervisorModes.Contains(mode))
             throw new ArgumentException($"{(hypervisorMode is null ? "RULIDOT_HYPERVISOR_MODE" : "hypervisor mode")}: no such mode: {mode} ({string.Join(", ", HypervisorModes)})");
+        // (why not, as the platform says: /dev/kvm that this user cannot open, the Windows feature turned off)
         string? cannot = use == "off" ? null
             // (the guest's code as it is, which needs no code of the engine's, whether the process can have any or not; an
             // engine asked for by name is another wish)
@@ -167,8 +169,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
             IlHot = Env("RULIDOT_CPU_IL_HOT") is { } hot ? int.Parse(hot) : DefaultIlHot,
             // The engine runs every instruction itself, behind its blocks by its interpreter
             Complete = true,
-            // (generated code in a virtual machine of the Windows Hypervisor Platform, with the guest's
-            // memory by the machine's page tables; machine code)
+            // (generated code in a virtual machine of the host's hypervisor, the Windows Hypervisor Platform or KVM,
+            // with the guest's memory by the machine's page tables; machine code)
             Hypervisor = use != "off" && cannot is null,
             HypervisorRequired = use == "required",
             HypervisorEfficiency = mode == "efficiency",
@@ -222,7 +224,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             if (Interprets) notes.Add("the guest CPU engine makes no blocks: it interprets the guest's code");
             if (ReturnsAreChecked && !_options.Hypervisor) notes.Add("this process has a shadow stack: the guest CPU engine makes the guest's calls and returns jumps");
             if (RunsUnchanged) notes.Add($"the guest's code runs unchanged in a virtual machine of Hypervisor.framework ({HypervisorMode})");
-            else if (_options.Hypervisor) notes.Add($"the guest CPU engine runs its code in a virtual machine of the Windows Hypervisor Platform ({HypervisorMode})");
+            else if (_options.Hypervisor) notes.Add($"the guest CPU engine runs its code in a virtual machine of {GuestCpu.Hypervisor.PlatformName} ({HypervisorMode})");
             return [.. notes];
         }
     }
@@ -251,12 +253,13 @@ public sealed unsafe partial class KernelCpu : IDisposable
         CpuBackend.Il => "the guest CPU engine, blocks as CIL for the runtime's JIT",
         _ => $"the guest CPU engine, {(CpuEngine.DefaultHost == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64")} code"
             + (CpuEngine.DefaultHostIsEmulated ? " on an emulated CPU (RULIDOT_CPU_HOST)" : "")
-            + (_options.Hypervisor ? $" in a virtual machine of the Windows Hypervisor Platform ({HypervisorMode})" : ""),
+            + (_options.Hypervisor ? $" in a virtual machine of {GuestCpu.Hypervisor.PlatformName} ({HypervisorMode})" : ""),
     };
 
     /// <summary>How the engine and the virtual machine hand work to each other (the constructor's hypervisorMode).</summary>
     private string HypervisorMode => RunsUnchanged ? (_options.HypervisorEfficiency ? "efficiency: each side sleeps while the other works" : "latency: without exits")
-        : _options.HypervisorEfficiency ? "efficiency: with exits" : "latency: without exits";
+        : _options.HypervisorEfficiency ? $"efficiency: with exits{(GuestCpu.Hypervisor.ProcessorPerThread ? ", a virtual processor for each thread" : "")}"
+        : "latency: without exits";
 
     /// <summary>
     /// Whether the host checks returns against a shadow stack (Windows, on CPUs that have one): the engine then

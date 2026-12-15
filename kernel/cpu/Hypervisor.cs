@@ -6,27 +6,34 @@ using System.Runtime.InteropServices;
 namespace Rulidot.GuestCpu;
 
 /// <summary>
-/// A virtual machine of the Windows Hypervisor Platform for the engine's generated code to run in
-/// (<see cref="CpuEngineOptions.Hypervisor"/>): one virtual processor in 64-bit mode at CPL 3, whose
-/// page tables are the engine's to fill. The host's own memory is the machine's (each reservation that the
-/// machine needs is mapped whole, at a guest-physical address of its own, and nothing is copied); the engine's code,
-/// its state, a stack and the register files are at their host addresses (identity), and a guest page at
-/// <see cref="GuestBase"/> plus its guest address, so that generated code reaches the guest's memory by
-/// [R15 + address] with R15 = <see cref="GuestBase"/>, without a look into a TLB: the processor's own paging does
-/// that, and a page that is not there yet is a page fault that comes back here (<see cref="Run"/>).
+/// A virtual machine of the host's hypervisor for the engine's generated code to run in
+/// (<see cref="CpuEngineOptions.Hypervisor"/>): the Windows Hypervisor Platform on Windows
+/// (<see cref="WhpHypervisor"/>), KVM on Linux (<see cref="KvmHypervisor"/>). One virtual processor in 64-bit mode
+/// for each of the machine's CPUs, whose page tables the engine fills. The host's own memory is the machine's (each
+/// range of the host's that the machine needs is mapped whole, at a guest-physical address of its own, and nothing
+/// is copied); the engine's code, its state, a stack and the register files are at their host addresses
+/// (identity), and a guest page at <see cref="GuestBase"/> plus its guest address, so that generated code reaches
+/// the guest's memory by [R15 + address] with R15 = <see cref="GuestBase"/>, without a look into a TLB: the
+/// processor's own paging does that, and a page that is not there yet is a page fault that comes back here.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The platform's calls are <see cref="WhpProcessor"/>'s (the partition that the machine's CPUs share, the host's
-/// memory in it, the virtual processor's registers and runs); what is of x64 is here: the processor's mode and
-/// page tables, the exits, and the code of the machine's own (Hypervisor.Spin.cs).
+/// What is here is of x64 and the same on every platform: the processor's mode, the machine's page tables, and
+/// the code of the machine's own and the mailbox by which calls and page faults go between the host and the machine
+/// (Hypervisor.Mailbox.cs). The platform's calls are its processor's (<see cref="WhpProcessor"/>,
+/// <see cref="KvmProcessor"/>: the partition or VM that the machine's CPUs share, the host's memory in it, a virtual
+/// processor's registers and runs), which know nothing of x64; what a platform's machine adds of x64 is how its
+/// processor's registers are set and how its exits are read (Hypervisor.Whp.cs, Hypervisor.Kvm.cs).
 /// </para>
 /// <para>
 /// The guest's addresses are of 48 bits. 4-level paging has 48 bits of canonical addresses, in two halves; the base
 /// puts a guest address below 2^47 into the upper half and one above it into the lower half, where the host's own
 /// are: the two meet only where the guest maps a page at 2^47 plus an address of the engine's, which is refused
-/// (<see cref="MapGuest"/>). 5-level paging would give room for both, but the platform does not offer it to a
-/// partition on the machines at hand.
+/// (<see cref="MapGuest"/>). An aarch64 Linux has its user space above 2^47 (programs at 0xAAAA..., the stack
+/// and what is mapped below it at 0xFFFF...), which lands at 0x2AAA... and 0x7FFF... of the lower half: where a
+/// Linux host maps its own memory too. The engine's own memory is put far from those there
+/// (<see cref="AllocateOwn"/>). 5-level paging would give room for both, but WHP does not offer it to a partition on
+/// the machines at hand.
 /// </para>
 /// <para>
 /// What this is not: a sandbox. Guest code reaches every page of the machine's linear space through the base: an
@@ -35,7 +42,7 @@ namespace Rulidot.GuestCpu;
 /// it) would close that and cost two instructions an access.
 /// </para>
 /// </remarks>
-internal sealed unsafe partial class Hypervisor : IDisposable
+internal abstract unsafe partial class Hypervisor : IDisposable
 {
     /// <summary>Added to a guest address (in R15) for the linear address of the guest's byte in the machine.</summary>
     public const ulong GuestBase = 0xFFFF_8000_0000_0000;
@@ -43,15 +50,57 @@ internal sealed unsafe partial class Hypervisor : IDisposable
     // Page table entries: the bits used, and one of the bits the processor leaves to software, which marks the
     // engine's own pages (mapped at their host addresses)
     private const ulong PteP = 1, PteW = 2, PteU = 4, PteA = 0x20, PteD = 0x40, PteOwn = 0x200, PteNx = 1UL << 63, PteAddress = 0x000F_FFFF_FFFF_F000;
-    private const int PortExit = 0x10;
 
-    // Exit reasons (WHV_RUN_VP_EXIT_REASON) and exceptions (WHV_EXCEPTION_TYPE)
-    public const uint ExitIoPort = 2, ExitException = 0x1002, ExitCanceled = 0x2001;
+    /// <summary>The exception of a page fault.</summary>
     public const int ExceptionPageFault = 14;
 
-    // This engine's virtual processor, in the partition that the machine's CPUs share
-    private WhpProcessor? _cpu;
-    private WhpProcessor Cpu => _cpu!;
+    /// <summary>Which platform: the Windows Hypervisor Platform on Windows, KVM on Linux.</summary>
+    public static string PlatformName => OperatingSystem.IsWindows() ? "the Windows Hypervisor Platform" : "KVM";
+
+    /// <summary>With exits, a virtual processor for each thread that runs an engine (KVM before Linux 6.13: <see cref="KvmHypervisor.PerThread"/>).</summary>
+    public static bool ProcessorPerThread => OperatingSystem.IsLinux() && KvmHypervisor.PerThread;
+
+    /// <summary>A setting of the machine's, of the environment: RULIDOT_CPU_WHP or RULIDOT_CPU_KVM and the suffix, as RULIDOT_CPU_KVM_AROUND.</summary>
+    public static string? Setting(string suffix) => Environment.GetEnvironmentVariable((OperatingSystem.IsWindows() ? "RULIDOT_CPU_WHP" : "RULIDOT_CPU_KVM") + suffix);
+
+    /// <summary>
+    /// Whether this process can have such a machine: Windows or Linux on x64, with the platform there and usable
+    /// (asked the first time this is: KVM's /dev/kvm is opened then, and stays so).
+    /// </summary>
+    public static bool IsAvailable => Unavailable is null;
+
+    /// <summary>Why this process cannot have such a machine, for a host's log (null: it can; <see cref="IsAvailable"/>).</summary>
+    public static string? Unavailable => s_unavailable.Value;
+
+    private static readonly Lazy<string?> s_unavailable = new(() => RuntimeInformation.ProcessArchitecture != Architecture.X64
+        ? $"this process is {RuntimeInformation.ProcessArchitecture}: it is for Windows on x64 with the Windows Hypervisor Platform, Linux on x64 with KVM, and macOS on Apple silicon"
+        : OperatingSystem.IsWindows() ? WhpProcessor.Unavailable
+        : OperatingSystem.IsLinux() ? KvmProcessor.Unavailable
+        : $"{RuntimeInformation.OSDescription} has neither the Windows Hypervisor Platform nor KVM: it is for Windows on x64 with the Windows Hypervisor Platform, Linux on x64 with KVM, and macOS on Apple silicon");
+
+    /// <summary>
+    /// The platform's machine, with a virtual processor for this engine: the Windows Hypervisor Platform's
+    /// (<see cref="WhpHypervisor"/>) or KVM's (<see cref="KvmHypervisor"/>).
+    /// </summary>
+    /// <param name="spin">
+    /// The virtual processor never leaves the machine to say what generated code did, on a thread of its own
+    /// (<see cref="Spinning"/>, the latency mode); otherwise every way out of generated code and every page fault is
+    /// an exit, of microseconds each (the efficiency mode).
+    /// </param>
+    /// <param name="share">
+    /// What the engines of the machine's other CPUs share of it (<see cref="NewShare"/>): the partition or VM, made by
+    /// the first of them, in which this engine takes a virtual processor of its own; null: a machine of one CPU.
+    /// </param>
+    /// <param name="processors">The virtual processors of the machine, where this engine makes it: one for each CPU the machine may have.</param>
+    public static Hypervisor Create(bool spin, object[]? share, int processors)
+        => OperatingSystem.IsWindows() ? new WhpHypervisor(spin, share, processors) : new KvmHypervisor(spin, share, processors);
+
+    /// <summary>
+    /// What the engines of a machine's CPUs share of their virtual machine: the first CPU's makes it, the others are
+    /// given it (KVM's on Linux; elsewhere WHP's, whose first item macOS's CPUs take for whether they run the guest's
+    /// code unchanged: CpuEnginePeers.AllUnchanged).
+    /// </summary>
+    public static object[] NewShare() => OperatingSystem.IsLinux() ? KvmProcessor.NewShare() : WhpProcessor.NewShare();
 
     // The page tables: pages of a reservation that is the machine's from the start, committed as they are taken
     private byte* _tables;
@@ -59,7 +108,7 @@ internal sealed unsafe partial class Hypervisor : IDisposable
     private const ulong TablesBytes = 1UL << 30;
     private ulong _tablesUsed, _tablesCommitted;
     private readonly Stack<ulong> _freeTables = new();
-    private ulong _root;
+    protected ulong _root;
 
     // Which of the 512 entries of the top table hold the engine's pages, and which the guest's
     private readonly bool[] _ownTop = new bool[512], _guestTop = new bool[512];
@@ -67,38 +116,57 @@ internal sealed unsafe partial class Hypervisor : IDisposable
     private readonly List<ulong> _sharedGuest = [];
     // The linear addresses at which each page of guest memory (by its host address) is mapped writable
     private readonly Dictionary<nint, List<ulong>> _writable = [];
-    private bool _guestMapped, _flushPending;
+    private bool _guestMapped;
+    /// <summary>A mapping was changed or taken away: the processor may know the old one until its TLB is flushed.</summary>
+    protected bool _flushPending;
+
+    /// <summary>
+    /// How many times a flush was asked for (<see cref="FlushLater"/>): where an engine has several virtual
+    /// processors (KVM's, one for each thread that runs it), each flushes before it runs if it has not since the last.
+    /// </summary>
+    protected long _flushesAsked;
+
+    /// <summary>The processor's TLB is to be flushed before it runs generated code again (<see cref="_flushPending"/>).</summary>
+    protected void FlushLater()
+    {
+        _flushPending = true;
+        _flushesAsked++;
+    }
+
+    private bool _keepMemory;
+
+    /// <summary>This engine's virtual processor: its number in the machine.</summary>
+    public abstract uint Processor { get; }
+
+    /// <summary>Runs of the virtual processor (or processors), and the time in them (Stopwatch's ticks).</summary>
+    public abstract long Runs { get; }
+    public abstract long Ticks { get; }
+
+    /// <summary>How many of the machine's ranges of the host's memory this engine has looked up.</summary>
+    protected abstract int Reservations { get; }
 
     public long IoExits, PageFaults, Mapped, Unmapped, Clears, Flushes;
 
-    /// <summary>Whether this process can have such a machine: Windows on x64 with the platform's feature on.</summary>
-    public static bool IsAvailable { get; } = RuntimeInformation.ProcessArchitecture == Architecture.X64 && WhpProcessor.IsAvailable;
+    /// <inheritdoc cref="Create"/>
+    protected Hypervisor(bool spin) => Spinning = spin;
 
-    /// <param name="spin">
-    /// The virtual processor never leaves the machine to say what generated code did (<see cref="Spinning"/>);
-    /// otherwise every way out of generated code and every page fault is an exit, of microseconds each.
-    /// </param>
-    /// <param name="share">
-    /// What the engines of the machine's other CPUs share of it (<see cref="WhpProcessor.NewShare"/>): the partition,
-    /// made by the first of them, in which this engine takes a virtual processor of its own; null: a machine of one CPU.
-    /// </param>
-    /// <param name="processors">The partition's virtual processors, where this engine makes it: one for each CPU the machine may have.</param>
-    public Hypervisor(bool spin = false, object[]? share = null, int processors = 1)
+    /// <summary>
+    /// The machine's page tables, its own page and the virtual processor's registers, once the platform's machine
+    /// has a virtual processor for this engine (<see cref="Create"/>); what is made goes again if anything fails.
+    /// </summary>
+    protected void Open()
     {
-        if (!IsAvailable) throw new PlatformNotSupportedException("the Windows Hypervisor Platform is not available (Windows on x64, with the feature turned on)");
-        Spinning = spin;
         try
         {
-            _cpu = new WhpProcessor(share, processors, partition =>
-            {
-                ulong exits = 1UL << 2; // exceptions come back as exits
-                WhpProcessor.SetProperty(partition, 0x1, &exits, 8, "the extended exits");
-                // #DE, #BP, #UD, #DF, #GP, #PF, #AC, #XM: none of them is the machine's to handle, and only #PF is
-                // expected (spinning: a page fault is the machine's own, its handler asks the host by the mailbox)
-                ulong exceptions = 1UL << 0 | 1UL << 3 | 1UL << 6 | 1UL << 8 | 1UL << 13 | (spin ? 0 : 1UL << 14) | 1UL << 17 | 1UL << 19;
-                WhpProcessor.SetProperty(partition, 0x2, &exceptions, 8, "the exception exits");
-            });
-            Start(spin);
+            _tables = AllocateHost(TablesBytes, commit: false, exec: false);
+            if (_tables == null) throw new OutOfMemoryException("the page tables' reservation");
+            // (the first memory mapped: where the process's memory is another partition's already, WHP fails here)
+            Private(_tables, (nuint)TablesBytes);
+            _tablesGpa = GpaOf(_tables);
+            _root = NewTable();
+            MakeSystem();
+            StartProcessor();
+            if (Spinning) StartThread();
         }
         catch
         {
@@ -107,40 +175,35 @@ internal sealed unsafe partial class Hypervisor : IDisposable
         }
     }
 
-    private void Start(bool spin)
-    {
-        _tables = (byte*)VirtualAlloc(0, (nuint)TablesBytes, MemReserve, PageReadWrite);
-        if (_tables == null) throw new OutOfMemoryException("the page tables' reservation");
-        // (the first memory mapped: where the process's memory is another partition's already, this fails)
-        _tablesGpa = Cpu.GpaOf(_tables);
-        Private(_tables);
-        _root = NewTable();
+    // ---- what a platform does ----
 
-        Set(0x1C, 0x8001_0033);                                         // CR0: PG, WP, NE, ET, MP, PE
-        Set(0x1E, _root);                                               // CR3
-        Set(0x1F, 1UL << 5 | 1UL << 9 | 1UL << 10 | 1UL << 18);         // CR4: PAE, OSFXSR, OSXMMEXCPT, OSXSAVE
-        Set(0x2001, 1UL << 8 | 1UL << 10 | 1UL << 11);                  // EFER: LME, LMA, NXE
-        Set(0x27, 7);                                                   // XCR0: x87, SSE, AVX
-        Set(0x2004, 0x0007_0406_0007_0406);                             // PAT: write-back
-        Set(0x19, 0, 0x67UL | 0x28UL << 32 | 0x8BUL << 48);             // TR: a busy TSS, never read
-        if (!spin)
-        {
-            // 64-bit mode at CPL 3: whatever generated code does that it should not (a privileged instruction) is
-            // an exception, which comes back. No interrupts, no descriptor tables: nothing is delivered in the machine.
-            Segment(0x13, 0x1B, 0xA0FB);                                // CS: 64-bit code, DPL 3
-            foreach (uint s in (ReadOnlySpan<uint>)[0x14, 0x15, 0x12, 0x16, 0x17]) Segment(s, 0x23, 0xC0F3); // SS, DS, ES, FS, GS
-            Set(0x11, 0x3002);                                          // RFLAGS: IOPL 3 (OUT is the way back)
-            Commit();
-            return;
-        }
-        StartSpinning();
-    }
+    /// <summary>The virtual processor's registers, as the machine's own page (<see cref="MakeSystem"/>) and the page tables have them.</summary>
+    protected abstract void StartProcessor();
+
+    /// <summary>The engine's virtual processor goes (the platform's processor), and the machine with the last of its CPUs'.</summary>
+    protected abstract void DisposeProcessor();
+
+    /// <summary>The platform's part of the report (<see cref="Report"/>), from "; " on, or "".</summary>
+    protected virtual string ReportPlatform() => "";
+
+    /// <summary>What the platform counted of its own, as a line for a host's log (KVM's statistics); null: nothing.</summary>
+    public virtual string? PlatformCounts() => null;
+
+    // ---- guest-physical memory ----
 
     /// <summary>
-    /// A reservation of this engine's own (its code, its state, its stack): taken out of the machine when the engine
-    /// goes, while the machine's other CPUs go on in it (<see cref="WhpProcessor.Private"/>).
+    /// The guest-physical address of a byte of the host's: the range of the host's that holds it is the machine's
+    /// whole the first time one of its bytes is asked for (the platform's processor's), committed or not; what is
+    /// committed later is there as it is.
     /// </summary>
-    public void Private(void* host) => Cpu.Private(host);
+    public abstract ulong GpaOf(void* host);
+
+    /// <summary>
+    /// Memory of this engine's own (its code, its state, its stack), of so many bytes, made the machine's: taken out
+    /// of the machine when the engine goes, while the machine's other CPUs go on in it (and the host may use the
+    /// address for something else). Before any of it is mapped otherwise.
+    /// </summary>
+    public abstract void Private(void* host, nuint bytes);
 
     // ---- page tables ----
 
@@ -153,7 +216,7 @@ internal sealed unsafe partial class Hypervisor : IDisposable
             if (_tablesUsed + 4096 > TablesBytes) throw new OutOfMemoryException("the machine's page tables");
             if (_tablesUsed + 4096 > _tablesCommitted)
             {
-                if (VirtualAlloc((nint)(_tables + _tablesCommitted), 64 << 10, MemCommit, PageReadWrite) == 0) throw new OutOfMemoryException("the machine's page tables");
+                if (!CommitHost(_tables + _tablesCommitted, 64 << 10)) throw new OutOfMemoryException("the machine's page tables");
                 _tablesCommitted += 64 << 10;
             }
             gpa = _tablesGpa + _tablesUsed;
@@ -194,7 +257,7 @@ internal sealed unsafe partial class Hypervisor : IDisposable
             if (_guestTop[top]) throw new InvalidOperationException($"the engine's memory at {page:x} lies where guest pages are mapped");
             _ownTop[top] = true;
             ulong* leaf = Leaf(page, make: true);
-            *leaf = Cpu.GpaOf((void*)page) | PteP | PteU | PteA | PteD | PteOwn | (write ? PteW : 0) | (execute ? 0 : PteNx);
+            *leaf = GpaOf((void*)page) | PteP | PteU | PteA | PteD | PteOwn | (write ? PteW : 0) | (execute ? 0 : PteNx);
         }
     }
 
@@ -217,10 +280,10 @@ internal sealed unsafe partial class Hypervisor : IDisposable
         ulong* leaf = Leaf(linear, make: true);
         ulong was = *leaf;
         if ((was & PteOwn) != 0) return false;
-        ulong gpa = Cpu.GpaOf(host);
+        ulong gpa = GpaOf(host);
         bool same = (was & PteP) != 0 && (was & PteAddress) == gpa;
         if (same && ((was & PteW) != 0 || !write)) return true;
-        if ((was & PteP) != 0 && !same) _flushPending = true; // (another page there: the processor may know the old one)
+        if ((was & PteP) != 0 && !same) FlushLater(); // (another page there: the processor may know the old one)
         if (write || (same && (was & PteW) != 0))
         {
             if (!_writable.TryGetValue((nint)host, out List<ulong>? at)) _writable[(nint)host] = at = [];
@@ -246,7 +309,7 @@ internal sealed unsafe partial class Hypervisor : IDisposable
         ulong* leaf = Leaf(GuestBase + (vpage << 12), make: false);
         if (leaf == null || (*leaf & PteP) == 0 || (*leaf & PteOwn) != 0) return;
         *leaf = 0;
-        _flushPending = true;
+        FlushLater();
         Unmapped++;
     }
 
@@ -270,7 +333,7 @@ internal sealed unsafe partial class Hypervisor : IDisposable
         _sharedGuest.Clear();
         _writable.Clear();
         _guestMapped = false;
-        _flushPending = true;
+        FlushLater();
         Clears++;
 
         void Free(ulong table, int level)
@@ -288,102 +351,60 @@ internal sealed unsafe partial class Hypervisor : IDisposable
     public void WriteProtect(byte* host)
     {
         if (!_writable.Remove((nint)host, out List<ulong>? at)) return;
-        ulong gpa = Cpu.GpaOf(host);
+        ulong gpa = GpaOf(host);
         foreach (ulong linear in at)
         {
             ulong* leaf = Leaf(linear, make: false);
             if (leaf == null || (*leaf & (PteP | PteW)) != (PteP | PteW) || (*leaf & PteAddress) != gpa) continue;
             *leaf &= ~PteW;
-            _flushPending = true;
+            FlushLater();
         }
     }
 
     // ---- the virtual processor ----
 
-    /// <summary>What a run of the virtual processor came back with.</summary>
-    public struct Exit
-    {
-        public uint Reason;
-        public ulong Rip, Rflags;
-        /// <summary>The bytes of the instruction that exited, where the platform says (an I/O port's).</summary>
-        public uint InstructionLength;
-        /// <summary>An I/O port exit: the port, and RAX.</summary>
-        public ushort Port;
-        public ulong Rax;
-        /// <summary>An exception: which, its error code, and its parameter (CR2 of a page fault).</summary>
-        public int Exception;
-        public uint ErrorCode;
-        public ulong Address;
-    }
-
-    private void Set(uint name, ulong low, ulong high = 0) => Cpu.Set(name, low, high);
-
-    private void Segment(uint name, ushort selector, ushort attributes) => Set(name, 0, 0xFFFF_FFFFUL | (ulong)selector << 32 | (ulong)attributes << 48);
-
-    private void Commit()
-    {
-        // (spinning, the machine's thread commits registers of its own, and the TLB is flushed by the mailbox's word)
-        if (_flushPending && !Spinning)
-        {
-            Set(0x1E, _root); // CR3 again: the processor forgets every translation (no global pages here)
-            _flushPending = false;
-            Flushes++;
-        }
-        Cpu.Commit();
-    }
+    /// <summary>
+    /// A call of generated code at function (the host's convention: four arguments), on the stack at rsp, which the
+    /// machine makes when it runs next (<see cref="Await"/>).
+    /// </summary>
+    public abstract void Call(ulong function, ulong rsp, ulong a0, ulong a1, ulong a2, ulong a3);
 
     /// <summary>
-    /// The registers of a call into generated code: RIP at a trampoline (`call r11`, then the port's OUT), the
-    /// stack, the four arguments of Windows' convention and the function in R11.
+    /// Waits for the call to return (true, with what it returned) or for a page fault in it (false), which the host
+    /// answers by <see cref="Resume"/> or <see cref="Redirect"/> before it waits again.
     /// </summary>
-    public void Call(ulong trampoline, ulong rsp, ulong function, ulong a0, ulong a1, ulong a2, ulong a3)
+    /// <exception cref="HypervisorException">The machine stopped otherwise: an exit or an exception that is not a page fault.</exception>
+    public abstract bool Await(out ulong rax, out Fault fault);
+
+    /// <summary>The faulting instruction runs again (its page is mapped now).</summary>
+    public abstract void Resume();
+
+    /// <summary>The machine goes on at rip, not at the faulting instruction.</summary>
+    public abstract void Redirect(ulong rip);
+
+    /// <summary>
+    /// A page fault in the machine, or (<see cref="ErrorGeneral"/> in the error code) a general protection fault of
+    /// generated code: an access at a guest address of more than 48 bits, whose linear address is not canonical.
+    /// </summary>
+    public struct Fault
     {
-        Set(0x10, trampoline);
-        Set(0x04, rsp);
-        Set(0x0B, function);
-        Set(0x01, a0);
-        Set(0x02, a1);
-        Set(0x08, a2);
-        Set(0x09, a3);
+        public ulong Address, Rip, Rflags;
+        public uint ErrorCode;
     }
 
-    /// <summary>The virtual processor goes on at another address when it runs next.</summary>
-    public void Jump(ulong rip) => Set(0x10, rip);
+    /// <summary>In <see cref="Fault.ErrorCode"/>: a general protection fault, not a page fault (its address is not known).</summary>
+    public const uint ErrorGeneral = 0x8000_0000;
 
-    /// <summary>Runs the virtual processor until it exits.</summary>
-    public Exit Run()
-    {
-        Commit();
-        // WHV_RUN_VP_EXIT_CONTEXT of x64: the reason; WHV_VP_EXIT_CONTEXT at 8 (the instruction's length in the low
-        // bits of the byte at 10, RIP at 32, RFLAGS at 40); then, at 48, an I/O port access (its port at 72, RAX at
-        // 80) or an exception (its type at 72, error code at 76, parameter at 80)
-        byte* exit = Cpu.Run();
-        var e = new Exit { Reason = *(uint*)exit, Rip = *(ulong*)(exit + 32), Rflags = *(ulong*)(exit + 40), InstructionLength = exit[10] & 0xFu };
-        if (e.Reason == ExitIoPort)
-        {
-            IoExits++;
-            e.Port = *(ushort*)(exit + 72);
-            e.Rax = *(ulong*)(exit + 80);
-        }
-        else if (e.Reason == ExitException)
-        {
-            e.Exception = exit[72];
-            e.ErrorCode = *(uint*)(exit + 76);
-            e.Address = *(ulong*)(exit + 80);
-            if (e.Exception == ExceptionPageFault) PageFaults++;
-        }
-        return e;
-    }
-
-    /// <summary>The trampoline's bytes: call r11; out 0x10, al; int3.</summary>
-    public static ReadOnlySpan<byte> Trampoline => [0x41, 0xFF, 0xD3, 0xE6, PortExit, 0xCC];
+    /// <summary>The exception of a general protection fault.</summary>
+    public const int ExceptionGeneral = 13;
 
     /// <summary>What the machine did, for a log.</summary>
     public string Report() =>
-        $"[host] cpu: the Windows Hypervisor Platform{(Spinning ? $" without exits: {Calls:N0} calls and {SpunFaults:N0} page faults by the mailbox, {Parks:N0} times the machine's thread slept, {HostSleeps:N0} times the host's ({Wakes:N0} woken by the machine);" : ":")} {Cpu.Runs:N0} runs of the virtual processor in {Stopwatch.GetElapsedTime(0, Cpu.Ticks).TotalMilliseconds:F0} ms "
-        + $"({Stopwatch.GetElapsedTime(0, Cpu.Ticks).TotalNanoseconds / Math.Max(1, Cpu.Runs):F0} ns each), {IoExits:N0} ways out of generated code, {PageFaults:N0} page faults; "
+        $"[host] cpu: {PlatformName}{(Spinning ? $" without exits: {Calls:N0} calls and {SpunFaults:N0} page faults by the mailbox, {Parks:N0} times the machine's thread slept, {HostSleeps:N0} times the host's ({Wakes:N0} woken by the machine);" : Mailbox ? $" with exits: {Calls:N0} calls and {SpunFaults:N0} page faults by the mailbox;" : ":")} {Runs:N0} runs of the virtual processor in {Stopwatch.GetElapsedTime(0, Ticks).TotalMilliseconds:F0} ms "
+        + $"({Stopwatch.GetElapsedTime(0, Ticks).TotalNanoseconds / Math.Max(1, Runs):F0} ns each), {IoExits:N0} ways out of generated code, {PageFaults:N0} page faults; "
         + $"{Mapped:N0} guest pages mapped, {Unmapped:N0} unmapped, {Clears:N0} times all, {Flushes:N0} flushes of the processor's TLB; "
-        + $"{_tablesUsed / 4096:N0} pages of page tables ({_freeTables.Count:N0} free), virtual processor {Cpu.Index} of the machine, {Cpu.Reservations} reservations of the host's in use";
+        + $"{_tablesUsed / 4096:N0} pages of page tables ({_freeTables.Count:N0} free), virtual processor {Processor} of the machine, {Reservations} ranges of the host's in use"
+        + ReportPlatform();
 
     /// <summary>
     /// The engine's virtual processor goes, and its own memory out of the machine; the machine goes with the last
@@ -391,17 +412,85 @@ internal sealed unsafe partial class Hypervisor : IDisposable
     /// </summary>
     public void Dispose()
     {
-        StopSpinning();
-        _cpu?.Dispose();
-        if (_tables != null) VirtualFree((nint)_tables, 0, MemRelease);
-        if (_system != null) VirtualFree((nint)_system, 0, MemRelease);
+        // (a machine's thread that would not stop may still use the page tables and the machine's own page: they stay)
+        _keepMemory |= !StopSpinning();
+        DisposeProcessor();
+        if (!_keepMemory)
+        {
+            if (_tables != null) FreeHost(_tables, (nuint)TablesBytes);
+            if (_system != null) FreeHost(_system, SystemBytes);
+        }
         _tables = _system = null;
     }
 
     // ---- the host's memory ----
 
-    private const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000, PageReadWrite = 0x04;
+    /// <summary>
+    /// Memory of the host's that reads as zero: reserved only, to be committed in parts (<see cref="CommitHost"/>;
+    /// Windows; elsewhere it is there once it is touched), or committed. At near, where the address space is free
+    /// there (Linux), else anywhere.
+    /// </summary>
+    protected static byte* AllocateHost(ulong bytes, bool commit, bool exec, nint near = 0)
+    {
+        if (OperatingSystem.IsWindows())
+            return (byte*)VirtualAlloc(0, (nuint)bytes, MemReserve | (commit ? MemCommit : 0), exec ? PageExecuteReadWrite : PageReadWrite);
+        int flags = MapPrivate | MapAnonymous | MapNoReserve | (near != 0 ? MapFixedNoReplace : 0);
+        nint p = mmap(near, (nuint)bytes, ProtRead | ProtWrite | (exec ? ProtExec : 0), flags, -1, 0);
+        if (p == -1) return null;
+        // (a kernel without MAP_FIXED_NOREPLACE takes the address as a hint, and may put the memory elsewhere)
+        if (near != 0 && p != near) { munmap(p, (nuint)bytes); return null; }
+        return (byte*)p;
+    }
 
-    [LibraryImport("kernel32", SetLastError = true)] private static partial nint VirtualAlloc(nint address, nuint size, uint type, uint protect);
-    [LibraryImport("kernel32", SetLastError = true)] private static partial int VirtualFree(nint address, nuint size, uint type);
+    /// <summary>Reserved memory committed (Windows; elsewhere nothing is to be done).</summary>
+    protected static bool CommitHost(byte* at, nuint bytes)
+        => !OperatingSystem.IsWindows() || VirtualAlloc((nint)at, bytes, MemCommit, PageReadWrite) != 0;
+
+    protected static void FreeHost(byte* at, nuint bytes)
+    {
+        if (OperatingSystem.IsWindows()) VirtualFree((nint)at, 0, MemRelease);
+        else munmap((nint)at, bytes);
+    }
+
+    // Where the engine's own memory goes on Linux: from 16 TiB up, where an aarch64 Linux's user space, which has
+    // its programs at 0xAAAA... and its mappings at 0xFFFF... down, has nothing to put at 2^47 above it
+    // (0x9000_0000_0000 up), and where a Linux host maps nothing of its own (its programs are at 0x55..., its
+    // mappings at 0x7F... down)
+    private const long OwnFirst = 0x1000_0000_0000, OwnLast = 0x2000_0000_0000, LargePage = 2 << 20;
+    private static long s_ownNext = OwnFirst;
+
+    /// <summary>
+    /// Memory of the engine's own that the machine maps at the host's address (<see cref="MapOwn"/>), committed, at a
+    /// multiple of 2 MiB: on Linux where the guest's addresses do not come to (<see cref="OwnFirst"/>), so that the
+    /// guest's pages and the engine's do not meet in the machine's linear space; null where there is no room there
+    /// (and the caller puts it anywhere). It is freed as memory of the size asked for (munmap). Each load of the
+    /// kernel's assembly has its own count, and finds the addresses that another took taken.
+    /// </summary>
+    public static byte* AllocateOwn(nuint bytes, bool exec)
+    {
+        if (OperatingSystem.IsWindows()) return null;
+        long room = ((long)bytes + LargePage - 1) & ~(LargePage - 1);
+        for (int tries = 0; tries < 256; tries++)
+        {
+            long at = Interlocked.Add(ref s_ownNext, room) - room;
+            if (at + room > OwnLast) return null;
+            byte* p = AllocateHost(bytes, commit: true, exec, (nint)at);
+            if (p != null) return p;
+        }
+        return null;
+    }
+
+    private const int ProtRead = 1, ProtWrite = 2, ProtExec = 4, MapPrivate = 2, MapAnonymous = 0x20, MapNoReserve = 0x4000, MapFixedNoReplace = 0x100000;
+    protected const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000, PageReadWrite = 0x04, PageExecuteReadWrite = 0x40;
+
+    [LibraryImport("libc", SetLastError = true)] private static partial nint mmap(nint addr, nuint length, int prot, int flags, int fd, nint offset);
+    [LibraryImport("libc")] private static partial int munmap(nint addr, nuint length);
+    [LibraryImport("kernel32", SetLastError = true)] protected static partial nint VirtualAlloc(nint address, nuint size, uint type, uint protect);
+    [LibraryImport("kernel32", SetLastError = true)] protected static partial int VirtualFree(nint address, nuint size, uint type);
+}
+
+/// <summary>The virtual machine stopped otherwise than generated code can: what it did, and where (the host's address in generated code), if known.</summary>
+internal sealed class HypervisorException(string message, ulong rip = 0) : InvalidOperationException(message)
+{
+    public ulong Rip { get; } = rip;
 }

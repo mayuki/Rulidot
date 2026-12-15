@@ -55,10 +55,15 @@ internal sealed unsafe class FuzzCases : IGuestPages, IDisposable
     {
         NoChain = true, AlwaysSaveFlags = !lazyFlags, Mapped = mapped, HostArchitecture = _host,
         Peers = shared ? new CpuEnginePeers() : null, Backend = _backend, DecodedPages = DecodedPages ?? new CpuEngineOptions().DecodedPages,
+        Hypervisor = Hypervisor, HypervisorEfficiency = !HypervisorSpin,
     }, this);
 
     /// <summary>The engines' <see cref="CpuEngineOptions.DecodedPages"/>; null: the default.</summary>
     public int? DecodedPages { get; init; }
+
+    /// <summary>The engines' code in a virtual machine (<see cref="CpuEngineOptions.Hypervisor"/>), by exits or (<see cref="HypervisorSpin"/>, the latency mode) by its mailbox.</summary>
+    public bool Hypervisor { get; init; }
+    public bool HypervisorSpin { get; init; }
 
     // ---- what to run ----
 
@@ -384,7 +389,11 @@ internal sealed unsafe class FuzzCases : IGuestPages, IDisposable
     /// </summary>
     /// <param name="own">Not 0: so many instructions by the engine's own interpreter (CpuEngine.Interpreter.cs), not as a block.</param>
     /// <param name="again">On the registers of the test before (<see cref="Start"/>), not on new ones.</param>
-    public (CpuExit Exit, int Ran)? Run(CpuEngine e, ulong pc, int own = 0, bool again = false)
+    /// <param name="whole">
+    /// Not 0: the test's length, and the engine goes on where it came back before its end (a block that ends at an
+    /// access in two pages, which runs alone; in a virtual machine none does): how the test ends, not how its blocks are cut.
+    /// </param>
+    public (CpuExit Exit, int Ran)? Run(CpuEngine e, ulong pc, int own = 0, bool again = false, int whole = 0)
     {
         if (again) Buffer.MemoryCopy(Start, Regs, RegsSize, RegsSize);
         else
@@ -410,6 +419,11 @@ internal sealed unsafe class FuzzCases : IGuestPages, IDisposable
         if (e.Translate(pc) != TranslateResult.Native) return null;
         long budget = Budget;
         CpuExit exit = e.Run(Regs, ref budget);
+        for (ulong at; whole > 0 && exit == CpuExit.Block && budget > 0 && (at = ((ulong*)Regs)[32]) > pc && at < pc + (ulong)whole * 4;)
+        {
+            if (e.Translate(at) != TranslateResult.Native) break;
+            exit = e.Run(Regs, ref budget);
+        }
         if (exit == CpuExit.Fault) exit = CpuExit.HandBack; // (for a test both are: this instruction has not run)
         if (exit is not (CpuExit.Block or CpuExit.HandBack)) throw new InvalidOperationException($"the engine came back with {exit} at {((ulong*)Regs)[32]:x}");
         *(uint*)(Regs + OffNzcv) = CpuEngine.NzcvFromFlags(e.Flags);

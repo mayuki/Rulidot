@@ -100,11 +100,12 @@ public sealed class CpuEngineOptions
     public nint FixedOffsetBase { get; init; }
     public bool FixedOffset { get; init; }
     /// <summary>
-    /// Generated code runs in a virtual machine of the Windows Hypervisor Platform (Hypervisor.cs), and
-    /// reaches guest memory at [R15 + address] through the machine's page tables, which the engine fills from the
-    /// guest's as it fills the TLB: no look into a TLB in generated code (CpuEngine.Hypervisor.cs). Windows on x64,
-    /// machine code (KernelCpu's hypervisor). Several CPUs (<see cref="Peers"/>) share the machine: a virtual
-    /// processor each in one partition. Where the machine cannot be had, the engine runs its code as ever.
+    /// Generated code runs in a virtual machine of the host's hypervisor (Hypervisor.cs: the Windows Hypervisor
+    /// Platform on Windows, KVM on Linux), and reaches guest memory at [R15 + address] through the machine's page
+    /// tables, which the engine fills from the guest's as it fills the TLB: no look into a TLB in generated code
+    /// (CpuEngine.Hypervisor.cs). x64, machine code (KernelCpu's hypervisor). Several CPUs (<see cref="Peers"/>)
+    /// share the machine: a virtual processor each in one partition (one VM). Where the machine cannot be had, the
+    /// engine runs its code as ever.
     /// On macOS on Apple silicon it is the guest's own code that runs in a virtual machine (Hypervisor.framework),
     /// unchanged, and the engine makes no blocks (CpuEngine.Unchanged.cs): with <see cref="Complete"/>, and with
     /// <see cref="IGuestPages.Memory"/>.
@@ -115,7 +116,7 @@ public sealed class CpuEngineOptions
     /// <summary>
     /// With <see cref="Hypervisor"/>: every way out of generated code and every page fault is an exit (the
     /// efficiency mode); otherwise the virtual processor stays in the machine on a thread of its own and the two
-    /// hand calls and faults to each other through memory (the latency mode, Hypervisor.Spin.cs).
+    /// hand calls and faults to each other through memory (the latency mode, Hypervisor.Mailbox.cs).
     /// </summary>
     public bool HypervisorEfficiency { get; init; }
     /// <summary>With <see cref="Hypervisor"/>: how many CPUs the machine may have, which is how many virtual processors its partition is made with.</summary>
@@ -294,7 +295,7 @@ public sealed class CpuEnginePeers
         {
             _told = new();
             _pairs = new();
-            _machine = WhpProcessor.NewShare();
+            _machine = GuestCpu.Hypervisor.NewShare();
         }
     }
 
@@ -669,7 +670,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     public static bool ReturnsAreChecked { get; } = OperatingSystem.IsWindows() && ShadowStackPolicy();
 
     /// <summary>Guest calls and returns as the host's own: what the options ask for, where the host allows it.</summary>
-    internal bool CallRet => Opt.CallRet && (!ReturnsAreChecked || (InVm && Environment.GetEnvironmentVariable("RULIDOT_CPU_WHP_CALLRET") != "0"));
+    internal bool CallRet => Opt.CallRet && (!ReturnsAreChecked || (InVm && GuestCpu.Hypervisor.Setting("_CALLRET") != "0"));
 
     private int _stubCalls, _stubReturns;
 
@@ -724,9 +725,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
         {
             // (generated code in a virtual machine: the machine first, since what is made, the ways in and out too, is made for it)
             if (options.Hypervisor && !AppleHypervisor.IsHost) MakeHypervisor();
-            _state = (byte*)MapMemory(StateSize, exec: false, commit: true);
+            _state = (byte*)MapMemory(StateSize, exec: false, commit: true, own: _vm is not null);
             _codeBytes = options.CodeCacheBytes;
-            _code = OperatingSystem.IsMacOS() ? MapCodeMacOS((nuint)_codeBytes, out _toWritable) : (byte*)MapMemory((nuint)_codeBytes, exec: true, commit: !OperatingSystem.IsWindows());
+            _code = OperatingSystem.IsMacOS() ? MapCodeMacOS((nuint)_codeBytes, out _toWritable) : (byte*)MapMemory((nuint)_codeBytes, exec: true, commit: !OperatingSystem.IsWindows(), own: _vm is not null);
             A64.ToWritable = _toWritable;
             _codeEnd = _code + _codeBytes;
             // (x64: a guest instruction is 28 bytes of code and 13 of stubs. arm64: what rarely runs is behind each
@@ -1435,12 +1436,16 @@ public sealed unsafe partial class CpuEngine : IDisposable
                     if (Opt.NoChain && reason == ExitUnsupported) return CpuExit.Block;
                     continue;
                 case ExitFault:
-                    // (in a virtual machine) An access to a page that the guest may not access so: pc at the
-                    // instruction, and what its stretch was charged for it and those after it given back
-                    pc = _vmFaultPc;
-                    budget += _vmFaultGive;
-                    _faults++; _vmGuestFaults++;
-                    return CpuExit.Fault;
+                    {
+                        // (in a virtual machine) An access that the guest may not make: pc at the instruction, what
+                        // its stretch was charged for it and those after it given back, and the instruction by the
+                        // engine's interpreter, which says what it is
+                        pc = _vmFaultPc;
+                        budget += _vmFaultGive;
+                        if (!VmGuestFault(x, ref budget, out CpuExit way)) return way;
+                        if (Opt.NoChain) return CpuExit.Block;
+                        continue;
+                    }
                 case ExitNotKept:
                     throw new InvalidOperationException("generated code came back with RSI, RDI or a vector register from XMM6 changed, which Windows' calling convention has it keep");
                 default:
@@ -2554,7 +2559,6 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (_vm is not null)
         {
             _vm.Dispose();
-            UnmapMemory((nint)_vmTrampoline, 4096);
             UnmapMemory((nint)_vmStack, VmStackBytes);
         }
         if (_managed) { NativeMemory.AlignedFree(_state); return; }
@@ -2569,9 +2573,10 @@ public sealed unsafe partial class CpuEngine : IDisposable
 
     /// <summary>
     /// Memory of the host's that reads as zero. Without commit it is address space only, to be committed in parts
-    /// (Windows; elsewhere memory is there once it is touched, and nothing is to be done).
+    /// (Windows; elsewhere memory is there once it is touched, and nothing is to be done). Own: memory that a virtual
+    /// machine maps at its own address, which on Linux goes where the guest's pages do not (Hypervisor.AllocateOwn).
     /// </summary>
-    private static nint MapMemory(nuint size, bool exec, bool commit)
+    private static nint MapMemory(nuint size, bool exec, bool commit, bool own = false)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -2583,11 +2588,15 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (OperatingSystem.IsMacOS()) return MapMemoryMacOS(size); // (never to run: that is MapCodeMacOS)
         const int PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4, MAP_PRIVATE = 2, MAP_ANONYMOUS = 0x20, MAP_NORESERVE = 0x4000;
         const int MADV_HUGEPAGE = 14;
-        // Two more MiB, to start at a multiple of 2 MiB: the code and the tables are worth large pages
-        nint p = mmap(0, size + (2 << 20), PROT_READ | PROT_WRITE | (exec ? PROT_EXEC : 0), MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (p == -1) throw new OutOfMemoryException($"mmap of {size} bytes failed ({Marshal.GetLastPInvokeError()})");
-        nint aligned = (p + (2 << 20) - 1) & ~(nint)((2 << 20) - 1);
-        if (aligned != p) munmap(p, (nuint)(aligned - p));
+        nint aligned = own ? (nint)GuestCpu.Hypervisor.AllocateOwn(size, exec) : 0;
+        if (aligned == 0)
+        {
+            // Two more MiB, to start at a multiple of 2 MiB: the code and the tables are worth large pages
+            nint p = mmap(0, size + (2 << 20), PROT_READ | PROT_WRITE | (exec ? PROT_EXEC : 0), MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            if (p == -1) throw new OutOfMemoryException($"mmap of {size} bytes failed ({Marshal.GetLastPInvokeError()})");
+            aligned = (p + (2 << 20) - 1) & ~(nint)((2 << 20) - 1);
+            if (aligned != p) munmap(p, (nuint)(aligned - p));
+        }
         if (Environment.GetEnvironmentVariable("RULIDOT_CPU_HUGEPAGES") != "0") madvise(aligned, size, MADV_HUGEPAGE);
         return aligned;
     }

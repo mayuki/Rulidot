@@ -63,4 +63,86 @@ public class DistroImagesTests
             cache.Delete(recursive: true);
         }
     }
+
+    // Windows does not let a file be replaced while another thread or process replaces or reads it: a fetch that
+    // meets another one in the cache has to come out of it with what it was asked for.
+
+    private static async Task AtOnceAsync(int fetches, Func<int, Task> fetch, CancellationToken cancellationToken)
+    {
+        using var start = new Barrier(fetches);
+        await Task.WhenAll(Enumerable.Range(0, fetches).Select(i => Task.Factory.StartNew(async () =>
+        {
+            start.SignalAndWait(cancellationToken);
+            await fetch(i);
+        }, cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()));
+    }
+
+    [Fact]
+    public async Task IndexesAreFetchedAndReadFromTheCacheAtOnce()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var cache = Directory.CreateTempSubdirectory("rulidot-distros-");
+        using var client = new HttpClient(new Release());
+        using var offline = new HttpClient(new Offline());
+        var options = new DistroFetchOptions { CacheDirectory = cache.FullName, HttpClient = client, ReleaseUrl = "https://example.invalid/" };
+        try
+        {
+            await DistroImages.GetIndexAsync(options, token);
+            await AtOnceAsync(16, async i =>
+            {
+                // (every fourth has no network, and reads the copy that the others replace)
+                var mine = i % 4 == 0 ? options with { HttpClient = offline } : options;
+                for (int n = 0; n < 50; n++) Assert.Equal("test", Assert.Single((await DistroImages.GetIndexAsync(mine, token)).Distros).Name);
+            }, token);
+            Assert.Equal("distros.json", Assert.Single(cache.GetFiles("*", SearchOption.AllDirectories)).Name);
+        }
+        finally
+        {
+            cache.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnImageIsFetchedManyTimesAtOnce(bool corrupt)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var cache = Directory.CreateTempSubdirectory("rulidot-distros-");
+        var release = new Release();
+        release.Resume.SetResult();
+        using var client = new HttpClient(release);
+        var options = new DistroFetchOptions { CacheDirectory = cache.FullName, HttpClient = client, ReleaseUrl = "https://example.invalid/" };
+        try
+        {
+            for (int n = 0; n < 20; n++)
+            {
+                if (n > 0)
+                {
+                    string image = cache.GetFiles("test.erofs", SearchOption.AllDirectories)[0].FullName;
+                    if (corrupt) File.WriteAllBytes(image, new byte[512]);
+                    else cache.GetDirectories()[0].Delete(recursive: true);
+                }
+                await AtOnceAsync(8, async _ =>
+                {
+                    string path = await DistroImages.FetchAsync("test", options, token);
+                    // (nobody replaces an image that was good when its fetch ended; of several fetches that found a
+                    // corrupt one, the last may come when the first has ended)
+                    if (!corrupt) Assert.Equal(new byte[1024], await File.ReadAllBytesAsync(path, token));
+                }, token);
+                Assert.Equal(new byte[1024], File.ReadAllBytes(cache.GetFiles("test.erofs", SearchOption.AllDirectories)[0].FullName));
+                Assert.Equal(["distros.json", "test.erofs", "test.erofs.verified"], cache.GetFiles("*", SearchOption.AllDirectories).Select(f => f.Name).Order());
+            }
+        }
+        finally
+        {
+            cache.Delete(recursive: true);
+        }
+    }
+
+    private sealed class Offline : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => throw new HttpRequestException("no network");
+    }
 }

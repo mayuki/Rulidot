@@ -36,9 +36,7 @@ public sealed unsafe partial class CpuEngine
 
     /// <summary>Why this process can have no virtual machine of the host's hypervisor for the guest's code or the engine's, or null.</summary>
     internal static string? WhyNoHypervisor()
-        => AppleHypervisor.IsHost ? AppleHypervisor.WhyNot()
-            : HypervisorSupported ? null
-            : "it is for Windows on x64 with the Windows Hypervisor Platform turned on, and for macOS on Apple silicon";
+        => AppleHypervisor.IsHost ? AppleHypervisor.WhyNot() : HypervisorUnsupported;
 
     /// <summary>An address space's tables, made from the guest's.</summary>
     private sealed class Shadow
