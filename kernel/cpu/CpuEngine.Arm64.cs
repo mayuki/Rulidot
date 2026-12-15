@@ -35,6 +35,9 @@ internal readonly record struct Arm64Features(bool Aes, bool Pmull, bool Sha1, b
 
             static bool Has(uint feature) => CpuEngine.IsProcessorFeaturePresent(feature) != 0;
         }
+        if (OperatingSystem.IsMacOS())
+            return new(CpuEngine.MacOSHas("FEAT_AES"), CpuEngine.MacOSHas("FEAT_PMULL"), CpuEngine.MacOSHas("FEAT_SHA1"), CpuEngine.MacOSHas("FEAT_SHA256"),
+                CpuEngine.MacOSHas("FEAT_SHA512"), CpuEngine.MacOSHas("FEAT_SHA3"), CpuEngine.MacOSHas("FEAT_LSE"), CpuEngine.MacOSHas("FEAT_LRCPC"));
         // Linux: AT_HWCAP
         ulong caps = CpuEngine.getauxval(16);
         return new((caps & 1 << 3) != 0, (caps & 1 << 4) != 0, (caps & 1 << 5) != 0, (caps & 1 << 6) != 0, (caps & 1 << 21) != 0, (caps & 1 << 17) != 0,
@@ -182,9 +185,9 @@ public sealed unsafe partial class CpuEngine
             return null;
         }
         _poolNext[r] = veneer + 16;
-        *(uint*)veneer = 0x58000050;        // ldr x16, the word behind the BR
-        *(uint*)(veneer + 4) = 0xD61F0200;  // br x16 (X16 is free between two guest instructions, and a jump to a block is between two)
-        *(ulong*)(veneer + 8) = (ulong)target;
+        A64.Write(veneer, 0x58000050);      // ldr x16, the word behind the BR
+        A64.Write(veneer + 4, 0xD61F0200);  // br x16 (X16 is free between two guest instructions, and a jump to a block is between two)
+        *Writable((ulong*)(veneer + 8)) = (ulong)target;
         CodeWritten(veneer, veneer + 8);
         _veneers.Add((r, (nint)target), (nint)veneer);
         _veneersMade++;
@@ -200,7 +203,7 @@ public sealed unsafe partial class CpuEngine
     {
         byte* to = Near(at, target);
         if (to == null) return false;
-        if ((*(uint*)at & 0x7C000000) == 0x14000000) Arm64Asm.Patch(at, to); else Arm64Asm.WriteB(at, to);
+        if ((*(uint*)at & 0x7C000000) == 0x14000000) A64.Patch(at, to); else A64.WriteB(at, to);
         CodeWritten(at, at + 4);
         return true;
     }
@@ -271,7 +274,7 @@ public sealed unsafe partial class CpuEngine
         a.CmpRR(true, 0, 1);
         byte* same = a.Branch(Arm64Asm.WordBCond(Arm64Asm.Eq));
         a.Msr(Arm64Asm.Fpcr, 1);
-        Arm64Asm.Patch(same, a.P);
+        a.Patch(same, a.P);
         for (int v = 0; v < 32; v += 2) a.StpQ(v, v + 1, S1, 288 + 16 * v);
         // Whatever guest calls had pushed goes, and the entry under them that no return matches
         a.Ldr(3, 1, State, SSpBase);
@@ -350,7 +353,7 @@ public sealed unsafe partial class CpuEngine
         a.CmpRR(true, 9, 10);
         byte* same = a.Branch(Arm64Asm.WordBCond(Arm64Asm.Eq));
         a.Msr(Arm64Asm.Fpcr, 10);
-        Arm64Asm.Patch(same, a.P);
+        a.Patch(same, a.P);
         a.Ldr(2, 9, S1, 272);
         a.Msr(Arm64Asm.Fpsr, 9);
         for (int v = 0; v < 32; v += 2) a.LdpQ(v, v + 1, S1, 288 + 16 * v);
@@ -392,7 +395,7 @@ public sealed unsafe partial class CpuEngine
         byte* cond = (byte*)site.CondAt;
         if (cond != null && Arm64Asm.Reaches(cond, target))
         {
-            Arm64Asm.Patch(cond, target);
+            A64.Patch(cond, target);
             CodeWritten(cond, cond + 4);
         }
         return true;
@@ -429,6 +432,7 @@ public sealed unsafe partial class CpuEngine
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         if (Emulated is not null) Emulated.CodeWritten(from, to);
         else if (OperatingSystem.IsWindows()) FlushInstructionCache(GetCurrentProcess(), from, (nuint)(to - from));
+        else if (OperatingSystem.IsMacOS()) sys_icache_invalidate(from, (nuint)(to - from));
         else __clear_cache(from, to);
         _codeFlushTicks += System.Diagnostics.Stopwatch.GetTimestamp() - start;
         _codeFlushes++;
@@ -436,7 +440,7 @@ public sealed unsafe partial class CpuEngine
 
     private long _codeFlushes, _codeFlushTicks;
 
-    // (the compiler's runtime library, which the .NET runtime itself is linked against)
+    // (Linux: the compiler's runtime library, which the .NET runtime itself is linked against)
     [LibraryImport("libgcc_s.so.1")]
     private static partial void __clear_cache(void* start, void* end);
 

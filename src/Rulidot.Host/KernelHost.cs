@@ -24,7 +24,9 @@ public enum GuestCpuEngine
     IL,
     /// <summary>
     /// Blocks as machine code that the engine writes itself, the first time code is reached, and the interpreter
-    /// for what has no translation: x64 (with AVX2) and arm64, on Linux and Windows. The fastest.
+    /// for what has no translation: x64 (with AVX2) on Linux and Windows, arm64 on Linux, Windows and macOS (there
+    /// not under the dotnet command, which macOS lets run no such code, but by the application's own executable).
+    /// The fastest.
     /// </summary>
     Jit,
 }

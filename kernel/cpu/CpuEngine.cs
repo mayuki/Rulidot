@@ -528,10 +528,12 @@ public sealed unsafe partial class CpuEngine : IDisposable
     public bool FaultExec { get; private set; }
 
     /// <summary>
-    /// Whether this process can have an engine: it makes x64 code for Linux and for Windows (their two calling
-    /// conventions at its entry, mmap or VirtualAlloc for its memory), and its code uses LZCNT, TZCNT and, for
-    /// vectors and floating point, AVX2.
+    /// Whether this process can have an engine that makes machine code: x64 code for Linux and for Windows (their
+    /// two calling conventions at its entry, mmap or VirtualAlloc for its memory), which uses LZCNT, TZCNT and, for
+    /// vectors and floating point, AVX2; arm64 code for those two and for macOS, where macOS lets the process run it.
     /// </summary>
+    public static bool IsSupported => Supports(DefaultHost);
+
     /// <summary>
     /// Whether this process can have an engine whose blocks are made as CIL (<see cref="CpuBackend.Il"/>), on any
     /// architecture: a 64-bit runtime that compiles dynamic methods.
@@ -544,7 +546,10 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// </summary>
     public static bool AloneSupported => Environment.Is64BitProcess;
 
-    public static bool IsSupported => Supports(DefaultHost);
+    /// <summary>What a process needs for <see cref="IsSupported"/>, for a message that says it has not.</summary>
+    internal static string Needs => RuntimeInformation.ProcessArchitecture == Architecture.Arm64 && OperatingSystem.IsMacOS()
+        ? "macOS lets this process run no code that is not signed, since its executable has a hardened runtime without the entitlement com.apple.security.cs.allow-unsigned-executable-memory. The dotnet command is such an executable; the application's own is not, unless it was signed so"
+        : "it makes x64 code, with AVX2, LZCNT and BMI1, for Linux and Windows, and arm64 code for Linux, Windows and macOS";
 
     /// <summary>Whether this process can have an engine that makes code of the instruction set (<see cref="CpuEngineOptions.HostArchitecture"/>).</summary>
     public static bool Supports(Architecture host) => host switch
@@ -553,7 +558,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             && System.Runtime.Intrinsics.X86.Lzcnt.X64.IsSupported && System.Runtime.Intrinsics.X86.Bmi1.X64.IsSupported
             && System.Runtime.Intrinsics.X86.Avx2.IsSupported,
         // (arm64 code on its own CPU, or on an emulated one where there is a Unicorn to load)
-        Architecture.Arm64 => RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? OperatingSystem.IsLinux() || OperatingSystem.IsWindows() : Arm64Emulated.IsAvailable,
+        Architecture.Arm64 => RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? OperatingSystem.IsLinux() || OperatingSystem.IsWindows() || MacOSRunsUnsignedCode : Arm64Emulated.IsAvailable,
         _ => false,
     };
 
@@ -613,7 +618,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         _alone = options.Backend == CpuBackend.None;
         _managed = il || _alone;
         if (_alone ? !AloneSupported : il ? !IlSupported : !Supports(options.HostArchitecture))
-            throw new PlatformNotSupportedException(_alone ? "the guest CPU engine needs a 64-bit process" : il ? "blocks made as CIL need a 64-bit runtime that compiles dynamic methods" : "the guest CPU engine makes x64 code (with AVX2, LZCNT, BMI1) or arm64 code, for Linux and Windows");
+            throw new PlatformNotSupportedException(_alone ? "the guest CPU engine needs a 64-bit process" : il ? "blocks made as CIL need a 64-bit runtime that compiles dynamic methods" : $"the guest CPU engine can make no machine code in this process: {Needs}");
         if (_alone && (!options.Complete || options.FixedOffset)) throw new ArgumentException("an engine that makes no blocks runs everything itself, on the TLB (Complete, and not FixedOffset)");
         // (blocks made as CIL, or none: no code of either instruction set)
         Arm = !_managed && options.HostArchitecture == Architecture.Arm64;
@@ -636,7 +641,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
         {
             _state = (byte*)MapMemory(StateSize, exec: false, commit: true);
             _codeBytes = options.CodeCacheBytes;
-            _code = (byte*)MapMemory((nuint)_codeBytes, exec: true, commit: !OperatingSystem.IsWindows());
+            _code = OperatingSystem.IsMacOS() ? MapCodeMacOS((nuint)_codeBytes, out _toWritable) : (byte*)MapMemory((nuint)_codeBytes, exec: true, commit: !OperatingSystem.IsWindows());
+            A64.ToWritable = _toWritable;
             _codeEnd = _code + _codeBytes;
             // (x64: a guest instruction is 28 bytes of code and 13 of stubs. arm64: what rarely runs is behind each
             // block's own code, within the reach of its branches, and there is no far part to speak of)
@@ -1083,7 +1089,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         ref ulong pc = ref x[32];
         if (*(int*)(_state + SPoll) != 0) TakeAnnounced();
         if (_mapWanted is not null) ChangeMap();
-        if (OperatingSystem.IsWindows()) *(nuint*)(_state + SSpFloor) = StackFloor();
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()) *(nuint*)(_state + SSpFloor) = StackFloor();
         while (true)
         {
             // (the engine alone: a slice ends where its budget does, or an interrupt waits)
@@ -1139,7 +1145,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
                         {
                             // (arm64: a jump that cannot be linked now, for want of a veneer, is not said to be)
                             bool linked = !Arm || LinkArm64(site, (byte*)target.Entry);
-                            if (linked && site.GuardAt != 0) *(uint*)site.GuardAt = target.Page.Id;
+                            if (linked && site.GuardAt != 0) *Writable((uint*)site.GuardAt) = target.Page.Id;
                             if (!Arm) Asm.Patch32((byte*)site.PatchAt, (byte*)target.Entry);
                             host = target.Entry;
                             goto enter;
@@ -1187,11 +1193,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
                         {
                             // A load that checked for its group's stores: on in the form that checks each access
                             // for what it is. Where that keeps happening, without asking here first
-                            if ((uint)info >> MissFailedShift < MissFailedMost) site->Info = info + (1 << MissFailedShift);
+                            if ((uint)info >> MissFailedShift < MissFailedMost) Writable(site)->Info = info + (1 << MissFailedShift);
                             else if (Arm)
                             {
                                 // (the two instructions before the site go to the engine; behind it is the way on)
-                                Arm64Asm.WriteB((byte*)site - 8, (byte*)site + sizeof(MissSite));
+                                A64.WriteB((byte*)site - 8, (byte*)site + sizeof(MissSite));
                                 CodeWritten((byte*)site - 8, (byte*)site - 4);
                             }
                             else
@@ -2337,6 +2343,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (_managed) { NativeMemory.AlignedFree(_state); return; }
         UnmapMemory((nint)_state, StateSize);
         UnmapMemory((nint)_code, (nuint)_codeBytes);
+        if (_toWritable != 0) UnmapMemory((nint)_code + _toWritable, (nuint)_codeBytes);
     }
 
     // ---- the host's memory and stack ----
@@ -2356,6 +2363,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             if (q == 0) throw new OutOfMemoryException($"VirtualAlloc of {size} bytes failed ({Marshal.GetLastPInvokeError()})");
             return q;
         }
+        if (OperatingSystem.IsMacOS()) return MapMemoryMacOS(size); // (never to run: that is MapCodeMacOS)
         const int PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4, MAP_PRIVATE = 2, MAP_ANONYMOUS = 0x20, MAP_NORESERVE = 0x4000;
         const int MADV_HUGEPAGE = 14;
         // Two more MiB, to start at a multiple of 2 MiB: the code and the tables are worth large pages
@@ -2377,16 +2385,18 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private static nuint t_stackFloor;
 
     /// <summary>
-    /// Windows: the lowest address of this thread's stack that guest calls may push to. The stack ends where it was
-    /// reserved to, however much of it the thread has used so far, and past its end is an exception that nothing
-    /// in generated code can take. (Elsewhere the engine is run on stacks that have the megabyte to spare.)
+    /// Windows and macOS: the lowest address of this thread's stack that guest calls may push to. The stack ends
+    /// where it was reserved to, however much of it the thread has used so far, and past its end is an exception
+    /// that nothing in generated code can take. (On Linux the engine is run on stacks that have the megabyte to spare.)
     /// </summary>
     private static nuint StackFloor()
     {
         const int kept = 128 << 10; // (what is left below the floor: for whatever else comes to run on this stack)
         if (t_stackFloor == 0)
         {
-            GetCurrentThreadStackLimits(out nuint low, out _);
+            nuint low;
+            if (OperatingSystem.IsMacOS()) low = StackEndMacOS();
+            else GetCurrentThreadStackLimits(out low, out _);
             t_stackFloor = low + kept;
         }
         return t_stackFloor;

@@ -23,7 +23,7 @@ public unsafe class DecodedFormTests
     private static TestMachine NewMachine(CpuBackend backend, int decodedPages)
     {
         if (backend == CpuBackend.Il) Assert.SkipUnless(CpuEngine.IlSupported, "blocks as CIL need a 64-bit process that compiles dynamic code");
-        else if (backend == CpuBackend.Native) Assert.SkipUnless(CpuEngine.IsSupported, "the engine makes x64 code (AVX2, BMI) and arm64 code, for Linux and Windows");
+        else if (backend == CpuBackend.Native) Assert.SkipUnless(CpuEngine.IsSupported, "the engine makes x64 code (AVX2, BMI) and arm64 code, where the host lets the process run it");
         return new TestMachine(new CpuEngineOptions { Backend = backend, Complete = true, SvcExits = true, DecodedPages = decodedPages });
     }
 
