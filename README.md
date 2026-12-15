@@ -261,6 +261,7 @@ system's. Off Windows the guest has no graphics card with 3D, so GL apps render 
 | `--cpus N` | The guest's CPUs (default 1, at most 16; more than one run the SMP kernel, as the CLI's `--cpus`) |
 | `--data FILE` | The data disk (default above) |
 | `--no-precompile` | Run the kernel compiled at start-up instead of the precompiled one |
+| `--hypervisor off\|auto\|required`, `--hypervisor-mode latency\|efficiency` | Whether the guest's code runs in a virtual machine of the host's hypervisor, and how, as the CLI's (default `off`) |
 | `--no-gl` | No graphics card for the guest: GL apps render in software (by default they render on the host's GPU when virglrenderer is there) |
 | `--tz NAME\|none` | The time zone of the commands run in the guest, an IANA name such as `UTC` or `America/New_York` (default: the host's); `none` leaves them the guest's own (UTC) |
 | `--verbose` | Log the compositor's protocol traces (window, pointer and state changes) |

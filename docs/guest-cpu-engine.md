@@ -2569,7 +2569,7 @@ guest's code (KVM, the Windows Hypervisor Platform on Arm64, Hypervisor.framewor
 
 `LinuxMachineOptions.Hypervisor` and `HypervisorMode` (and `KernelOptions`'s, `ContainerEngineOptions`'s, which a
 container's helper process is told with `--hypervisor` and `--hypervisor-mode`); `--hypervisor off|auto|required`
-and `--hypervisor-mode latency|efficiency` for the CLI, the desktop app and `rulic` (before its command, as
+and `--hypervisor-mode latency|efficiency` for the CLI, the desktop apps and `rulic` (before its command, as
 Docker's global options go: `rulic --hypervisor auto run ...`). What none of them names is what the environment
 says, `RULIDOT_HYPERVISOR` and `RULIDOT_HYPERVISOR_MODE`, which a container's helper process has from the process
 that starts it. The kernel's CPU is told them as "hypervisor" and "hypervisor_mode" (One file with the kernel,
