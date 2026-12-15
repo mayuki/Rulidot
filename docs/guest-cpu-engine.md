@@ -2784,9 +2784,10 @@ Seconds in the base shell by the guest's clock, the best of three boots, one CPU
 | CoreCLR's runtime checks (Debian), the first time | 1.07 | 0.36 | 0.47 |
 | and the tenth | 0.28 | 0.15 | 0.25 |
 
-So code that computes takes a third to a half of the machine code's time (but for `sha256sum`, which takes
-nearly as long), and a program that is new to the engine gains much, since nothing is made of it. A system call costs 0.2 µs for the engine's 0.1, and 5.7 in the efficiency
-mode, where two threads are woken for each: that mode is for guests that compute, or for hosts with no core to spare.
+So code that computes takes a third to a half of the machine code's time (but for `sha256sum`, which takes nearly as
+long), and a program that is new to the engine gains much, since nothing is made of it. A system call costs 0.2 µs for
+the engine's 0.1, and 5.7 in the efficiency mode, where two threads are woken for each: that mode is for guests that
+compute, or for hosts with no core to spare.
 
 **What was run**: the unit tests (`UnchangedTests`); the tests under the kernel with `RULIDOT_HYPERVISOR=auto`, of which
 three fail that count the engine's blocks, since there are none; programs on one CPU and on four in both modes against

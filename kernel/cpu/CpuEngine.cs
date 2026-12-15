@@ -1185,7 +1185,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         ref ulong pc = ref x[32];
         if (*(int*)(_state + SPoll) != 0) TakeAnnounced();
         if (_mapWanted is not null) ChangeMap();
-        if ((OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()) && _vm is null) *(nuint*)(_state + SSpFloor) = StackFloor();
+        if ((OperatingSystem.IsWindows() && _vm is null) || OperatingSystem.IsMacOS()) *(nuint*)(_state + SSpFloor) = StackFloor();
         while (true)
         {
             // (the engine alone: a slice ends where its budget does, or an interrupt waits)
