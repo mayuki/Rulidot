@@ -2124,6 +2124,10 @@ it):
    and at the megabyte), `INCSSP` would drop as many from the shadow stack, and a guest return that goes
    elsewhere leaves both stacks as they are. That is the tenth back, and needs a CPU with shadow stacks to be
    tried on, which the machine of these measurements does not show.
+8. **Programs that start often, and small system calls**: what the kernel's entries and exits, a new address
+   space and a task switch cost, beside upstream, what was changed for them and what is left there (the host's
+   predictor of returns after a way out of generated code first among it) is
+   [process-start-performance.md](process-start-performance.md).
 
 ### Where the machine code stands, and what to take up next
 
