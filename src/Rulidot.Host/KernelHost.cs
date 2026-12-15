@@ -31,6 +31,41 @@ public enum GuestCpuEngine
     Jit,
 }
 
+/// <summary>
+/// Whether the kernel's CPU runs the guest's code in a virtual machine of the host's hypervisor
+/// (docs/guest-cpu-engine.md). So far that is the engine's machine code in a virtual machine of the Windows
+/// Hypervisor Platform, on Windows on x64, where the processor's own paging takes the place of the engine's TLB.
+/// </summary>
+public enum GuestCpuHypervisor
+{
+    /// <summary>What the environment variable RULIDOT_HYPERVISOR says (off, auto or required), else <see cref="Off"/>.</summary>
+    Default,
+    /// <summary>No virtual machine.</summary>
+    Off,
+    /// <summary>A virtual machine where the process can have one; the engine as ever where not, and the log says why.</summary>
+    Auto,
+    /// <summary>A virtual machine, or the machine does not start (where the process can have none), or its CPU stops (where its virtual machine cannot be made).</summary>
+    Required,
+}
+
+/// <summary>How the kernel's CPU and its virtual machine hand work to each other (<see cref="GuestCpuHypervisor"/>).</summary>
+public enum GuestCpuHypervisorMode
+{
+    /// <summary>What the environment variable RULIDOT_HYPERVISOR_MODE says (latency or efficiency), else <see cref="Latency"/>.</summary>
+    Default,
+    /// <summary>
+    /// The virtual machine's processor stays in it, on a thread of its own, and the two hand system calls and faults
+    /// to each other through memory, without exits: the fastest, for a core of the host's beside the kernel's
+    /// while the guest runs.
+    /// </summary>
+    Latency,
+    /// <summary>
+    /// Every system call and fault leaves the virtual machine (an exit, of microseconds each), and no core waits: less
+    /// CPU time, and slower where the guest makes many system calls.
+    /// </summary>
+    Efficiency,
+}
+
 public sealed record KernelOptions
 {
     /// <summary>Guest memory in MiB: the size of the whole Wasm memory, from which the kernel sizes its RAM.</summary>
@@ -111,6 +146,14 @@ public sealed record KernelOptions
     /// the engine: <see cref="KernelPart"/>). With an SMP kernel every CPU has an engine of its own.
     /// </summary>
     public GuestCpuEngine CpuEngine { get; init; }
+    /// <summary>
+    /// Whether the kernel's CPU runs the guest's code in a virtual machine of the host's hypervisor. Default:
+    /// RULIDOT_HYPERVISOR, else off. Only with machine code (<see cref="GuestCpuEngine.Jit"/>, or the default where
+    /// the process has it).
+    /// </summary>
+    public GuestCpuHypervisor Hypervisor { get; init; }
+    /// <summary>With <see cref="Hypervisor"/>: latency (a core beside the kernel's, no exits) or efficiency (exits). Default: RULIDOT_HYPERVISOR_MODE, else latency.</summary>
+    public GuestCpuHypervisorMode HypervisorMode { get; init; }
     /// <summary>
     /// Give the guest a guarded memory (<see cref="LinearMemory.TryAllocateGuarded"/>): the kernel's code then
     /// accesses it without bounds checks, which is markedly faster. An access out of bounds (a bug in the
@@ -247,6 +290,10 @@ public sealed class KernelHost : IDisposable
         _partOptions["instances"] = Cpus.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (options.CpuEngine != GuestCpuEngine.Default)
             _partOptions["engine"] = options.CpuEngine switch { GuestCpuEngine.Interpreter => "interpreter", GuestCpuEngine.IL => "il", _ => "jit" };
+        if (options.Hypervisor != GuestCpuHypervisor.Default)
+            _partOptions["hypervisor"] = options.Hypervisor switch { GuestCpuHypervisor.Auto => "auto", GuestCpuHypervisor.Required => "required", _ => "off" };
+        if (options.HypervisorMode != GuestCpuHypervisorMode.Default)
+            _partOptions["hypervisor_mode"] = options.HypervisorMode == GuestCpuHypervisorMode.Efficiency ? "efficiency" : "latency";
         foreach (var (name, provider) in KernelPart.Beside)
         {
             if (!module.FunctionImports.Any(f => f.Module == name) || !KernelPart.IsSupported(provider)) continue;

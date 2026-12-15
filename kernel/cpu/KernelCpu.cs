@@ -88,7 +88,21 @@ public sealed unsafe partial class KernelCpu : IDisposable
     /// For one more CPU of a machine: what the machine's first has to share (<see cref="Shared"/>). Each CPU of a
     /// machine is an instance of the kernel, with the kernel's assembly loaded for itself and this type in it.
     /// </param>
-    public KernelCpu(bool severalCpus = false, string? engine = null, object? shared = null)
+    /// <param name="cpus">How many CPUs the machine may come to have (with a hypervisor: the virtual processors of its partition).</param>
+    /// <param name="hypervisor">
+    /// Whether the engine's code runs in a virtual machine of the host's hypervisor (<see cref="Hypervisors"/>):
+    /// "off"; "auto", where this process can have one, and as ever where not (<see cref="Notes"/> says why);
+    /// "required", and the CPU is not made where it cannot (Windows on x64 with the Windows Hypervisor
+    /// Platform, machine code). Null: what RULIDOT_HYPERVISOR says, or "off".
+    /// </param>
+    /// <param name="hypervisorMode">
+    /// With a hypervisor, how the engine and the machine hand work to each other (<see cref="HypervisorModes"/>):
+    /// "latency", the virtual processor stays in the machine on a thread of its own, and the two hand calls and
+    /// faults to each other through memory without exits, which takes a core of the host's beside the kernel's
+    /// while the guest runs; "efficiency", every way out of the engine's code and every page fault is an exit, of
+    /// microseconds each, and no core waits. Null: what RULIDOT_HYPERVISOR_MODE says, or "latency".
+    /// </param>
+    public KernelCpu(bool severalCpus = false, string? engine = null, object? shared = null, int cpus = 1, string? hypervisor = null, string? hypervisorMode = null)
     {
         // (RULIDOT_CPU_CACHE_MB: the size of a CPU's code cache; RULIDOT_CPU_MAP, _TLB, _GROUPS: the guest
         // registers held in host registers, as 31,8,9,...; the TLB's entries; 0 for no access groups: to try others)
@@ -110,6 +124,22 @@ public sealed unsafe partial class KernelCpu : IDisposable
         // (but where macOS forbids it, that is for how the process was started, which is the user's to change)
         else if (backend != asked && CpuEngine.MacOSForbids(CpuEngine.DefaultHost))
             _gaveWay = $"the guest CPU engine makes no machine code of its own here: {CpuEngine.WhyNot(CpuEngine.DefaultHost)}";
+
+        // The host's hypervisor: as asked for, else as the environment says, else not
+        string use = hypervisor ?? Env("RULIDOT_HYPERVISOR") ?? "off";
+        string mode = hypervisorMode ?? Env("RULIDOT_HYPERVISOR_MODE") ?? "latency";
+        if (!Hypervisors.Contains(use))
+            throw new ArgumentException($"{(hypervisor is null ? "RULIDOT_HYPERVISOR" : "hypervisor")}: no such choice: {use} ({string.Join(", ", Hypervisors)})");
+        if (!HypervisorModes.Contains(mode))
+            throw new ArgumentException($"{(hypervisorMode is null ? "RULIDOT_HYPERVISOR_MODE" : "hypervisor mode")}: no such mode: {mode} ({string.Join(", ", HypervisorModes)})");
+        string? cannot = use == "off" ? null
+            : backend != CpuBackend.Native ? $"the guest CPU engine makes no machine code here (it is \"{NameOf(backend)}\")"
+            : !CpuEngine.HypervisorSupported ? "that takes Windows on x64 with the Windows Hypervisor Platform turned on"
+            : null;
+        if (use == "required" && cannot is not null)
+            throw new InvalidOperationException($"the guest CPU engine's code cannot run in a virtual machine of the host's hypervisor, which was required: {cannot}");
+        if (use == "auto" && cannot is not null)
+            _hypervisorNote = $"the guest CPU engine's code runs as ever, in no virtual machine of the host's hypervisor: {cannot}";
 
         _options = new CpuEngineOptions
         {
@@ -133,8 +163,23 @@ public sealed unsafe partial class KernelCpu : IDisposable
             IlHot = Env("RULIDOT_CPU_IL_HOT") is { } hot ? int.Parse(hot) : DefaultIlHot,
             // The engine runs every instruction itself, behind its blocks by its interpreter
             Complete = true,
+            // (generated code in a virtual machine of the Windows Hypervisor Platform, with the guest's
+            // memory by the machine's page tables; machine code)
+            Hypervisor = use != "off" && cannot is null,
+            HypervisorRequired = use == "required",
+            HypervisorEfficiency = mode == "efficiency",
+            // (one virtual processor for each CPU the machine may have, in the one partition they share)
+            HypervisorProcessors = cpus,
         };
     }
+
+    /// <summary>The choices a host can ask for the host's hypervisor by (the constructor's hypervisor).</summary>
+    public static string[] Hypervisors => ["off", "auto", "required"];
+
+    /// <summary>The modes a host can ask for the host's hypervisor in (the constructor's hypervisorMode).</summary>
+    public static string[] HypervisorModes => ["latency", "efficiency"];
+
+    private readonly string? _hypervisorNote;
 
     /// <summary>
     /// Whether this process can have the engine: it makes x64 code (Linux and Windows) and arm64 code (Linux, Windows
@@ -165,9 +210,11 @@ public sealed unsafe partial class KernelCpu : IDisposable
         {
             List<string> notes = [];
             if (_gaveWay is not null) notes.Add(_gaveWay);
+            if (_hypervisorNote is not null) notes.Add(_hypervisorNote);
             if (MakesCil) notes.Add("the guest CPU engine makes its blocks as CIL for the runtime's JIT");
             if (Interprets) notes.Add("the guest CPU engine makes no blocks: it interprets the guest's code");
-            if (ReturnsAreChecked) notes.Add("this process has a shadow stack: the guest CPU engine makes the guest's calls and returns jumps");
+            if (ReturnsAreChecked && !_options.Hypervisor) notes.Add("this process has a shadow stack: the guest CPU engine makes the guest's calls and returns jumps");
+            if (_options.Hypervisor) notes.Add($"the guest CPU engine runs its code in a virtual machine of the Windows Hypervisor Platform ({HypervisorMode})");
             return [.. notes];
         }
     }
@@ -195,8 +242,12 @@ public sealed unsafe partial class KernelCpu : IDisposable
         CpuBackend.None => "the guest CPU engine, its interpreter alone",
         CpuBackend.Il => "the guest CPU engine, blocks as CIL for the runtime's JIT",
         _ => $"the guest CPU engine, {(CpuEngine.DefaultHost == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64")} code"
-            + (CpuEngine.DefaultHostIsEmulated ? " on an emulated CPU (RULIDOT_CPU_HOST)" : ""),
+            + (CpuEngine.DefaultHostIsEmulated ? " on an emulated CPU (RULIDOT_CPU_HOST)" : "")
+            + (_options.Hypervisor ? $" in a virtual machine of the Windows Hypervisor Platform ({HypervisorMode})" : ""),
     };
+
+    /// <summary>How generated code goes in and out of the virtual machine (the constructor's hypervisorMode).</summary>
+    private string HypervisorMode => _options.HypervisorEfficiency ? "efficiency: with exits" : "latency: without exits";
 
     /// <summary>
     /// Whether the host checks returns against a shadow stack (Windows, on CPUs that have one): the engine then
@@ -280,6 +331,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
             lines.Add($"[host] cpu: {e.UnalignedLooks:N0} accesses that were not at a multiple of their size, each six instructions that are not counted above");
         if (e.CodeFlushes != 0)
             lines.Add($"[host] cpu: the instruction cache told of new code {e.CodeFlushes:N0} times, in {e.CodeFlushTime.TotalMilliseconds:F0} ms");
+        foreach (Core core in _cores)
+            if (core.Engine.HypervisorReport is { } vm) lines.Add(vm);
         return [.. lines];
     }
 
@@ -323,15 +376,16 @@ public sealed unsafe partial class KernelCpu : IDisposable
             if (_host is { } host) return host;
             Memory();
             string? engine = _asked.GetValueOrDefault("engine");
+            string? hypervisor = _asked.GetValueOrDefault("hypervisor"), hypervisorMode = _asked.GetValueOrDefault("hypervisor_mode");
             if (!_asked.TryGetValue("instances", out string? count) || int.Parse(count, CultureInfo.InvariantCulture) <= 1)
-                return _host = new KernelCpu(false, engine);
+                return _host = new KernelCpu(false, engine, hypervisor: hypervisor, hypervisorMode: hypervisorMode);
             AppDomain all = AppDomain.CurrentDomain;
             string key = $"Rulidot.Kernel.Cpu.Peers@{(nint)Mem:x}";
             lock (all)
             {
                 // (what is shared, and how many CPUs have it)
                 object[]? known = all.GetData(key) as object[];
-                host = new KernelCpu(true, engine, known?[0]);
+                host = new KernelCpu(true, engine, known?[0], int.Parse(count, CultureInfo.InvariantCulture), hypervisor, hypervisorMode);
                 if (known is null) all.SetData(key, known = [host.Shared!, new StrongBox<int>()]);
                 ((StrongBox<int>)known[1]).Value++;
                 _peersKey = key;
@@ -343,8 +397,10 @@ public sealed unsafe partial class KernelCpu : IDisposable
         /// kw_option: something the machine was asked for, "name=value" in the kernel's page for such words
         /// (kernel/cpu/kw_emu.c), before the CPU is made. "engine": what the engine makes of the guest's code
         /// (<see cref="Engines"/>); "instances": how many instances of the kernel the machine may come to have
-        /// (more than one: their CPUs' engines are peers). 0: taken, or a name of no use here; -1: no value of
-        /// that name, and the page has why.
+        /// (more than one: their CPUs' engines are peers); "hypervisor" and "hypervisor_mode": whether and how the
+        /// engine's code runs in a virtual machine of the host's hypervisor (<see cref="Hypervisors"/>,
+        /// <see cref="HypervisorModes"/>). 0: taken, or a name of no use here; -1: no value of that name, and the
+        /// page has why.
         /// </summary>
         internal int Option(long words, long size)
         {
@@ -359,7 +415,9 @@ public sealed unsafe partial class KernelCpu : IDisposable
             {
                 "engine" when !Engines.Contains(value) => $"no such engine for guest code: {value} ({string.Join(", ", Engines)})",
                 "instances" when !int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out _) => $"not a number of instances: {value}",
-                "engine" or "instances" when _host is not null => $"the kernel's CPU is made, and its {name} is not to be changed",
+                "hypervisor" when !Hypervisors.Contains(value) => $"no such choice for the host's hypervisor: {value} ({string.Join(", ", Hypervisors)})",
+                "hypervisor_mode" when !HypervisorModes.Contains(value) => $"no such mode for the host's hypervisor: {value} ({string.Join(", ", HypervisorModes)})",
+                "engine" or "instances" or "hypervisor" or "hypervisor_mode" when _host is not null => $"the kernel's CPU is made, and its {name} is not to be changed",
                 _ => null,
             };
             if (wrong is not null)
@@ -367,7 +425,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
                 Write(page, wrong);
                 return -1;
             }
-            if (name is "engine" or "instances") _asked[name] = value;
+            if (name is "engine" or "instances" or "hypervisor" or "hypervisor_mode") _asked[name] = value;
             return 0;
         }
 
