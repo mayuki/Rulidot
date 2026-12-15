@@ -32,6 +32,10 @@ public sealed unsafe partial class CpuEngine
     /// </summary>
     internal static bool MacOSRunsUnsignedCode { get; } = OperatingSystem.IsMacOS() && !IsHeldToSignatures();
 
+    /// <summary>Whether that is why this process has no code of the instruction set, which it could have on macOS otherwise.</summary>
+    internal static bool MacOSForbids(Architecture host)
+        => OperatingSystem.IsMacOS() && host == Architecture.Arm64 && RuntimeInformation.ProcessArchitecture == Architecture.Arm64 && !MacOSRunsUnsignedCode;
+
     private static bool IsHeldToSignatures()
     {
         const uint CS_OPS_STATUS = 0, CS_ENFORCEMENT = 0x1000;

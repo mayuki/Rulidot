@@ -546,8 +546,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// </summary>
     public static bool AloneSupported => Environment.Is64BitProcess;
 
-    /// <summary>What a process needs for <see cref="IsSupported"/>, for a message that says it has not.</summary>
-    internal static string Needs => RuntimeInformation.ProcessArchitecture == Architecture.Arm64 && OperatingSystem.IsMacOS()
+    /// <summary>Why a process has no engine that makes code of the instruction set (<see cref="Supports"/>), for a message that says so.</summary>
+    internal static string WhyNot(Architecture host) => MacOSForbids(host)
         ? "macOS lets this process run no code that is not signed, since its executable has a hardened runtime without the entitlement com.apple.security.cs.allow-unsigned-executable-memory. The dotnet command is such an executable; the application's own is not, unless it was signed so"
         : "it makes x64 code, with AVX2, LZCNT and BMI1, for Linux and Windows, and arm64 code for Linux, Windows and macOS";
 
@@ -618,7 +618,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         _alone = options.Backend == CpuBackend.None;
         _managed = il || _alone;
         if (_alone ? !AloneSupported : il ? !IlSupported : !Supports(options.HostArchitecture))
-            throw new PlatformNotSupportedException(_alone ? "the guest CPU engine needs a 64-bit process" : il ? "blocks made as CIL need a 64-bit runtime that compiles dynamic methods" : $"the guest CPU engine can make no machine code in this process: {Needs}");
+            throw new PlatformNotSupportedException(_alone ? "the guest CPU engine needs a 64-bit process" : il ? "blocks made as CIL need a 64-bit runtime that compiles dynamic methods" : $"the guest CPU engine can make no machine code in this process: {WhyNot(options.HostArchitecture)}");
         if (_alone && (!options.Complete || options.FixedOffset)) throw new ArgumentException("an engine that makes no blocks runs everything itself, on the TLB (Complete, and not FixedOffset)");
         // (blocks made as CIL, or none: no code of either instruction set)
         Arm = !_managed && options.HostArchitecture == Architecture.Arm64;

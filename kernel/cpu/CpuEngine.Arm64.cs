@@ -372,9 +372,8 @@ public sealed unsafe partial class CpuEngine
 
     private int EnterArm64(byte* regs, nint host)
     {
-        if (OperatingSystem.IsWindows()) *(nuint*)(_state + SSpFloor) = StackFloor();
         if (Emulated is null) return Map.Enter(regs, _state, (byte*)host, (byte*)Opt.FixedOffsetBase);
-        *(nuint*)(_state + SSpFloor) = Emulated.StackFloor;
+        *(nuint*)(_state + SSpFloor) = Emulated.StackFloor; // (its own stack's, not this thread's, which RunBlocks has set)
         if (regs != _emulatedRegs)
         {
             Emulated.Map(regs, 800);

@@ -106,10 +106,10 @@ public sealed unsafe partial class KernelCpu : IDisposable
         if (backend == CpuBackend.Il && !CpuEngine.IlSupported) backend = CpuBackend.None;
         // (asked for by name and not to be had: said in the log. Without a name the best is taken, silently)
         if (engine is not null && backend != asked)
-            _gaveWay = $"the guest CPU engine cannot be \"{engine}\" in this process ({(asked == CpuBackend.Native ? CpuEngine.Needs : "the runtime compiles no dynamic methods here")}): it is \"{NameOf(backend)}\"";
-        // (but on macOS it is for how the process was started, which is the user's to change)
-        else if (backend != asked && RuntimeInformation.ProcessArchitecture == Architecture.Arm64 && OperatingSystem.IsMacOS())
-            _gaveWay = $"the guest CPU engine makes no machine code of its own here: {CpuEngine.Needs}";
+            _gaveWay = $"the guest CPU engine cannot be \"{engine}\" in this process ({(asked == CpuBackend.Native ? CpuEngine.WhyNot(CpuEngine.DefaultHost) : "the runtime compiles no dynamic methods here")}): it is \"{NameOf(backend)}\"";
+        // (but where macOS forbids it, that is for how the process was started, which is the user's to change)
+        else if (backend != asked && CpuEngine.MacOSForbids(CpuEngine.DefaultHost))
+            _gaveWay = $"the guest CPU engine makes no machine code of its own here: {CpuEngine.WhyNot(CpuEngine.DefaultHost)}";
 
         _options = new CpuEngineOptions
         {
