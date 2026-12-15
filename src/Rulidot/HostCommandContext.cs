@@ -119,12 +119,14 @@ public sealed class HostCommandContext
     /// The host path of a guest path inside one of the machine's mounts (<see cref="LinuxMachine.Mounts"/>): a relative
     /// path is taken against <see cref="WorkingDirectory"/>, "." and ".." are resolved lexically, and the path is refused
     /// if a component of it below the mount's root is a symlink on the host (the 9p server never follows one either).
-    /// The path need not exist. Containers' roots are not mapped: a path there is the container's.
+    /// The path need not exist. Containers' roots are not mapped: a path there is the container's. The deepest mount
+    /// holding the path decides: a path in a mount of a <see cref="Devices.ManagedFileSystem"/> has no host path, even
+    /// where that mount lies inside a host directory's.
     /// </summary>
     /// <param name="guestPath">The guest path, absolute or relative to <see cref="WorkingDirectory"/>.</param>
     /// <param name="hostPath">The host path.</param>
     /// <param name="readOnly">The mount is read-only.</param>
-    /// <returns>False if the path is in no mount, or crosses a symlink.</returns>
+    /// <returns>False if the path is in no mount of a host directory, or crosses a symlink.</returns>
     public bool TryGetHostPath(string guestPath, [NotNullWhen(true)] out string? hostPath, out bool readOnly)
     {
         hostPath = null;
@@ -143,7 +145,7 @@ public sealed class HostCommandContext
                 bestRoot = root;
             }
         }
-        if (best is null) return false;
+        if (best?.HostPath is null) return false;
         string current = Path.GetFullPath(best.HostPath);
         foreach (string part in full[bestRoot.Length..].Split('/', StringSplitOptions.RemoveEmptyEntries))
         {

@@ -108,7 +108,10 @@ var savedMounts = restore?.Devices.Vsock?.Mounts ?? [];
 var restoreMounts = mountSpecs.Where(m => savedMounts.Any(s => s.GuestPath == m.Mount.GuestPath)).ToList();
 if (savedMounts.FirstOrDefault(s => !restoreMounts.Any(m => m.Mount.GuestPath == s.GuestPath)) is { } missing)
 {
-    Console.Error.WriteLine($"[host] --restore: the snapshot has {missing.HostDirectory} mounted at {missing.GuestPath}{(missing.ReadOnly ? " (read-only)" : "")}; give it again: --mount {missing.HostDirectory}:{missing.GuestPath}{(missing.ReadOnly ? ":ro" : "")}");
+    string roSuffix = missing.ReadOnly ? ":ro" : "";
+    Console.Error.WriteLine(missing.IsManaged
+        ? $"[host] --restore: the snapshot has an application's file system mounted at {missing.GuestPath}{(missing.ReadOnly ? " (read-only)" : "")}; give a directory in its place: --mount DIR:{missing.GuestPath}{roSuffix}"
+        : $"[host] --restore: the snapshot has {missing.HostDirectory} mounted at {missing.GuestPath}{(missing.ReadOnly ? " (read-only)" : "")}; give it again: --mount {missing.HostDirectory}:{missing.GuestPath}{roSuffix}");
     return 2;
 }
 

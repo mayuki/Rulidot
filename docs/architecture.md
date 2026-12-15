@@ -468,17 +468,35 @@ control characters on stdin become signals as on any terminal, and `GuestProcess
 (the program gets SIGWINCH). A terminal has no end of input, so disposing its stdin stream leaves it open, and the
 session ends when the program (the session leader) ends.
 
-### Host directories (9P2000.L over vsock)
+### Host directories and managed file systems (9P2000.L over vsock)
 
-`P9Server` is a port of upstream's 9p server: it listens on vsock port 564 and serves each mounted host directory under
+`P9Server` is a port of upstream's 9p server: it listens on vsock port 564 and serves each mounted file system under
 a made-up attach name (fs1, fs2, ...). `LinuxMachine.MountAsync` runs `kwbox 9p NAME PATH [ro]` in the guest as root
 (through kwtty); the guest connects to the server and mounts 9p with `trans=fd` on that socket, so the guest kernel's 9p
 client talks to the server directly (`cache=readahead`, `metatimeout=1000`: host changes show within a second, guest
 writes reach the host before they return). The first connection that attaches to an export owns it.
 
-Departures from upstream: each connection is served one request at a time, in order (the host calls are short), so
-there is no request window, no Tflush of a running request and no per-request timeout; and
-.NET gives no inode numbers or hard links, so qid paths are hashes of the path and Tlink answers EPERM.
+The server speaks to a `ManagedFileSystem`, the public, path-based and async back end of
+[managed-file-systems.md](managed-file-systems.md) (upstream's `Fs`): a host directory is the internal
+`HostDirectoryFileSystem`, and an application mounts its own (`MountAsync(ManagedFileSystem, ...)`), whose files
+need not exist anywhere. As upstream's, requests run concurrently: up to 64 of a connection at once, then up to 256
+waiting in arrival order, past which the reader stops reading and the guest's vsock credit stops its sends; each is
+answered as it finishes, and one whose handler completes synchronously (a host directory's, always) is answered on
+the reader before the next frame is read. A Tflush drops a waiting request, or cancels a running one's token and
+answers Rflush at once, the late reply dropped (a reply and the Rflush of its request are queued under one lock, so
+they never pass each other). Removes and renames run alone among the requests that resolve a path (upstream's
+`PathGate`), and one fid's writes, truncations and fsyncs in order; a clunked fid's file is disposed after the calls
+still using it. A file whose `Version` is null gets qid.version 0, which makes the guest's 9p client open it for
+direct I/O (`P9L_DIRECT`): each `read(2)` reaches the host, whatever size the file gave. Host files have a version
+from their modification time and size, and are cached as before. The client's `p9_client_read` asks at once for the
+rest of a short read (it stops only at a full buffer or a read of 0), so the server answers that ask of a file read
+without the page cache with 0 itself: a program's `read(2)` of a stream or an exchange returns what the file gave.
+`ManagedFileTree` (a tree in memory, upstream's `MemoryFs`), `ManagedFile.FromBytes` and `ManagedFile.FromPipe` are
+the helpers; `samples/Rulidot.Samples.FileSystems` uses them.
+
+Departures from upstream: no per-request timeout (a guest caller waits until the handler answers, the caller is
+killed, or the mount goes away); and .NET gives no inode numbers or hard links, so qid paths are hashes of the path
+(unless a file system gives inode numbers) and Tlink answers EPERM.
 
 `HostDirectoryFileSystem` (upstream nodeFs) never follows a symlink on the host: symlinks are listed and read as
 links (the guest resolves them in its own tree), opening a final symlink fails with ELOOP, and every directory on a path
@@ -844,16 +862,19 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   from, and the repository's kernel carries Rulidot's patches, so upstream's snapshots and Rulidot's do not
   cross in practice.
 
-- **Mounts** survive a restore, as upstream's (`mounts.ts`, `9p.ts`). At the consistent point every 9p session must
-  be quiet: its reader has answered every byte the guest sent (`P9Server` counts the bytes of the requests it
-  answered against the bytes the vsock connection received), nothing waits in the connection either way, and no vsock
+- **Mounts** survive a restore, as upstream's (`mounts.ts`, `9p.ts`): of host directories and of managed file systems
+  ([managed-file-systems.md](managed-file-systems.md), Snapshots). At the consistent point every 9p session must
+  be quiet: no request runs or waits, its reader has answered every byte the guest sent (`P9Server` counts the bytes
+  of the requests answered or dropped against the bytes the vsock connection received), nothing waits in the connection either way, and no vsock
   packet waits for the guest, since the kernel keeps these connections and a packet lost would break the session.
-  The snapshot keeps each mount's guest path, directory and read-only flag (`VsockSnapshot.Mounts`), its export name,
-  message size and fids (each fid's path and type, how its file was opened, whether the guest removed its path, a
-  directory listing being read) and its connection's ports and credit counters. A restore is given the directory for
-  each guest path again (`RestoreMounts`, CLI `--mount`) and refuses without; before the kernel runs it takes the
-  connection over (`VsockHost.Adopt`) and serves the session on it, its files opened again by path (a file gone, no
-  longer a file, or unlinked by the guest while open answers ESTALE), and tells the kernel to keep exactly these
+  The snapshot keeps each mount's guest path, directory (empty for a managed file system's) and read-only flag
+  (`VsockSnapshot.Mounts`), its export name, message size and fids (each fid's path, type and user, how its file was
+  opened and whether the guest reads it without its page cache, whether the guest removed its path, a directory
+  listing being read) and its connection's ports and credit counters. A restore is given a file system for each
+  guest path again (`RestoreMounts`: a directory, CLI `--mount`, or a `ManagedFileSystem`) and refuses without;
+  before the kernel runs it takes the connection over (`VsockHost.Adopt`) and serves the session on it, its files
+  opened again by path as their users (a file gone, no longer a file, or unlinked by the guest while open answers
+  ESTALE; an asynchronous open goes on while the kernel runs, the file's calls waiting for it), and tells the kernel to keep exactly these
   sockets when kwvsock's restore notifier asks (`wasm_driver_vsock_keep`); it resets every other. A mount the guest
   unmounted by itself is left out. The guest's attribute cache (a second) runs on the restored clock, so a file the
   host changed meanwhile shows as it does without a snapshot: at the next open, or once its attributes are a second
@@ -1050,9 +1071,12 @@ another day): the emulated CPU is what all of Chromium's threads wait for.
   `SetDisplaySize`, `Statistics`; `VirtioGpu.FindRenderer` for the native library).
 - `ExtraCommandLine`: parameters appended to the kernel command line (`kw.wayland=1` starts the guest's Wayland relay).
 - Guest programs: `SpawnAsync`, `ExecuteAsync` (the design document's `ExecuteAsync`), `ConnectGuestAsync`, `ForwardPort`.
-- Host directories: `MountAsync` (a `GuestMount` to unmount).
+- Host directories: `MountAsync` (a `GuestMount` to unmount); managed file systems: `MountAsync(ManagedFileSystem, ...)`
+  (`ManagedFileSystem`, `ManagedFile` with `FromBytes` and `FromPipe`, `ManagedFileInfo`, `FileSystemException`,
+  `ManagedFileTree` and its `Changed`; `GuestMount.FileSystem`), see [managed-file-systems.md](managed-file-systems.md).
 - Snapshots: `SnapshotAsync(SnapshotOptions)`, `LinuxMachineOptions.Restore` (`KernelSnapshot`: `SaveAsync`,
-  `LoadAsync`, `WriteTo`, `ReadFrom`) and `RestoreMounts` (the restored mounts are in `Mounts`); see Snapshots.
+  `LoadAsync`, `WriteTo`, `ReadFrom`) and `RestoreMounts` (`HostMount` of a directory or of a `ManagedFileSystem`;
+  the restored mounts are in `Mounts`); see Snapshots.
 - `GuestProcessOptions.User` runs a guest program as another user (CLI `--user`); `GuestProcessOptions.Terminal` on
   a pseudo-terminal (`GuestProcess.IsTerminal`, `ResizeAsync`).
 - A stopped machine cannot be restarted; create a new instance. `DisposeAsync` takes the machine apart (see Exit,
@@ -1077,7 +1101,7 @@ API waits for the guest's kwtty server instead, which is up once the guest has b
 - `tests/Rulidot.Host.Test` checks that a round robin of tasks never runs two tasks at once, that stopped and re-forked tasks unwind their
   stacks, and fatal errors; that the thread of a dead task or of a dropped stack (a re-forked task's, or one the kernel moved to another CPU) runs the next new task, that only so many idle threads
   are kept and that they end when the kernel stops (with the futex and with the semaphore); on Linux, that a resumed task starts on the
-  processor of the task that woke it and may use all its processors afterwards; the block devices and kwsparse images; the 9p host directory backend (including that symlinks are never followed); the kwblk request protocol (synchronous and asynchronous completion,
+  processor of the task that woke it and may use all its processors afterwards; the block devices and kwsparse images; the 9p host directory backend (including that symlinks are never followed); the 9p server against a scripted 9P2000.L client (requests answered as they finish, Tflush of a running and of a waiting request, the window, removes against the path gate, one fid's writes in order, files disposed after the calls using them, qid.version 0, the rest of a short read, errors); the helpers of managed file systems (`ManagedFileTree` from both sides, computed files, files the application opens, `FromBytes`, `FromPipe` as an exchange and as a stream); the kwblk request protocol (synchronous and asynchronous completion,
   errors); the vsock host against a scripted guest (credit, shutdown, reset, listeners); and the network stack fed with hand-built frames
   (ARP, DHCP, ICMP, DNS, TCP, UDP); and kernel patches made by hand in upstream's format (differences, copies, seeks, runs across
   controls, renumbered indices and addresses, a bundle's SMP kernel, and damaged or foreign patches refused). The virtio
@@ -1124,10 +1148,14 @@ API waits for the guest's kwtty server instead, which is up once the guest has b
   unwritten and then refused (written since, missing, a copy); another kernel build or other devices refused; two
   CPUs busy at the snapshot resumed on two; and a mount with a file the console's shell holds open and works in,
   restored on its directory (and refused without it, read-only, or with one more), the file reading on, requests both
-  ways, another mount next to it, the restored one unmounted, and one the guest unmounted itself left out.
+  ways, another mount next to it, the restored one unmounted, and one the guest unmounted itself left out; and a
+  `ManagedFileTree`'s mount with two files the shell holds open (one opened asynchronously) restored on the tree
+  (refused without it), both reading on, with the changes of both sides.
 - `tests/Rulidot.Test` boots the kernel and runs `uname -a`, `cat /proc/meminfo`, `echo`, a pipe into awk, Ctrl-C (`$?` = 130) and `poweroff`
   on the console; runs guest programs (output, exit codes, stdin, signals, timeouts, streaming, guest ports); mounts host directories
-  read-write and read-only; keeps a file on the data disk
+  read-write and read-only, and managed file systems (a listing that changes, files computed at each open that say they
+  are empty, an exchange through one descriptor, a held read beside other requests, a signal cancelling a read, two
+  mounts of one file system, a tree in memory with an exchange over a pipe, a held read failing a snapshot); keeps a file on the data disk
   across boots; reaches a host server through the NAT; boots Alpine from its distro image; checks that a workload
   computes the same with and without the guest JIT (with modules split), with the kernel precompiled and compiled
   at start-up, and with the kernel's huge functions split and whole; that every method of the split kernel is within
@@ -1425,6 +1453,8 @@ Features:
   changes upstream ([host-commands.md](host-commands.md), Protocol extensions); `xdg-open` in the desktop app.
 - Managed devices: `mmap` of a shared region, the caller's memory for pointers inside an ioctl's argument, snapshots,
   and a CLI option (the later milestones of [managed-devices.md](managed-devices.md)).
+- Managed file systems: a deadline per request, device nodes in a tree, a tree of objects (the open questions of
+  [managed-file-systems.md](managed-file-systems.md)).
 - GUI apps: the Windows clipboard (the relay announces its selection cache), input methods (text-input), primary
   selection, xdg-activation, drag and drop; showing the apps' pixels without copying them.
 - GL apps: the readback at each commit is what there is to gain next (see Wayland desktop). In steps: read only the

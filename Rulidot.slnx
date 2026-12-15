@@ -30,4 +30,7 @@
     <Project Path="tests/guest/Rulidot.GuestApp/Rulidot.GuestApp.csproj" />
     <Project Path="tests/guest/Rulidot.GuestWeb/Rulidot.GuestWeb.csproj" />
   </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Rulidot.Samples.FileSystems/Rulidot.Samples.FileSystems.csproj" />
+  </Folder>
 </Solution>
