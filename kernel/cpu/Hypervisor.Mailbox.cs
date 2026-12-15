@@ -186,7 +186,7 @@ internal abstract unsafe partial class Hypervisor
     protected bool AwaitSpinning(out ulong rax, out Fault fault)
     {
         int* state = (int*)(_box + BoxState), sleeps = (int*)(_box + BoxHostSleeps);
-        long until = System.Diagnostics.Stopwatch.GetTimestamp() + s_hostSpinTicks;
+        long until = SpinUntil();
         int spun = 0;
         while (true)
         {
@@ -204,13 +204,17 @@ internal abstract unsafe partial class Hypervisor
                     _hostWake.WaitOne();
                 }
                 Volatile.Write(ref *sleeps, 0);
-                until = System.Diagnostics.Stopwatch.GetTimestamp() + s_hostSpinTicks;
+                until = SpinUntil();
                 continue;
             }
             if (Take(out rax, out fault) is { } done) return done;
             if (X86Base.IsSupported) X86Base.Pause();
         }
     }
+
+    // (when the host stops spinning for a call: never, where it is not to sleep, and not a time past the end of time)
+    private static long SpinUntil()
+        => s_hostSpinTicks == long.MaxValue ? long.MaxValue : System.Diagnostics.Stopwatch.GetTimestamp() + s_hostSpinTicks;
 
     /// <summary>The faulting instruction runs again (its page is mapped now), by the mailbox.</summary>
     protected void ResumeByMailbox() => Answer(StateResume);
