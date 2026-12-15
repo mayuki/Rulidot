@@ -2450,6 +2450,13 @@ and stage-1 tables in Arm's format made from kwemu's Sv48 ones, kept right by th
 
 So it would be a tier above the translator where it is available, not one in its place.
 
+`eng/whp-arm64` measures the pieces on Windows on Arm before any of them goes into the engine. It times the exits (a
+write to an unmapped page, HVC), a stage-2 fault that the host maps, and reads and writes of the processor's
+registers. It times an SVC and a data abort that an EL1 shim takes inside the machine, and a system call passed to a
+host thread through a mailbox without an exit. It tries WHvCancelRunVirtualProcessor and the virtual timer's interrupt
+as ends of a slice, and runs the same functions at EL0 in the machine and in the host's process. It has not been run
+on Windows on Arm yet ([its README](../eng/whp-arm64/README.md)).
+
 ## Generated code in a virtual machine on x64: a prototype
 
 On an x64 host the Windows Hypervisor Platform cannot run the guest's AArch64 code (that is for an arm64 host,
