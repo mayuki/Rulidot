@@ -551,7 +551,7 @@ public sealed class KernelHost : IDisposable
         }
 
         var retFromFork = _instance.GetFunction<Action<long, long>>("ret_from_fork");
-        _tasks = new TaskSwitcher(retFromFork, OnTrap, Fatal, _options.TaskStackSize, _options.PlaceTasks, threads: _threads);
+        _tasks = new TaskSwitcher(retFromFork, OnTrap, Fatal, _options.TaskStackSize, _options.PlaceTasks, threads: _threads, stayPlaced: Cpus == 1);
         // A restored snapshot enters at kw_resume: CPU 0's idle task on a fresh stack
         string entry = restore is null ? "_start" : "kw_resume";
         var start0 = _instance.GetFunction<Action>(entry);
@@ -760,6 +760,8 @@ public sealed class KernelHost : IDisposable
     {
         Interlocked.Increment(ref _idles);
         if (timeoutNs <= 0) return;
+        // (what ends this wait is the host's, on another processor: the thread wakes up wherever is best)
+        TaskSwitcher.Unplace();
         if (_smp)
         {
             AtomicWaiters.Wait32((int*)(Memory.Pointer + _irqAddr), 0, timeoutNs == long.MaxValue ? -1 : timeoutNs);

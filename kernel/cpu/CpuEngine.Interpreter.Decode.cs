@@ -183,8 +183,13 @@ public sealed unsafe partial class CpuEngine
             }
             _opsOf[at] = of;
             of.Ops = _ops[at];
+            of.OpsOfSnapshot = of.Snapshot != null; // (no op yet: none of another word than the snapshot's)
         }
-        else if (!of.Protected) CheckOps(of, page.Source);
+        else if (!of.Protected)
+        {
+            CheckOps(of, page.Source);
+            of.OpsOfSnapshot = false; // (compared with the page as it is, which its snapshot need not be)
+        }
         // From now on a store into the page comes by the engine
         if (AddCodeSource(page)) Protect(page.Source);
         return (Op*)of.Ops;
@@ -212,6 +217,20 @@ public sealed unsafe partial class CpuEngine
             if (_slotPage[index] == p) Slot(index) = 0;
             if (_reached != null && _reached[p.Vpage & (ReachedPages - 1)] is { } r && r.Source == p.Source) _reached[p.Vpage & (ReachedPages - 1)].Id = 0;
         }
+    }
+
+    /// <summary>
+    /// An op was made of the word at a place of a page: where that is not the word the page's snapshot holds
+    /// there (the page has changed since), the snapshot does not speak for the page's ops any more
+    /// (<see cref="SourcePage.OpsOfSnapshot"/>), and they are compared one by one the next time. The page is the
+    /// one the interpreter started in, or, for an engine that makes no blocks, another that its loop went on into.
+    /// (Not a part of <see cref="Interpret"/>: an op is made once, and that method's frame is entered at every stretch.)
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void Decoded(PageCode started, byte* source, byte* at)
+    {
+        SourcePage? of = started.Source == source ? started.Of : _bySource.GetValueOrDefault((nint)source);
+        if (of is { OpsOfSnapshot: true } && *(uint*)(of.Snapshot + (at - source)) != *(uint*)at) of.OpsOfSnapshot = false;
     }
 
     /// <summary>Compares a page's ops with what the page holds: an op of another word than is there is no op.</summary>

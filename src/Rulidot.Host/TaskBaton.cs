@@ -10,8 +10,17 @@ namespace Rulidot.Host;
 /// A waiting task is not resumed soon (the other task runs first, for microseconds or for seconds), so a wait must
 /// not spin before it sleeps, and where the woken thread runs matters more than how fast it is woken: the kernel's
 /// data is in the caches of the processor that the last task ran on. On Linux the wait is a futex, and the waker
-/// first allows the sleeper only the processor it is on itself; the sleeper, once it runs, allows itself its own
-/// processors again, so the scheduler can still move whichever task is running. Elsewhere it is a semaphore.
+/// first allows the sleeper only the processor it is on itself; the sleeper allows itself its own processors
+/// again, so the scheduler can still move whichever task is running: as soon as it runs, or (a baton that stays)
+/// once it has run for half a millisecond (<see cref="Settle"/>). Tasks that hand over to each other faster than
+/// that stay where they are then, and a hand-over between them is the futex's two system calls and no more:
+/// allowing and disallowing processors was two more, half of what a hand-over cost. A task that is about to wait
+/// for the host and not for another task allows itself its processors first (<see cref="Unplace"/>). Elsewhere
+/// it is a semaphore.
+///
+/// A machine's only CPU has its tasks stay. Those of one CPU among several do not: there the threads of several
+/// CPUs run at once, each CPU's on a processor of its own where the system can find one, and a CPU that idles
+/// waits inside the kernel, where nothing tells its thread to let go of a processor.
 /// </remarks>
 internal abstract partial class TaskBaton : IDisposable
 {
@@ -21,8 +30,9 @@ internal abstract partial class TaskBaton : IDisposable
     /// <summary>A baton for the calling thread.</summary>
     /// <param name="place">Wake the thread on the processor of the thread that releases it, where the platform can.</param>
     /// <param name="portable">Use the semaphore of every platform, also where there is a better wait.</param>
-    public static TaskBaton Create(bool place, bool portable = false)
-        => FutexBaton.IsSupported && !portable ? new FutexBaton(place) : new SemaphoreBaton();
+    /// <param name="stay">A thread woken on the releaser's processor stays there until it has run for a while (<see cref="Settle"/>).</param>
+    public static TaskBaton Create(bool place, bool portable = false, bool stay = false)
+        => FutexBaton.IsSupported && !portable ? new FutexBaton(place, stay) : new SemaphoreBaton();
 
     /// <summary>Lets the owner's <see cref="Wait"/> return (once per wait).</summary>
     /// <param name="here">The owner continues the caller's work: it should run where the caller runs.</param>
@@ -30,6 +40,24 @@ internal abstract partial class TaskBaton : IDisposable
 
     /// <summary>Blocks the owner until <see cref="Release"/>.</summary>
     public abstract void Wait();
+
+    /// <summary>
+    /// The owner has run for a while since it woke up: it may run wherever the system finds best again (called by
+    /// the owner, now and then while it runs). Nothing where wake-ups are not placed.
+    /// </summary>
+    /// <param name="now">The time, in <see cref="System.Diagnostics.Stopwatch"/>'s ticks.</param>
+    public virtual void Settle(long now)
+    {
+    }
+
+    /// <summary>
+    /// The owner is about to wait for something that is not a task's hand-over (the host's answer to a request,
+    /// a timer): whatever wakes it then is on another processor or none, and it may wake up wherever the system
+    /// finds best. Called by the owner. Nothing where wake-ups are not placed.
+    /// </summary>
+    public virtual void Unplace()
+    {
+    }
 
     public virtual void Dispose()
     {
@@ -72,10 +100,20 @@ internal abstract partial class TaskBaton : IDisposable
         private readonly int _owner;
         // The processors the owner may run on, to go back to after a placed wake-up; null: wake-ups are not placed
         private readonly ulong[]? _allowed;
-        private bool _placed;
+        private readonly bool _stay;
+        // The one processor the owner is allowed since a placed wake-up (-1: all of its own), and when it was first
+        // seen to run there (0: not yet). Written by whoever wakes the owner, before the wake-up, and by the owner
+        // while it runs.
+        private int _placedOn = -1;
+        private long _placedAt;
+        // For so long a woken task stays where it was woken: tasks that hand over to each other faster than that
+        // (a pipe's two ends, a shell and the program it waits for) stay on one processor, with no system call
+        // to put them there after the first
+        private static readonly long s_settleAfter = System.Diagnostics.Stopwatch.Frequency / 2000;
 
-        public FutexBaton(bool place)
+        public FutexBaton(bool place, bool stay)
         {
+            _stay = stay;
             *_word = 0;
             _owner = (int)Syscall(s_calls.GetTid);
             if (!place) return;
@@ -107,15 +145,19 @@ internal abstract partial class TaskBaton : IDisposable
         {
             if (here && _allowed is not null && s_canPlace)
             {
-                // The owner sleeps: it wakes up on this processor, behind the caller, which is about to wait itself
+                // The owner sleeps: it wakes up on this processor, behind the caller, which is about to wait itself.
+                // (Where it was woken last, and has not run long since, it is allowed just this processor already.)
                 int processor = sched_getcpu();
-                if ((uint)processor < MaskWords * 64)
+                if ((uint)processor < MaskWords * 64 && processor != _placedOn)
                 {
                     ulong* mask = stackalloc ulong[MaskWords];
-                    new Span<ulong>(mask, MaskWords).Clear();
+                    // (word by word: the runtime's clearing of a span is vectors of 256 bits, and what they leave of
+                    // the host's vector registers in use costs the system call's set-up after it a tenth of a
+                    // microsecond: docs/process-start-performance.md)
+                    for (int i = 0; i < MaskWords; i++) mask[i] = 0;
                     mask[processor / 64] = 1UL << (processor % 64);
-                    _placed = sched_setaffinity(_owner, MaskBytes, mask) == 0;
-                    if (!_placed) s_canPlace = false;
+                    if (sched_setaffinity(_owner, MaskBytes, mask) == 0) _placedOn = processor;
+                    else s_canPlace = false;
                 }
             }
             Volatile.Write(ref *_word, 1);
@@ -127,11 +169,22 @@ internal abstract partial class TaskBaton : IDisposable
             // The wait returns early for a signal, or at once when the word is no longer 0
             while (Interlocked.CompareExchange(ref *_word, 0, 1) != 1)
                 Syscall(s_calls.Futex, _word, FutexWaitPrivate, 0, 0, 0, 0);
-            if (_placed)
-            {
-                _placed = false;
-                fixed (ulong* mask = _allowed) sched_setaffinity(0, MaskBytes, mask);
-            }
+            _placedAt = 0;
+            if (!_stay) Unplace();
+        }
+
+        public override void Settle(long now)
+        {
+            if (_placedOn < 0) return;
+            if (_placedAt == 0) _placedAt = now;
+            else if (now - _placedAt >= s_settleAfter) Unplace();
+        }
+
+        public override void Unplace()
+        {
+            if (_placedOn < 0) return;
+            _placedOn = -1;
+            fixed (ulong* mask = _allowed) sched_setaffinity(0, MaskBytes, mask);
         }
 
         private static bool Probe()

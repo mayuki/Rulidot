@@ -12,7 +12,9 @@ namespace Rulidot.Host;
 /// died takes the next new task instead of ending (a thread costs a stack to map and unmap and the runtime's own
 /// set-up, a new one per process otherwise). And a task's thread is woken on the processor of the task that hands
 /// over to it (<see cref="TaskBaton"/>): the kernel's data is in that processor's caches, and a thread on another,
-/// idle processor takes ten times as long to start running.
+/// idle processor takes ten times as long to start running. Where the machine has one CPU it stays there until it
+/// has run for a while (<see cref="Settle"/>), so that tasks which take turns quickly are not moved, by a system
+/// call each, at every turn.
 /// </remarks>
 internal sealed class TaskSwitcher
 {
@@ -46,7 +48,7 @@ internal sealed class TaskSwitcher
     private readonly Action<Exception> _onTaskFault;
     private readonly Action<string> _onFatal;
     private readonly int _stackSize;
-    private readonly bool _placeTasks, _portableWaits;
+    private readonly bool _placeTasks, _portableWaits, _stayPlaced;
     private readonly KernelThreads? _threads;
     private bool _stopped;
     private long _switches;
@@ -56,10 +58,15 @@ internal sealed class TaskSwitcher
     /// <param name="placeTasks">Wake a task on the processor of the task that hands over to it, where the platform can (<see cref="CanPlaceTasks"/>).</param>
     /// <param name="portableWaits">Wait as on a platform without a better wait (for tests of that path).</param>
     /// <param name="threads">Counts the task threads this starts, from their start until they end.</param>
+    /// <param name="stayPlaced">
+    /// A task woken on another's processor stays there until it has run for a while (<see cref="Settle"/>): for a
+    /// machine's only CPU (<see cref="TaskBaton"/> says why not for one among several).
+    /// </param>
     public TaskSwitcher(Action<long, long> retFromFork, Action<Exception> onTaskFault, Action<string> onFatal, int stackSize,
-        bool placeTasks = true, bool portableWaits = false, KernelThreads? threads = null)
+        bool placeTasks = true, bool portableWaits = false, KernelThreads? threads = null, bool stayPlaced = false)
     {
         _threads = threads;
+        _stayPlaced = stayPlaced;
         _portableWaits = portableWaits;
         _retFromFork = retFromFork;
         _onTaskFault = onTaskFault;
@@ -157,12 +164,25 @@ internal sealed class TaskSwitcher
         dropped.Baton.Release(here: false);
     }
 
+    /// <summary>
+    /// The calling thread runs a task, and has for a while: see <see cref="TaskBaton.Settle"/>. Called now and then
+    /// by the threads that run the kernel (where it reads the clock).
+    /// </summary>
+    public static void Settle(long now) => t_current?.Baton.Settle(now);
+
+    /// <summary>
+    /// The calling thread is about to wait for the host (the kernel idles): see <see cref="TaskBaton.Unplace"/>.
+    /// A thread that stayed where a hand-over woke it would wait there for its processor while the host's thread
+    /// that has its answer runs on it (a directory read through a mount took a twelfth longer).
+    /// </summary>
+    public static void Unplace() => t_current?.Baton.Unplace();
+
     /// <summary>The calling thread's state: a task thread's own, or one made now (the kernel's first thread).</summary>
     private TaskThread Current()
     {
         var current = t_current;
         if (current is null || current.Owner != this)
-            t_current = current = new TaskThread(this) { Baton = TaskBaton.Create(_placeTasks, _portableWaits) };
+            t_current = current = new TaskThread(this) { Baton = TaskBaton.Create(_placeTasks, _portableWaits, _stayPlaced) };
         return current;
     }
 
@@ -191,7 +211,7 @@ internal sealed class TaskSwitcher
     /// <summary>A task thread: runs its task until the task's stack is dropped, then waits for the next new task.</summary>
     private void RunTasks(TaskThread self)
     {
-        self.Baton = TaskBaton.Create(_placeTasks, _portableWaits);
+        self.Baton = TaskBaton.Create(_placeTasks, _portableWaits, _stayPlaced);
         t_current = self;
         try
         {

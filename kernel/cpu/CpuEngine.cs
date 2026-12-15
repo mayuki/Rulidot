@@ -418,6 +418,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         public bool Protected;      // the page is among _codeSources: no write-TLB entry holds it
         public nint Ops;            // the interpreter's decoded form of the page's instructions (CpuEngine.Interpreter.Decode.cs), or 0
         public bool OpsAsked;       // and whether the interpreter has started in the page since the ops' turn to go came last
+        public bool OpsOfSnapshot;  // every op is of the word that the snapshot holds at its place: a page that is what its snapshot holds needs no look at its ops
         public bool Compared;       // and every block made from it has been compared with it since it is,
         public uint ComparedAt;     // at this count of the kernel's flushes
         public RegisterMap? Liked;  // the register map of the address space that last settled on one while it ran this page's code
@@ -657,6 +658,14 @@ public sealed unsafe partial class CpuEngine : IDisposable
             // The ways in and out, one set for each register map: the first now, the others as address spaces ask for them
             _stubP = HotP;
             _stubEnd = _stubP + Math.Min(StubBytes, _codeBytes / 64);
+            if (!Arm)
+            {
+                // vzeroupper; ret (see _cleanUpper)
+                _cleanUpper = (delegate* unmanaged[SuppressGCTransition]<void>)_stubP;
+                new Span<byte>(_stubP, 64).Fill(0xCC);
+                _stubP[0] = 0xC5; _stubP[1] = 0xF8; _stubP[2] = 0x77; _stubP[3] = 0xC3;
+                HotP = _stubP += 64;
+            }
             if (Arm) InitRegionsArm64();
             int[] mapped = options.Mapped ?? (Arm ? s_mappedArm64 : s_mappedX64);
             uint guests = 0;
@@ -711,12 +720,14 @@ public sealed unsafe partial class CpuEngine : IDisposable
     // ---- NZCV, as generated code keeps it when it is not in the host's flags ----
 
     /// <summary>The stored form of NZCV: AH as LAHF gives it after a compare (so CF is the inverse of C), OF in bit 0.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ushort FlagsFromNzcv(uint nzcv)
     {
         uint n = nzcv >> 31, z = (nzcv >> 30) & 1, c = (nzcv >> 29) & 1, v = (nzcv >> 28) & 1;
         return (ushort)((n << 7 | z << 6 | 2 | (c ^ 1)) << 8 | v);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static uint NzcvFromFlags(ushort flags)
     {
         uint ah = (uint)flags >> 8;
@@ -753,6 +764,19 @@ public sealed unsafe partial class CpuEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Closes the monitor: what <c>Monitor = null</c> does, without a tuple that may be none made and handed over
+    /// for it. The kernel closes the monitor on every way back to the guest, and so does every entry here, which
+    /// made this a tenth of a system call's way through the engine (a value of 24 bytes written in two overlapping
+    /// halves and read back in one, which the host's CPU has to wait for).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void CloseMonitor()
+    {
+        *(ulong*)(_state + SExclAddr) = ulong.MaxValue;
+        *(int*)(_state + SExclSize) = 0;
+    }
+
     private bool _codeAnnounced;
 
     /// <summary>
@@ -772,10 +796,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// <summary>The word generated code reads for a pending interrupt (<see cref="CpuEngineOptions.PollInterrupts"/>); null: none.</summary>
     public uint* InterruptWord
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         set
         {
             *(uint**)(_state + SIrq) = value != null ? value : (uint*)(_state + SZero);
-            if (value != null) Emulated?.Map((byte*)value, sizeof(uint));
+            if (Emulated is not null && value != null) Emulated.Map((byte*)value, sizeof(uint));
         }
     }
 
@@ -1041,13 +1066,37 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// Runs generated code from the pc of the register file (<c>struct kw_regs</c>) for as long as there is some,
     /// within the budget, which is counted down by the instructions that retire.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public CpuExit Run(byte* regs, ref long budget)
     {
         long before = _runBudget = budget;
-        CpuExit exit = _alone ? RunAlone(regs, ref budget) : _il is not null ? RunBlocksIl(regs, ref budget) : RunBlocks(regs, ref budget);
+        CpuExit exit;
+        if (_alone) exit = RunAlone(regs, ref budget);
+        else if (_il is not null) exit = RunBlocksIl(regs, ref budget);
+        else
+        {
+            if (_cleanUpper != null) _cleanUpper();
+            exit = RunBlocks(regs, ref budget);
+        }
         _lives.Ran += before - budget;
         return exit;
     }
+
+    /// <summary>
+    /// x64: an instruction (VZEROUPPER) that says that the upper halves of the host's vector registers are not in
+    /// use, called before the way into generated code is taken.
+    /// </summary>
+    /// <remarks>
+    /// The runtime's own code for vectors of 256 bits and more (a copy, a fill or a clearing of a few hundred
+    /// bytes, which the kernel does all the time) can leave those halves in use when it returns. The next
+    /// instruction of the old SSE encoding then has the CPU put them aside, and the next of the VEX encoding has
+    /// it bring them back: a hundred nanoseconds together on the Xeons at hand, where neither instruction costs
+    /// one otherwise (docs/process-start-performance.md). <see cref="RunBlocks"/> begins with such code, at every
+    /// call: it calls generated code as an unmanaged function, and the runtime's set-up for that, in its native
+    /// part, clears its frame with SSE instructions. That was half of what a system call of the guest cost.
+    /// Generated code itself is entered through the same instruction (<see cref="EmitStubs"/>).
+    /// </remarks>
+    private readonly delegate* unmanaged[SuppressGCTransition]<void> _cleanUpper;
 
     /// <summary>
     /// With <see cref="CpuEngineOptions.Complete"/>: no block was found or made for pc. Null: there is one now, or
@@ -1374,7 +1423,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private Block? LookupOrMake(ulong pc)
     {
         if ((pc & 3) != 0) return null;
-        if (_il is not null && !_ilMade.IsEmpty) TakeMade();
+        if (_il is not null && Volatile.Read(ref _ilMadeCount) != 0) TakeMade();
         PageCode? page = PageAt(pc >> 12);
         if (page is null) return null;
         if (page.ByPc.TryGetValue(Key(pc), out Block? block)) return block;
@@ -1418,7 +1467,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
             // (the page is known, from another address or another map: its blocks are those addresses' and none
             // of this one's, but the interpreter's ops are the page's. The kernel may have given the page other
             // code since, with no flush of this address, which had no mapping: they are compared with it now)
-            else if (of.Ops != 0) CheckOps(of, source);
+            else if (of.Ops != 0 && !(of.OpsOfSnapshot && Unchanged(of, source)))
+            {
+                CheckOps(of, source);
+                of.OpsOfSnapshot = false; // (compared with the page as it is, which its snapshot need not be)
+            }
             page = new PageCode { Id = _nextPageId++, Vpage = vpage, Source = source, Of = of, Map = Map };
             _pageCodes.Add((vpage, (nint)source, Map.Id), page);
             of.Codes.Add(page);
@@ -1451,11 +1504,23 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// one comparison of the page; when it differs (or there is none yet) the blocks are looked at one by one, and
     /// against a new snapshot, so that the snapshot is what the blocks that stay were made from.
     /// </summary>
+    /// <remarks>
+    /// The interpreter's ops of the page (CpuEngine.Interpreter.Decode.cs) are checked with its blocks. Op by op
+    /// that is a thousand comparisons, and a page's slot is filled, and the page compared, in every process that
+    /// runs its code: a shell that starts a program a thousand times a second had a tenth of its time in them. So
+    /// the ops are known by the snapshot too (<see cref="SourcePage.OpsOfSnapshot"/>: each is of the word that the
+    /// snapshot has at its place, which the decoder ends where it makes an op of another), and a page that is what
+    /// its snapshot holds needs no look at them.
+    /// </remarks>
     private void Validate(SourcePage of, byte* source)
     {
-        if (of.Ops != 0) CheckOps(of, source);
-        if (of.SnapshotValid && new ReadOnlySpan<byte>(of.Snapshot, 4096).SequenceEqual(new ReadOnlySpan<byte>(source, 4096)))
+        if (of.SnapshotValid && Unchanged(of, source))
         {
+            if (of.Ops != 0 && !of.OpsOfSnapshot)
+            {
+                CheckOps(of, of.Snapshot);
+                of.OpsOfSnapshot = true;
+            }
             of.ComparedAt = _flushClock;
             return;
         }
@@ -1467,10 +1532,16 @@ public sealed unsafe partial class CpuEngine : IDisposable
             Buffer.MemoryCopy(source, of.Snapshot, 4096, 4096);
             from = of.Snapshot;
         }
+        if (of.Ops != 0) CheckOps(of, from);
+        of.OpsOfSnapshot = of.Snapshot != null;
         foreach (PageCode p in of.Codes) Check(p, from);
         of.SnapshotValid = of.Snapshot != null;
         of.ComparedAt = _flushClock;
     }
+
+    /// <summary>Whether a page of guest memory holds what its snapshot holds (false: it has none).</summary>
+    private static bool Unchanged(SourcePage of, byte* source)
+        => of.Snapshot != null && new ReadOnlySpan<byte>(of.Snapshot, 4096).SequenceEqual(new ReadOnlySpan<byte>(source, 4096));
 
     /// <summary>Unlinks the blocks of a page whose code, or what they read beside it, is not what the page (as it is at from) holds.</summary>
     private void Check(PageCode page, byte* from)
@@ -1575,6 +1646,27 @@ public sealed unsafe partial class CpuEngine : IDisposable
     // number) in a range. A page of code compared before that is compared again when its slot is filled.
     private uint _flushClock = 1, _flushedAllAt;
     private readonly uint[] _flushedAt = new uint[1 << 16];
+
+    /// <summary>
+    /// The count of the kernel's next flush. A machine that faults a hundred thousand pages a second has counted
+    /// through 32 bits in half a day; before the count starts again nothing may go by an older one: every page of
+    /// code is compared when its slot is next filled, and what the address spaces that are away had is not brought
+    /// back.
+    /// </summary>
+    private uint NextFlush()
+    {
+        if (_flushClock == uint.MaxValue)
+        {
+            foreach (SourcePage of in _bySource.Values) of.Compared = false;
+            Array.Clear(_flushedAt);
+            foreach (Space space in _spaces.Values) space.LeftAt = 0;
+            _flushClock = _flushedAllAt = 1;
+        }
+        return ++_flushClock;
+    }
+
+    /// <summary>(Tests: the count of the kernel's flushes, to have it near its end.)</summary>
+    internal uint FlushCount { get => _flushClock; set => _flushClock = value; }
     private readonly List<int> _filledSlots = [], _filledRead = [], _filledWrite = [];
     private bool _noPage;
     private long _faults, _unprotected;
@@ -2006,10 +2098,10 @@ public sealed unsafe partial class CpuEngine : IDisposable
     public void FlushAll()
     {
         _flushes++;
-        _flushedAllAt = ++_flushClock;
+        // (what the address spaces that are away had in use is forgotten by this count: SwitchSpace)
+        _flushedAllAt = NextFlush();
         ClearTlb();
         ClearSlots();
-        ForgetSpaces();
     }
 
     // ---- the address spaces that take turns ----
@@ -2023,6 +2115,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         public readonly List<ulong> Read = [], Write = []; // page number << 16 | the turns it is given << 8 | turns
         public readonly List<(PageCode Page, byte Turns)> Code = [];
         public long Used;
+        public uint LeftAt; // the count of the kernel's flushes when it left: what was flushed since does not come back
         public History Lives = new();
     }
 
@@ -2106,26 +2199,27 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private ulong _space = ulong.MaxValue;
     private readonly byte[] _ageRead, _ageWrite, _lifeRead, _lifeWrite, _ageSlot = new byte[SlotCount];
     private long _switches, _broughtBack, _spaceClock, _switchTicks;
-    // How many remembered pages of code have a page number that ends so: a flush of a range looks here first
-    private readonly ushort[] _rememberedCode = new ushort[1 << 16];
 
-    /// <summary>What the address spaces that are away had in use is forgotten; what their pages have shown of themselves is not.</summary>
+    /// <summary>
+    /// What the address spaces that are away had in use is forgotten (the pages of code are gone); what their pages
+    /// have shown of themselves is not.
+    /// </summary>
+    /// <remarks>
+    /// A flush of the kernel's forgets nothing here: it is counted, and an address space that returns brings back
+    /// only what no flush has named since it left (<see cref="Space.LeftAt"/>, <see cref="Return"/>). A shell that
+    /// starts programs has the kernel flush everything at every fork and at every exit, and each such flush cleared
+    /// a table of 128 KiB here, by which a flush of a range found the remembered pages of code it named, and which
+    /// that flush then searched every remembered address space for: a twelfth of a loop of forks.
+    /// </remarks>
     private void ForgetSpaces()
     {
-        if (_spaces.Count == 0) return;
         foreach (Space space in _spaces.Values) { space.Read.Clear(); space.Write.Clear(); space.Code.Clear(); }
-        Array.Clear(_rememberedCode);
     }
 
     private void Spare(Space space)
     {
         space.Read.Clear(); space.Write.Clear(); space.Code.Clear();
         _spareSpaces.Push(space);
-    }
-
-    private void Forget(Space space)
-    {
-        foreach (var (page, _) in space.Code) _rememberedCode[page.Vpage & 0xFFFF]--;
     }
 
     /// <summary>
@@ -2163,7 +2257,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
             (_lives, space.Lives) = (space.Lives, _lives);
             _lives.Turn++;
             Map = _lives.Map ?? _maps[0];
-            Return(space);
+            // (everything flushed since it left: any of its mappings may have changed, and nothing comes back)
+            if (space.LeftAt >= _flushedAllAt) Return(space);
             Spare(space);
         }
         else
@@ -2186,10 +2281,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
                 // (room: the one that was the CPU's longest ago goes)
                 ulong oldest = 0; long used = long.MaxValue;
                 foreach (var (k, v) in _spaces) if (v.Used < used) { used = v.Used; oldest = k; }
-                if (_spaces.Remove(oldest, out Space? gone)) { Forget(gone); Spare(gone); }
+                if (_spaces.Remove(oldest, out Space? gone)) Spare(gone);
             }
             space = _spareSpaces.Count != 0 ? _spareSpaces.Pop() : new Space();
             space.Used = ++_spaceClock;
+            space.LeftAt = _flushClock;
             _spaces[_space] = space;
         }
         Take(STlbR, _filledRead, _ageRead, _lifeRead, space?.Read);
@@ -2202,7 +2298,6 @@ public sealed unsafe partial class CpuEngine : IDisposable
             byte turns = _ageSlot[index];
             if (space is null || space.Code.Count >= SpaceEntries || _slotPage[index] is not { } page || turns >= page.Life) continue;
             space.Code.Add((page, turns));
-            _rememberedCode[page.Vpage & 0xFFFF]++;
         }
         _filledSlots.Clear();
         // What the pages of this address space have shown of themselves goes with it
@@ -2230,7 +2325,6 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// </summary>
     private void Return(Space space)
     {
-        Forget(space);
         foreach (ulong entry in space.Write)
         {
             // (a store into a page of code must come by the engine, when it comes: not ahead of time)
@@ -2255,6 +2349,10 @@ public sealed unsafe partial class CpuEngine : IDisposable
         foreach (var (page, turns) in space.Code)
         {
             int index = (int)(page.Vpage & (SlotCount - 1));
+            // The kernel flushes on the CPU at hand also for a write of its own into another address space's pages
+            // (a debugger's): a page of code whose address a flush has named since its address space left is not
+            // brought back, and is compared when its slot is filled (by the end of its page's number, as there)
+            if (_flushedAt[page.Vpage & 0xFFFF] > space.LeftAt) continue;
             if (page.Map != Map || Slot(index) != 0 || _pages.ResolveExec(page.Vpage) != page.Source) continue;
             // Compared with its blocks, and no store by the engine since: or the slot stays empty, and whoever
             // enters the page fills it as ever
@@ -2282,16 +2380,12 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (end <= start) return;
         if (last - first >= 1024) { FlushAll(); return; }
         // The kernel flushes on the CPU at hand also for a write of its own into another address space's pages (a
-        // debugger's): no remembered page of code in the range is brought back without being compared, and none
-        // has its slot filled without
-        uint now = ++_flushClock;
+        // debugger's): no remembered page of code in the range is brought back without being compared (Return goes
+        // by this count), and none has its slot filled without
+        uint now = NextFlush();
         for (ulong vpage = first; vpage <= last; vpage++)
         {
             _flushedAt[vpage & 0xFFFF] = now;
-            if (_rememberedCode[vpage & 0xFFFF] != 0)
-                foreach (Space space in _spaces.Values)
-                    for (int n = space.Code.Count - 1; n >= 0; n--)
-                        if (space.Code[n].Page.Vpage == vpage) { space.Code.RemoveAt(n); _rememberedCode[vpage & 0xFFFF]--; }
             long i = (long)(vpage & (ulong)(Opt.TlbEntries - 1));
             // (they stay in the lists of filled entries, where one more index does no harm)
             if (*(ulong*)(_state + STlbR + i * 16) == vpage << 12) *(ulong*)(_state + STlbR + i * 16) = ulong.MaxValue;
@@ -2324,7 +2418,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private void FreeSnapshots()
     {
         foreach (SourcePage of in _bySource.Values)
-            if (of.Snapshot != null) { NativeMemory.Free(of.Snapshot); of.Snapshot = null; of.SnapshotValid = false; }
+            if (of.Snapshot != null) { NativeMemory.Free(of.Snapshot); of.Snapshot = null; of.SnapshotValid = of.OpsOfSnapshot = false; }
     }
 
     public void Dispose()

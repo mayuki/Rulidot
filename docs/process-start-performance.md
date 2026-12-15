@@ -1,0 +1,347 @@
+# Process starts and system calls
+
+A guest that starts many short processes (a shell script, `configure`, a build's small tools) or makes many small
+system calls spends little of its time in guest code that stays hot, which is what
+[guest-cpu-engine.md](guest-cpu-engine.md) measures and tunes. This document is the study of that other kind of
+workload: what a system call, a fault, a task switch and a process start cost on the kernel's CPU engine
+(`--cpu-engine jit` and `il`), beside upstream unkernel on Node.js and beside QEMU, where the time went, and what was
+changed.
+
+## In short
+
+- **Upstream was ahead where the kernel is entered and left often.** A `getppid` took 55 ns on upstream (kwemu
+  inside the kernel, V8) and 230 to 270 ns on the engine's machine code; a `fork` with the child's exit and the
+  parent's wait 28 µs and 64 µs; a byte through a pipe and back 4.9 µs and 8.0 µs. A shell that starts `/bin/true`
+  took 0.3 ms a process on the machine code and 0.6 ms with blocks made as CIL, for upstream's 0.4 to 0.46 ms.
+- **Most of it was not the guest's code, nor the kernel's.** In a loop of `fork` and `exec` on Debian, generated
+  code was 22% of the kernel threads' time and the guest's kernel 30%; the engine's own bookkeeping for address
+  spaces that come and go was 40%, the hand-over between the threads of tasks 6%.
+- **Six things were found and changed** (What was changed, below). The largest: the runtime's code for vectors of
+  256 bits and more leaves the upper halves of the host's vector registers in use, and the next instruction of the
+  old SSE encoding costs a hundred nanoseconds for it, which the way into generated code paid at every system
+  call; the interpreter's decoded form of a page was compared word by word whenever the page was looked at; every
+  flush of everything cleared a table of 128 KiB; a hand-over between two tasks made four system calls of the host
+  where two do.
+- **Now**: a system call's way through the kernel and back takes 90 to 120 ns on the machine code (0.41 to 0.45 of
+  what it took) and 70 to 85 ns with blocks as CIL; `fork` 38 µs (0.59); the pipe's round 5.6 µs (0.70); the shell's
+  loops 0.29 to 0.45 of their time: `/bin/true` in 0.12 ms on the machine code and 0.28 to 0.34 ms as CIL. On
+  Debian, where programs are linked at run time, a process start takes 0.62 to 0.79 of what it took on the machine
+  code and 0.60 to 0.77 as CIL (`perl -e 1` there as before). With the kernel precompiled (`--precompile`) the
+  same: 0.33 to 0.66. The machine code is ahead of upstream in every loop of process starts measured here, by 1.6
+  to 5 times on Debian; behind it are still the bare system call (1.7 times upstream's time), the calls that walk
+  a path (`stat`, `open`: twice), `fork` (1.3 times) and the start of the least program (1.2 times).
+- **QEMU's system emulation is no measure for this**: on the same host its `getppid` takes 2.2 µs and a `fork`
+  1.7 ms, since it emulates the guest's kernel instruction by instruction.
+- **One thing found was wrong, not slow**: the kernel's flushes are counted in 32 bits, which a machine that faults
+  pages all day counts through in half a day, and after that a page of code could be taken for compared when it was
+  not (The count of flushes).
+- **What is left**, by size: the host's predictor of returns, which a way out of generated code leaves out of
+  step (50 ns a system call); a page of code compared with what it was in every process that maps it (7% of a
+  loop of process starts); the stack of a task that has died, unwound by an exception (5 µs a process); and the
+  guest kernel's own work, a third of the time, which is the runtime's code for the kernel's Wasm.
+
+## Measured
+
+The host: 4 cores of a Xeon at 2.3 GHz (family 6, model 173) in a virtual machine, Ubuntu 24.04, .NET 11.0.1. Its
+own kernel is slow at what is measured here (its `fork` takes 114 µs, a pipe's round 26 µs), so "native" below says
+little, and its timings vary by a tenth from run to run and by more within minutes. Two builds are therefore
+compared by runs taken in turns (`eng/a64x/bench/os/ab.py`), and a number is the median of those runs.
+
+`osb` (`eng/a64x/bench/os/osb.c`, static, glibc, the same source for every system) times one thing in a loop. The
+shell loops start a process each time round (`shell-loops.sh`: busybox in the base shell, which is one static
+program; `deb-loops.sh`: Debian's dynamically linked programs from bash).
+
+The base shell (`--distro none`), before and after, seven rounds in turns on the machine code and five as CIL;
+upstream is unkernel 0.3.0-261207 from npm on Node.js 24.24 (three runs, their median), QEMU is
+`qemu-system-aarch64` 8.2.2 (`-M virt -cpu neoverse-n1 -accel tcg`, Alpine's 6.12 kernel, the same initramfs
+programs; one run):
+
+| | `jit` before | `jit` now | `il` before | `il` now | Upstream | QEMU, system | The host itself |
+|---|---|---|---|---|---|---|---|
+| `getppid` | 225 ns | 93 ns | 112 ns | 70 ns | 55 ns | 2,151 ns | 71 ns |
+| `clock_gettime` (a system call: no vDSO) | 328 ns | 183 ns | 215 ns | 151 ns | 172 ns | 231 ns | 21 ns |
+| `read` of a byte of /dev/zero | 295 ns | 125 ns | 178 ns | 110 ns | 93 ns | 2,865 ns | 94 ns |
+| `write` of a byte to /dev/null | 287 ns | 100 ns | 141 ns | 72 ns | 73 ns | 2,434 ns | 75 ns |
+| `stat` | 486 ns | 418 ns | 442 ns | 353 ns | 201 ns | 8,057 ns | 249 ns |
+| `open` and `close` | 792 ns | 807 ns | 884 ns | 943 ns | 415 ns | 14.0 µs | 491 ns |
+| `mmap` and `munmap` | 1.80 µs | 1.60 µs | 2.13 µs | 2.25 µs | 1.52 µs | 23.6 µs | 1.11 µs |
+| A page's first write (a fault) | 1.99 µs | 1.71 µs | 1.84 µs | 1.72 µs | 1.76 µs | 5.02 µs | 1.64 µs |
+| A byte into a pipe and out, one process | 625 ns | 346 ns | 359 ns | 348 ns | 264 ns | 7.12 µs | 252 ns |
+| A byte to another process and back | 7.98 µs | 5.62 µs | 7.56 µs | 6.41 µs | 4.87 µs | 113 µs | 26.3 µs |
+| `sched_yield` | 298 ns | 148 ns | 119 ns | 111 ns | 169 ns | 3.54 µs | 161 ns |
+| `fork`, exit, `wait` | 64.1 µs | 37.8 µs | 65.6 µs | 41.1 µs | 28.6 µs | 1,714 µs | 114 µs |
+| `vfork`, exit, `wait` | 21.8 µs | 18.0 µs | 22.6 µs | 20.0 µs | 11.8 µs | 263 µs | 45 µs |
+| `fork` and `exec` of the least program | 79.3 µs | 42.6 µs | 72.2 µs | 50.2 µs | 35.6 µs | 2,717 µs | 193 µs |
+| `fork` and `exec` of a static glibc program | 186 µs | 169 µs | 381 µs | 312 µs | 388 µs | 4,508 µs | 760 µs |
+| `vfork` and `exec` of it | 160 µs | 96 µs | 311 µs | 174 µs | 311 µs | 3,511 µs | 769 µs |
+| `posix_spawn` of it | 197 µs | 131 µs | 398 µs | 181 µs | 357 µs | 4,232 µs | 798 µs |
+| A thread made and joined | 23.0 µs | 19.9 µs | 33.2 µs | 26.1 µs | 29.7 µs | 323 µs | 45.7 µs |
+| A signal to oneself, handled | 1.36 µs | 0.79 µs | 0.81 µs | 0.73 µs | 0.70 µs | 18.7 µs | 1.40 µs |
+| sh: `/bin/true`, a process | 326 µs | 120 µs | 640 µs | 280 µs | 460 µs | | |
+| sh: `( : )` | 266 µs | 86 µs | 473 µs | 180 µs | 266 µs | | |
+| sh: `x=$(echo x)` | 326 µs | 93 µs | 573 µs | 200 µs | 353 µs | | |
+| sh: `echo x \| cat` | 666 µs | 300 µs | 1,093 µs | 546 µs | 960 µs | | |
+
+(The interpreter alone, `--cpu-engine interpreter`, three rounds: the shell's loops in 0.52 to 0.68 of their time,
+`/bin/true` 500 µs to 290 µs. And the machine code once more with everything of What was changed in, five rounds
+on the host a day's work later, when it was a fifth slower: `getppid` 0.35 to 0.39 of its time before, the pipe's
+round between two processes 0.59, `fork` 0.70, the shell's loops 0.42 to 0.53.)
+
+Debian (`--distro debian --mem 1024`), a process each time round, four rounds in turns; upstream two runs:
+
+| µs a process | `jit` before | `jit` now | `il` before | `il` now | Upstream |
+|---|---|---|---|---|---|
+| `/bin/true` | 1,184 | 904 | 2,032 | 1,561 | 1,480 to 1,840 |
+| `( : )`, which is bash's `fork` | 769 | 482 | 1,573 | 942 | 750 to 820 |
+| `x=$(echo x)` | 968 | 598 | 2,055 | 1,310 | 1,230 to 1,340 |
+| `ls / >/dev/null` | 1,692 | 1,303 | 3,277 | 2,286 | 3,650 to 4,040 |
+| `sh -c :` | 1,226 | 882 | 2,230 | 1,574 | 2,030 to 2,260 |
+| `bash -c :` | 1,891 | 1,428 | 3,496 | 2,698 | 5,300 to 5,430 |
+| `echo x \| cat >/dev/null` | 2,056 | 1,475 | 4,047 | 2,447 | 3,740 to 3,860 |
+| `echo hello \| sed s/l/L/` | 2,474 | 1,698 | 4,466 | 3,277 | 5,110 to 5,450 |
+| `perl -e 1` | 3,265 | 2,095 | 6,810 | 6,540 | 8,530 to 10,910 |
+
+## Where the time went
+
+Sampled on the host (`perf record -e cpu-clock -g`, with `DOTNET_PerfMapEnabled=1` and
+`DOTNET_EnableWriteXorExecute=0` so that the runtime's code has names), the threads that run the kernel, once the
+loop is warm. A loop of 2,000 `/bin/true` from bash on Debian, machine code, before:
+
+| Share of the kernel threads' time | Before | Now |
+|---|---|---|
+| Guest code (generated machine code) | 22% | 29% |
+| The engine: pages of code looked at again (`Refill`, `Validate`, `CheckOps`, the comparison) | 22% | 10% |
+| The engine: blocks looked up, jumps linked, the run loop | 11% | 10% |
+| The engine: the kernel's flushes, changes of the address space | 5% | 3% |
+| The engine: TLB entries filled | 2% | 3% |
+| Hand-overs between tasks (futex, processors allowed, a dead task's stack unwound) | 6% | 7% |
+| The guest's kernel: `fork`, `execve`, exit, faults, `mmap`, the scheduler, the rest | 30% | 37% |
+
+A process there is 155,000 guest instructions (the dynamic linker's, mostly) in 150 calls of `kw_run`, of which 93
+end in a fault and about 50 in a system call, and it leaves generated code 544 times: 171 times for a jump into a
+page whose slot is empty, 185 times to fill a TLB entry, 60 times for an indirect branch. Every process is an
+address space that the engine has not seen, in which every page of code has its slot filled once (306 of them).
+
+A loop of `fork`, exit and `wait` (`osb fork`), before: hand-overs between tasks 29% (of which the exception that
+unwinds the dead task's stack 7% and `sched_setaffinity` 7%), `CpuEngine.ForgetSpaces` 8%, `CheckOps` 6%, the
+guest's kernel 38%.
+
+A loop of `getppid`, before, 244 ns a call: 42 ns in the runtime's helper that a method with an unmanaged call
+begins with (`CORINFO_HELP_INIT_PINVOKE_FRAME`) and 64 ns at the first instructions of `CpuEngine.LookupOrMake`,
+which runs next, each at one instruction that stores a vector register.
+
+## What was changed
+
+### The upper halves of the vector registers
+
+On this host an instruction of the old SSE encoding (no VEX prefix) that runs while the upper halves of the vector
+registers are in use costs a hundred nanoseconds, with the next VEX instruction after it: the CPU puts the upper
+halves aside for the one and brings them back for the other. "In use" is what an instruction of 256 or 512 bits
+that writes a register leaves behind until a VZEROUPPER. `eng/a64x/bench/os/vex-mix.c` measures it, a loop
+iteration each:
+
+| | ns |
+|---|---|
+| SSE `xorps`, then VEX `vxorps` of 128 bits | 0.3 |
+| A store of a ZMM register that a VEX instruction of 128 bits zeroed, then those | 0.6 |
+| A load into a YMM register, then those | 115 |
+| A load into a YMM register, VZEROUPPER, then those | 0.5 |
+| `vxorps ymm0, ymm0, ymm0`, then those | 114 |
+
+The last row is what .NET 11's `SpanHelpers.ClearWithoutReferences` does for more than 64 bytes: it zeroes a
+register by the instruction's 256-bit form and returns without VZEROUPPER, as managed code may, since managed code
+is VEX code. The JIT puts a VZEROUPPER before the unmanaged calls of a method that uses such vectors itself; it
+does not know what the methods before it left. And the runtime's own native code is SSE code: among it the
+helper `CORINFO_HELP_INIT_PINVOKE_FRAME`, which a method that calls an unmanaged function with the runtime's
+transition calls first of all, and which clears its frame with `xorps` and `movups`.
+
+`CpuEngine.RunBlocks` is such a method (generated code is entered as an unmanaged function), called at every
+`kw_run`. And `KernelCpu.Core.RunCore` forgot the last tables of its page table walks before each of them by
+`Array.Clear` of 512 bytes. Together: a hundred nanoseconds at every entry from the kernel, more than the kernel
+takes for a small system call. The kernel's own copies and fills of a few hundred bytes (`memory.copy` and
+`memory.fill` are the runtime's vectors too) did the same for whatever native code of the runtime came next.
+
+Changed: the walks are forgotten by a count, not by clearing (`KernelCpu.Core.ForgetWalks`), and the engine runs a
+VZEROUPPER of its own before it calls `RunBlocks` (`CpuEngine._cleanUpper`: two instructions in the code cache,
+called without the runtime's transition, x64 only), so that whatever ran before, the runtime's set-up of the call
+starts with the upper halves not in use. Generated code itself was entered through VZEROUPPER already.
+
+Not changed: the runtime's knobs (`DOTNET_PreferredVectorBitWidth=128` takes the penalty away as well, `getppid`
+in 100 to 120 ns) are the process's, and are meant for tests. The host's own unmanaged calls (the futex and
+`sched_setaffinity` of a hand-over) still begin with that set-up, after whatever the kernel ran: a tenth of a
+microsecond in a hand-over of three.
+
+The penalty is the CPU's: it is documented for the processors before Skylake, was a small one from Skylake on, and
+is large again on the Xeon at hand (and, by reports, on Intel's cores since Alder Lake). An arm64 host has no such
+thing.
+
+### A page's ops compared at every look
+
+The interpreter runs most instructions by a decoded form (16 bytes an instruction, a page of ops for a page of
+code: The interpreter on a decoded form, in guest-cpu-engine.md). Whenever a page's blocks were compared with the
+page, so were its ops, one by one: a thousand comparisons and 20 KiB of memory read, more than a microsecond. A
+page is compared when its slot is filled after a flush that named its address, which is once for every page of
+code in every new process, and in the shell that forks, after every `fork` (the kernel flushes everything of the
+parent's). The machine code has ops for the hundred pages in which something was interpreted once; blocks as CIL
+and the interpreter alone have them for every page. `CheckOps` was 13% of the Debian loop on the machine code and 20% of
+the shell's loops as CIL.
+
+Changed: the page's snapshot, which says by one comparison that no block of the page needs a look, says so of
+the ops too (`SourcePage.OpsOfSnapshot`: every op is of the word that the snapshot holds at its place). The
+decoder ends that where it makes an op of another word (`CpuEngine.Decoded`), and then the ops are compared one
+by one the next time, against the snapshot. So a page that changes and changes back cannot keep an op made in
+between: `DecodedFormTests.AnOpMadeOfAWordThatWasThereInBetweenDoesNotOutliveIt`.
+
+### Flushes that forgot by clearing
+
+`CpuEngine.FlushAll` forgot what the address spaces that are away had in use (`ForgetSpaces`), and with that
+cleared a table of 128 KiB (`_rememberedCode`: how many remembered pages of code have a page number that ends so),
+by which a flush of a range found whether to search every remembered address space's list for the pages it named.
+The kernel flushes everything at every `fork` (the parent's pages become copy-on-write) and at every exit: 2.6 µs
+each, 8% of a loop of forks. And a flush of a range is what the kernel does for every page it maps (93 a process
+on Debian), each of which searched up to sixteen lists where the table said so, which with programs that start at
+the same addresses it nearly always did.
+
+Changed: a flush forgets nothing in the address spaces that are away. Flushes are counted already
+(`_flushClock`, `_flushedAllAt`, `_flushedAt` by the end of a page's number); an address space notes the count
+when it leaves (`Space.LeftAt`), and when it returns nothing comes back if everything was flushed since, and no
+page of code whose address a flush has named since (`CpuEngine.Return`). The table and the searches are gone.
+
+### The count of flushes
+
+That count has 32 bits. A machine that starts a thousand processes a second flushes a hundred thousand ranges a
+second, and has counted through them in twelve hours. From then on a page compared at a count near the end
+counted as compared after every flush, whose counts were small again: the engine would have run code that the
+kernel had replaced. Nothing was seen to fail by it; `AddressSpaceTests.
+TheCountOfTheKernelsFlushesStartsAgainWithNothingTakenOnTrust` fails on the engine as it was.
+
+Changed: before the count starts again (`CpuEngine.NextFlush`), no page counts as compared, and nothing comes back
+with an address space that left before.
+
+### Hand-overs between tasks
+
+A task is a thread of the host, and a switch from one to another wakes the one and puts the other to sleep
+(`TaskBaton`: a futex each). So that the woken thread runs where the kernel's data is in the caches, the thread
+that hands over first allowed it only its own processor, and the woken thread allowed itself all of its
+processors again as soon as it ran: four system calls a hand-over, of which the two `sched_setaffinity` were half
+the time.
+
+Changed: a woken thread stays where it was woken until it has run for half a millisecond, which it learns where
+the kernel reads its clock (`TaskBaton.Settle`, from `clock_time_get`: at every scheduler decision and at the end
+of every slice). The thread that hands over allows the sleeper its processor only if the sleeper is not there
+already. Two tasks that take turns faster than that (a pipe's ends, a shell and its child) make the futex's two
+calls and no more: the pipe's round went from 6.9 µs to 5.0 with it, `fork` from 47 to 38 µs. A task that
+computes is moved by the scheduler as before, half a millisecond later.
+
+Two things beside it, which the other workloads asked for (Other workloads, below):
+
+- A thread that is about to wait for the host, not for a task (the kernel idles: `KernelHost.Idle`), allows
+  itself its processors first (`TaskBaton.Unplace`). What wakes it is the host's thread that has its answer, on
+  another processor or on its own, where it would wait for that thread to leave: `npm ls`, which reads a few
+  thousand files through a mount, took a twelfth longer without this.
+- Only a machine's one CPU has its tasks stay (`TaskSwitcher`'s `stayPlaced`). With several CPUs each CPU's
+  threads run at once, a CPU that idles waits inside the kernel, where nothing tells its thread to let go, and two
+  CPUs' threads could stay on one processor: there a woken thread allows itself its processors as soon as it
+  runs, as before.
+
+### The way into the engine and out of it
+
+What a `kw_run` does before and after generated code, which a small system call is mostly made of:
+
+- `Engine.Monitor = null`, at every entry and at every `kw_clear_reservation` of the kernel's: a tuple that may be
+  none, 24 bytes written in two overlapping halves and read back in one, which the host's CPU waits for (10 ns
+  each, a fifth of a system call as CIL). Now `CpuEngine.CloseMonitor`: two stores.
+- The methods between the kernel's `user_mode_loop` and `RunBlocks` (`Seat.Run`, `Core.Run`, `CpuEngine.Run`) are
+  parts of their callers now: three returns fewer on the way back, each of which the host has wrong after
+  generated code (What is left, below).
+- Whether the JIT has compiled blocks meanwhile (blocks as CIL) was asked of the queue at every block looked up;
+  it is a count now.
+
+## Other workloads
+
+What the changes do to programs that compute, by the scripts of [guest-cpu-engine.md](guest-cpu-engine.md), the
+build before and the build after in turns (`ab.py`; every step of the Node.js script printed the same on both, in
+every round):
+
+| | Rounds | Before | After | After by before |
+|---|---|---|---|---|
+| Node.js script (`node-bench.sh`), `jit` | 6 | 9.90 s | 9.34 s | 0.94 |
+| the same, `--precompile` | 3 | 9.86 s | 8.74 s | 0.89 |
+| the same, `--cpus 2` | 4 | 10.89 s | 10.91 s | 1.00 |
+| the same, `il` | 4 | 31.5 s | 30.1 s | 0.96 |
+| .NET SDK script (`sdk-bench.sh`), `jit` | 3, and 4 again | 44.6 s, 43.8 s | 44.9 s, 43.4 s | 1.01, 0.99 |
+| the same, `il` | 1, three times | 117 s, 156 s, 174 s | 121 s, 153 s, 160 s | 1.03, 0.98, 0.92 |
+| Shell loop, awk, sort, md5sum, gzip (`shell-work.sh`), `jit` | 4 | | | 0.88 to 1.07 |
+| the same, `il` | 6 | | | 0.91 to 1.02 |
+| `kb` without a kernel (`eng/a64x`) | 3 | 1.25 to 1.35 s | 1.21 to 1.44 s | the same 12,356,389,499 host instructions |
+
+By step, the Node.js script on the machine code: `npm ls` 0.97, zlib 0.96, the JavaScript 0.85 to 0.99, crypto
+1.06 (258 ms and 272 ms), the workers 0.85. The SDK's: `build` 1.04 and 1.00 in the two comparisons, `restore`
+0.96 and 0.95. As CIL a run of the SDK's script differs from the next by a tenth (how far the runtime's JIT is
+behind decides what is interpreted meanwhile), and the host was slower by a third for the last two pairs. Nothing
+here is beyond what two runs of one build differ by on this host, but for the Node.js script, which gains a
+little where it starts programs and reads files (`npm ls` four times over in one boot: 0.92 to 0.99, and 0.95 to
+1.01 with two CPUs).
+
+Two things were found on the way and are in What was changed: tasks that stayed on a processor through the
+kernel's idle wait cost `npm ls` 5 to 8%, and with two CPUs the same script was 2% slower with tasks that stay.
+
+## What is left
+
+By what the profiles and experiments above say, largest first for a system call, then for a process start.
+
+1. **The host's predictor of returns.** A guest call is a host call, so that the host predicts the guest's
+   returns (a tenth of Node.js's script: The engine on Windows, in guest-cpu-engine.md). When generated code is
+   left, the calls that have not returned are dropped from the stack, and their entries stay in the predictor:
+   every return of the host from there up to the kernel's loop is predicted to go to a block, 20 cycles each.
+   With `RULIDOT_CPU_CALLRET=0` (no host calls for guest calls) `getppid` takes 49 ns for 92 to 110: upstream's
+   time. What would keep both: leaving through the returns themselves when the calls are few (each return site
+   beginning with a jump that is taken only then, by a flag that a guest's return never leaves set), for the ways
+   out that go to the kernel. A change to the translator's code for calls, on x64 and arm64; not built.
+2. **A page of code is compared with its snapshot in every process that maps it**: 7% of the Debian loop now,
+   200 ns a page, 300 pages a process, the page and its snapshot both read from memory that is in no cache. The
+   kernel's flush of an address it maps is what says that the page may be another (a page that was freed and
+   given other contents arrives so), and the engine cannot tell that flush from the one after a write. It could
+   with the kernel's help (which page of which file a page of memory is, or a word from the kernel when it frees
+   one), which is a change to the contract with the kernel.
+3. **A dead task's stack** is unwound by an exception, which costs 1.3 µs and 0.3 µs a frame on this runtime
+   (`eng/a64x/bench/os/unwind.cs`): 5 µs a process. Managed code has no other way to leave ten frames.
+4. **Ways out of generated code in a new address space**: 400 a process on Debian (171 for a jump into a page
+   whose slot is empty, 185 for a TLB entry). Each is the unmanaged call's return and the next one's set-up
+   beside the work itself.
+5. **The guest kernel's own code** is a third of a process start and most of `fork`: Wasm compiled by the
+   runtime's JIT, where upstream has V8's. With `--precompile` (crossgen2) the calls that walk a path take half
+   (`stat` 290 ns, `open` 520 ns: the kernel's functions optimized from the first call) and `fork` 32 to 34 µs,
+   while the shell's loops take a fifth to a third longer (`/bin/true` 170 µs for 125): not looked into.
+6. **Blocks as CIL**: code that runs once in every process is interpreted in every process, and what is hot is
+   compiled by the runtime's JIT on other threads. A process start as CIL takes twice the machine code's time.
+7. **Windows and macOS** hand tasks over by a semaphore, with nothing placed: not measured here.
+
+## Reproducing
+
+```bash
+eng/a64x/bench/os/build.sh              # osb, the least program, vex-mix: gcc-aarch64-linux-gnu, libc6-dev-arm64-cross
+B=eng/a64x/bench/os/out
+dotnet run --project src/Rulidot.Cli -c Release -- --distro none --no-net --mount $B:/b:ro \
+  --exec 'cp /b/osb.a64 /tmp/osb; cp /b/true.a64 /tmp/true; sh /b/run-osb.sh /tmp/osb /tmp/true; sh /b/shell-loops.sh 1500'
+dotnet run --project src/Rulidot.Cli -c Release -- --distro debian --mem 1024 --no-net --mount $B:/b:ro \
+  --exec 'bash /b/deb-loops.sh 500'
+$B/vex-mix                              # the SSE and AVX transition, on the host
+dotnet run eng/a64x/bench/os/unwind.cs -c Release    # an exception through N frames
+```
+
+`--cpu-engine il` and `interpreter` for the other kinds of the engine; `-v` for the engine's counters. Two
+builds in turns: `BASE=<a build's directory> NEW=<another's> python3 eng/a64x/bench/os/ab.py 7 '<the guest's
+command>' [-- <options of the CLI>]`. The other workloads so: `BENCH=eng/a64x/bench ... ab.py 6 'sh
+/b/node/node-bench.sh /node' -- --distro debian --mem 2048 --mount <node-v22.12.0-linux-arm64>:/node:ro`, and
+`'sh /b/sdk-bench.sh /sdk /tmp/w'` with `--mount artifacts/guest-sdk:/sdk:ro` (`eng/fetch-guest-sdk.sh`).
+
+Upstream: `npm install unkernel@0.3.0-261207-8a09fc1 node@24`, then `node_modules/.bin/node
+node_modules/unkernel/dist/cli.mjs --distro none --no-net --mount $B:/b:ro --input-delay 3 --input '<the
+command>; poweroff -f\n'`. QEMU: `qemu-system-aarch64 -M virt -cpu neoverse-n1 -accel tcg,thread=single -smp 1 -m
+1024 -nographic -nic none -kernel vmlinuz-virt -initrd <an initramfs with busybox, the programs and an init that
+runs them>` (Alpine's `netboot/vmlinuz-virt` for aarch64).
+
+A profile: `DOTNET_PerfMapEnabled=1 DOTNET_EnableWriteXorExecute=0 perf record -F 2000 -e cpu-clock -g -- dotnet
+src/Rulidot.Cli/bin/Release/net10.0/Rulidot.Cli.dll ...`, and `perf script -F comm,time,ip,sym,dso`, of which the
+threads named `kernel ...` are those that run the kernel and the guest.

@@ -158,6 +158,79 @@ public unsafe class DecodedFormTests
     }
 
     /// <summary>
+    /// A page of code that the engine has kept as it was is compared with that when its slot is filled again, and
+    /// its ops are not looked at one by one while each is of a word the page had then. An instruction that became
+    /// another where it is, with nobody told, ran (its op is of that word), and became what it was: the page is
+    /// what the engine has kept once more, and what runs after the kernel's flush is the instruction that is
+    /// there, not the op made in between.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Tables))]
+    public void AnOpMadeOfAWordThatWasThereInBetweenDoesNotOutliveIt(int decodedPages)
+    {
+        using var m = NewMachine(CpuBackend.None, decodedPages);
+        Put(m, TestMachine.SparePage, 0, MovZ(0, 5), Udf);
+        Put(m, TestMachine.SparePage, 0x100, MovZ(0, 6), Udf);
+        m.Map(At, TestMachine.SparePage, execute: true);
+        // (the page's slot filled a few times over: from the second time on the engine keeps the page as it was)
+        for (int look = 0; look < 4; look++)
+        {
+            m.Engine.FlushRange(At, At + 0x1000);
+            m.Pc = At;
+            Assert.Equal(CpuExit.Illegal, m.Run(out _));
+            Assert.Equal(5UL, m.X(0));
+        }
+
+        // Another word where nothing has run yet, with nobody told, and run
+        Put(m, TestMachine.SparePage, 0x100, MovZ(0, 9));
+        m.Pc = At + 0x100;
+        Assert.Equal(CpuExit.Illegal, m.Run(out _));
+        Assert.Equal(9UL, m.X(0));
+
+        // The word that was there again, and the kernel's flush of the mapping
+        Put(m, TestMachine.SparePage, 0x100, MovZ(0, 6));
+        m.Engine.FlushRange(At, At + 0x1000);
+        m.Pc = At + 0x100;
+        Assert.Equal(CpuExit.Illegal, m.Run(out _));
+        Assert.Equal(6UL, m.X(0));
+    }
+
+    /// <summary>
+    /// The same of a page that is mapped at a second address meanwhile: what runs there is what the page holds
+    /// when it is mapped, and what runs at the first address afterwards is what the page holds then.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Tables))]
+    public void APageKeptAsItWasRunsWhatItHoldsAtASecondAddress(int decodedPages)
+    {
+        using var m = NewMachine(CpuBackend.None, decodedPages);
+        const ulong Other = At + 0x40_0000;
+        Put(m, TestMachine.SparePage, 0, MovZ(0, 5), Udf);
+        m.Map(At, TestMachine.SparePage, execute: true);
+        for (int look = 0; look < 4; look++)
+        {
+            m.Engine.FlushRange(At, At + 0x1000);
+            m.Pc = At;
+            Assert.Equal(CpuExit.Illegal, m.Run(out _));
+            Assert.Equal(5UL, m.X(0));
+        }
+
+        // (the kernel gives the page other code and maps it at an address that had no mapping: no flush names it)
+        Put(m, TestMachine.SparePage, 0, MovZ(0, 7), Udf);
+        m.Map(Other, TestMachine.SparePage, execute: true);
+        m.Pc = Other;
+        Assert.Equal(CpuExit.Illegal, m.Run(out _));
+        Assert.Equal(7UL, m.X(0));
+
+        // (and the code it had, at the first address again, whose mapping the kernel flushes)
+        Put(m, TestMachine.SparePage, 0, MovZ(0, 5), Udf);
+        m.Engine.FlushRange(At, At + 0x1000);
+        m.Pc = At;
+        Assert.Equal(CpuExit.Illegal, m.Run(out _));
+        Assert.Equal(5UL, m.X(0));
+    }
+
+    /// <summary>
     /// A page of memory that held code and holds other code now, which the kernel put there (a page it gave to
     /// another file's code), mapped at another address than the first was: the code that runs there is what the
     /// page holds. Nothing was stored into the page by the guest, and no mapping of the new address was flushed,

@@ -314,12 +314,18 @@ Upstream suspends and resumes a Wasm stack per Linux task with JSPI. Rulidot fol
 - What a thread waits on (`TaskBaton`) is a futex on Linux and a `SemaphoreSlim` elsewhere. A parked task is not
   resumed soon, so the wait does not spin first, as a semaphore does (some hundred `sched_yield` calls each time).
 - On Linux the task that hands over first allows the sleeping thread only the processor it is on itself
-  (`sched_setaffinity`), then wakes it; the woken thread, once it runs, allows itself its own processors again
-  (`KernelOptions.PlaceTasks`, on by default). Left to the scheduler, the woken thread goes to an idle processor: it
-  starts running some 12 µs later instead of 1 µs (2 µs with the two system calls), and without the kernel's data
-  in its caches. Nothing stays pinned: the scheduler can move whichever task is running, and the next one follows
-  it. The runtime gives new threads the process's processors, not their creator's, so the JIT's and the runtime's
-  own threads are not affected.
+  (`sched_setaffinity`), then wakes it (`KernelOptions.PlaceTasks`, on by default). Left to the scheduler, the
+  woken thread goes to an idle processor: it starts running some 12 µs later instead of 1 µs, and without the
+  kernel's data in its caches. The woken thread allows itself its own processors again, so that the scheduler can
+  still move whichever task is running, and the next one follows it: on a machine's only CPU once it has run for
+  half a millisecond, which it learns where the kernel reads its clock (`TaskBaton.Settle`), or when the kernel
+  idles (what wakes it then is the host's, on another processor); on a CPU among several, as soon as it runs.
+  Tasks of the one CPU that take turns faster than that (the two ends of a pipe, a shell and the program it waits
+  for) stay on one processor, and a hand-over between them is the futex's two system calls and no more. Allowing
+  a processor before every wake-up and all of them after it was two more, half of a hand-over: a byte passed
+  between two processes and back took 6.9 µs and takes 5.0
+  ([process-start-performance.md](process-start-performance.md)). The runtime gives new threads the process's
+  processors, not their creator's, so the JIT's and the runtime's own threads are not affected.
 
 Booting the base shell and powering off takes about 60 tasks on 30 threads and 450 switches. A shell loop that starts
 `/bin/true` 1,500 times took 2.7 s with a new thread per task, a semaphore and no placement, and takes 1.2 s now
