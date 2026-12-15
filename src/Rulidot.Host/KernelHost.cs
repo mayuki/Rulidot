@@ -31,6 +31,43 @@ public enum GuestCpuEngine
     Jit,
 }
 
+/// <summary>
+/// Whether the kernel's CPU runs the guest's code in a virtual machine of the host's hypervisor
+/// (docs/guest-cpu-engine.md). On Windows on x64 it is the engine's machine code in a virtual machine of
+/// the Windows Hypervisor Platform, where the processor's own paging takes the place of the engine's TLB; on macOS on
+/// Apple silicon the guest's own code, unchanged, in one of Hypervisor.framework, where the process's executable is
+/// signed with the entitlement <c>com.apple.security.hypervisor</c>.
+/// </summary>
+public enum GuestCpuHypervisor
+{
+    /// <summary>What the environment variable RULIDOT_HYPERVISOR says (off, auto or required), else <see cref="Off"/>.</summary>
+    Default,
+    /// <summary>No virtual machine.</summary>
+    Off,
+    /// <summary>A virtual machine where the process can have one; the engine as ever where not, and the log says why.</summary>
+    Auto,
+    /// <summary>A virtual machine, or the machine does not start (where the process can have none), or its CPU stops (where its virtual machine cannot be made).</summary>
+    Required,
+}
+
+/// <summary>How the kernel's CPU and its virtual machine hand work to each other (<see cref="GuestCpuHypervisor"/>).</summary>
+public enum GuestCpuHypervisorMode
+{
+    /// <summary>What the environment variable RULIDOT_HYPERVISOR_MODE says (latency or efficiency), else <see cref="Latency"/>.</summary>
+    Default,
+    /// <summary>
+    /// The virtual machine's processor stays in it, on a thread of its own, and the two hand system calls and faults
+    /// to each other through memory, without exits: the fastest, for a core of the host's beside the kernel's
+    /// while the guest runs.
+    /// </summary>
+    Latency,
+    /// <summary>
+    /// Every system call and fault leaves the virtual machine (an exit, of microseconds each), and no core waits: less
+    /// CPU time, and slower where the guest makes many system calls.
+    /// </summary>
+    Efficiency,
+}
+
 public sealed record KernelOptions
 {
     /// <summary>Guest memory in MiB: the size of the whole Wasm memory, from which the kernel sizes its RAM.</summary>
@@ -111,6 +148,14 @@ public sealed record KernelOptions
     /// the engine: <see cref="KernelPart"/>). With an SMP kernel every CPU has an engine of its own.
     /// </summary>
     public GuestCpuEngine CpuEngine { get; init; }
+    /// <summary>
+    /// Whether the kernel's CPU runs the guest's code in a virtual machine of the host's hypervisor. Default:
+    /// RULIDOT_HYPERVISOR, else off. Only with machine code (<see cref="GuestCpuEngine.Jit"/>, or the default where
+    /// the process has it; on macOS on Apple silicon, the default or <see cref="GuestCpuEngine.Jit"/>).
+    /// </summary>
+    public GuestCpuHypervisor Hypervisor { get; init; }
+    /// <summary>With <see cref="Hypervisor"/>: latency (a core beside the kernel's, no exits) or efficiency (exits). Default: RULIDOT_HYPERVISOR_MODE, else latency.</summary>
+    public GuestCpuHypervisorMode HypervisorMode { get; init; }
     /// <summary>
     /// Give the guest a guarded memory (<see cref="LinearMemory.TryAllocateGuarded"/>): the kernel's code then
     /// accesses it without bounds checks, which is markedly faster. An access out of bounds (a bug in the
@@ -249,6 +294,10 @@ public sealed class KernelHost : IDisposable
         _partOptions["instances"] = Cpus.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (options.CpuEngine != GuestCpuEngine.Default)
             _partOptions["engine"] = options.CpuEngine switch { GuestCpuEngine.Interpreter => "interpreter", GuestCpuEngine.IL => "il", _ => "jit" };
+        if (options.Hypervisor != GuestCpuHypervisor.Default)
+            _partOptions["hypervisor"] = options.Hypervisor switch { GuestCpuHypervisor.Auto => "auto", GuestCpuHypervisor.Required => "required", _ => "off" };
+        if (options.HypervisorMode != GuestCpuHypervisorMode.Default)
+            _partOptions["hypervisor_mode"] = options.HypervisorMode == GuestCpuHypervisorMode.Efficiency ? "efficiency" : "latency";
         foreach (var (name, provider) in KernelPart.Beside)
         {
             if (!module.FunctionImports.Any(f => f.Module == name) || !KernelPart.IsSupported(provider)) continue;
@@ -576,7 +625,7 @@ public sealed class KernelHost : IDisposable
         }
 
         var retFromFork = _instance.GetFunction<Action<long, long>>("ret_from_fork");
-        _tasks = new TaskSwitcher(retFromFork, OnTrap, Fatal, _options.TaskStackSize, _options.PlaceTasks, threads: _threads);
+        _tasks = new TaskSwitcher(retFromFork, OnTrap, Fatal, _options.TaskStackSize, _options.PlaceTasks, threads: _threads, stayPlaced: Cpus == 1);
         // A restored snapshot enters at kw_resume: CPU 0's idle task on a fresh stack
         string entry = restore is null ? "_start" : "kw_resume";
         var start0 = _instance.GetFunction<Action>(entry);
@@ -786,6 +835,8 @@ public sealed class KernelHost : IDisposable
     {
         Interlocked.Increment(ref _idles);
         if (timeoutNs <= 0) return;
+        // (what ends this wait is the host's, on another processor: the thread wakes up wherever is best)
+        TaskSwitcher.Unplace();
         if (_smp)
         {
             AtomicWaiters.Wait32((int*)(Memory.Pointer + _irqAddr), 0, timeoutNs == long.MaxValue ? -1 : timeoutNs);
@@ -1251,7 +1302,7 @@ public sealed class KernelHost : IDisposable
         }
 
         // A thread unwinds at its next call into the host. A secondary CPU that idles waits in the kernel itself, on a
-        // word of its own and with its timer's timeout, which may be none: it is woken where the host can find the word
+        // word of its own and with its timer's timeout, which may be none: it is woken
         while (await Task.WhenAny(_threads.None, Task.Delay(TimeSpan.FromMilliseconds(100) < Left() ? TimeSpan.FromMilliseconds(100) : Left())).ConfigureAwait(false) != _threads.None)
         {
             if (Left() == TimeSpan.Zero) return Gave($"{_threads.Count} kernel threads still run");
@@ -1287,14 +1338,18 @@ public sealed class KernelHost : IDisposable
     }
 
     /// <summary>
-    /// Wakes this process's threads that wait in <c>memory.atomic.wait32</c> on a word of the guest's memory (Linux,
-    /// where such a wait is a futex on the memory itself: a thread's <c>/proc/self/task/ID/syscall</c> names the
-    /// address it waits on). An idle secondary CPU waits on a word of its own that the kernel does not export; after
-    /// the wake it reads the clock, and unwinds there. Elsewhere such a CPU ends its wait when its timer is due.
+    /// Wakes this process's threads that wait in <c>memory.atomic.wait32</c> on a word of the guest's memory. An idle
+    /// secondary CPU waits so, on a word of its own that the kernel does not export, and for as long as it takes where
+    /// no timer of its is due; after the wake it reads the clock, and unwinds there. Where the waits are the
+    /// process's own (<see cref="AtomicWaiters"/>: macOS, Windows), it knows their addresses. On Linux such a wait is a
+    /// futex on the memory itself, and a thread's <c>/proc/self/task/ID/syscall</c> names the address it waits on.
     /// </summary>
     private unsafe void WakeWaitsInMemory()
     {
-        if (!OperatingSystem.IsLinux() || !AtomicWaiters.UsesFutex || _memory is not { } memory) return;
+        if (_memory is not { } memory) return;
+        int ended = AtomicWaiters.EndQueuedWaits(memory.Pointer, memory.Size);
+        if (ended != 0) Trace($"[host] tear-down: ended {ended} waits in the guest's memory");
+        if (!OperatingSystem.IsLinux() || !AtomicWaiters.UsesFutex) return;
         string futex = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture switch
         {
             System.Runtime.InteropServices.Architecture.X64 => "202",

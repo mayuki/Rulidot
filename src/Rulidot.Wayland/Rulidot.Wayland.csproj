@@ -6,6 +6,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Rulidot.Wayland.Test" />
+    <!-- The desktop app's tests play the relay with the Wayland tests' FakeRelay, which speaks the link's frames -->
+    <InternalsVisibleTo Include="Rulidot.Desktop.Avalonia.Test" />
   </ItemGroup>
 
 </Project>

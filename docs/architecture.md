@@ -314,12 +314,19 @@ Upstream suspends and resumes a Wasm stack per Linux task with JSPI. Rulidot fol
 - What a thread waits on (`TaskBaton`) is a futex on Linux and a `SemaphoreSlim` elsewhere. A parked task is not
   resumed soon, so the wait does not spin first, as a semaphore does (some hundred `sched_yield` calls each time).
 - On Linux the task that hands over first allows the sleeping thread only the processor it is on itself
-  (`sched_setaffinity`), then wakes it; the woken thread, once it runs, allows itself its own processors again
-  (`KernelOptions.PlaceTasks`, on by default). Left to the scheduler, the woken thread goes to an idle processor: it
-  starts running some 12 µs later instead of 1 µs (2 µs with the two system calls), and without the kernel's data
-  in its caches. Nothing stays pinned: the scheduler can move whichever task is running, and the next one follows
-  it. The runtime gives new threads the process's processors, not their creator's, so the JIT's and the runtime's
-  own threads are not affected.
+  (`sched_setaffinity`), then wakes it (`KernelOptions.PlaceTasks`, on by default). Left to the scheduler, the
+  woken thread goes to an idle processor: it starts running some 12 µs later instead of 1 µs, and without the
+  kernel's data in its caches. The woken thread allows itself its own processors again, so that the scheduler can
+  still move whichever task is running, and the next one follows it: on a machine's only CPU where the kernel
+  first reads its clock half a millisecond after the thread woke up (`TaskBaton.Settle`; the kernel reads it at
+  every scheduler decision and at the end of every slice of guest code), or when the kernel idles (what wakes it
+  then is the host's, on another processor); on a CPU among several, as soon as it runs.
+  Tasks of the one CPU that take turns faster than that (the two ends of a pipe, a shell and the program it waits
+  for) stay on one processor, and a hand-over between them is the futex's two system calls and no more. Allowing
+  a processor before every wake-up and all of them after it was two more, half of a hand-over: a byte passed
+  between two processes and back took 6.9 µs and takes 5.0
+  ([process-start-performance.md](process-start-performance.md)). The runtime gives new threads the process's
+  processors, not their creator's, so the JIT's and the runtime's own threads are not affected.
 
 Booting the base shell and powering off takes about 60 tasks on 30 threads and 450 switches. A shell loop that starts
 `/bin/true` 1,500 times took 2.7 s with a new thread per task, a semaphore and no placement, and takes 1.2 s now
@@ -391,10 +398,12 @@ machine apart once nothing can touch it any more:
   other CPUs' first threads. The count closes when the kernel exits, after the task switchers have stopped, so no
   thread is started afterwards; the tear-down waits until it is 0. A task's thread unwinds at its next call into
   the host, which the clock makes every few milliseconds. An idle secondary CPU waits in the kernel itself, on a
-  word of its own that the kernel does not export, and with its timer's timeout, which may be none: on Linux, where
-  such a wait is a futex on the guest's memory, the tear-down reads the address that each of the process's threads
-  waits on (`/proc/self/task/ID/syscall`), sets every bit of a word in this machine's memory and wakes it; the
-  kernel takes the bits for interrupts and reads the clock, and the thread unwinds there.
+  word of its own that the kernel does not export, and with its timer's timeout, which may be none. The tear-down
+  finds the words that are waited on in this machine's memory, sets every bit of each and wakes its waiters; the
+  kernel takes the bits for interrupts and reads the clock, and the thread unwinds there. (A wake alone does nothing:
+  the kernel waits again while the word is 0.) On macOS and Windows the waits are in a table of the process's own
+  (`AtomicWaiters.EndQueuedWaits`). On Linux such a wait is a futex on the guest's memory, and the tear-down reads
+  the address that each of the process's threads waits on (`/proc/self/task/ID/syscall`).
 - **The rest.** It also waits until no block request is in flight (an asynchronous read writes into guest memory
   from a pool thread), and the copies of the kernel for other CPUs are loaded.
 - **Then** it clears every static field of the kernels' generated code (`KernelHost.ReleaseState`: the memory's
@@ -942,7 +951,7 @@ Notes:
 Linux GUI apps of the guest show on the host as windows of their own, one host window per app window, as with WSLg.
 The compositor (`Rulidot.Wayland`) is platform-independent and has no UI: it hands the windows, their pixels and
 their requests to the host's app, which shows them and feeds it input. `Rulidot.Desktop.Windows` is that app for
-Windows (WPF).
+Windows (WPF), and `Rulidot.Desktop.Avalonia` the same app for Windows, Linux and macOS (Avalonia).
 
 ```text
 guest:  foot, GTK apps ──Wayland──▶ wlandr (the relay)  ──vsock port 1023──▶  host: WaylandCompositor ──▶ host app's windows
@@ -1001,7 +1010,7 @@ transfers through the relay's pipes). A protocol error ends the app's connection
   without alpha) and then goes on as for shm, so only the damage reaches the window. A picture that cannot be read
   shows nothing, is logged once per link, and makes the surface's next commit a whole one.
 - *Frames.* Frame callbacks fire when the host's app ticks the compositor (the Windows app ticks with WPF's rendering,
-  once per frame while an app waits for one).
+  the Avalonia app with Avalonia's, once per frame while an app waits for one).
 
 **The Windows desktop app** (`Rulidot.Desktop.Windows`, WPF) boots Debian with the relay, kwshm and the network
 (`--cpus N` on the SMP kernel: see Several CPUs) and, where the host can and `--no-gl` does not say otherwise, the
@@ -1064,6 +1073,54 @@ but this session's display path (at 11 commits a second the same `WritePixels` t
 render thread, not the copy). On a console session, where WPF renders on the GPU, the ceiling should be higher; that
 was not measured. On one CPU the GPU gains nothing (software rendering was at about 13 commits a second there on
 another day): the emulated CPU is what all of Chromium's threads wait for.
+
+**The Avalonia desktop app** (`Rulidot.Desktop.Avalonia`, Avalonia 12) is the same app for Windows, Linux (Avalonia's
+X11 back end; XWayland on a Wayland desktop) and macOS: the guest session is the Windows app's (copied, so that the
+WPF project stays as it is), and so are the launcher, the options and the `--control` commands (off Windows the pipe is
+the Unix socket `CoreFxPipe_rulidot-desktop` in the temporary directory, as .NET names pipes there). The windows follow
+the same rules, with Avalonia's means:
+
+- Frames. An app that lets the host decorate it gets the system's frame (`WindowDecorations.Full`); the others a window
+  without one (`None`) and a resize border 5 pixels wide just inside its edges (16 at the corners). The app's move
+  request starts the system's move (`BeginMoveDrag`: Windows' move loop, the window manager's `_NET_WM_MOVERESIZE` on
+  X11, the window server's drag on macOS). A resize, from the app's request or the border, is the window manager's
+  on Linux (`BeginResizeDrag`); on Windows and macOS the window resizes itself, following the pointer, as Windows' size
+  loop wants a frame (`WS_THICKFRAME`) that a window without one does not have, and Avalonia 12 has no
+  `BeginResizeDrag` on macOS.
+- Size. The window takes the size the app draws at by setting its size, not with `SizeToContent`, which on X11 any
+  resize turns off. A resize the window did not ask for (`WindowResizeReason.User` on Windows; elsewhere, where the
+  reason is unknown, one to a size it did not ask for) is the user's, and from then on the app gets the window's size
+  in its configures, as when it is maximized or full screen.
+- Popups. An Avalonia `Popup` in the parent window's tree: a window of its own that does not take the focus, without a
+  shadow, placed at the app's popup position relative to the parent's surfaces (anchor and gravity at the top left),
+  that Avalonia moves with its parent. A grabbing popup is dismissed when its window stops being active.
+- Keyboard. Avalonia's physical keys (the key's place: Windows' scan code, X11's keycode, macOS's key code) become evdev
+  codes for the generated keymap; a window's tunnelling handler takes every key before a control could (Tab, access
+  keys), except Alt+F4 on Windows. The layout is jp for Windows' Japanese keyboard language, elsewhere
+  `XKB_DEFAULT_LAYOUT`'s or the UI language's, or what `--keymap` names.
+- Scale. Each window tells its surfaces its `RenderScaling`, as the WPF app does with its DPI; wl_output is the
+  primary screen in device pixels (Avalonia gives macOS's screens in points, so times their scaling).
+- Pixels. A `WriteableBitmap` per surface (only the damage written, the fourth byte made opaque for XRGB), drawn by
+  the surface view in z-order on whole device pixels. The frame clock is `TopLevel.RequestAnimationFrame`, which
+  Avalonia runs for all its windows at once.
+- GL apps. The library gives the guest a graphics card with 3D on Windows only; elsewhere it has none, and GL apps
+  render in software into shm buffers.
+- The data disk is in the local application data folder (`%LOCALAPPDATA%\Rulidot\desktop` on Windows, the WPF app's,
+  which only one of the two can have open; `~/.local/share/...` on Linux; `~/Library/Application Support/...` on macOS).
+
+`tests/Rulidot.Desktop.Avalonia.Test` runs the host on Avalonia's headless platform (Skia drawing, popups as windows
+of their own) against the Wayland tests' scripted relay: a mapped toplevel gets a window of its size showing its
+pixels, which follows the app's later sizes; frames for both kinds of decoration; the close button asks the app, and
+the window goes when the app unmaps or destroys it or disconnects; keys (Tab too) and the pointer's buttons and wheel
+reach the app; the user's size and maximizing are configured; a window at twice the scale gets buffers at its pixels;
+frame callbacks fire with the host's frames; a popup opens at its place over its parent with its pixels, and a menu
+is dismissed when its window is no longer active.
+
+Verified on Linux (Ubuntu 24.04, Xvfb with openbox, scale 1) with the Debian image: foot (the system's frame, typing
+through `--control`, the window manager's resize reaching the app as a configure and its close button asking the app)
+and gtk3-demo (its own header bar and window geometry, a context menu at the pointer, Escape closing it, maximize and
+restore, moving by the header bar and resizing by the border through the window manager, the close button ending the
+app), and closing the launcher stopping the guest. Not run yet on Windows or macOS.
 
 ## Public API
 

@@ -1,5 +1,6 @@
 using Rulidot.Containers.Images;
 using Rulidot.Containers.Registry;
+using Rulidot.Host;
 
 namespace Rulidot.Containers;
 
@@ -29,6 +30,18 @@ public sealed record ContainerEngineOptions
 
     /// <summary>What precompiling the kernel (the first time) reports.</summary>
     public Action<KernelPrecompileProgress>? PrecompileProgress { get; init; }
+
+    /// <summary>
+    /// Whether containers' machines run the guest's code in a virtual machine of the host's hypervisor (see
+    /// <see cref="LinuxMachineOptions.Hypervisor"/>; their helper processes are told so). Default: what the
+    /// environment variable RULIDOT_HYPERVISOR says where the machine runs, else off. On Windows the platform gives the
+    /// memory of a process to one virtual machine at a time: of the containers that run at once in one process (without
+    /// <see cref="SandboxHelper"/>), the first has it. On macOS they share one, with 64 processors for all of them.
+    /// </summary>
+    public GuestCpuHypervisor Hypervisor { get; init; }
+
+    /// <summary>With <see cref="Hypervisor"/>: latency or efficiency (<see cref="LinuxMachineOptions.HypervisorMode"/>). Default: RULIDOT_HYPERVISOR_MODE, else latency.</summary>
+    public GuestCpuHypervisorMode HypervisorMode { get; init; }
 
     /// <summary>
     /// Make containers' roots of their image's layers, shared: each layer an erofs image (made as the image is pulled),

@@ -14,14 +14,20 @@ internal sealed unsafe class TestMachine : IGuestPages, IDisposable
     private readonly byte* _memory;
     private readonly Dictionary<ulong, (int Page, bool Write, bool Execute)> _map;
     private readonly bool _another;
-    public readonly byte* Regs = (byte*)NativeMemory.AlignedAlloc(800, 16); // struct kw_regs
+    // (behind the pages: the registers of each CPU, which a virtual machine has to have in the guest's memory, and
+    // whole pages of any host's)
+    private const int RegisterPages = 16, HostPage = 1 << 16;
+    private const ulong MemoryBytes = (Pages + RegisterPages) * 4096;
+    private readonly int _cpu;
+    public readonly byte* Regs; // struct kw_regs
     public readonly CpuEngine Engine;
 
     /// <summary>One more CPU of a machine: its memory and mappings, registers and an engine of its own.</summary>
     public TestMachine(TestMachine first, CpuEngineOptions options)
     {
         _memory = first._memory; _map = first._map; _another = true;
-        new Span<byte>(Regs, 800).Clear();
+        _cpu = first._cpu + 1;
+        Regs = _memory + (Pages + _cpu) * 4096;
         Engine = new CpuEngine(options, this);
         Engine.Flags = CpuEngine.FlagsFromNzcv(0);
         X(31) = StackTop - 2 * 4096;
@@ -29,10 +35,10 @@ internal sealed unsafe class TestMachine : IGuestPages, IDisposable
 
     public TestMachine(CpuEngineOptions? options = null)
     {
-        _memory = (byte*)NativeMemory.AlignedAlloc(Pages * 4096, 4096);
+        _memory = (byte*)NativeMemory.AlignedAlloc((nuint)MemoryBytes, HostPage);
         _map = [];
-        new Span<byte>(_memory, Pages * 4096).Clear();
-        new Span<byte>(Regs, 800).Clear();
+        new Span<byte>(_memory, (int)MemoryBytes).Clear();
+        Regs = _memory + Pages * 4096;
         Engine = new CpuEngine(options ?? new CpuEngineOptions(), this);
         Engine.Flags = CpuEngine.FlagsFromNzcv(0);
         // The programs where their offsets say, data, and a stack
@@ -44,6 +50,7 @@ internal sealed unsafe class TestMachine : IGuestPages, IDisposable
         X(31) = StackTop;
     }
 
+    public (nint Address, ulong Bytes) Memory => ((nint)_memory, MemoryBytes);
     public byte* Page(int page) => _memory + page * 4096;
     public void Map(ulong address, int page, bool write = false, bool execute = false) => _map[address >> 12] = (page, write, execute);
     public void Unmap(ulong address) => _map.Remove(address >> 12);
@@ -69,7 +76,12 @@ internal sealed unsafe class TestMachine : IGuestPages, IDisposable
     /// code here yet": the end of the budget, an instruction without a translation (every program ends in one), an
     /// instruction handed back.
     /// </summary>
-    public CpuExit Run(out long used, long budget = 1_000_000)
+    /// <summary>The budget of a run that names none.</summary>
+    public long Budget = 1_000_000;
+
+    public CpuExit Run(out long used) => Run(out used, Budget);
+
+    public CpuExit Run(out long used, long budget)
     {
         long left = budget;
         while (true)
@@ -100,6 +112,5 @@ internal sealed unsafe class TestMachine : IGuestPages, IDisposable
     {
         Engine.Dispose();
         if (!_another) NativeMemory.AlignedFree(_memory);
-        NativeMemory.AlignedFree(Regs);
     }
 }

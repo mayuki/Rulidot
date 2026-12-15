@@ -106,6 +106,21 @@ public sealed record LinuxMachineOptions
     /// </summary>
     public GuestCpuEngine CpuEngine { get; init; }
     /// <summary>
+    /// Whether the kernel's CPU runs the guest's code in a virtual machine of the host's hypervisor: off, auto (where
+    /// this process can have one, and the log says why not where it cannot), or required (the machine does not start
+    /// without one). It is for Windows on x64 with the Windows Hypervisor Platform turned on, with machine
+    /// code (<see cref="CpuEngine"/>), and for macOS on Apple silicon (Hypervisor.framework), where the process's
+    /// executable is signed with the entitlement <c>com.apple.security.hypervisor</c>. Default: what the environment
+    /// variable RULIDOT_HYPERVISOR says, else off.
+    /// </summary>
+    public GuestCpuHypervisor Hypervisor { get; init; }
+    /// <summary>
+    /// With <see cref="Hypervisor"/>: latency (the virtual machine's processor stays in it and takes a core of the
+    /// host's beside the kernel's while the guest runs: the fastest) or efficiency (microseconds for each of the guest's
+    /// system calls and faults, and no core waits). Default: RULIDOT_HYPERVISOR_MODE, else latency.
+    /// </summary>
+    public GuestCpuHypervisorMode HypervisorMode { get; init; }
+    /// <summary>
     /// The kernel's functions that are too large for CoreCLR's JIT to optimize are compiled in several methods:
     /// see <see cref="KernelOptions.SplitKernelFunctions"/>. On by default. False
     /// runs the kernel with every function whole (to compare): a saved assembly (<see cref="UseKernelAssembly"/>) is
@@ -284,6 +299,8 @@ public sealed class LinuxMachine : IAsyncDisposable
             ManagedDevices = options.ManagedDevices,
             Network = options.Network,
             CpuEngine = options.CpuEngine,
+            Hypervisor = options.Hypervisor,
+            HypervisorMode = options.HypervisorMode,
             SplitKernelFunctions = options.SplitKernelFunctions,
             PlaceTasks = options.PlaceTasks,
             GuardedMemory = options.GuardedMemory,

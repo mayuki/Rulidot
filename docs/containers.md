@@ -821,7 +821,12 @@ It talks to the daemon over the Engine API when one is running (so the CLI is al
 otherwise runs the engine in its own process: images and inspection work on the store directly, and containers run
 in sandbox helper processes, so `run -d` and `start` leave them running and any `rulic` reaches them
 (`RULIDOT_CONTAINERS_IN_PROCESS=1` keeps a container in the command's own process instead). Options for the machines (`--precompile`,
-`--kernel`) are the main CLI's.
+`--kernel`) are the main CLI's, but for the host's hypervisor: `--hypervisor off|auto|required` and `--hypervisor-mode
+latency|efficiency` go before the command, as Docker's global options do (`rulic --hypervisor auto run ...`, `rulic
+--hypervisor auto daemon`), and say whether containers' machines run the guest's code in a virtual machine of the
+host's hypervisor, and how (`ContainerEngineOptions.Hypervisor`; docs/guest-cpu-engine.md, Generated code in a
+virtual machine on x64, and The guest's code unchanged on macOS). Helper processes are told them as arguments; without them, `RULIDOT_HYPERVISOR` and
+`RULIDOT_HYPERVISOR_MODE` say, else no virtual machine. With a daemon running, the daemon's are what count.
 
 A command that starts a container (`run`, `start`) starts the helper process first of all
 (`ContainerEngineOptions.PrelaunchSandboxHelper`: a helper of the pool's kind, `--pool --no-warm-up`, which the

@@ -21,6 +21,8 @@ internal sealed record SandboxOptions
     public bool Precompile { get; init; } = true;
     public Action<KernelPrecompileProgress>? PrecompileProgress { get; init; }
     public Action<string>? Log { get; init; }
+    public GuestCpuHypervisor Hypervisor { get; init; }
+    public GuestCpuHypervisorMode HypervisorMode { get; init; }
 
     /// <summary>The engine's templates, for the machine to resume from one instead of booting; null: it boots.</summary>
     public SandboxTemplates? Templates { get; init; }
@@ -209,6 +211,9 @@ internal sealed class Sandbox : IAsyncDisposable
         PrecompilerOptions = new KernelPrecompilerOptions { Progress = options.PrecompileProgress },
         ConsoleCaptureLimit = 64 * 1024,
         Log = options.Log,
+        // (how the guest's code is run is the machine's own: a template made with a virtual machine resumes without one, and the other way)
+        Hypervisor = options.Hypervisor,
+        HypervisorMode = options.HypervisorMode,
         // (a resumed machine has the template's memory, CPUs and command line, which are these: its key says so)
         Restore = template,
     };

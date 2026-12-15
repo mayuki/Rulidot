@@ -20,6 +20,7 @@ internal sealed class MainWindow : Window
     private readonly ComboBox _command;
     private readonly CheckBox _asRoot;
     private readonly Button _run;
+    private readonly Button _cpu;
     private readonly StringBuilder _pending = new();
     private readonly DispatcherTimer _logTimer;
     private bool _shuttingDown;
@@ -81,10 +82,15 @@ internal sealed class MainWindow : Window
         _asRoot = new CheckBox { Content = "root", Foreground = Brushes.Silver, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
         _run = new Button { Content = "Run", Padding = new Thickness(16, 2, 16, 2), IsEnabled = false };
         _run.Click += (_, _) => RunCommand();
+        // What the kernel's CPU engine has done so far (its report, as the CLI's -v prints it at the end)
+        _cpu = new Button { Content = "CPU", Padding = new Thickness(12, 2, 12, 2), Margin = new Thickness(8, 0, 0, 0), IsEnabled = false };
+        _cpu.Click += (_, _) => _ = Task.Run(ReportCpu);
 
         var bar = new DockPanel { Margin = new Thickness(8) };
+        DockPanel.SetDock(_cpu, Dock.Right);
         DockPanel.SetDock(_run, Dock.Right);
         DockPanel.SetDock(_asRoot, Dock.Right);
+        bar.Children.Add(_cpu);
         bar.Children.Add(_run);
         bar.Children.Add(_asRoot);
         bar.Children.Add(_command);
@@ -125,7 +131,9 @@ internal sealed class MainWindow : Window
 
     /// <summary>
     /// --distro NAME, --mem MIB, --cpus N, --data FILE, --no-precompile, --no-gl (GL apps render in software), --cpu-engine interpreter|il|jit
-    /// (how the kernel's CPU engine runs guest code, as the CLI's option), --tz NAME|none (the time zone of the commands
+    /// (how the kernel's CPU engine runs guest code, as the CLI's option), --hypervisor off|auto|required and
+    /// --hypervisor-mode latency|efficiency (the engine's code in a virtual machine of the Windows
+    /// Hypervisor Platform, as the CLI's options), --tz NAME|none (the time zone of the commands
     /// run in the guest: by default the host's, none for the guest's own); --run CMD and --run-root CMD run commands once
     /// the guest is up (in order, each after the last one ended; a Wayland app's command ends when the app does, so put
     /// it last).
@@ -153,6 +161,10 @@ internal sealed class MainWindow : Window
                 }
                 case "--run" when i + 1 < args.Length: _startup.Add((args[++i], false)); break;
                 case "--run-root" when i + 1 < args.Length: _startup.Add((args[++i], true)); break;
+                case "--hypervisor" when i + 1 < args.Length && Enum.TryParse(args[i + 1], ignoreCase: true, out Rulidot.Host.GuestCpuHypervisor hypervisor) && hypervisor != Rulidot.Host.GuestCpuHypervisor.Default:
+                    o = o with { Hypervisor = hypervisor }; i++; break;
+                case "--hypervisor-mode" when i + 1 < args.Length && Enum.TryParse(args[i + 1], ignoreCase: true, out Rulidot.Host.GuestCpuHypervisorMode mode) && mode != Rulidot.Host.GuestCpuHypervisorMode.Default:
+                    o = o with { HypervisorMode = mode }; i++; break;
                 case "--verbose": _host.Compositor.Verbose = true; break;
                 case "--control": _control = true; break;
             }
@@ -167,6 +179,7 @@ internal sealed class MainWindow : Window
         {
             await Task.Run(() => _session.StartAsync(options));
             _run.IsEnabled = true;
+            _cpu.IsEnabled = true;
             SetStatus("running");
             Append("[host] ready: run a Wayland app below (install it first: apt-get, as root)");
             if (_startup.Count > 0)
@@ -205,6 +218,14 @@ internal sealed class MainWindow : Window
         {
             Append($"[host] {command}: {ex.Message}");
         }
+    }
+
+    /// <summary>The kernel's CPU engine's report so far, into the log.</summary>
+    private void ReportCpu()
+    {
+        if (_session.Machine is not { } machine) return;
+        Append($"[host] guest code: {machine.GuestCodeRunner}");
+        foreach (string line in machine.GuestCpuReport ?? []) Append(line);
     }
 
     /// <summary>Runs a command in the guest (no Wayland session) and returns its output and exit code, for the control pipe.</summary>

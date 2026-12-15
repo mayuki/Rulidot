@@ -2,12 +2,59 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using Rulidot.Containers.Images;
 using Rulidot.Containers.Registry;
+using Rulidot.Host;
 
 namespace Rulidot.Containers.Cli;
 
 /// <summary>What the commands share: opening the engine, errors, questions.</summary>
 internal static class Cli
 {
+    /// <summary>
+    /// Whether containers' machines run the guest's code in a virtual machine of the host's hypervisor, and how
+    /// (<see cref="ContainerEngineOptions.Hypervisor"/>): rulic's options before the command (<see cref="TakeGlobalOptions"/>).
+    /// </summary>
+    public static GuestCpuHypervisor Hypervisor { get; private set; }
+    public static GuestCpuHypervisorMode HypervisorMode { get; private set; }
+
+    /// <summary>The options before the command (<c>--hypervisor off|auto|required</c>, <c>--hypervisor-mode latency|efficiency</c>), as Docker's global options go: the rest, or null with why.</summary>
+    public static string[]? TakeGlobalOptions(string[] args, out string? wrong)
+    {
+        wrong = null;
+        int at = 0;
+        while (at < args.Length)
+        {
+            string arg = args[at];
+            int eq = arg.IndexOf('=');
+            string name = eq < 0 ? arg : arg[..eq];
+            if (name is not ("--hypervisor" or "--hypervisor-mode")) break;
+            string? value = eq >= 0 ? arg[(eq + 1)..] : at + 1 < args.Length ? args[++at] : null;
+            at++;
+            if (name == "--hypervisor")
+            {
+                if (!TryParse(value, out GuestCpuHypervisor hypervisor))
+                {
+                    wrong = $"--hypervisor {value}: off, auto or required";
+                    return null;
+                }
+                Hypervisor = hypervisor;
+            }
+            else
+            {
+                if (!TryParse(value, out GuestCpuHypervisorMode mode))
+                {
+                    wrong = $"--hypervisor-mode {value}: latency or efficiency";
+                    return null;
+                }
+                HypervisorMode = mode;
+            }
+        }
+        return args[at..];
+
+        // (by name only, and not Default)
+        static bool TryParse<T>(string? text, out T value) where T : struct, Enum
+            => Enum.TryParse(text, ignoreCase: true, out value) && !int.TryParse(text, out _) && !value.Equals(default(T));
+    }
+
     /// <summary>Runs a command against the engine, turning the errors a user can act on into a message and exit code 1.</summary>
     /// <param name="warmHelpers">How many helper processes to keep ready (the daemon's).</param>
     /// <param name="startsContainer">The command starts a container: its helper process is started at once, while the command gets to it.</param>
@@ -25,6 +72,8 @@ internal static class Cli
                     : SandboxHelperCommand.ForCurrentProcess("__sandbox"),
                 WarmSandboxHelpers = warmHelpers,
                 PrelaunchSandboxHelper = startsContainer && warmHelpers == 0,
+                Hypervisor = Hypervisor,
+                HypervisorMode = HypervisorMode,
             }, cancellationToken);
             return await action(engine);
         }

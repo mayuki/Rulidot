@@ -20,6 +20,25 @@ var root = new RootCommand("Run OCI (Docker) images on Rulidot: linux/arm64 cont
     Commands.Network(), Commands.Volume(), Commands.System(),
     Commands.Daemon(), Commands.Context(), Commands.Version(),
 };
+// What containers' machines are made with goes before the command, as Docker's global options do (rulic --hypervisor
+// auto run ...): taken out before the command is parsed (Cli.TakeGlobalOptions), and named here for the help
+root.Options.Add(new Option<string>("--hypervisor")
+{
+    Description = "Whether containers' machines run the guest's code in a virtual machine of the host's hypervisor: auto where "
+        + "they can (Windows on x64 with the Windows Hypervisor Platform, macOS on Apple silicon), required, or off. Default: RULIDOT_HYPERVISOR, else off",
+    HelpName = "off|auto|required",
+});
+root.Options.Add(new Option<string>("--hypervisor-mode")
+{
+    Description = "With a hypervisor: latency (no exits; a core beside the kernel's while a guest runs) or efficiency (microseconds "
+        + "for each system call and fault). Default: RULIDOT_HYPERVISOR_MODE, else latency",
+    HelpName = "latency|efficiency",
+});
+if (Cli.TakeGlobalOptions(args, out string? wrongOption) is not { } commandArgs)
+{
+    Cli.Error(wrongOption!);
+    return 2;
+}
 // Ctrl+C and SIGTERM cancel the command (a second Ctrl+C ends the process), except while a container runs in the
 // foreground: then they go to the container, as docker run's signal proxy sends them
 using var interrupted = new CancellationTokenSource();
@@ -39,7 +58,7 @@ Action<PosixSignalContext> onSignal = context =>
 };
 using var sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, onSignal);
 using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, onSignal);
-return await root.Parse(DockerArgs.SeparateContainerCommand(root, args))
+return await root.Parse(DockerArgs.SeparateContainerCommand(root, commandArgs))
     .InvokeAsync(new InvocationConfiguration { ProcessTerminationTimeout = null }, interrupted.Token);
 
 namespace Rulidot.Containers.Cli

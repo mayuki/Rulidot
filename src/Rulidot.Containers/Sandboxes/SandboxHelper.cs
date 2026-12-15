@@ -40,7 +40,8 @@ public sealed record SandboxHelperCommand(string FileName, IReadOnlyList<string>
 public static class ContainerSandboxHelper
 {
     /// <summary>
-    /// Runs as the helper of a container: <c>--store DIR --id ID [--kernel PATH] [--no-precompile] [--no-shared-layers] [--no-templates]</c>. Writes
+    /// Runs as the helper of a container: <c>--store DIR --id ID [--kernel PATH] [--no-precompile] [--no-shared-layers] [--no-templates]
+    /// [--hypervisor off|auto|required] [--hypervisor-mode latency|efficiency]</c>. Writes
     /// <c>ready</c> (or <c>error: ...</c>) as the first line of standard output, which the starting engine waits for,
     /// and nothing after it.
     /// <para>
@@ -58,6 +59,8 @@ public static class ContainerSandboxHelper
     {
         string? store = null, id = null, kernel = null;
         bool precompile = true, sharedLayers = true, templates = true, pool = false, warmUp = true;
+        var hypervisor = GuestCpuHypervisor.Default;
+        var hypervisorMode = GuestCpuHypervisorMode.Default;
         for (int i = 0; i < args.Count; i++)
         {
             switch (args[i])
@@ -70,6 +73,8 @@ public static class ContainerSandboxHelper
                 case "--no-templates": templates = false; break;
                 case "--pool": pool = true; break;
                 case "--no-warm-up": warmUp = false; break;
+                case "--hypervisor" when i + 1 < args.Count && TryParse(args[i + 1], out hypervisor): i++; break;
+                case "--hypervisor-mode" when i + 1 < args.Count && TryParse(args[i + 1], out hypervisorMode): i++; break;
                 default:
                     Console.Out.WriteLine($"error: unknown argument {args[i]}");
                     return 2;
@@ -80,12 +85,32 @@ public static class ContainerSandboxHelper
             Console.Out.WriteLine("error: --store DIR and --id ID (or --pool) are needed");
             return 2;
         }
-        return await new HelperProcess(store, kernel, precompile, sharedLayers, templates, warmUp).RunAsync(id, cancellationToken);
+        return await new HelperProcess(store, kernel, precompile, sharedLayers, templates, warmUp, hypervisor, hypervisorMode).RunAsync(id, cancellationToken);
     }
+
+    /// <summary>The helper's arguments that tell it how its machines use the host's hypervisor (<see cref="ContainerEngineOptions.Hypervisor"/>), where the engine's options say so.</summary>
+    internal static void AddHypervisorArguments(ICollection<string> arguments, ContainerEngineOptions options)
+    {
+        if (options.Hypervisor != GuestCpuHypervisor.Default)
+        {
+            arguments.Add("--hypervisor");
+            arguments.Add(options.Hypervisor.ToString().ToLowerInvariant());
+        }
+        if (options.HypervisorMode != GuestCpuHypervisorMode.Default)
+        {
+            arguments.Add("--hypervisor-mode");
+            arguments.Add(options.HypervisorMode.ToString().ToLowerInvariant());
+        }
+    }
+
+    /// <summary>A value of one of the hypervisor's options by its name (off, auto, required; latency, efficiency), not Default.</summary>
+    internal static bool TryParse<T>(string text, out T value) where T : struct, Enum
+        => Enum.TryParse(text, ignoreCase: true, out value) && !int.TryParse(text, out _) && !value.Equals(default(T));
 }
 
 // The helper process: its engine, signals, and the containers it serves (one, or one after another in a pool)
-internal sealed class HelperProcess(string store, string? kernel, bool precompile, bool sharedLayers, bool templates, bool warmUp)
+internal sealed class HelperProcess(string store, string? kernel, bool precompile, bool sharedLayers, bool templates, bool warmUp,
+    GuestCpuHypervisor hypervisor, GuestCpuHypervisorMode hypervisorMode)
 {
     private readonly CancellationTokenSource _terminate = new();
     private volatile HelperServer? _current;
@@ -128,6 +153,8 @@ internal sealed class HelperProcess(string store, string? kernel, bool precompil
                 ShareImageLayers = sharedLayers,
                 SandboxTemplates = templates,
                 PrecompileProgress = p => _current?.Progress?.Invoke(p),
+                Hypervisor = hypervisor,
+                HypervisorMode = hypervisorMode,
             }, cancellationToken);
             StartTrace.Mark("helper: engine open");
             if (id is not null)
@@ -659,6 +686,7 @@ internal static class HelperClient
         if (!options.Precompile) start.ArgumentList.Add("--no-precompile");
         if (!options.ShareImageLayers) start.ArgumentList.Add("--no-shared-layers");
         if (!options.SandboxTemplates) start.ArgumentList.Add("--no-templates");
+        ContainerSandboxHelper.AddHypervisorArguments(start.ArgumentList, options);
 
         using var process = Process.Start(start) ?? throw new ContainerException($"the sandbox helper {helper.FileName} did not start");
         process.StandardInput.Close();
