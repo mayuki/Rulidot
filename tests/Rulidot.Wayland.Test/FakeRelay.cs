@@ -18,9 +18,10 @@ internal sealed class FakeRelay : ILinkSender, ILinkFrameHandler
     private readonly WireWriter _wire = new();
     private uint _commitSerial;
 
-    public FakeRelay(IBufferSource? buffers = null, IGpuSource? gpu = null)
+    /// <param name="compositor">The compositor to play against: a new one, logging to <see cref="Log"/>, if null.</param>
+    public FakeRelay(IBufferSource? buffers = null, IGpuSource? gpu = null, WaylandCompositor? compositor = null)
     {
-        Compositor = new WaylandCompositor { Logger = Log.Add };
+        Compositor = compositor ?? new WaylandCompositor { Logger = Log.Add };
         Compositor.AttachLink(this, buffers, gpu);
     }
 

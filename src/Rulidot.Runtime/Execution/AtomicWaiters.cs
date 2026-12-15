@@ -149,6 +149,39 @@ public static unsafe partial class AtomicWaiters
         return woken;
     }
 
+    /// <summary>
+    /// Ends the waits of the table (where they are no futexes: see the remarks) on every word of a range of memory, by
+    /// a thread that knows none of the words: each gets every bit of its first 32 set, since a waiter that finds the
+    /// value it waited with may wait again, and then its waiters are woken. Returns how many. For a memory
+    /// whose module is not to go on: the words are anything but what the module left there.
+    /// </summary>
+    public static int EndQueuedWaits(void* start, ulong size)
+    {
+        if (Volatile.Read(ref s_queued) == 0) return 0;
+        int woken = 0;
+        foreach (var bucket in s_buckets)
+        {
+            lock (bucket.Lock)
+            {
+                for (var w = bucket.First; w is not null;)
+                {
+                    var next = w.Next;
+                    // (an address below the range is far above it without a sign)
+                    if ((ulong)(w.Address - (nint)start) < size)
+                    {
+                        Interlocked.Or(ref *(int*)w.Address, -1);
+                        Remove(bucket, w);
+                        w.Woken = true;
+                        w.Signal.Set();
+                        woken++;
+                    }
+                    w = next;
+                }
+            }
+        }
+        return woken;
+    }
+
     private static int WaitQueued(void* address, long expected, long timeout, bool wide)
     {
         var bucket = BucketOf(address);

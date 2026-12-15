@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Rulidot.Runtime.Execution;
 using Rulidot.Runtime.Wasm;
 using static Rulidot.Runtime.Test.TestModule;
@@ -304,6 +305,48 @@ public class AtomicTests
         Assert.Equal(2, woken);
         Assert.True(threads[0].Join(10_000) && threads[1].Join(10_000));
         Assert.Equal((0, 0), (narrow, wide));
+    }
+
+    /// <summary>
+    /// The waits of one memory are ended by a thread that knows none of their words, and another memory's go on
+    /// (the host takes a machine apart whose CPUs idle, while another machine of the process runs).
+    /// </summary>
+    [Fact]
+    public unsafe void TheWaitsOfOneMemoryEndAndAnothersGoOn()
+    {
+        const int size = 4096;
+        nint first = (nint)NativeMemory.AllocZeroed(2 * size), second = first + size;
+        // A wait64 queues in the table on every platform, a wait32 where there are no futexes. The first word and
+        // the last of the first memory, and the first of the second, which is right behind it
+        nint[] words = [first, first + size - 8, first + 64, second];
+        var results = new int[words.Length];
+        var waiters = words.Select((word, n) => new Thread(() => results[n] = n == 2 && !AtomicWaiters.UsesFutex
+            ? AtomicWaiters.Wait32((int*)word, 0, -1) : AtomicWaiters.Wait64((long*)word, 0, -1)) { IsBackground = true }).ToArray();
+        Array.Fill(results, -1);
+        foreach (var waiter in waiters) waiter.Start();
+
+        // (they may not all wait yet)
+        int ended = 0;
+        for (int tries = 0; tries < 5000 && ended < 3; tries++)
+        {
+            ended += AtomicWaiters.EndQueuedWaits((void*)first, size);
+            if (ended < 3) Thread.Sleep(1);
+        }
+        Assert.Equal(3, ended);
+        for (int n = 0; n < 3; n++)
+        {
+            Assert.True(waiters[n].Join(10_000), $"the waiter at word {n} was not woken");
+            Assert.Equal(AtomicWaiters.Ok, results[n]);
+            Assert.Equal(-1, *(int*)words[n]);
+        }
+        Assert.Equal(0, AtomicWaiters.EndQueuedWaits((void*)first, size));
+
+        // The other memory's waiter is still there, and its word is as it was
+        Assert.False(waiters[3].Join(50));
+        Assert.Equal(0, *(long*)second);
+        for (int tries = 0; tries < 5000 && AtomicWaiters.Notify((void*)second, 1) == 0; tries++) Thread.Sleep(1);
+        Assert.True(waiters[3].Join(10_000), "the other memory's waiter was not woken");
+        NativeMemory.Free((void*)first);
     }
 
     [Fact]
