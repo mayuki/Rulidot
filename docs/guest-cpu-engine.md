@@ -2568,9 +2568,15 @@ kernel's, which nothing keeps apart.)
   it (a build without CET), the times are the same.
 - **What it costs.** Without exits, a second core while the guest runs: a quarter to a third more CPU time on
   these scripts, less where the guest computes for long (the host sleeps after 50 µs). And the platform gives the
-  memory of a process to one partition at a time: a second machine in the same process (the tests', the
-  containers' daemon's) gets none, and its engine runs its code as ever. A process of its own for each machine's
-  partition would lift that, as Hyperlight's surrogate processes do.
+  memory of a process to one partition at a time: a machine made while another machine of the same process has
+  the partition gets none, and its engine runs its code as ever. That is so where machines run at once in one
+  process: a test run's, and the containers that the library runs in its own process (`ContainerEngine` without
+  `SandboxHelper`, or `rulic` with `RULIDOT_CONTAINERS_IN_PROCESS=1`). `rulic` and its daemon run each container's
+  machine in a helper process of its own, one machine at a time (a warm helper takes its first machine apart before
+  a container's), so their containers each have the partition. A machine taken apart lets go of it, so the next
+  machine of the process makes its own (not tried yet). One partition for all of a process's machines, each with
+  virtual processors and page tables of its own, or a process of its own for each machine's partition, as
+  Hyperlight's surrogate processes do, would lift that.
 
 **What it is not, yet.** A sandbox: a guest address of 2^47 plus one of the engine's pages is that page, without
 a fault, and the engine's state and stack are writable there; without exits the code runs at CPL 0. A bound on
