@@ -74,20 +74,35 @@ internal sealed unsafe partial class WhpProcessor : IDisposable
     /// <summary>How many of the host's reservations this processor has looked up in the partition.</summary>
     public int Reservations => _known.Count;
 
-    /// <summary>Whether this process can have a partition: Windows, with the platform's feature on.</summary>
-    public static bool IsAvailable { get; } = Probe();
+    /// <summary>Whether this process can have a partition: Windows, with the platform's feature on and the hypervisor running.</summary>
+    public static bool IsAvailable => Unavailable is null;
 
-    private static bool Probe()
+    /// <summary>Why this process cannot have a partition, for a host's log; null: it can (asked the first time this is).</summary>
+    public static string? Unavailable => s_unavailable.Value;
+
+    private static readonly Lazy<string?> s_unavailable = new(Probe);
+
+    private static string? Probe()
     {
-        if (!OperatingSystem.IsWindows()) return false;
+        if (!OperatingSystem.IsWindows()) return "the Windows Hypervisor Platform is Windows'";
         try
         {
-            uint present = 0, written;
-            return WHvGetCapability(0, &present, 4, &written) >= 0 && present != 0; // WHvCapabilityCodeHypervisorPresent
+            // WHvCapabilityCodeHypervisorPresent (the buffer as large as a 64-bit value, as the capabilities ask; this one is a BOOL)
+            ulong present = 0;
+            uint written;
+            int result = WHvGetCapability(0, &present, sizeof(ulong), &written);
+            return result < 0 ? $"WHvGetCapability(WHvCapabilityCodeHypervisorPresent) failed: {Marshal.GetExceptionForHR(result, -1)?.Message} (0x{result:X8})"
+                : (uint)present == 0 ? "the Windows hypervisor is not running (the Windows Hypervisor Platform is on, but Windows has not been restarted since,"
+                    + " virtualization is off in the firmware, or bcdedit's hypervisorlaunchtype is off)"
+                : null;
         }
-        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        catch (DllNotFoundException)
         {
-            return false;
+            return "WinHvPlatform.dll is not there: turn on the Windows Hypervisor Platform in Windows features (optionalfeatures.exe) and restart Windows";
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return "WinHvPlatform.dll has no WHvGetCapability (it is from Windows 10, version 1803)";
         }
     }
 
@@ -102,7 +117,7 @@ internal sealed unsafe partial class WhpProcessor : IDisposable
     /// </param>
     public WhpProcessor(object[]? share, int processors, Action<nint>? configure = null)
     {
-        if (!IsAvailable) throw new PlatformNotSupportedException("the Windows Hypervisor Platform is not available (Windows, with the feature turned on)");
+        if (Unavailable is { } why) throw new PlatformNotSupportedException($"the Windows Hypervisor Platform is not available: {why}");
         _share = share ?? NewShare();
         _exit = (byte*)NativeMemory.AlignedAlloc(512, 64);
         _names = (uint*)NativeMemory.Alloc(MaxPending * sizeof(uint));
@@ -307,7 +322,7 @@ internal sealed unsafe partial class WhpProcessor : IDisposable
     /// <summary>
     /// The first logical processor of each of the host's cores (of the first processor group), as an affinity mask;
     /// 0: not known, or fewer than two cores. A processor runs on the thread that runs it, and two of them on the two
-    /// logical processors of one core compute slower each (Hypervisor.Spin.cs).
+    /// logical processors of one core compute slower each (Hypervisor.Mailbox.cs).
     /// </summary>
     public static nuint FirstOfEachCore()
     {
