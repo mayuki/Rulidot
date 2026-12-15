@@ -487,7 +487,8 @@ internal sealed record CliOptions
           --cpu-engine NAME  how the kernel's CPU engine runs guest code: interpreter (its interpreter alone), il
                              (the interpreter, and hot code as CIL for the runtime's JIT) or jit (machine code that
                              the engine writes itself, x64 or arm64, and the interpreter for the rest). Default: the
-                             best this process can have, which is jit on x64 and arm64, Linux and Windows
+                             best this process can have, which is jit on x64 (Linux and Windows) and arm64 (Linux,
+                             Windows and macOS)
           --cpus N           the guest's CPUs (default 1; at most 16). More than one run the bundle's SMP kernel, a
                              CPU on threads of its own each: guest programs run at the same time
           --no-kernel-split  compile every function of the kernel in one method: the JIT then leaves the largest

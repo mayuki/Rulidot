@@ -58,15 +58,16 @@ Milestones M0–M7 of the design document work, and the precompiled kernel of M8
 - **Managed devices**: character devices that the host adds to the guest (`/dev/NAME`, at boot or while it runs)
   and serves in C#: a `ManagedDevice` answers `open`, `read`, `write`, `ioctl` and `poll`, through a driver of the
   guest's kernel (rlcdev) and a virtio device of its own (see [docs/managed-devices.md](docs/managed-devices.md)).
-- **The kernel's CPU engine** (`kernel/cpu`; x64 and arm64, Linux and Windows, and any other host through CIL): the
+- **The kernel's CPU engine** (`kernel/cpu`; x64 on Linux and Windows, arm64 on Linux, Windows and macOS, and any other host through CIL): the
   repository's kernel has no kwemu in it, and the guest's AArch64 code runs on an engine written in C# that answers
   the kernel's contract with its CPU in kwemu's place. It translates the guest's code straight to x64 or arm64
   machine code the first time it runs, or to CIL for the runtime's JIT where it makes no machine code, and has an
   interpreter of every instruction behind that: the .NET SDK's commands, Node.js and shell workloads run 3 to 4
   times as fast as with kwemu's JIT, a headless Chromium's layout and painting more, on one guest CPU or several
   (see [docs/guest-cpu-engine.md](docs/guest-cpu-engine.md)). The arm64 back end copies most of the guest's
-  instructions: built to a first stage, and run on emulated arm64 CPUs and on Windows on Arm, where a browser
-  in the guest has been run on it (nothing is timed there yet). The engine is a part of the kernel, under the kernel's license (GPL-2.0-or-later), in an assembly
+  instructions: built to a first stage, and run on emulated arm64 CPUs, on Windows on Arm, where a browser
+  in the guest has been run on it, and on macOS (Apple silicon), where it takes a third to three fifths of the time
+  that the blocks as CIL take. The engine is a part of the kernel, under the kernel's license (GPL-2.0-or-later), in an assembly
   that the host has no reference to.
 - **.NET in the guest**: CoreCLR apps (threads, GC, P/Invoke, sockets, `Process.Start`, ...), Native AOT apps,
   ASP.NET Core (Kestrel, reached from the host through a forwarded port) and even the .NET SDK (`dotnet new`,
@@ -160,7 +161,7 @@ As upstream's CLI, it boots Alpine with networking by default. Started from a te
 | `--shm` | Offer kwshm (`/dev/kwshm`: guest shared memory files the host reads in place; the Wayland relay needs it) |
 | `--gpu` | Offer a graphics card (virtio-gpu: `/dev/dri/card0` and `renderD128` in the guest, KMS on one display of 1280×800). The guest renders in software |
 | `--gl` | That card with 3D: the guest's Mesa (its `virtio_gpu` driver) renders on the host's OpenGL through virglrenderer (Windows; `eng/fetch-virglrenderer` gets the native library). Where the library or OpenGL is missing, the card is as with `--gpu` |
-| `--cpu-engine NAME` | How the kernel's CPU engine runs guest code: `interpreter` (its interpreter alone), `il` (the interpreter, and hot code as CIL for the runtime's JIT) or `jit` (machine code that the engine writes itself, x64 or arm64, with the interpreter for what has no translation). Default: the best the process can have, which is `jit` on x64 and arm64, Linux and Windows; a kind the process cannot have gives way to the next, and the log says so |
+| `--cpu-engine NAME` | How the kernel's CPU engine runs guest code: `interpreter` (its interpreter alone), `il` (the interpreter, and hot code as CIL for the runtime's JIT) or `jit` (machine code that the engine writes itself, x64 or arm64, with the interpreter for what has no translation). Default: the best the process can have, which is `jit` on x64 (Linux and Windows) and arm64 (Linux, Windows and macOS); a kind the process cannot have gives way to the next, and the log says so. On macOS `jit` is for the application's own executable (`dotnet run`, the .NET tool, the single file), not for `dotnet Rulidot.Cli.dll`: macOS lets the `dotnet` command run no such code ([docs/guest-cpu-engine.md](docs/guest-cpu-engine.md#the-engine-on-macos)) |
 | `--cpus N` | The guest's CPUs (default 1, at most 16). More than one run the bundle's SMP kernel, every CPU on threads of its own: the guest's programs run at the same time (two CPU-bound jobs in half the time), while a program that starts and stops takes longer, since every CPU compiles the guest code it runs for itself |
 | `--no-kernel-split` | Compile every function of the kernel in one method: the JIT then leaves the largest unoptimized (process creation and the device ioctls among them; by default they are split; a precompiled kernel has them whole either way, crossgen2 optimizes them whatever their size) |
 | `--precompile` | Run the kernel precompiled to native code (ReadyToRun): the kernel's own code is optimized whatever a function's size, and the kernel boots in a second. The first run builds the image (about 10 s) and downloads crossgen2 once; the image is cached per kernel |

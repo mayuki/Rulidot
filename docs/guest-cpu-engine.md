@@ -61,7 +61,7 @@ host's side kwemu's JIT, which the comparisons are with.
   floating point and vectors are the host's own. It was run on an emulated arm64 CPU and as an arm64 process
   under QEMU's user mode, where it computes what the x64 back end computes, in 2 to 4 host instructions a guest
   instruction for x64's 3 to 5 on the harness's kernels and 3.7 for 5.2 on a run of Node.js. On an arm64
-  machine it has run on Windows on Arm; nothing was timed there.
+  machine it has run on Windows on Arm, where nothing was timed, and on macOS (The engine on macOS).
 - **The same engine with its blocks made as CIL for RyuJIT** (`RULIDOT_CPU_BACKEND=il`, and wherever the engine
   makes no machine code of its own: Blocks made as CIL, below) runs hot loops within a tenth or two of the machine
   code, regions of a loop's blocks faster, but a block costs 0.4 ms to make, a hundred times as much: so kwemu
@@ -2199,7 +2199,8 @@ logs where such a fault was (`dmesg`: the library and the offset), which is what
 Built as the engine's second back end, to its first stage. The machine of this document's measurements is not
 an arm64 one, so the back end was run there in every way that does not take one, and nothing below is a time:
 what was run says that the back end computes what the x64 one computes, and what it is worth is counted in
-host instructions. On an arm64 machine it has run on Windows on Arm (What was run, below).
+host instructions. On an arm64 machine it has run on Windows on Arm (What was run, below) and on macOS, where it
+was timed against the engine's other kinds (The engine on macOS, below).
 
 **Copied, rewritten or emulated.** On an arm64 host a guest instruction is a host instruction, and the back end
 (`Arm64Translator.cs`) decides, instruction by instruction, which of these it is:
@@ -2221,9 +2222,9 @@ allow-list keeps the guest in, in three parts. An instruction is copied when the
 for it: those are the instructions that kwemu shows the guest, each checked against Unicorn (the x64
 translator is asked what it knows, as on a host with every extension, and makes no code). The host's CPU must
 have the extension it is of: AES, PMULL, SHA-1, SHA-256, SHA-512, SHA-3, the atomics of LSE and LDAPR are asked
-of the operating system (`getauxval(AT_HWCAP)`; on Windows `IsProcessorFeaturePresent`, which tells SHA-3 and
-SHA-512 from Windows 11 24H2 on), and an instruction of one the host lacks is the interpreter's. And the
-translator must know which of the instruction's fields are general registers (`Fields`): the classes of data
+of the operating system (`getauxval(AT_HWCAP)`; on macOS `sysctlbyname`, `hw.optional.arm.FEAT_*`; on Windows
+`IsProcessorFeaturePresent`, which tells SHA-3 and SHA-512 from Windows 11 24H2 on), and an instruction of one
+the host lacks is the interpreter's. And the translator must know which of the instruction's fields are general registers (`Fields`): the classes of data
 processing, the conversions between FP and general registers, and the moves between a general register and a
 vector's element; in every other FP and vector instruction all registers are V registers, which are the host's.
 
@@ -2284,7 +2285,7 @@ block; a link is written as a B over the site's instruction, and the conditional
 pointed at the block itself if it reaches. A jump into another page reads that page's slot and the page it was
 linked to from two words behind the block (the slots are 4 MiB of the engine's state, which no offset reaches),
 six instructions for x64's three. After code is written or patched the instruction cache is told
-(`__clear_cache`; on Windows `FlushInstructionCache`).
+(`__clear_cache`; on Windows `FlushInstructionCache`, on macOS `sys_icache_invalidate`).
 
 **The cache is a gigabyte all the same**, as on x64, in regions of 64 MiB. Each region begins with what its
 blocks must reach whatever else is far: the ways out of generated code, once for every register map, and
@@ -2374,8 +2375,8 @@ branch inside it, so that the count of guest instructions is exact wherever the 
 A guest instruction is 16 to 22 bytes of code on the harness's programs and 33 on that run, with what lies
 behind the blocks (x64: 24 to 41 with its stubs).
 `-v` also says how often the instruction cache was told of new code: 259 thousand times on that run, once for
-every block and every link. What that costs is the host's to say (`-v` gives the time with the count), and is
-not measured on an arm64 machine.
+every block and every link. What that costs is the host's to say (`-v` gives the time with the count): on
+an Apple M4 about an eighth of a microsecond each time.
 
 **What was run**, and what each run can and cannot show:
 
@@ -2404,6 +2405,7 @@ not measured on an arm64 machine.
   instruction cache, which an emulator may ignore, among what that takes) and of what only Windows has: the
   cache's memory from `VirtualAlloc`, `FlushInstructionCache` after every block and every link, X18 as the
   thread's block. Which workloads ran there, and how fast, is not recorded here.
+- **On macOS**: The engine on macOS, below.
 - **Not run**: Linux on an arm64 machine, where it ran only as a process under QEMU's user mode.
 
 **What the first stage leaves** (in the order of what each should give):
@@ -2418,7 +2420,8 @@ not measured on an arm64 machine.
   branch out of its middle give the rest back on a way of its own; and three instructions look at the depth of
   the stack before every call, which an entry could look at once for all the calls its budget allows.
 - **The instruction cache**, told once for every block and every link (`-v` says how often and for how long):
-  what that costs on an arm64 machine is to be measured there before anything is changed.
+  on macOS that is next to nothing (3 ms for 25 thousand times); on Windows, where it is a call of the system's,
+  it is to be measured before anything is changed.
 - **One register for both TLBs**: with an entry for loads and an entry for stores side by side one base
   register would do, and a twenty-third guest register would have a host register (1 to 2% of the references).
 - **A host without LSE** (Armv8.0, such as the Cortex-A72): the atomic instructions are the interpreter's there,
@@ -2427,8 +2430,6 @@ not measured on an arm64 machine.
   rules for each are checked against the host's. They are outside the allow-list today because the x64 back end
   has no translation for them. (What x64 hands back to the interpreter, a NaN first of all, is the host's here
   already: an FP instruction is copied.)
-- **macOS**: `MAP_JIT`, `pthread_jit_write_protect_np` around every write, the allow-jit entitlement, and pages
-  of 16 KiB.
 
 **Or nothing translated: the host's hypervisor.** With the same instruction set the guest's EL0 code could run
 unchanged in a virtual machine: KVM, Hypervisor.framework, or the Windows Hypervisor Platform (on Arm64 from
@@ -2445,6 +2446,49 @@ and stage-1 tables in Arm's format made from kwemu's Sv48 ones, kept right by th
 
 So it would be a tier above the translator where it is available, not one in its place.
 
+### The engine on macOS
+
+On Apple silicon the arm64 back end's code is the same words as on Linux and Windows. What differs is around it
+(`CpuEngine.MacOS.cs`):
+
+- **Memory.** macOS has no memory on arm64 that is writable and executable at once. Apple's way for a JIT is
+  `MAP_JIT`, memory that is one or the other for a thread as a whole, with `pthread_jit_write_protect_np` to change
+  which. C# cannot use that by itself: the runtime's own code is in such memory too, so the method that made it
+  writable could not go on running. (It takes a native library that changes it, copies and changes it back, and
+  the engine ships none.) So the code cache is the same memory at two addresses: shared anonymous memory, and a
+  second mapping of it (`mach_vm_remap`) that may be read and executed. The engine's addresses are all of the
+  second kind, and whatever writes code adds the distance to the first (`Arm64Asm.ToWritable`, 0 elsewhere).
+  Nothing is switched for a block or a link. A child process gets neither mapping (`minherit`).
+- **Who may have it.** macOS ends a process that runs such code if the process is held to its signatures
+  (`CS_ENFORCEMENT`): one with a hardened runtime and without the entitlement
+  `com.apple.security.cs.allow-unsigned-executable-memory`. Mapping the memory succeeds all the same, so the engine
+  asks for the process's state (`csops`) and tries nothing. The `dotnet` command is such a program, with
+  `allow-jit` alone: what is started as `dotnet app.dll` (or by `dotnet tool run`) has its blocks as CIL, and the
+  log says why. The executable that the SDK makes for an application is signed ad hoc without a hardened runtime
+  and has machine code: `dotnet run`, an installed .NET tool, a single file. An application that is signed for
+  notarization needs that entitlement beside `allow-jit`.
+- **The host's stack.** Guest calls keep above a floor taken from the thread's own limits, as on Windows
+  (`pthread_get_stackaddr_np`, `pthread_get_stacksize_np`).
+- **Pages of 16 KiB** matter to none of this: the guest's pages are the TLB's, and no page of the host's is
+  protected for one.
+
+On x64 macOS the engine makes no machine code, and its blocks are CIL.
+
+**What was run**, on an Apple M4 (macOS 27.2), on .NET 10 and 11: the unit tests, all of them (the golden files
+among them, 600,000 random tests that Unicorn agreed with on the emulated CPU, here on the CPU itself); the tests
+under the kernel; and CoreCLR's runtime checks in the guest ten times over on one CPU, on two and on four. Seconds
+in the base shell, by the guest's clock, the same output from each:
+
+| | `jit` | `il` | `interpreter` |
+|---|---|---|---|
+| A shell loop, 400,000 times round | 0.9 | 2.6 | 19.5 |
+| awk, three million additions of floats | 2.6 | 6.0 | 27.5 |
+| `sha256sum` of 64 MiB | 0.23 | 0.47 | 4.6 |
+| `gzip -9` of 600,000 numbers | 0.42 | 0.71 | 3.1 |
+| awk and `sort -n` of 200,000 numbers | 1.6 | 3.6 | 18.6 |
+| CoreCLR's runtime checks (Debian), the first time | 1.0 | 2.3 | |
+| and the third | 0.35 | 0.96 | |
+
 ## What is not known
 
 - A browser with a window: the measurements are of a headless Chromium that draws in software into memory.
@@ -2454,9 +2498,9 @@ So it would be a tier above the translator where it is available, not one in its
   script, and each CPU's engine translates for itself (788,000 blocks on two CPUs for 448,000 on one).
 - What a second, optimizing tier would give where guest code does stay in loops (numeric code, a JIT's own
   compiled loops): the SDK's hot code has none to speak of, and nothing else was profiled so.
-- An arm64 host's times: what is measured of the arm64 back end is from emulated CPUs, where instructions can
-  be counted and nothing timed. It runs on Windows on Arm, and what it gives there in time is not measured;
-  on Linux on an arm64 machine it has not run, and macOS has no back end.
+- An arm64 host's times on the large workloads: the host instructions of the arm64 back end are counted on
+  emulated CPUs, and on macOS it is timed on small programs only (The engine on macOS). It runs on Windows on Arm,
+  and what it gives there in time is not measured; on Linux on an arm64 machine it has not run.
 - Windows on x64: the engine's parts for it ran under Wine and on Linux itself, not on Windows, and nothing ran
   under a shadow stack (The engine on Windows).
 - Speedometer as the performance branch ran it (its main at 693a8c6): the scores here are of 3.1 as published,
@@ -2470,7 +2514,7 @@ So it would be a tier above the translator where it is available, not one in its
 ## Reproducing
 
 - The engine in the kernel: `dotnet run --project src/Rulidot.Cli -c Release -- -v ...` (`--cpu-engine
-  interpreter`, `il` or `jit` for one of its kinds; machine code on x64 or arm64, Linux or Windows). The SDK workload: `eng/a64x/bench/sdk-bench.sh /sdk /tmp/w` in the
+  interpreter`, `il` or `jit` for one of its kinds; machine code on x64, Linux or Windows, and on arm64, Linux, Windows or macOS). The SDK workload: `eng/a64x/bench/sdk-bench.sh /sdk /tmp/w` in the
   guest (`--distro debian --mem 2048 --mount <linux-arm64 SDK>:/sdk:ro`).
 - Node.js: `sh /b/node/node-bench.sh /node` in the guest (`--distro debian --mem 2048 --mount <unpacked
   node-v22-linux-arm64>:/node:ro --mount eng/a64x/bench:/b:ro`).

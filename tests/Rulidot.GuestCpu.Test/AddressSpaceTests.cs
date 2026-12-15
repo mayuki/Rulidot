@@ -11,7 +11,7 @@ public unsafe class AddressSpaceTests
 
     private static TestMachine NewMachine(CpuEngineOptions? options = null)
     {
-        Assert.SkipUnless(CpuEngine.IsSupported, "the engine makes x64 code (AVX2, BMI) and arm64 code, for Linux and Windows");
+        Assert.SkipUnless(CpuEngine.IsSupported, "the engine makes x64 code (AVX2, BMI) and arm64 code, where the host lets the process run it");
         return new TestMachine(options);
     }
 
