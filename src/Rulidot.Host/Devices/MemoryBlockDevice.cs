@@ -49,6 +49,19 @@ public sealed class MemoryBlockDevice : IBlockDevice, ISnapshotBlockDevice
         get { lock (_lock) return _blocks.Count; }
     }
 
+    /// <summary>
+    /// The disk's content as an image (its blocks that are not zeros): what a guest made of a disk that was loaded
+    /// from an image, to make more disks of. Only a disk without a base, whose blocks are all here.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The disk is an overlay over a base device.</exception>
+    public KwsparseImage ToImage()
+    {
+        if (_base is not null) throw new InvalidOperationException("an overlay holds only what was written to it, not the base's content");
+        KeyValuePair<long, byte[]>[] blocks;
+        lock (_lock) blocks = [.. _blocks.Where(b => b.Value.Length != 0)];
+        return KwsparseImage.Create(Capacity, blocks);
+    }
+
     /// <summary>Sets the content of whole blocks without going through a write (used to load sparse images).</summary>
     public void LoadBlock(long index, ReadOnlySpan<byte> data)
     {

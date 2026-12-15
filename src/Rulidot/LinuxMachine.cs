@@ -418,33 +418,12 @@ public sealed class LinuxMachine : IAsyncDisposable
     private async Task StartCoreAsync(CancellationToken cancellationToken)
     {
         SetState(LinuxMachineState.Starting);
+        StartTrace.Mark("machine: starting");
         Task<ExitResult> exited;
         try
         {
-            // The kernel compiled to CIL ahead of time (the repository's kernel/unkernel.cil.dll), when it is current
-            string assemblyPath = _patched ? KernelAssembly.GetSmpPath(KernelPath) : KernelAssembly.GetPath(KernelPath);
-            var assemblyStatus = _options.UseKernelAssembly ? KernelAssembly.Check(_module, assemblyPath, _options.GuardedMemory) : KernelAssemblyStatus.Missing;
-            string? saved = assemblyStatus == KernelAssemblyStatus.Current ? assemblyPath : null;
-            // It runs as it was saved: with the kernel's huge functions split, normally (SplitKernelFunctions)
-            string? precompiled = saved is not null && (_options.SplitKernelFunctions || !KernelAssembly.IsSplit(saved)) ? saved : null;
-            if (assemblyStatus is KernelAssemblyStatus.Stale or KernelAssemblyStatus.Invalid)
-                _options.Trace?.Invoke($"[host] {assemblyPath} is not of this kernel and compiler (eng/update-kernel saves it again); compiling the kernel");
-            if (_options.Precompile)
-            {
-                try
-                {
-                    var precompilerOptions = (_options.PrecompilerOptions ?? new KernelPrecompilerOptions()) with
-                    {
-                        GuardedMemory = _options.GuardedMemory,
-                        KernelAssemblyPath = _options.PrecompilerOptions?.KernelAssemblyPath ?? saved,
-                    };
-                    precompiled = await KernelPrecompiler.PrecompileAsync(_module, precompilerOptions, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    _options.Log?.Invoke($"[host] the kernel cannot be precompiled ({ex.Message}); {(precompiled is null ? "compiling it at start-up" : $"running {precompiled}")}");
-                }
-            }
+            string? precompiled = await ChooseKernelAssemblyAsync(_module, KernelPath, _patched, _options, build: true, cancellationToken).ConfigureAwait(false);
+            StartTrace.Mark("machine: kernel assembly chosen");
             // Task.Run would unwrap and wait for the inner task (the kernel's exit); StartNew waits only for compile and start
             exited = await Task.Factory.StartNew(() => _host.StartAsync(precompiled), cancellationToken,
                 TaskCreationOptions.DenyChildAttach, TaskScheduler.Default).ConfigureAwait(false);
@@ -474,6 +453,68 @@ public sealed class LinuxMachine : IAsyncDisposable
         if (_host.ManagedDevices is { } devices && _host.Vsock is { } vsock) _ = WatchManagedDevicesAsync(devices, vsock);
         _ = exited.ContinueWith(t => Complete(t.Result), CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// The assembly a machine of these options runs its kernel from, or null when the kernel is compiled at its
+    /// start: the kernel compiled to CIL ahead of time (the repository's kernel/unkernel.cil.dll) when it is current,
+    /// or with <see cref="LinuxMachineOptions.Precompile"/> the precompiled image, which is built first when it is
+    /// not cached and <paramref name="build"/> says so.
+    /// </summary>
+    private static async Task<string?> ChooseKernelAssemblyAsync(WasmModule module, string kernelPath, bool patched, LinuxMachineOptions options, bool build, CancellationToken cancellationToken)
+    {
+        string assemblyPath = patched ? KernelAssembly.GetSmpPath(kernelPath) : KernelAssembly.GetPath(kernelPath);
+        var assemblyStatus = options.UseKernelAssembly ? KernelAssembly.Check(module, assemblyPath, options.GuardedMemory) : KernelAssemblyStatus.Missing;
+        string? saved = assemblyStatus == KernelAssemblyStatus.Current ? assemblyPath : null;
+        // It runs as it was saved: with the kernel's huge functions split, normally (SplitKernelFunctions)
+        string? precompiled = saved is not null && (options.SplitKernelFunctions || !KernelAssembly.IsSplit(saved)) ? saved : null;
+        if (build && assemblyStatus is KernelAssemblyStatus.Stale or KernelAssemblyStatus.Invalid)
+            options.Trace?.Invoke($"[host] {assemblyPath} is not of this kernel and compiler (eng/update-kernel saves it again); compiling the kernel");
+        if (!options.Precompile) return precompiled;
+        var precompilerOptions = (options.PrecompilerOptions ?? new KernelPrecompilerOptions()) with
+        {
+            GuardedMemory = options.GuardedMemory,
+            KernelAssemblyPath = options.PrecompilerOptions?.KernelAssemblyPath ?? saved,
+        };
+        if (!build) return KernelPrecompiler.FindCached(module, precompilerOptions) ?? precompiled;
+        try
+        {
+            return await KernelPrecompiler.PrecompileAsync(module, precompilerOptions, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            options.Log?.Invoke($"[host] the kernel cannot be precompiled ({ex.Message}); {(precompiled is null ? "compiling it at start-up" : $"running {precompiled}")}");
+            return precompiled;
+        }
+    }
+
+    /// <summary>
+    /// Loads the kernel that a machine of these options will run, ahead of the machine's start and on other threads:
+    /// the kernel file is parsed, and its saved assembly, or with <see cref="LinuxMachineOptions.Precompile"/> its
+    /// precompiled image when that is in the cache (it is not built here), is loaded. The first machine of the
+    /// process with these options then starts with all of that done, a tenth of a second sooner in a new process.
+    /// For a process that knows it will run a machine and has something else to do first; a machine that is
+    /// disposed leaves its kernel for the next anyway, and nothing is loaded then. What cannot be loaded here is left
+    /// to the machine's start to report.
+    /// </summary>
+    public static Task PreloadKernelAsync(LinuxMachineOptions? options = null)
+    {
+        options ??= new LinuxMachineOptions();
+        return Task.Run(async () =>
+        {
+            try
+            {
+                if ((options.KernelPath ?? FindKernel()) is not { } path || !File.Exists(path)) return;
+                var kernel = ParsedKernel.For(path, options);
+                StartTrace.Mark("machine: kernel parsed ahead");
+                if (await ChooseKernelAssemblyAsync(kernel.Module, path, kernel.Patched, options, build: false, CancellationToken.None).ConfigureAwait(false) is { } assembly)
+                    await KernelHost.PreloadAsync(kernel.Module, assembly).ConfigureAwait(false);
+                StartTrace.Mark("machine: kernel loaded ahead");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or BadImageFormatException or Rulidot.Runtime.Wasm.WasmFormatException)
+            {
+            }
+        });
     }
 
     /// <summary>

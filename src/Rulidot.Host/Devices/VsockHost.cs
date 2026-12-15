@@ -98,6 +98,9 @@ public sealed class VsockHost
         }
     }
 
+    /// <summary>The guest's kwtty server has taken a connection (for the start trace, which says so once).</summary>
+    internal int TtyAnswered;
+
     /// <summary>
     /// Connects to a guest program listening on <paramref name="port"/>.
     /// </summary>

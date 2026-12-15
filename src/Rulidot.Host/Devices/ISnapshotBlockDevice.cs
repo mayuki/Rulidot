@@ -40,7 +40,9 @@ public static class DiskSnapshots
     /// <summary>
     /// Why <paramref name="disks"/> cannot resume a snapshot with the disks <paramref name="saved"/>, or null if they
     /// can: as many disks, each with the same identity, generation and stamp. A disk that changed after the snapshot
-    /// would not match the restored kernel's caches (its file systems would be corrupted).
+    /// would not match the restored kernel's caches (its file systems would be corrupted). Where the snapshot's
+    /// machine had a placeholder (<see cref="PlaceholderBlockDevice"/>), any disk of the placeholder's shape will do:
+    /// the kernel knows nothing of that disk's content.
     /// </summary>
     public static string? Mismatch(IReadOnlyList<DiskSnapshotState> saved, IReadOnlyList<IBlockDevice> disks)
     {
@@ -50,6 +52,12 @@ public static class DiskSnapshots
             if (i >= disks.Count) return $"disk {name} ({saved[i].Name}) is missing: the snapshot has {saved.Count} disk(s), {disks.Count} given";
             if (i >= saved.Count) return $"disk {name} was not in the snapshot: it has {saved.Count} disk(s), {disks.Count} given";
             var s = saved[i];
+            if (PlaceholderBlockDevice.IsPlaceholder(s))
+            {
+                string shape = PlaceholderBlockDevice.ShapeOf(disks[i]);
+                if (shape != s.Identity) return $"disk {name} is not of the shape of the snapshot's placeholder for it ({shape}, the snapshot has {s.Identity})";
+                continue;
+            }
             if (disks[i] is not ISnapshotBlockDevice d) return $"disk {name} cannot be checked against the snapshot (it is not an {nameof(ISnapshotBlockDevice)})";
             DiskSnapshotState now;
             try

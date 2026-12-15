@@ -24,8 +24,27 @@ internal static class DataDisk
     private static readonly Lock TemplateLock = new();
     private static readonly Dictionary<string, byte[]> Templates = [];
 
-    /// <summary>Writes a disk image made from the template, <paramref name="size"/> bytes (sparse; the guest grows the file system to it).</summary>
-    public static void Create(string kernelPath, string path, long size, string? label = null)
+    /// <summary>
+    /// Writes a disk image made from the template, <paramref name="size"/> bytes (sparse; the guest grows the file
+    /// system to it), or from <paramref name="grown"/>, the template as a guest has grown it to that size before
+    /// (<see cref="GrowAsync"/>): a disk whose file system fills it already, which a guest mounts without the
+    /// tenth of a second that growing it takes.
+    /// </summary>
+    public static void Create(string kernelPath, string path, long size, string? label = null, KwsparseImage? grown = null)
+    {
+        var image = grown is not null && grown.Size == size ? grown : Template(kernelPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string temp = path + ".tmp";
+        image.WriteImageFile(temp);
+        using (var file = new FileStream(temp, FileMode.Open, FileAccess.ReadWrite))
+        {
+            if (label is not null) Relabel(file, label);
+            if (file.Length < size) file.SetLength(size);
+        }
+        File.Move(temp, path, overwrite: true);
+    }
+
+    private static KwsparseImage Template(string kernelPath)
     {
         byte[] template;
         lock (TemplateLock)
@@ -38,15 +57,39 @@ internal static class DataDisk
                 Templates[kernelPath] = template;
             }
         }
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string temp = path + ".tmp";
-        KwsparseImage.Parse(template).WriteImageFile(temp);
-        using (var file = new FileStream(temp, FileMode.Open, FileAccess.ReadWrite))
+        return KwsparseImage.Parse(template);
+    }
+
+    /// <summary>
+    /// The template as a guest makes it for a disk of <paramref name="size"/> bytes: a machine boots on a disk in
+    /// memory that holds the template, its init mounts the disk and grows the file system to it, as it does for a
+    /// container's new disk, and the disk is unmounted. What the disk holds then is the image of a new disk that
+    /// needs no growing. (Its file system is the template's, grown by the kernel that will mount it.)
+    /// </summary>
+    public static async Task<KwsparseImage> GrowAsync(string kernelPath, long size, SandboxOptions options)
+    {
+        var template = Template(kernelPath);
+        using var disk = new MemoryBlockDevice(size);
+        for (int i = 0; i < template.Indices.Count; i++) disk.LoadBlock(template.Indices[i], template.GetBlock(i));
+        await using var machine = LinuxMachine.Create(new LinuxMachineOptions
         {
-            if (label is not null) Relabel(file, label);
-            if (file.Length < size) file.SetLength(size);
-        }
-        File.Move(temp, path, overwrite: true);
+            KernelPath = kernelPath,
+            MemoryMiB = 256,
+            ExtraCommandLine = "kw.root=base",
+            Disks = [disk],
+            Precompile = options.Precompile,
+            PrecompilerOptions = new KernelPrecompilerOptions { Progress = options.PrecompileProgress },
+            ConsoleCaptureLimit = 64 * 1024,
+            Log = options.Log,
+        });
+        await machine.StartAsync();
+        // (the init has mounted and grown it by the time the first program runs)
+        var result = await machine.ExecuteAsync("/bin/busybox", ["sh", "-c", "mountpoint -q /data && sync && umount /data"],
+            new GuestProcessOptions { User = "root", WorkingDirectory = "/", Timeout = TimeSpan.FromSeconds(60) });
+        if (result.ExitCode != 0)
+            throw new ContainerException($"the data disk template could not be grown to {size >> 20} MiB: {(result.StandardError.Trim() is { Length: > 0 } e ? e : "the base did not mount it")}");
+        await machine.StopAsync();
+        return disk.ToImage();
     }
 
     /// <summary>Sets an ext4 file system's volume label (and the superblock's checksum, when it has one).</summary>

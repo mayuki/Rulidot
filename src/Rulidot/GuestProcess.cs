@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Buffers.Binary;
 using System.Text;
 using System.Threading.Channels;
 using Rulidot.Devices;
+using Rulidot.Host;
 
 namespace Rulidot;
 
@@ -480,6 +482,17 @@ internal static class Kwtty
     }
 
     /// <summary>
+    /// How long to wait before the server is asked again after it refused a connection, <paramref name="waited"/>
+    /// after the first try. A boot has the server up within a fraction of a second, and whatever the wait is then
+    /// comes on top of the boot: asked every 100 ms, a machine that boots in 110 ms answered its first program
+    /// after 190. A refusal costs the guest an interrupt and a reset packet (some microseconds), so it is asked
+    /// often at first, and seldom once the server is clearly not about to come (a guest that boots slowly, a server
+    /// that was stopped).
+    /// </summary>
+    internal static TimeSpan RetryDelay(TimeSpan waited)
+        => TimeSpan.FromMilliseconds(waited < TimeSpan.FromSeconds(1) ? 2 : waited < TimeSpan.FromSeconds(10) ? 20 : 100);
+
+    /// <summary>
     /// Connects to the guest's kwtty server (retrying while it is not listening yet), sends OPEN and waits for OPENED.
     /// </summary>
     public static async Task<(VsockConnection, FrameReader, OpenedInfo)> OpenSessionAsync(VsockHost vsock, byte[] openPayload, TimeSpan timeout, CancellationToken cancellationToken)
@@ -491,17 +504,19 @@ internal static class Kwtty
         try
         {
             await vsock.Ready.WaitAsync(ct).ConfigureAwait(false);
+            long asked = Stopwatch.GetTimestamp();
             while (true)
             {
                 try
                 {
                     connection = await vsock.ConnectAsync(Port, timeout, ct).ConfigureAwait(false);
+                    if (StartTrace.Enabled && Interlocked.Exchange(ref vsock.TtyAnswered, 1) == 0) StartTrace.Mark("guest: kwtty answers");
                     break;
                 }
                 catch (VsockException ex) when (ex.Code == "ECONNREFUSED")
                 {
                     // The guest server is not listening yet (still booting, or respawning)
-                    await Task.Delay(100, ct).ConfigureAwait(false);
+                    await Task.Delay(RetryDelay(Stopwatch.GetElapsedTime(asked)), ct).ConfigureAwait(false);
                 }
             }
         }

@@ -25,6 +25,8 @@ internal sealed class HelperPool(SandboxHelperCommand command, string store, Con
     private readonly HashSet<PooledHelper> _busy = [];
     private int _launching;
     private bool _disposed;
+    // A helper started for the container that is about to be started (Prelaunch), until that container takes it
+    private Task<PooledHelper>? _prelaunched;
 
     /// <summary>The helpers ready for a container now.</summary>
     public int Ready
@@ -36,6 +38,21 @@ internal sealed class HelperPool(SandboxHelperCommand command, string store, Con
     public IReadOnlyList<int> ReadyProcessIds
     {
         get { lock (_lock) return [.. _ready.Select(h => h.ProcessId)]; }
+    }
+
+    /// <summary>
+    /// Starts a helper now, for the container that this process is about to start: its process starts, opens the
+    /// store and loads the kernel while the container is still being made, instead of after. Without the warm-up
+    /// of the helpers kept ready (a machine booted and taken apart), which would take longer than the wait it
+    /// spares. The next start takes it; a pool that is disposed first ends it.
+    /// </summary>
+    public void Prelaunch()
+    {
+        lock (_lock)
+        {
+            if (_disposed || _prelaunched is not null || _ready.Count > 0) return;
+            _prelaunched = PooledHelper.LaunchAsync(command, store, options, warmUp: false, options.PrecompileProgress, CancellationToken.None);
+        }
     }
 
     /// <summary>After a start: the helpers missing from the number kept ready, unless some come back meanwhile.</summary>
@@ -73,6 +90,7 @@ internal sealed class HelperPool(SandboxHelperCommand command, string store, Con
         while (true)
         {
             PooledHelper? helper = null;
+            Task<PooledHelper>? prelaunched = null;
             lock (_lock)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
@@ -81,6 +99,13 @@ internal sealed class HelperPool(SandboxHelperCommand command, string store, Con
                     helper = _ready.MaxBy(h => h.Served)!;
                     _ready.Remove(helper);
                 }
+                else (prelaunched, _prelaunched) = (_prelaunched, null);
+            }
+            if (prelaunched is not null)
+            {
+                // The one started for this container: it is under way, which is sooner than another would be
+                try { helper = await prelaunched.WaitAsync(cancellationToken); }
+                catch (ContainerException) { }
             }
             bool wasReady = helper is not null;
             // The one to take its place is started after the container's start (Replace), not to slow it down
@@ -148,14 +173,18 @@ internal sealed class HelperPool(SandboxHelperCommand command, string store, Con
     public ValueTask DisposeAsync()
     {
         PooledHelper[] helpers;
+        Task<PooledHelper>? prelaunched;
         lock (_lock)
         {
             _disposed = true;
             helpers = [.. _ready, .. _busy];
             _ready.Clear();
             _busy.Clear();
+            (prelaunched, _prelaunched) = (_prelaunched, null);
         }
         foreach (var helper in helpers) helper.End();
+        // (one that no container took: ended once it is there to be told)
+        prelaunched?.ContinueWith(started => started.Result.End(), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
         return ValueTask.CompletedTask;
     }
 
@@ -214,6 +243,7 @@ internal sealed class HelperPool(SandboxHelperCommand command, string store, Con
             }
             if (!options.Precompile) start.ArgumentList.Add("--no-precompile");
             if (!options.ShareImageLayers) start.ArgumentList.Add("--no-shared-layers");
+            if (!options.SandboxTemplates) start.ArgumentList.Add("--no-templates");
             if (!warmUp) start.ArgumentList.Add("--no-warm-up");
             var process = Process.Start(start) ?? throw new ContainerException($"the sandbox helper {command.FileName} did not start");
             var helper = new PooledHelper(process, store);

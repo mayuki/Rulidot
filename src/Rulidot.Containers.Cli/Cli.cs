@@ -10,7 +10,8 @@ internal static class Cli
 {
     /// <summary>Runs a command against the engine, turning the errors a user can act on into a message and exit code 1.</summary>
     /// <param name="warmHelpers">How many helper processes to keep ready (the daemon's).</param>
-    public static async Task<int> RunAsync(Func<ContainerEngine, Task<int>> action, CancellationToken cancellationToken, int warmHelpers = 0)
+    /// <param name="startsContainer">The command starts a container: its helper process is started at once, while the command gets to it.</param>
+    public static async Task<int> RunAsync(Func<ContainerEngine, Task<int>> action, CancellationToken cancellationToken, int warmHelpers = 0, bool startsContainer = false)
     {
         try
         {
@@ -23,6 +24,7 @@ internal static class Cli
                     ? null
                     : SandboxHelperCommand.ForCurrentProcess("__sandbox"),
                 WarmSandboxHelpers = warmHelpers,
+                PrelaunchSandboxHelper = startsContainer && warmHelpers == 0,
             }, cancellationToken);
             return await action(engine);
         }

@@ -60,6 +60,28 @@ public class LifecycleTests
     }
 
     /// <summary>
+    /// A kernel loaded ahead of the first machine (<see cref="LinuxMachine.PreloadKernelAsync"/>) is the one that
+    /// machine takes: nothing is loaded at its start.
+    /// </summary>
+    [Fact]
+    public async Task AKernelLoadedAheadIsTakenByTheNextMachine()
+    {
+        SkipUnlessTheKernelAssemblyIsCurrent();
+        var options = new LinuxMachineOptions { KernelPath = LinuxMachine.FindKernel(), MemoryMiB = 128, ExtraCommandLine = "kw.root=base" };
+        var before = LinuxMachine.KernelReuse;
+        await LinuxMachine.PreloadKernelAsync(options);
+        // (loaded now, unless a machine of another test had handed one back: there is one waiting either way)
+        Assert.True(LinuxMachine.KernelReuse.Pooled > 0 || LinuxMachine.KernelReuse.Reuses > before.Reuses, $"{before} -> {LinuxMachine.KernelReuse}");
+        await using var machine = LinuxMachine.Create(options);
+        await machine.StartAsync(TestContext.Current.CancellationToken);
+        var result = await machine.ExecuteAsync("sh", ["-c", "echo ahead"], cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal("ahead\n", result.StandardOutput);
+        Assert.True(LinuxMachine.KernelReuse.Reuses > before.Reuses, $"{before} -> {LinuxMachine.KernelReuse}");
+        // A kernel that is not there is nothing to load, and no error: the machine's start says what is wrong
+        await LinuxMachine.PreloadKernelAsync(new LinuxMachineOptions { KernelPath = Path.Combine(Path.GetTempPath(), "no-such-kernel.wasm") });
+    }
+
+    /// <summary>
     /// A secondary CPU idles in the kernel itself, in a wait on a word of its own that may have no timeout: the
     /// tear-down finds and wakes it (on Linux) instead of keeping the machine's memory.
     /// </summary>
