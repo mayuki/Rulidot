@@ -81,6 +81,10 @@ host's side kwemu's JIT, which the comparisons are with.
   paging, with no TLB in generated code: a quarter to a half less time where the guest computes, but an exit costs
   three microseconds, twelve system calls' worth, unless the machine's processor never leaves the machine and a
   second core waits for it (the latency mode).
+- **On macOS on Apple silicon the guest's code runs unchanged in a virtual machine** (off unless
+  `--hypervisor` asks: The guest's code unchanged on macOS, below): Hypervisor.framework, with nothing translated.
+  Code that computes takes a third to a half of the machine code's time, CoreCLR's checks a third to a half, and a
+  system call twice.
 
 ## The engine as built
 
@@ -2455,7 +2459,8 @@ and stage-1 tables in Arm's format made from kwemu's Sv48 ones, kept right by th
 - It runs only where it is let: `/dev/kvm` and its permissions, nested virtualization in a cloud's machines,
   macOS's hypervisor entitlement, the Windows feature turned on.
 
-So it would be a tier above the translator where it is available, not one in its place.
+So it would be a tier above the translator where it is available, not one in its place. On macOS it is made (The
+guest's code unchanged on macOS, below), in the form without exits. On Windows on Arm and on Linux it is not.
 
 `eng/whp-arm64` measures the pieces on Windows on Arm before any of them goes into the engine
 ([its README](../eng/whp-arm64/README.md)). It times the exits (a write to an unmapped page, HVC), a stage-2 fault
@@ -2556,16 +2561,17 @@ is asked for (Asking for it, below). Generated code reaches guest memory at `[R1
 offset (the harness's `--fixed-offset`), and the machine's page tables are what the TLB is otherwise.
 
 **Asking for it.** Two choices, the same from every way in, and meant for every hypervisor that comes to run the
-guest's code (KVM, the Windows Hypervisor Platform on Arm64, Hypervisor.framework), which is the host's to pick:
+guest's code (Hypervisor.framework does, below; KVM and the Windows Hypervisor Platform on Arm64 may), which is the
+host's to pick:
 
-- *Whether*: `off`, the default for now; `auto`, a virtual machine where the process can have one and the engine
+- *Whether*: `off`, the default; `auto`, a virtual machine where the process can have one and the engine
   as ever where not, with the reason in the log; `required`, and the machine does not start where the process can
   have none (or its CPU stops where its virtual machine cannot be made: another machine of the process has the
   partition). Only with machine code: `--cpu-engine il` or `interpreter` is no virtual machine, and with `required`
   no machine.
 - *How*: `latency`, the default, the machine's processor stays in it and takes a core of the host's beside the
   kernel's while the guest runs (no exits); `efficiency`, every way out of generated code and every page fault is
-  an exit, and no core waits.
+  an exit, and no core waits (on macOS one side sleeps while the other works, which comes to the same).
 
 `LinuxMachineOptions.Hypervisor` and `HypervisorMode` (and `KernelOptions`'s, `ContainerEngineOptions`'s, which a
 container's helper process is told with `--hypervisor` and `--hypervisor-mode`); `--hypervisor off|auto|required`
@@ -2696,12 +2702,107 @@ kernel's, which nothing keeps apart.)
   virtual processors and page tables of its own, or a process of its own for each machine's partition, as
   Hyperlight's surrogate processes do, would lift that.
 
-**What it is not, yet.** A sandbox: a guest address of 2^47 plus one of the engine's pages is that page, without
+**What it is not.** A sandbox: a guest address of 2^47 plus one of the engine's pages is that page, without
 a fault, and the engine's state and stack are writable there; without exits the code runs at CPL 0. A bound on
 the guest's addresses (two instructions an access) and the engine's state out of the machine's reach would close
 that. The machine's page tables are of one address space at a time, emptied at every change of the address space
 (what the engine brings back is mapped again). Without exits each CPU takes two of the host's threads while it
 runs, the machine's and the kernel's, which wait for each other by spinning.
+
+## The guest's code unchanged on macOS
+
+On Apple silicon the host's instruction set is the guest's, and macOS lets a process have a virtual machine. So there
+the guest's code is not translated at all: it runs as it is, at EL0 of a virtual processor of Hypervisor.framework
+(`kernel/cpu/AppleHypervisor.cs`, `AppleProcessor.cs`, `AppleProcessor.Code.cs`, `CpuEngine.Unchanged.cs`), off unless
+it is asked for, by the same two choices as on x64 (Asking for it, above). It goes with `--cpu-engine jit` and with
+none named; where the process can have no machine code of the engine's it can have a virtual machine all the same. The
+kernel stays where it is, WebAssembly compiled to CIL: the machine holds the guest's user space and nothing else.
+
+**Not Virtualization.framework.** That one starts a whole machine: it is given a kernel's image, memory and devices,
+and has no call for a processor's registers, for a page of its memory or for what ends a run. A kernel outside the
+machine, as Rulidot's is, can do nothing with it. Hypervisor.framework is what it is built on.
+
+**Who may have it.** A process whose executable is signed with the entitlement `com.apple.security.hypervisor`. It
+needs no certificate: an ad hoc signature does. `Directory.Build.targets` signs the executables of the repository's
+builds so (`eng/hypervisor.entitlements`), a published single file too. What others make is for them to sign:
+
+```bash
+codesign --force --sign - --entitlements eng/hypervisor.entitlements ~/.dotnet/tools/rulidot
+```
+
+is for an installed .NET tool (again after each update), and an application that has Rulidot as a library signs its own
+executable the same way. `dotnet app.dll` cannot have one, since the process is the `dotnet` command's. Where there is no
+virtual machine, `auto` says why in the log and the engine runs as ever; `required` does not start.
+
+**How it is made.**
+
+- The process has one virtual machine, which all of Rulidot's machines in it share (the framework has no more), and
+  each guest CPU has a virtual processor and a thread of its own for it. A process has 64 virtual processors. The
+  guest's memory is mapped once, whole, with no copy.
+- The processor has a page of code at EL1. It waits for a word in a page that it shares with the engine, loads the
+  guest's registers from where the kernel has them, and goes to EL0. An exception or an interrupt brings it back: it
+  stores the registers there and writes a word of its own. In the latency mode nothing of this leaves the machine.
+- Each side spins for 50 microseconds and then sleeps, and an idle guest takes no time of the host's. In the
+  efficiency mode they do not spin: one sleeps while the other works.
+- The page tables are made from the guest's as pages are asked for, in Arm's form, 15 neighbours with each. Each
+  address space of the guest (16 of them, then the one that was away longest goes) keeps its tables and its ASID.
+  The kernel does not say what changed in an address space that was not the CPU's, so when one comes back each of
+  its entries is looked up again, and the processor forgets those that are others now.
+- The instruction cache goes by the host's memory. A page is dropped from it when the guest first runs it, and all of
+  it is at every change of the address space and every flush by the kernel. Without that, a process that had the first
+  page table and the memory of one that had ended ran the other's code (a unit test does it 1,995 times in 1,999).
+- An SVC is the system call, and an abort is looked up in the guest's tables: a page for the machine's, or the guest's
+  fault. Everything else is one instruction for the engine's interpreter: undefined instructions, BRK, exclusives that
+  are not aligned, the ID registers, and the guest's counter.
+
+**What differs from the engine's contract.** The budget of a run is in instructions, and nothing counts them here: a
+nanosecond is one. A slice of 200,000 is 200 microseconds, ended by the virtual timer. A budget under 256, such as a
+debugger's single step, is the interpreter's, and is exact. The counters of `-v` are nanoseconds where they say
+instructions. `CpuEngine.SetIsa`'s choice is what the guest is told by its ID registers; an instruction beyond it that
+the host has is not stopped.
+
+**What it costs**, on an Apple M4 (macOS 27.2):
+
+| | |
+|---|---|
+| An HVC that leaves the machine, and the run again | 0.62 to 0.65 µs |
+| SVC from EL0 to EL1 and back | 20 ns |
+| A word to the engine's thread and back, without an exit | 60 ns |
+| `hv_vcpus_exit` until the run returns | 0.74 µs |
+| The virtual timer's interrupt after its time (the mean; the longest) | 0.8 µs; 70 µs |
+| TLBI of a page; of an ASID; IC IALLUIS | 124 ns; 162 ns; 93 ns |
+| A virtual processor made (the first; the others) | 1.9 ms; 30 to 60 µs |
+
+Seconds in the base shell by the guest's clock, the best of three boots, one CPU, the same output from each:
+
+| | `jit` | latency | efficiency |
+|---|---|---|---|
+| A shell loop, 400,000 times round | 0.90 | 0.32 | 0.33 |
+| awk, three million additions of floats | 2.17 | 0.85 | 0.86 |
+| `sha256sum` of 64 MiB | 0.24 | 0.21 | 0.23 |
+| 600,000 numbers through `gzip -9` and back | 0.46 | 0.21 | 0.24 |
+| awk and `sort -n` of 200,000 numbers | 1.67 | 0.78 | 3.04 |
+| `dd`, 400,000 system calls | 0.04 | 0.08 | 2.28 |
+| `dd` to `dd` through a pipe, 50,000 blocks of 512 bytes | 0.03 | 0.05 | 1.22 |
+| 1,000 processes, one after the other | 0.08 | 0.14 | 0.92 |
+| CoreCLR's runtime checks (Debian), the first time | 1.07 | 0.36 | 0.47 |
+| and the tenth | 0.28 | 0.15 | 0.25 |
+
+So code that computes takes a third to a half of the machine code's time (but for `sha256sum`, which takes nearly as
+long), and a program that is new to the engine gains much, since nothing is made of it. A system call costs 0.2 µs for
+the engine's 0.1, and 5.7 in the efficiency mode, where two threads are woken for each: that mode is for guests that
+compute, or for hosts with no core to spare.
+
+**What was run**: the unit tests (`UnchangedTests`); the tests under the kernel with `RULIDOT_HYPERVISOR=auto`, of which
+three fail that count the engine's blocks, since there are none; programs on one CPU and on four in both modes against
+the engine's output (`UnchangedCodeTests`); CoreCLR's runtime checks ten times over on one, two and four CPUs in the
+latency mode and on one and four in the other; Alpine and Debian; snapshots taken with a virtual machine and restored
+without one, and the other way. Not run: Node.js, a browser and the SDK's script; another processor than an M4; another
+macOS than 27; an application that is notarized; more than four CPUs.
+
+The finer knobs are in the environment: `RULIDOT_CPU_HVF_SPIN_US` (how long each side spins before it sleeps, 50),
+`RULIDOT_CPU_HVF_EARLY_US` (how long before the end of a slice a sleeping engine is woken, 15) and
+`RULIDOT_CPU_HVF_POLL_US` (with several CPUs, how often a slice looks for another CPU's interrupt, 30).
 
 ## What is not known
 
@@ -2748,6 +2849,9 @@ runs, the machine's and the kernel's, which wait for each other by spinning.
   anything that makes an engine (the CLI, the tests), with `libunicorn.so.2` on the library
   path. As an arm64 process: the harness's or the tests' `.dll` on the linux-arm64 .NET runtime under
   `qemu-aarch64-static -L <an arm64 sysroot>`, with `DOTNET_TieredCompilation=0` (eng/a64x/README.md).
+- The guest's code unchanged on macOS: `dotnet run --project src/Rulidot.Cli -c Release -- --hypervisor required -v ...`
+  (the build signs the executable); the tests, `UnchangedTests` in `tests/Rulidot.GuestCpu.Test` and
+  `UnchangedCodeTests` in `tests/Rulidot.Test`, skip themselves where there can be no virtual machine.
 - Blocks made as CIL: `--cpu-engine il` (the kernel), `--il` in `eng/a64x`; the interpreter alone:
   `--cpu-engine interpreter`. On arm64
   under qemu-user: `dotnet publish -r linux-arm64 --self-contained` of `eng/a64x` or `src/Rulidot.Cli`, run by

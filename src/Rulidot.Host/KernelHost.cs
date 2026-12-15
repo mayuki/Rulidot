@@ -33,8 +33,10 @@ public enum GuestCpuEngine
 
 /// <summary>
 /// Whether the kernel's CPU runs the guest's code in a virtual machine of the host's hypervisor
-/// (docs/guest-cpu-engine.md). So far that is the engine's machine code in a virtual machine of the Windows
-/// Hypervisor Platform, on Windows on x64, where the processor's own paging takes the place of the engine's TLB.
+/// (docs/guest-cpu-engine.md). On Windows on x64 it is the engine's machine code in a virtual machine of
+/// the Windows Hypervisor Platform, where the processor's own paging takes the place of the engine's TLB; on macOS on
+/// Apple silicon the guest's own code, unchanged, in one of Hypervisor.framework, where the process's executable is
+/// signed with the entitlement <c>com.apple.security.hypervisor</c>.
 /// </summary>
 public enum GuestCpuHypervisor
 {
@@ -149,7 +151,7 @@ public sealed record KernelOptions
     /// <summary>
     /// Whether the kernel's CPU runs the guest's code in a virtual machine of the host's hypervisor. Default:
     /// RULIDOT_HYPERVISOR, else off. Only with machine code (<see cref="GuestCpuEngine.Jit"/>, or the default where
-    /// the process has it).
+    /// the process has it; on macOS on Apple silicon, the default or <see cref="GuestCpuEngine.Jit"/>).
     /// </summary>
     public GuestCpuHypervisor Hypervisor { get; init; }
     /// <summary>With <see cref="Hypervisor"/>: latency (a core beside the kernel's, no exits) or efficiency (exits). Default: RULIDOT_HYPERVISOR_MODE, else latency.</summary>

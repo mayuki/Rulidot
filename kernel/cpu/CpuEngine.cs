@@ -17,6 +17,30 @@ public unsafe interface IGuestPages
 
     /// <summary>The host address of the page that the guest may read (or write) at this virtual page without a fault now, or null.</summary>
     byte* ResolveData(ulong vpage, bool write);
+
+    /// <summary>The host address of the page at this virtual page and all that the guest may do there now, or null: it may do nothing.</summary>
+    byte* Resolve(ulong vpage, out PageRights rights)
+    {
+        byte* read = ResolveData(vpage, write: false), write = ResolveData(vpage, write: true), execute = ResolveExec(vpage);
+        rights = (read != null ? PageRights.Read : 0) | (write != null ? PageRights.Write : 0) | (execute != null ? PageRights.Execute : 0);
+        return read != null ? read : execute;
+    }
+
+    /// <summary>
+    /// The guest's memory, where it is one range of the host's: every page above is in it, and so are the registers
+    /// that <see cref="CpuEngine.Run"/> is given. What a virtual machine needs to know that runs the guest's code
+    /// unchanged (<see cref="CpuEngineOptions.Hypervisor"/> on macOS): whole pages of the host's (16 KiB there).
+    /// </summary>
+    (nint Address, ulong Bytes) Memory => default;
+}
+
+/// <summary>What the guest may do with a page of its memory without a fault.</summary>
+[Flags]
+public enum PageRights
+{
+    Read = 1,
+    Write = 2,
+    Execute = 4,
 }
 
 /// <summary>Why <see cref="CpuEngine.Run"/> came back.</summary>
@@ -81,6 +105,9 @@ public sealed class CpuEngineOptions
     /// guest's as it fills the TLB: no look into a TLB in generated code (CpuEngine.Hypervisor.cs). Windows on x64,
     /// machine code (KernelCpu's hypervisor). Several CPUs (<see cref="Peers"/>) share the machine: a virtual
     /// processor each in one partition. Where the machine cannot be had, the engine runs its code as ever.
+    /// On macOS on Apple silicon it is the guest's own code that runs in a virtual machine (Hypervisor.framework),
+    /// unchanged, and the engine makes no blocks (CpuEngine.Unchanged.cs): with <see cref="Complete"/>, and with
+    /// <see cref="IGuestPages.Memory"/>.
     /// </summary>
     public bool Hypervisor { get; init; }
     /// <summary>With <see cref="Hypervisor"/>: a machine that cannot be had is an error, not the engine's code as ever.</summary>
@@ -281,6 +308,30 @@ public sealed class CpuEnginePeers
     /// one partition for the machine, with a virtual processor for each of them.
     /// </summary>
     internal object[] Machine => _machine;
+
+    // Whether the CPUs run the guest's code unchanged (CpuEngine.Unchanged.cs), which all do or none: in the same
+    // place, of the hypervisor that this host has. The first CPU decides, by whether it can; a string is why it cannot
+    internal bool AllUnchanged(out string? not)
+    {
+        lock (_machine) not = _machine[0] as string;
+        return not is null;
+    }
+
+    /// <summary>A CPU cannot: whether none does then, since none does yet.</summary>
+    internal bool NoneUnchanged(string why)
+    {
+        lock (_machine)
+        {
+            if (_machine[0] is true) return false;
+            _machine[0] = why;
+            return true;
+        }
+    }
+
+    internal void SomeUnchanged()
+    {
+        lock (_machine) _machine[0] = true;
+    }
 
     /// <summary>
     /// A pair of 64-bit registers is compared and stored as one by no instruction that the runtime has: with several
@@ -644,8 +695,12 @@ public sealed unsafe partial class CpuEngine : IDisposable
 
     public CpuEngine(CpuEngineOptions options, IGuestPages pages)
     {
-        bool il = options.Backend == CpuBackend.Il;
-        _alone = options.Backend == CpuBackend.None;
+        Opt = options;
+        _pages = pages;
+        // (the guest's code as it is, in a virtual machine: then what is made here is an engine that makes no blocks)
+        if (options.Hypervisor && AppleHypervisor.IsHost) StartUnchanged();
+        bool il = options.Backend == CpuBackend.Il && !RunsUnchanged;
+        _alone = options.Backend == CpuBackend.None || RunsUnchanged;
         _managed = il || _alone;
         if (_alone ? !AloneSupported : il ? !IlSupported : !Supports(options.HostArchitecture))
             throw new PlatformNotSupportedException(_alone ? "the guest CPU engine needs a 64-bit process" : il ? "blocks made as CIL need a 64-bit runtime that compiles dynamic methods" : $"the guest CPU engine can make no machine code in this process: {WhyNot(options.HostArchitecture)}");
@@ -653,8 +708,6 @@ public sealed unsafe partial class CpuEngine : IDisposable
         // (blocks made as CIL, or none: no code of either instruction set)
         Arm = !_managed && options.HostArchitecture == Architecture.Arm64;
         if (options.TlbEntries is < 16 or > TlbSize || (options.TlbEntries & (options.TlbEntries - 1)) != 0) throw new ArgumentException("the TLB's entries: a power of two from 16 to 65536");
-        Opt = options;
-        _pages = pages;
         _ageRead = new byte[Opt.TlbEntries]; _ageWrite = new byte[Opt.TlbEntries];
         _lifeRead = new byte[Opt.TlbEntries]; _lifeWrite = new byte[Opt.TlbEntries];
         if (_managed)
@@ -670,7 +723,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         else
         {
             // (generated code in a virtual machine: the machine first, since what is made, the ways in and out too, is made for it)
-            if (options.Hypervisor) MakeHypervisor();
+            if (options.Hypervisor && !AppleHypervisor.IsHost) MakeHypervisor();
             _state = (byte*)MapMemory(StateSize, exec: false, commit: true);
             _codeBytes = options.CodeCacheBytes;
             _code = OperatingSystem.IsMacOS() ? MapCodeMacOS((nuint)_codeBytes, out _toWritable) : (byte*)MapMemory((nuint)_codeBytes, exec: true, commit: !OperatingSystem.IsWindows());
@@ -1120,7 +1173,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         long before = _runBudget = budget;
         CpuExit exit;
-        if (_alone) exit = RunAlone(regs, ref budget);
+        if (RunsUnchanged) exit = RunUnchanged(regs, ref budget);
+        else if (_alone) exit = RunAlone(regs, ref budget);
         else if (_il is not null) exit = RunBlocksIl(regs, ref budget);
         else
         {
@@ -2158,6 +2212,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     public void FlushAll()
     {
         _vm?.ClearGuest();
+        if (RunsUnchanged) FlushUnchanged();
         _flushes++;
         // (what the address spaces that are away had in use is forgotten by this count: SwitchSpace)
         _flushedAllAt = NextFlush();
@@ -2304,6 +2359,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         // (the machine's page tables are of one address space: what comes back is mapped again as it is brought back)
         _vm?.ClearGuest();
+        if (RunsUnchanged) SwitchUnchanged(key);
         _switches++;
         if (Opt.Spaces <= 0 || _pages is null)
         {
@@ -2445,6 +2501,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         // The kernel flushes on the CPU at hand also for a write of its own into another address space's pages (a
         // debugger's): no remembered page of code in the range is brought back without being compared (Return goes
         // by this count), and none has its slot filled without
+        if (RunsUnchanged) FlushUnchanged(first, last);
         uint now = NextFlush();
         for (ulong vpage = first; vpage <= last; vpage++)
         {
@@ -2473,6 +2530,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (page != null)
         {
             Revalidate(page);
+            if (RunsUnchanged) sys_icache_invalidate(page, 4096); // (a single step's: the page's code runs unchanged next)
             Opt.Peers?.Announce(this, (nint)page);
         }
         int index = (int)(vpage & (SlotCount - 1));
@@ -2492,6 +2550,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         FreeOwn();
         DisposeIl();
         Emulated?.Dispose();
+        _apple?.Dispose();
         if (_vm is not null)
         {
             _vm.Dispose();
