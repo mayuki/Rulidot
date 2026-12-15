@@ -32,7 +32,7 @@ public sealed unsafe partial class CpuEngine
     private AppleProcessor? _apple;
 
     /// <summary>Whether the guest's code runs unchanged in a virtual machine of the host's (and no blocks are made of it).</summary>
-    internal bool Unchanged => _apple is not null;
+    internal bool RunsUnchanged => _apple is not null;
 
     /// <summary>Why this process can have no virtual machine of the host's hypervisor for the guest's code or the engine's, or null.</summary>
     internal static string? WhyNoHypervisor()

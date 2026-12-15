@@ -61,20 +61,40 @@ public class LifecycleTests
 
     /// <summary>
     /// A secondary CPU idles in the kernel itself, in a wait on a word of its own that may have no timeout: the
-    /// tear-down finds and wakes it (on Linux) instead of keeping the machine's memory.
+    /// tear-down finds and wakes it instead of keeping the machine's memory.
     /// </summary>
-    [Fact]
-    public async Task AnSmpMachineIsTakenApartWithItsIdleCpus()
+    [Theory]
+    [InlineData(2), InlineData(4), InlineData(8)]
+    public async Task AnSmpMachineIsTakenApartWithItsIdleCpus(int cpus)
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "idle CPUs are woken on Linux; elsewhere their timers end the wait");
-        var machine = BootedMachine.CreateOrSkip(o => o with { Cpus = 2, ExtraCommandLine = "kw.root=base" });
+        var machine = BootedMachine.CreateOrSkip(o => o with { Cpus = cpus, ExtraCommandLine = "kw.root=base" });
         await machine.StartAsync(TestContext.Current.CancellationToken);
         var result = await machine.ExecuteAsync("nproc", cancellationToken: TestContext.Current.CancellationToken);
         Assert.SkipWhen(result.StandardOutput.Trim() == "1", "the kernel file carries no SMP kernel");
-        Assert.Equal("2", result.StandardOutput.Trim());
-        await Task.Delay(500, TestContext.Current.CancellationToken); // CPU 1 goes idle
+        Assert.Equal($"{cpus}", result.StandardOutput.Trim());
+        await Task.Delay(500, TestContext.Current.CancellationToken); // the other CPUs go idle
         await machine.DisposeAsync();
         Assert.True(machine.IsTornDown);
+    }
+
+    /// <summary>The waits that a tear-down ends are its own machine's: another one of the process goes on, with its idle CPUs.</summary>
+    [Fact]
+    public async Task AnSmpMachineGoesOnWhileAnotherIsTakenApart()
+    {
+        LinuxMachine Create() => BootedMachine.CreateOrSkip(o => o with { Cpus = 4, ExtraCommandLine = "kw.root=base" });
+        await using var stays = Create();
+        await stays.StartAsync(TestContext.Current.CancellationToken);
+        for (int round = 0; round < 3; round++)
+        {
+            var goes = Create();
+            await goes.StartAsync(TestContext.Current.CancellationToken);
+            await goes.ExecuteAsync("true", cancellationToken: TestContext.Current.CancellationToken);
+            await Task.Delay(200, TestContext.Current.CancellationToken); // the CPUs of both go idle
+            await goes.DisposeAsync();
+            Assert.True(goes.IsTornDown);
+            var result = await stays.ExecuteAsync("sh", ["-c", "for i in 1 2 3 4 5 6 7 8; do (echo $i | sed s/^/x/) & done; wait"], cancellationToken: TestContext.Current.CancellationToken);
+            Assert.Equal("x1 x2 x3 x4 x5 x6 x7 x8", string.Join(' ', result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries).Order()));
+        }
     }
 
     private static void SkipUnlessTheKernelAssemblyIsCurrent()

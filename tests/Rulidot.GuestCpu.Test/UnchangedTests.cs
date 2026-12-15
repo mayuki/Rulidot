@@ -23,7 +23,7 @@ public unsafe class UnchangedTests
         Assert.SkipUnless(RuntimeInformation.ProcessArchitecture == Architecture.Arm64 && OperatingSystem.IsMacOS(), "the guest's code runs unchanged on macOS on Apple silicon");
         Assert.SkipWhen(CpuEngine.WhyNoHypervisor() is not null, CpuEngine.WhyNoHypervisor() ?? "");
         var m = new TestMachine(options);
-        Assert.True(m.Engine.Unchanged);
+        Assert.True(m.Engine.RunsUnchanged);
         // (the budget is time here, and goes on while the host runs something else on the processor's core: a run that
         // is to end by itself gets ten seconds)
         m.Budget = 10_000_000_000;
@@ -344,7 +344,7 @@ public unsafe class UnchangedTests
             // Where it is not required, the engine makes its own code
             using (var other = new TestMachine(new CpuEngineOptions { Hypervisor = true }))
             {
-                Assert.False(other.Engine.Unchanged);
+                Assert.False(other.Engine.RunsUnchanged);
                 Assert.Contains("64", other.Engine.HypervisorReport);
             }
             // But not for one more CPU of a machine whose other CPU has one
@@ -352,11 +352,11 @@ public unsafe class UnchangedTests
             // And a machine whose first CPU has none has none
             var none = new CpuEnginePeers();
             using var first = new TestMachine(new CpuEngineOptions { Hypervisor = true, Peers = none });
-            Assert.False(first.Engine.Unchanged);
+            Assert.False(first.Engine.RunsUnchanged);
             all[^1].Dispose();
             all.RemoveAt(all.Count - 1);
             using var second = new TestMachine(first, new CpuEngineOptions { Hypervisor = true, Peers = none });
-            Assert.False(second.Engine.Unchanged);
+            Assert.False(second.Engine.RunsUnchanged);
             foreach (TestMachine m in all) Assert.Equal(CpuExit.Syscall, m.Run(out _));
         }
         finally

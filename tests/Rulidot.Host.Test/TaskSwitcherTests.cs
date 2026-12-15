@@ -19,14 +19,14 @@ public class TaskSwitcherTests
 
     /// <summary>Like the host, stops every task on a fatal error or a task exception.</summary>
     private static TaskSwitcher Create(Action<TaskSwitcher, long, long> retFromFork, Faults faults, bool placeTasks = true, bool portableWaits = false,
-        KernelThreads? threads = null)
+        KernelThreads? threads = null, bool stayPlaced = false)
     {
         TaskSwitcher? switcher = null;
         switcher = new TaskSwitcher(
             (prev, next) => retFromFork(switcher!, prev, next),
             ex => { lock (faults) faults.TaskFaults.Add(ex); switcher!.Stop(); },
             msg => { lock (faults) faults.Fatal.Add(msg); switcher!.Stop(); },
-            StackSize, placeTasks, portableWaits, threads);
+            StackSize, placeTasks, portableWaits, threads, stayPlaced);
         return switcher;
     }
 
@@ -413,14 +413,14 @@ public class TaskSwitcherTests
     }
 
     [Theory]
-    [InlineData(true), InlineData(false)]
-    public async Task AResumedTaskStartsOnTheProcessorOfTheTaskThatWokeIt(bool placeTasks)
+    [InlineData(true, false), InlineData(true, true), InlineData(false, false)]
+    public async Task AResumedTaskStartsOnTheProcessorOfTheTaskThatWokeIt(bool placeTasks, bool stayPlaced)
     {
         Assert.SkipUnless(OperatingSystem.IsLinux() && Environment.ProcessorCount > 1, "needs Linux and more than one processor");
         const int Rounds = 400;
         var faults = new Faults();
         int same = 0, resumes = 0, waker = -1;
-        string? allowedAtStart = null, allowedAfterwards = null;
+        string? allowedAtStart = null, allowedWhenResumed = null, allowedAfterwards = null;
 
         // Two tasks hand over to each other; each notes where it was when it handed over and where the other woke up
         void Body(TaskSwitcher s, long self, long other)
@@ -434,19 +434,28 @@ public class TaskSwitcherTests
                 resumes++;
                 if (sched_getcpu() == waker) same++;
             }
+            allowedWhenResumed = AllowedProcessors();
+            // The kernel reads its clock at every scheduler decision, and a task learns there how long it has run
+            TaskSwitcher.Settle(System.Diagnostics.Stopwatch.GetTimestamp());
+            Thread.Sleep(2);
+            TaskSwitcher.Settle(System.Diagnostics.Stopwatch.GetTimestamp());
             allowedAfterwards = AllowedProcessors();
         }
 
-        var switcher = Create((s, prev, next) => Body(s, next, prev), faults, placeTasks);
+        var switcher = Create((s, prev, next) => Body(s, next, prev), faults, placeTasks, stayPlaced: stayPlaced);
         await RunOnThread(() => Body(switcher, 1, 2));
         switcher.Stop();
         Assert.Empty(faults.Fatal);
         Assert.Empty(faults.TaskFaults);
 
-        // A running task may use every processor it could before: only its wake-up is placed
+        // A running task may use every processor it could before: only its wake-up is placed. Where tasks stay
+        // (a machine's only CPU), that is once it has run for a while: until then it may hand over again soon,
+        // and tasks that take turns quickly are not moved, by a system call each, at every turn
         Assert.Equal(allowedAtStart, allowedAfterwards);
-        if (placeTasks && TaskSwitcher.CanPlaceTasks)
-            Assert.True(same >= resumes * 9 / 10, $"{same} of {resumes} resumes on the waker's processor");
+        bool placed = placeTasks && TaskSwitcher.CanPlaceTasks;
+        if (placed) Assert.True(same >= resumes * 9 / 10, $"{same} of {resumes} resumes on the waker's processor");
+        if (placed && stayPlaced) Assert.NotEqual(allowedAtStart, allowedWhenResumed);
+        else Assert.Equal(allowedAtStart, allowedWhenResumed);
     }
 
     [Fact]

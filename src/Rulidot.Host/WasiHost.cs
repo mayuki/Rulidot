@@ -175,7 +175,10 @@ internal sealed class WasiHost
         }
         if (id > ClockThreadCputime) return ErrnoInval;
         _k.OnKernelCheckpoint();
-        Mem.WriteU64((uint)time, (ulong)MonotonicNs());
+        long ticks = System.Diagnostics.Stopwatch.GetTimestamp();
+        // (the kernel reads this clock at every scheduler decision: the task that runs sees here how long it has)
+        TaskSwitcher.Settle(ticks);
+        Mem.WriteU64((uint)time, (ulong)(TicksToNanoseconds(ticks - _monoStart, System.Diagnostics.Stopwatch.Frequency) + _monoOffset));
         return ErrnoSuccess;
     }
 

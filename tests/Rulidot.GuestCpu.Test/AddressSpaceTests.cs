@@ -179,6 +179,65 @@ public unsafe class AddressSpaceTests
     }
 
     [Fact]
+    public void AFlushOfEverythingForgetsWhatTheSpacesThatAreAwayHad()
+    {
+        using var m = NewMachine();
+        *(ulong*)m.Page(TestMachine.DataPage) = 111;
+        m.Engine.SwitchSpace(1);
+        Assert.Equal(111UL, Load(m));
+        Assert.Equal(1011UL, CallFar(m));
+        m.Engine.SwitchSpace(2);
+        // The kernel flushes everything on the CPU at hand: any mapping of any address space may have changed
+        m.Engine.FlushAll();
+        m.Engine.SwitchSpace(1);
+        var before = m.Engine.Statistics;
+        Assert.Equal(0, before.BroughtBack);
+        Assert.Equal(111UL, Load(m));
+        Assert.Equal(1011UL, CallFar(m));
+        var after = m.Engine.Statistics;
+        Assert.True(after.TlbFills > before.TlbFills && after.PageRefills > before.PageRefills);
+
+        // What it has in use since comes back the next time, as ever
+        m.Engine.SwitchSpace(2);
+        m.Engine.SwitchSpace(1);
+        before = m.Engine.Statistics;
+        Assert.True(before.BroughtBack >= 3, $"{before.BroughtBack} entries brought back");
+        Assert.Equal(111UL, Load(m));
+        Assert.Equal(1011UL, CallFar(m));
+        after = m.Engine.Statistics;
+        Assert.Equal(before.TlbFills, after.TlbFills);
+        Assert.Equal(before.PageRefills, after.PageRefills);
+    }
+
+    /// <summary>
+    /// The kernel's flushes are counted, and a page of code is compared with what it was made from when a flush
+    /// has named it since it was compared last. The count has 32 bits, which a machine that faults pages all day
+    /// counts through: when it starts again, no page counts as compared, and nothing comes back with an address
+    /// space that left before.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheCountOfTheKernelsFlushesStartsAgainWithNothingTakenOnTrust(bool away)
+    {
+        using var m = NewMachine();
+        m.Engine.FlushCount = uint.MaxValue - 2;
+        m.Engine.SwitchSpace(1);
+        Assert.Equal(1011UL, CallFar(m));
+        Assert.Equal(1011UL, CallFar(m));
+        if (away) m.Engine.SwitchSpace(2);
+        // (flushes of other addresses, past the count's end)
+        for (int i = 0; i < 4; i++) m.Engine.FlushRange(Elsewhere, Elsewhere + 4096);
+        Assert.True(m.Engine.FlushCount < 16, $"the count is {m.Engine.FlushCount}");
+
+        // The kernel writes into the page of code and flushes its range, at a count that is a small one again
+        *(uint*)(m.Page(TestMachine.CodePage + 1) + (Programs.Far & 0xFFF)) = 0xD28002C0; // mov x0, #22
+        m.Engine.FlushRange(Code + 4096, Code + 8192);
+        if (away) m.Engine.SwitchSpace(1);
+        Assert.Equal(1022UL, CallFar(m));
+    }
+
+    [Fact]
     public void APageAskedForAgainIsBroughtBackForLonger()
     {
         // All the engine sees of a page's use is that it is asked for. A page in use every turn is asked for again

@@ -321,7 +321,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         GuestCpuStatistics c = Statistics;
         CpuEngineStatistics e = c.Engine;
         List<string> lines = [];
-        if (RunsUnchanged && _cores.Any(core => core.Engine.Unchanged))
+        if (RunsUnchanged && _cores.Any(core => core.Engine.RunsUnchanged))
         {
             lines.Add($"[host] cpu: {c.NativeInstructions / 1e6:N0} ms of the guest's code, {e.OwnInstructions:N0} instructions interpreted; {c.Runs:N0} runs, {e.Flushes:N0} flushes of the mappings, {e.Switches:N0} changes of the address space ({e.SwitchTime.TotalMilliseconds:F0} ms)");
             if (c.InRun > TimeSpan.Zero) lines.Add($"[host] cpu: {c.InRun.TotalMilliseconds:F0} ms in kw_run, of which {c.InEngine.TotalMilliseconds:F0} ms in the engine");
@@ -518,6 +518,10 @@ public sealed unsafe partial class KernelCpu : IDisposable
             ["kw_close"] = new Action(Close),
         };
 
+        // (Run, and the two it calls: parts of their callers. A way out of generated code leaves the host's
+        // predictor of returns out of step with the stack, by the guest's calls that have not returned, and every
+        // return from there up to the kernel's loop is then one it has wrong: the fewer the better)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal int Run(long cpu, long regs) => CoreOf(cpu, make: true)!.Run(regs);
         internal void SetPgd(long cpu, long pgd) => CoreOf(cpu, make: true)!.SetPgd((ulong)pgd);
         internal void FlushAll(long cpu) => CoreOf(cpu, make: false)?.FlushAll();
@@ -632,12 +636,12 @@ public sealed unsafe partial class KernelCpu : IDisposable
         public void SetPgd(ulong pgd)
         {
             *(ulong*)(_mem + Address + CpuPgd) = pgd;
-            Engine.Monitor = null;
+            Engine.CloseMonitor();
             FlushAll();
         }
 
         /// <summary>kw_clear_reservation.</summary>
-        public void ClearReservation() => Engine.Monitor = null;
+        public void ClearReservation() => Engine.CloseMonitor();
 
         /// <summary>kw_set_isa: the optional parts of the instruction set that are run from now on, which is the result.</summary>
         public ulong SetIsa(ulong isa)
@@ -656,7 +660,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         {
             _pgd = ulong.MaxValue;
             ForgetWalks();
-            Engine.Monitor = null;
+            Engine.CloseMonitor();
             Engine.SetIsa(*(ulong*)(_mem + Address + BlockMagic) == Magic ? *(ulong*)(_mem + Address + BlockIsa) : CpuEngine.IsaAll);
             Engine.ForgetCode();
             Engine.FlushAll();
@@ -696,6 +700,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         private static readonly bool s_times = Environment.GetEnvironmentVariable("RULIDOT_CPU_TIMES") == "1";
 
         /// <summary>kw_run: runs guest code from regs until an event, which is the result.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int Run(long regsAddress)
         {
             if (!s_times) return RunCore(regsAddress);
@@ -725,7 +730,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             Engine.Flags = CpuEngine.FlagsFromNzcv(*nzcv);
             // The kernel clears the exclusive monitor on its way back to the guest (kw_clear_reservation); it is
             // closed here too, where every such way arrives
-            Engine.Monitor = null;
+            Engine.CloseMonitor();
             ulong notMadeAt = ulong.MaxValue;
             while (true)
             {
@@ -792,10 +797,18 @@ public sealed unsafe partial class KernelCpu : IDisposable
         // before a table is given up, and every flush (and every return from the kernel) empties this. The pages an
         // address space had in use are looked up again at every change of the address space, thousands at a time
         // and many of them neighbours: three of a walk's four steps are the same for them.
+        //
+        // An entry holds only for the stretch it was made in (_walkNow), and forgetting them all is a count, not a
+        // clearing of the array: this is done at every kw_run, a system call's way back to the guest among them,
+        // and Array.Clear of so many bytes is the runtime's vectors of 256 bits and more, which leave the upper
+        // halves of the host's vector registers in use. The next code of the old SSE encoding then pays for it
+        // (a hundred nanoseconds on the Xeons at hand), and the runtime's own set-up of an unmanaged call, which
+        // the way into generated code begins with, is such code (docs/process-start-performance.md).
         private const int WalkRegions = 64;
-        private readonly ulong[] _walkRegion = new ulong[WalkRegions], _walkTable = new ulong[WalkRegions];
+        private readonly ulong[] _walkRegion = new ulong[WalkRegions], _walkTable = new ulong[WalkRegions], _walkWhen = new ulong[WalkRegions];
+        private ulong _walkNow = 1;
 
-        private void ForgetWalks() => Array.Clear(_walkRegion);
+        private void ForgetWalks() => _walkNow++;
 
         public (nint Address, ulong Bytes) Memory => ((nint)_mem, _memSize);
 
@@ -823,7 +836,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             pte = 0;
             ulong va = vpage << 12, table = _pgd, region = vpage >> 9;
             int known = (int)(region & (WalkRegions - 1));
-            if (_walkRegion[known] == region + 1)
+            if (_walkRegion[known] == region + 1 && _walkWhen[known] == _walkNow)
             {
                 pte = *(ulong*)(_mem + _physBase + _walkTable[known] + (vpage & 511) * 8);
                 if ((pte & PteV) == 0 || (pte & (PteR | PteW | PteX)) == 0) return null;
@@ -847,6 +860,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
                     {
                         _walkRegion[known] = region + 1;
                         _walkTable[known] = table;
+                        _walkWhen[known] = _walkNow;
                     }
                 }
             }

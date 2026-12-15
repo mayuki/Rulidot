@@ -602,7 +602,7 @@ public sealed class KernelHost : IDisposable
         }
 
         var retFromFork = _instance.GetFunction<Action<long, long>>("ret_from_fork");
-        _tasks = new TaskSwitcher(retFromFork, OnTrap, Fatal, _options.TaskStackSize, _options.PlaceTasks, threads: _threads);
+        _tasks = new TaskSwitcher(retFromFork, OnTrap, Fatal, _options.TaskStackSize, _options.PlaceTasks, threads: _threads, stayPlaced: Cpus == 1);
         // A restored snapshot enters at kw_resume: CPU 0's idle task on a fresh stack
         string entry = restore is null ? "_start" : "kw_resume";
         var start0 = _instance.GetFunction<Action>(entry);
@@ -811,6 +811,8 @@ public sealed class KernelHost : IDisposable
     {
         Interlocked.Increment(ref _idles);
         if (timeoutNs <= 0) return;
+        // (what ends this wait is the host's, on another processor: the thread wakes up wherever is best)
+        TaskSwitcher.Unplace();
         if (_smp)
         {
             AtomicWaiters.Wait32((int*)(Memory.Pointer + _irqAddr), 0, timeoutNs == long.MaxValue ? -1 : timeoutNs);
@@ -1266,7 +1268,7 @@ public sealed class KernelHost : IDisposable
         }
 
         // A thread unwinds at its next call into the host. A secondary CPU that idles waits in the kernel itself, on a
-        // word of its own and with its timer's timeout, which may be none: it is woken where the host can find the word
+        // word of its own and with its timer's timeout, which may be none: it is woken
         while (await Task.WhenAny(_threads.None, Task.Delay(TimeSpan.FromMilliseconds(100) < Left() ? TimeSpan.FromMilliseconds(100) : Left())).ConfigureAwait(false) != _threads.None)
         {
             if (Left() == TimeSpan.Zero) return Gave($"{_threads.Count} kernel threads still run");
@@ -1301,14 +1303,18 @@ public sealed class KernelHost : IDisposable
     }
 
     /// <summary>
-    /// Wakes this process's threads that wait in <c>memory.atomic.wait32</c> on a word of the guest's memory (Linux,
-    /// where such a wait is a futex on the memory itself: a thread's <c>/proc/self/task/ID/syscall</c> names the
-    /// address it waits on). An idle secondary CPU waits on a word of its own that the kernel does not export; after
-    /// the wake it reads the clock, and unwinds there. Elsewhere such a CPU ends its wait when its timer is due.
+    /// Wakes this process's threads that wait in <c>memory.atomic.wait32</c> on a word of the guest's memory. An idle
+    /// secondary CPU waits so, on a word of its own that the kernel does not export, and for as long as it takes where
+    /// no timer of its is due; after the wake it reads the clock, and unwinds there. Where the waits are the
+    /// process's own (<see cref="AtomicWaiters"/>: macOS, Windows), it knows their addresses. On Linux such a wait is a
+    /// futex on the memory itself, and a thread's <c>/proc/self/task/ID/syscall</c> names the address it waits on.
     /// </summary>
     private unsafe void WakeWaitsInMemory()
     {
-        if (!OperatingSystem.IsLinux() || !AtomicWaiters.UsesFutex || _memory is not { } memory) return;
+        if (_memory is not { } memory) return;
+        int ended = AtomicWaiters.EndQueuedWaits(memory.Pointer, memory.Size);
+        if (ended != 0) Trace($"[host] tear-down: ended {ended} waits in the guest's memory");
+        if (!OperatingSystem.IsLinux() || !AtomicWaiters.UsesFutex) return;
         string futex = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture switch
         {
             System.Runtime.InteropServices.Architecture.X64 => "202",
