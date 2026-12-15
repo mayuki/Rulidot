@@ -391,10 +391,12 @@ machine apart once nothing can touch it any more:
   other CPUs' first threads. The count closes when the kernel exits, after the task switchers have stopped, so no
   thread is started afterwards; the tear-down waits until it is 0. A task's thread unwinds at its next call into
   the host, which the clock makes every few milliseconds. An idle secondary CPU waits in the kernel itself, on a
-  word of its own that the kernel does not export, and with its timer's timeout, which may be none: on Linux, where
-  such a wait is a futex on the guest's memory, the tear-down reads the address that each of the process's threads
-  waits on (`/proc/self/task/ID/syscall`), sets every bit of a word in this machine's memory and wakes it; the
-  kernel takes the bits for interrupts and reads the clock, and the thread unwinds there.
+  word of its own that the kernel does not export, and with its timer's timeout, which may be none. The tear-down
+  finds the words that are waited on in this machine's memory, sets every bit of each and wakes its waiters; the
+  kernel takes the bits for interrupts and reads the clock, and the thread unwinds there. (A wake alone does nothing:
+  the kernel waits again while the word is 0.) On macOS and Windows the waits are in a table of the process's own
+  (`AtomicWaiters.EndQueuedWaits`). On Linux such a wait is a futex on the guest's memory, and the tear-down reads
+  the address that each of the process's threads waits on (`/proc/self/task/ID/syscall`).
 - **The rest.** It also waits until no block request is in flight (an asynchronous read writes into guest memory
   from a pool thread), and the copies of the kernel for other CPUs are loaded.
 - **Then** it clears every static field of the kernels' generated code (`KernelHost.ReleaseState`: the memory's
