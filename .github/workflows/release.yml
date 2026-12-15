@@ -146,7 +146,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           cd artifacts/packages
-          for id in Rulidot.Runtime Rulidot.Host Rulidot.Kernel Rulidot Rulidot.Containers Rulidot.Containers.DockerApi Rulidot.Aspire.Hosting Rulidot.Cli rulic; do
+          for id in Rulidot.Runtime Rulidot.Host Rulidot.Kernel Rulidot Rulidot.Containers Rulidot.Containers.DockerApi Rulidot.Aspire.Hosting Rulidot.Testcontainers Rulidot.Cli rulic; do
             test -f "$id.$VERSION.nupkg" || { echo "::error::$id.$VERSION.nupkg is missing"; exit 1; }
           done
           # The kernel's package carries the kernel; the host's (MIT) carries nothing of it
@@ -164,6 +164,9 @@ jobs:
           for rid in win-x64 win-arm64; do
             unzip -l "Rulidot.Aspire.Hosting.$VERSION.nupkg" | grep -q "tools/docker/$rid/docker.exe" || { echo "::error::no docker for $rid"; exit 1; }
           done
+          # The Testcontainers integration carries the module initializer it compiles into test projects
+          unzip -l "Rulidot.Testcontainers.$VERSION.nupkg" | grep -q 'buildTransitive/Rulidot.Testcontainers.targets'
+          unzip -l "Rulidot.Testcontainers.$VERSION.nupkg" | grep -q 'buildTransitive/RulidotTestcontainersStartup.g.cs'
 
       - uses: actions/upload-artifact@v5
         with:

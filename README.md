@@ -390,6 +390,14 @@ docker exec web nginx -v; docker logs web; docker rm -f web
 dotnet test                    # Testcontainers finds the daemon through DOCKER_HOST
 ```
 
+Testcontainers with no Docker and no daemon: a test project that references the `Rulidot.Testcontainers` package
+runs its Testcontainers containers on Rulidot in the test process, its tests unchanged (the package compiles in a
+module initializer that starts the engine before any test; `RULIDOT_TESTCONTAINERS=false` runs them on Docker):
+
+```xml
+<PackageReference Include="Rulidot.Testcontainers" Version="..." />
+```
+
 Aspire, through the `docker` CLI pointed at the daemon, with the container tunnel off (containers reach the host's
 processes at `host.docker.internal`); `samples/Rulidot.Containers.AspireCheck` is an AppHost that checks Redis,
 PostgreSQL, nginx and name resolution between its containers by itself:
@@ -440,6 +448,7 @@ var ping = await redis.ExecAsync(["redis-cli", "ping"]);
 | `src/Rulidot.Containers.DockerApi` | The Docker Engine API daemon (an HTTP/1.1 server of its own on a Unix socket, a named pipe or TCP), with Testcontainers' Ryuk emulated |
 | `src/Rulidot.Containers.DockerCli` | `docker`, a Docker CLI look-alike over the Engine API for Aspire's DCP (base class library only, Native AOT) |
 | `src/Rulidot.Aspire.Hosting` | The Aspire integration: `UseRulidotContainers()`, the engine and the Engine API in the AppHost's process, and Rulidot's `docker` laid beside the AppHost (`buildTransitive`) |
+| `src/Rulidot.Testcontainers` | The Testcontainers integration: the engine and the Engine API in the test process, started by a module initializer the package compiles into test projects (`buildTransitive`) |
 | `src/Rulidot.Wayland` | A Wayland compositor for the apps behind the guest's relay: the relay's link protocol, the Wayland protocols, buffers, input; platform-independent, no UI |
 | `src/Rulidot.Desktop.Windows` | The desktop app for Windows (WPF): boots the guest, serves its Wayland relay, a window per app window |
 | `src/Rulidot.Tools.Inspect` | Prints the imports, exports and instruction statistics of a Wasm module as JSON |
@@ -448,6 +457,7 @@ var ping = await redis.ExecAsync(["redis-cli", "ping"]);
 | `tests/Rulidot.Test` | Integration tests that boot the kernel (skipped without the kernel), and the host commands' sessions against a scripted kwcmd |
 | `tests/Rulidot.Containers.Test` | Containers tests: references, credentials, pulls against a registry in memory, containers in real machines, networks, the Docker Engine API with raw requests and Testcontainers (skipped without the kernel) |
 | `tests/Rulidot.Aspire.Hosting.Test` | The Aspire integration: its options and configuration, the clean-up of what a killed AppHost left, Rulidot's `docker` beside the AppHost, and an AppHost run with Aspire's DCP (skipped without DCP or the kernel) |
+| `tests/Rulidot.Testcontainers.Test` | The Testcontainers integration, on its own module initializer: Testcontainers takes Rulidot's endpoint, a container end to end, the clean-up of what killed test processes left |
 | `samples/Rulidot.Containers.AspireCheck` | An Aspire AppHost that checks itself against `rulic daemon` (not in the solution: it needs the Aspire CLI and the `docker` CLI) |
 | `samples/Rulidot.Aspire.Sample` | An Aspire AppHost whose containers run on Rulidot in its own process (`UseRulidotContainers()`; not in the solution: it needs the Aspire CLI) |
 | `tests/Rulidot.Wayland.Test` | Compositor unit tests against a scripted relay (no guest) |
@@ -471,6 +481,7 @@ the tests, packs, pushes the packages to nuget.org and creates the GitHub releas
 | `Rulidot.Kernel` | `src/Rulidot.Kernel`: `kernel/` (`unkernel.wasm`, its saved assemblies) and `Rulidot.Kernel.Cpu.dll`, laid as `kernel/` beside the application on build and publish (`buildTransitive`; `RulidotKernelFiles=false` and `RulidotKernelCpuBeside=false` leave them out) | GPL-2.0-only (the CPU GPL-2.0-or-later) |
 | `Rulidot.Cli` (`rulidot`), `rulic` | `src/Rulidot.Cli`, `src/Rulidot.Containers.Cli`, as .NET tools with the kernel in them (`eng/RulidotTool.targets`) | MIT and GPL-2.0 |
 | `Rulidot.Aspire.Hosting` | `src/Rulidot.Aspire.Hosting`, with Rulidot's `docker` under `tools/docker/`: framework-dependent in `any/`, Native AOT in `<rid>/` (`eng/build-docker-cli.sh` into `artifacts/docker-cli`, which the Release workflow runs on each platform: linux-x64, linux-arm64, osx-arm64, osx-x64, win-x64, win-arm64); laid as `rulidot/bin/` beside the AppHost on build (`buildTransitive`; `RulidotDockerCli=native`, `framework` or `false`; default `auto`, the native one where there is one) | MIT |
+| `Rulidot.Testcontainers` | `src/Rulidot.Testcontainers`, with a module initializer compiled into test projects (`buildTransitive`; `RulidotTestcontainersAutoStart=false` leaves it out); depends on Testcontainers 4.14.0 or later | MIT |
 
 `Rulidot` depends on `Rulidot.Kernel`, so an application that references it finds the kernel beside itself
 (`LinuxMachine.FindKernel`). `Rulidot.Wayland`, `Rulidot.Desktop.Windows` and `Rulidot.Tools.Inspect` are not packed.

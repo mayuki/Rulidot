@@ -1,0 +1,29 @@
+<Project>
+
+  <!--
+    Rulidot.Testcontainers: compiles RulidotTestcontainersStartup.g.cs into the project, a module initializer that
+    starts Rulidot's engine and Docker Engine API in the process (RulidotTestcontainers.Start) when the assembly is
+    loaded, before any test runs and before Testcontainers reads where Docker is (it does so once).
+
+      RulidotTestcontainersAutoStart=true    compile it in
+      RulidotTestcontainersAutoStart=false   leave it out: call RulidotTestcontainers.Start() before Testcontainers is used
+      (unset)                                true in test projects (IsTestProject) and executables, false in libraries
+
+    C# only; other languages call RulidotTestcontainers.Start().
+  -->
+  <PropertyGroup>
+    <RulidotTestcontainersStartupFile Condition="'$(RulidotTestcontainersStartupFile)' == ''">$(MSBuildThisFileDirectory)RulidotTestcontainersStartup.g.cs</RulidotTestcontainersStartupFile>
+  </PropertyGroup>
+
+  <!-- In a target, so that what the test framework's targets set (OutputType, IsTestProject) is there -->
+  <Target Name="RulidotTestcontainersAddStartup" BeforeTargets="CoreCompile" Condition="'$(Language)' == 'C#'">
+    <PropertyGroup>
+      <_RulidotTestcontainersAutoStart>$(RulidotTestcontainersAutoStart)</_RulidotTestcontainersAutoStart>
+      <_RulidotTestcontainersAutoStart Condition="'$(_RulidotTestcontainersAutoStart)' == '' and ('$(IsTestProject)' == 'true' or '$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe')">true</_RulidotTestcontainersAutoStart>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_RulidotTestcontainersAutoStart)' == 'true'">
+      <Compile Include="$(RulidotTestcontainersStartupFile)" Visible="false" />
+    </ItemGroup>
+  </Target>
+
+</Project>

@@ -11,6 +11,7 @@
     <Project Path="src/Rulidot.Containers.DockerApi/Rulidot.Containers.DockerApi.csproj" />
     <Project Path="src/Rulidot.Containers.DockerCli/Rulidot.Containers.DockerCli.csproj" />
     <Project Path="src/Rulidot.Aspire.Hosting/Rulidot.Aspire.Hosting.csproj" />
+    <Project Path="src/Rulidot.Testcontainers/Rulidot.Testcontainers.csproj" />
     <Project Path="src/Rulidot.Wayland/Rulidot.Wayland.csproj" />
     <Project Path="src/Rulidot.Desktop.Windows/Rulidot.Desktop.Windows.csproj" />
     <Project Path="src/Rulidot.Tools.Inspect/Rulidot.Tools.Inspect.csproj" />
@@ -22,6 +23,7 @@
     <Project Path="tests/Rulidot.Host.Test/Rulidot.Host.Test.csproj" />
     <Project Path="tests/Rulidot.Runtime.Test/Rulidot.Runtime.Test.csproj" />
     <Project Path="tests/Rulidot.Test/Rulidot.Test.csproj" />
+    <Project Path="tests/Rulidot.Testcontainers.Test/Rulidot.Testcontainers.Test.csproj" />
     <Project Path="tests/Rulidot.Wayland.Test/Rulidot.Wayland.Test.csproj" />
   </Folder>
   <Folder Name="/tests/guest/">

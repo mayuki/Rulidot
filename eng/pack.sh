@@ -25,6 +25,7 @@ projects=(
   Rulidot.Containers
   Rulidot.Containers.DockerApi
   Rulidot.Aspire.Hosting
+  Rulidot.Testcontainers
   Rulidot.Cli
   Rulidot.Containers.Cli
 )
