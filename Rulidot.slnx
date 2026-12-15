@@ -14,11 +14,13 @@
     <Project Path="src/Rulidot.Testcontainers/Rulidot.Testcontainers.csproj" />
     <Project Path="src/Rulidot.Wayland/Rulidot.Wayland.csproj" />
     <Project Path="src/Rulidot.Desktop.Windows/Rulidot.Desktop.Windows.csproj" />
+    <Project Path="src/Rulidot.Desktop.Avalonia/Rulidot.Desktop.Avalonia.csproj" />
     <Project Path="src/Rulidot.Tools.Inspect/Rulidot.Tools.Inspect.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Rulidot.Aspire.Hosting.Test/Rulidot.Aspire.Hosting.Test.csproj" />
     <Project Path="tests/Rulidot.Containers.Test/Rulidot.Containers.Test.csproj" />
+    <Project Path="tests/Rulidot.Desktop.Avalonia.Test/Rulidot.Desktop.Avalonia.Test.csproj" />
     <Project Path="tests/Rulidot.GuestCpu.Test/Rulidot.GuestCpu.Test.csproj" />
     <Project Path="tests/Rulidot.Host.Test/Rulidot.Host.Test.csproj" />
     <Project Path="tests/Rulidot.Runtime.Test/Rulidot.Runtime.Test.csproj" />
