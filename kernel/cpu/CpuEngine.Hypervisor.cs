@@ -4,11 +4,11 @@ using System.Runtime.InteropServices;
 
 namespace Rulidot.GuestCpu;
 
-// Generated code in a virtual machine of the host's hypervisor (CpuEngineOptions.Hypervisor; a prototype,
-// Hypervisor.cs: the Windows Hypervisor Platform, KVM): blocks reach guest memory at [R15 + address], as with a
-// fixed offset, and the machine's page tables, which the engine fills from the guest's, are what the TLB is
-// otherwise. A page that is not in them is a page fault of the machine's, which comes back here: the engine looks
-// the page up as a miss of the TLB would
+// Generated code in a virtual machine of the host's hypervisor (CpuEngineOptions.Hypervisor, Hypervisor.cs: the
+// Windows Hypervisor Platform, KVM): blocks reach guest memory at [R15 + address], as with a fixed offset, and the
+// machine's page tables, which the engine fills from the guest's, are what the TLB is otherwise. A page that is not
+// in them is a page fault of the machine's, which comes back here: the engine looks the page up as a miss of the TLB
+// would
 // (FillTlb, which maps it in the machine too) and the instruction runs again. A page the guest may not access so is
 // the guest's fault: the block leaves where the instruction began, as a miss would have, by the way out that the
 // instruction's record says (NoteInstruction), and the engine's interpreter runs the instruction (VmGuestFault).
@@ -64,12 +64,16 @@ public sealed unsafe partial class CpuEngine
             throw new ArgumentException("generated code in a virtual machine: x64 code, on the TLB's pages");
         try
         {
-            // (HypervisorSpin: without exits, the machine's processor on a thread of its own, Hypervisor.Mailbox.cs)
-            _vm = Hypervisor.Create(Opt.HypervisorSpin, Opt.Peers?.Machine, Opt.HypervisorProcessors);
+            // (the latency mode: without exits, the machine's processor on a thread of its own, Hypervisor.Mailbox.cs)
+            _vm = Hypervisor.Create(spin: !Opt.HypervisorEfficiency, Opt.Peers?.Machine, Opt.HypervisorProcessors);
+        }
+        catch (InvalidOperationException e) when (!Opt.HypervisorRequired)
+        {
+            _vmRefused = e.Message;
         }
         catch (InvalidOperationException e)
         {
-            _vmRefused = e.Message;
+            throw new InvalidOperationException($"the guest CPU engine's code cannot run in a virtual machine of the host's hypervisor, which was required: {e.Message}", e);
         }
     }
 

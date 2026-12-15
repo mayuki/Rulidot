@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <!-- The package depends on the lowest Aspire it supports; the tests run the one the Aspire CLI here has -->
+    <PackageReference Include="Aspire.Hosting" VersionOverride="17.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rulidot.Aspire.Hosting\Rulidot.Aspire.Hosting.csproj" />
+  </ItemGroup>
+
+  <!-- The image and registry of the container tests: no network -->
+  <ItemGroup>
+    <Compile Include="..\Rulidot.Containers.Test\FakeRegistry.cs" Link="Shared\FakeRegistry.cs" />
+    <Compile Include="..\Rulidot.Containers.Test\TestImage.cs" Link="Shared\TestImage.cs" />
+  </ItemGroup>
+
+  <!-- docker in rulidot/bin as the package lays it: the framework-dependent build, from the project's output -->
+  <PropertyGroup>
+    <RulidotDockerCliFrameworkDirectory>$(MSBuildThisFileDirectory)../../src/Rulidot.Containers.DockerCli/bin/$(Configuration)/$(TargetFramework)/</RulidotDockerCliFrameworkDirectory>
+  </PropertyGroup>
+  <Import Project="..\..\src\Rulidot.Aspire.Hosting\buildTransitive\Rulidot.Aspire.Hosting.targets" />
+
+</Project>

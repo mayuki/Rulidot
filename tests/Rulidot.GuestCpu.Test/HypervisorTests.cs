@@ -2,7 +2,7 @@ namespace Rulidot.GuestCpu.Test;
 
 /// <summary>
 /// Generated code in a virtual machine of the host's hypervisor (<see cref="CpuEngineOptions.Hypervisor"/>: the
-/// Windows Hypervisor Platform, KVM), by exits and by the mailbox (<see cref="CpuEngineOptions.HypervisorSpin"/>):
+/// Windows Hypervisor Platform, KVM), by exits (<see cref="CpuEngineOptions.HypervisorEfficiency"/>) and by the mailbox (the latency mode):
 /// the golden tests' random tests and the test programs against the engine outside a machine, and several CPUs of
 /// one machine. Where the process has no hypervisor to use (no /dev/kvm, the platform off) they are skipped.
 /// </summary>
@@ -14,7 +14,7 @@ public unsafe class HypervisorTests
         => Assert.SkipWhen(CpuEngine.HypervisorUnsupported is not null, $"generated code cannot run in a virtual machine here: {CpuEngine.HypervisorUnsupported}");
 
     private static CpuEngineOptions InVm(bool spin, CpuEnginePeers? peers = null, int processors = 1, bool complete = false)
-        => new() { Hypervisor = true, HypervisorSpin = spin, Peers = peers, HypervisorProcessors = processors, Complete = complete };
+        => new() { Hypervisor = true, HypervisorEfficiency = !spin, Peers = peers, HypervisorProcessors = processors, Complete = complete };
 
     /// <summary>The engine has its machine, or the test says why not.</summary>
     private static void AssertInVm(CpuEngine e) => Assert.True(e.InVm, e.HypervisorReport ?? "no virtual machine, and no reason");

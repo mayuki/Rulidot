@@ -9,7 +9,7 @@ public unsafe class EngineTests
 
     private static TestMachine NewMachine(CpuEngineOptions? options = null)
     {
-        Assert.SkipUnless(CpuEngine.IsSupported, "the engine makes x64 code (AVX2, BMI) and arm64 code, for Linux and Windows");
+        Assert.SkipUnless(CpuEngine.IsSupported, "the engine makes x64 code (AVX2, BMI) and arm64 code, where the host lets the process run it");
         return new TestMachine(options);
     }
 
@@ -22,6 +22,27 @@ public unsafe class EngineTests
         Assert.Equal(500500UL, m.X(0));
         Assert.Equal(1 + 3 * 1000, used);
         Assert.Equal(Code + Programs.Sum + 0x10, m.Pc);
+    }
+
+    [Fact]
+    public void CodeThatIsMadeAfterAChildProcessWasStartedRuns()
+    {
+        // macOS: code is written at another address than it runs at, and a fork must not part the two. The second
+        // program's blocks are written into pages of the cache that the first has touched already.
+        using var m = NewMachine();
+        m.X(1) = 1000;
+        m.RunToEnd(Programs.Sum);
+        Assert.Equal(500500UL, m.X(0));
+        using (var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(OperatingSystem.IsWindows() ? "where.exe" : "true") { RedirectStandardOutput = true, RedirectStandardError = true })!)
+        {
+            m.X(0) = 15;
+            m.RunToEnd(Programs.Fib);
+            Assert.Equal(610UL, m.X(0));
+            child.WaitForExit();
+        }
+        m.X(1) = 2000;
+        m.RunToEnd(Programs.Sum);
+        Assert.Equal(2001000UL, m.X(0));
     }
 
     [Fact]
@@ -235,8 +256,9 @@ public unsafe class EngineTests
     [Fact]
     public void CallsKeepAboveTheFloorOfASmallStack()
     {
-        // Windows: a thread's stack ends where it was reserved to, and here that is less than the megabyte
-        Assert.SkipUnless(OperatingSystem.IsWindows(), "the engine knows the end of the host's stack on Windows only");
+        // A thread's stack ends where it was reserved to, and here that is less than the megabyte
+        Assert.SkipUnless(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS(), "the engine knows the end of the host's stack on Windows and macOS only");
+        Assert.SkipUnless(CpuEngine.IsSupported, "the engine makes x64 code (AVX2, BMI) and arm64 code, where the host lets the process run it");
         ulong calls = 0;
         Exception? failed = null;
         var thread = new Thread(() =>

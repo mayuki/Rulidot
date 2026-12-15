@@ -55,13 +55,13 @@ internal sealed unsafe class FuzzCases : IGuestPages, IDisposable
     {
         NoChain = true, AlwaysSaveFlags = !lazyFlags, Mapped = mapped, HostArchitecture = _host,
         Peers = shared ? new CpuEnginePeers() : null, Backend = _backend, DecodedPages = DecodedPages ?? new CpuEngineOptions().DecodedPages,
-        Hypervisor = Hypervisor, HypervisorSpin = HypervisorSpin,
+        Hypervisor = Hypervisor, HypervisorEfficiency = !HypervisorSpin,
     }, this);
 
     /// <summary>The engines' <see cref="CpuEngineOptions.DecodedPages"/>; null: the default.</summary>
     public int? DecodedPages { get; init; }
 
-    /// <summary>The engines' code in a virtual machine (<see cref="CpuEngineOptions.Hypervisor"/>), by exits or (<see cref="HypervisorSpin"/>) by its mailbox.</summary>
+    /// <summary>The engines' code in a virtual machine (<see cref="CpuEngineOptions.Hypervisor"/>), by exits or (<see cref="HypervisorSpin"/>, the latency mode) by its mailbox.</summary>
     public bool Hypervisor { get; init; }
     public bool HypervisorSpin { get; init; }
 

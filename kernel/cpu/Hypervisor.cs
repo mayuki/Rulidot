@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Mayuki Sawatari
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Rulidot.GuestCpu;
 
 /// <summary>
 /// A virtual machine of the host's hypervisor for the engine's generated code to run in
-/// (<see cref="CpuEngineOptions.Hypervisor"/>, a prototype): the Windows Hypervisor Platform on Windows
+/// (<see cref="CpuEngineOptions.Hypervisor"/>): the Windows Hypervisor Platform on Windows
 /// (<see cref="WhpHypervisor"/>), KVM on Linux (<see cref="KvmHypervisor"/>). One virtual processor in 64-bit mode
 /// for each of the machine's CPUs, whose page tables the engine fills. The host's own memory is the machine's (each
 /// range of the host's that the machine needs is mapped whole, at a guest-physical address of its own, and nothing
@@ -19,10 +18,12 @@ namespace Rulidot.GuestCpu;
 /// </summary>
 /// <remarks>
 /// <para>
-/// What is here is the same on every platform: the machine's page tables, the host's memory in guest-physical
-/// space, and the mailbox by which calls and page faults go between the host and the machine (Hypervisor.Mailbox.cs).
-/// What a platform adds is how a machine, a virtual processor and a range of memory are made, how a processor's
-/// registers are set and how it is run.
+/// What is here is of x64 and the same on every platform: the processor's mode, the machine's page tables, and
+/// the code of the machine's own and the mailbox by which calls and page faults go between the host and the machine
+/// (Hypervisor.Mailbox.cs). The platform's calls are its processor's (<see cref="WhpProcessor"/>,
+/// <see cref="KvmProcessor"/>: the partition or VM that the machine's CPUs share, the host's memory in it, a virtual
+/// processor's registers and runs), which know nothing of x64; what a platform's machine adds of x64 is how its
+/// processor's registers are set and how its exits are read (Hypervisor.Whp.cs, Hypervisor.Kvm.cs).
 /// </para>
 /// <para>
 /// The guest's addresses are of 48 bits. 4-level paging has 48 bits of canonical addresses, in two halves; the base
@@ -56,17 +57,11 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     /// <summary>Which platform: the Windows Hypervisor Platform on Windows, KVM on Linux.</summary>
     public static string PlatformName => OperatingSystem.IsWindows() ? "the Windows Hypervisor Platform" : "KVM";
 
-    /// <summary>
-    /// The environment variable that asks for generated code in a virtual machine: RULIDOT_CPU_WHP on Windows,
-    /// RULIDOT_CPU_KVM elsewhere. "1": with exits, "spin": without.
-    /// </summary>
-    public static string Variable => OperatingSystem.IsWindows() ? "RULIDOT_CPU_WHP" : "RULIDOT_CPU_KVM";
-
     /// <summary>With exits, a virtual processor for each thread that runs an engine (KVM before Linux 6.13: <see cref="KvmHypervisor.PerThread"/>).</summary>
     public static bool ProcessorPerThread => OperatingSystem.IsLinux() && KvmHypervisor.PerThread;
 
-    /// <summary>A setting of the machine's: the variable (<see cref="Variable"/>) with the suffix, as RULIDOT_CPU_KVM_AROUND.</summary>
-    public static string? Setting(string suffix = "") => Environment.GetEnvironmentVariable(Variable + suffix);
+    /// <summary>A setting of the machine's, of the environment: RULIDOT_CPU_WHP or RULIDOT_CPU_KVM and the suffix, as RULIDOT_CPU_KVM_AROUND.</summary>
+    public static string? Setting(string suffix) => Environment.GetEnvironmentVariable((OperatingSystem.IsWindows() ? "RULIDOT_CPU_WHP" : "RULIDOT_CPU_KVM") + suffix);
 
     /// <summary>
     /// Whether this process can have such a machine: Windows or Linux on x64, with the platform there and usable
@@ -79,18 +74,29 @@ internal abstract unsafe partial class Hypervisor : IDisposable
 
     private static readonly Lazy<string?> s_unavailable = new(() => RuntimeInformation.ProcessArchitecture != Architecture.X64
         ? $"this process is {RuntimeInformation.ProcessArchitecture}, and the machine's code is x64"
-        : OperatingSystem.IsWindows() ? WhpHypervisor.Probe()
-        : OperatingSystem.IsLinux() ? KvmHypervisor.Probe()
+        : OperatingSystem.IsWindows() ? WhpProcessor.Unavailable
+        : OperatingSystem.IsLinux() ? KvmProcessor.Unavailable
         : $"{RuntimeInformation.OSDescription} has neither the Windows Hypervisor Platform nor KVM");
 
-    /// <summary>The platform's machine (<see cref="Hypervisor(bool, object[])"/>).</summary>
+    /// <summary>
+    /// The platform's machine, with a virtual processor for this engine: the Windows Hypervisor Platform's
+    /// (<see cref="WhpHypervisor"/>) or KVM's (<see cref="KvmHypervisor"/>).
+    /// </summary>
+    /// <param name="spin">
+    /// The virtual processor never leaves the machine to say what generated code did, on a thread of its own
+    /// (<see cref="Spinning"/>, the latency mode); otherwise every way out of generated code and every page fault is
+    /// an exit, of microseconds each (the efficiency mode).
+    /// </param>
+    /// <param name="share">
+    /// What the engines of the machine's other CPUs share of it (<see cref="NewShare"/>): the partition or VM, made by
+    /// the first of them, in which this engine takes a virtual processor of its own; null: a machine of one CPU.
+    /// </param>
+    /// <param name="processors">The virtual processors of the machine, where this engine makes it: one for each CPU the machine may have.</param>
     public static Hypervisor Create(bool spin, object[]? share, int processors)
         => OperatingSystem.IsWindows() ? new WhpHypervisor(spin, share, processors) : new KvmHypervisor(spin, share, processors);
 
-    // The machine (a partition, a VM), shared by the engines of its CPUs, and this engine's virtual processor in it
-    protected nint _partition;
-    protected uint _vp = uint.MaxValue;
-    private bool _joined;
+    /// <summary>What the engines of a machine's CPUs share of their virtual machine: the first CPU's makes it, the others are given it.</summary>
+    public static object[] NewShare() => OperatingSystem.IsWindows() ? WhpProcessor.NewShare() : KvmProcessor.NewShare();
 
     // The page tables: pages of a reservation that is the machine's from the start, committed as they are taken
     private byte* _tables;
@@ -123,62 +129,31 @@ internal abstract unsafe partial class Hypervisor : IDisposable
         _flushesAsked++;
     }
 
-    // What the CPUs of one machine share of it (NewShare): of the runtime's own types, since each CPU's engine is of
-    // a load of the kernel's assembly of its own (CpuEnginePeers.Machine). A lock; the partition; the host's
-    // ranges that are the machine's memory, where in guest-physical space each is and the platform's number for it;
-    // the next guest-physical address; which virtual processors are taken (one for each CPU, made with the
-    // partition); how many engines have one; and what the platform keeps of the machine besides (KvmHypervisor).
-    private readonly object[] _share;
-    protected object ShareLock => _share[0];
-    private StrongBox<nint> SharedPartition => (StrongBox<nint>)_share[1];
-    protected List<(nint Start, nint End, ulong Gpa, int Slot)> Ranges => (List<(nint Start, nint End, ulong Gpa, int Slot)>)_share[2];
-    private StrongBox<ulong> NextGpa => (StrongBox<ulong>)_share[3];
-    private StrongBox<bool[]?> Processors => (StrongBox<bool[]?>)_share[4];
-    private StrongBox<int> Engines => (StrongBox<int>)_share[5];
-    /// <summary>The platform's own of the machine (KVM: its virtual processors' descriptors, the memory slots), made with it and reset with it.</summary>
-    protected StrongBox<object?> PlatformShare => (StrongBox<object?>)_share[6];
-    // The ranges this engine looked up (a copy, read without the lock), and those that are its own, which go out of
-    // the machine with it while the others' engines go on
-    private readonly List<(nint Start, nint End, ulong Gpa, int Slot)> _known = [];
-    private readonly List<nint> _private = [];
     private bool _keepMemory;
 
-    /// <summary>What the engines of a machine's CPUs share of their virtual machine: the first CPU's makes it, the others are given it.</summary>
-    public static object[] NewShare() => [new object(), new StrongBox<nint>(), new List<(nint Start, nint End, ulong Gpa, int Slot)>(), new StrongBox<ulong>(FirstGpa),
-        new StrongBox<bool[]?>(), new StrongBox<int>(), new StrongBox<object?>()];
+    /// <summary>This engine's virtual processor: its number in the machine.</summary>
+    public abstract uint Processor { get; }
 
-    private const ulong FirstGpa = 1UL << 32;
+    /// <summary>Runs of the virtual processor (or processors), and the time in them (Stopwatch's ticks).</summary>
+    public abstract long Runs { get; }
+    public abstract long Ticks { get; }
 
-    /// <summary>This engine's virtual processor: its index in the partition.</summary>
-    public uint Processor => _vp;
+    /// <summary>How many of the machine's ranges of the host's memory this engine has looked up.</summary>
+    protected abstract int Reservations { get; }
 
-    public long Runs, IoExits, PageFaults, Mapped, Unmapped, Clears, Flushes, Ticks;
+    public long IoExits, PageFaults, Mapped, Unmapped, Clears, Flushes;
 
-    /// <param name="spin">
-    /// The virtual processor never leaves the machine to say what generated code did, on a thread of its own
-    /// (<see cref="Spinning"/>); otherwise every way out of generated code and every page fault is an exit, of
-    /// microseconds each.
-    /// </param>
-    /// <param name="share">
-    /// What the engines of the machine's other CPUs share of it (<see cref="NewShare"/>): the partition, made by the
-    /// first of them, in which this engine takes a virtual processor of its own; null: a machine of one CPU.
-    /// </param>
-    protected Hypervisor(bool spin, object[]? share)
-    {
-        Spinning = spin;
-        _share = share ?? NewShare();
-    }
+    /// <inheritdoc cref="Create"/>
+    protected Hypervisor(bool spin) => Spinning = spin;
 
     /// <summary>
-    /// The machine, made if this is the first of its CPUs' engines, a virtual processor in it, its page tables,
-    /// its own page and its registers; what is made goes again if anything fails.
+    /// The machine's page tables, its own page and the virtual processor's registers, once the platform's machine
+    /// has a virtual processor for this engine (<see cref="Create"/>); what is made goes again if anything fails.
     /// </summary>
-    /// <param name="processors">The partition's virtual processors, where this engine makes it: one for each CPU the machine may have.</param>
-    protected void Open(int processors)
+    protected void Open()
     {
         try
         {
-            Join(Math.Max(processors, 1));
             _tables = AllocateHost(TablesBytes, commit: false, exec: false);
             if (_tables == null) throw new OutOfMemoryException("the page tables' reservation");
             // (the first memory mapped: where the process's memory is another partition's already, WHP fails here)
@@ -196,59 +171,13 @@ internal abstract unsafe partial class Hypervisor : IDisposable
         }
     }
 
-    /// <summary>The machine, made if this is the first of its CPUs' engines, and a virtual processor in it.</summary>
-    private void Join(int processors)
-    {
-        lock (ShareLock)
-        {
-            if (SharedPartition.Value == 0)
-            {
-                SharedPartition.Value = CreateMachine(processors);
-                Processors.Value = new bool[processors];
-            }
-            _partition = SharedPartition.Value;
-            bool[] taken = Processors.Value!;
-            int vp = Array.IndexOf(taken, false);
-            if (vp < 0) throw new InvalidOperationException($"the machine's {taken.Length} virtual processors are all taken");
-            CreateProcessor((uint)vp);
-            taken[vp] = true;
-            _vp = (uint)vp;
-            Engines.Value++;
-            _joined = true;
-        }
-    }
-
     // ---- what a platform does ----
-
-    /// <summary>The machine (under the share's lock): its handle, or its descriptor.</summary>
-    protected abstract nint CreateMachine(int processors);
-
-    /// <summary>This engine's virtual processor in the machine (under the share's lock).</summary>
-    protected abstract void CreateProcessor(uint index);
 
     /// <summary>The virtual processor's registers, as the machine's own page (<see cref="MakeSystem"/>) and the page tables have them.</summary>
     protected abstract void StartProcessor();
 
-    /// <summary>
-    /// The host's range that holds an address, to be mapped whole: a reservation (Windows); or, given its size
-    /// (bytes), the memory of the engine's own at the address, else the mapping of the process's that holds it (Linux).
-    /// </summary>
-    protected abstract (nint Start, nint End) Reservation(nint address, nuint bytes);
-
-    /// <summary>A range of the host's memory at a guest-physical address (under the share's lock): the platform's number for it.</summary>
-    protected abstract int MapRange(nint start, ulong gpa, ulong size);
-
-    /// <summary>A range of the host's memory out of the machine (under the share's lock), while its other CPUs go on in it.</summary>
-    protected abstract void UnmapRange((nint Start, nint End, ulong Gpa, int Slot) range);
-
-    /// <summary>This engine's virtual processor goes (under the share's lock): out of the machine, or kept for the next engine.</summary>
-    protected abstract void LeaveProcessor();
-
-    /// <summary>The machine goes with the last of its CPUs' engines (under the share's lock).</summary>
-    protected abstract void DeleteMachine();
-
-    /// <summary>What a platform frees of its own when the engine goes.</summary>
-    protected virtual void DisposePlatform() { }
+    /// <summary>The engine's virtual processor goes (the platform's processor), and the machine with the last of its CPUs'.</summary>
+    protected abstract void DisposeProcessor();
 
     /// <summary>The platform's part of the report (<see cref="Report"/>), from "; " on, or "".</summary>
     protected virtual string ReportPlatform() => "";
@@ -259,62 +188,18 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     // ---- guest-physical memory ----
 
     /// <summary>
-    /// The guest-physical address of a byte of the host's: the range of the host's that holds it is mapped whole the
-    /// first time one of its bytes is asked for (<see cref="Reservation"/>), committed or not; what is committed
-    /// later is there as it is.
+    /// The guest-physical address of a byte of the host's: the range of the host's that holds it is the machine's
+    /// whole the first time one of its bytes is asked for (the platform's processor's), committed or not; what is
+    /// committed later is there as it is.
     /// </summary>
-    public ulong GpaOf(void* host) => GpaOf(host, 0, out _);
-
-    private ulong GpaOf(void* host, nuint bytes, out bool made)
-    {
-        made = false;
-        nint p = (nint)host;
-        foreach (var (start, end, gpa, _) in _known)
-            if (p >= start && p < end) return gpa + (ulong)(p - start);
-        lock (ShareLock)
-        {
-            // (another CPU's engine may have mapped it: the kernel's memory, which they all use)
-            foreach (var range in Ranges)
-            {
-                if (p < range.Start || p >= range.End) continue;
-                _known.Add(range);
-                return range.Gpa + (ulong)(p - range.Start);
-            }
-            (nint first, nint last) = Reservation(p, bytes);
-            // What is mapped already stays as it is: the range is what lies between those around the address (a
-            // mapping of the process's may have grown into its neighbour, or been one with it, since the neighbour
-            // was mapped; a reservation of Windows' never is)
-            foreach (var r in Ranges)
-            {
-                if (r.End <= p && r.End > first) first = r.End;
-                if (r.Start > p && r.Start < last) last = r.Start;
-            }
-            ulong size = (ulong)(last - first);
-            // A multiple of 2 MiB apart from the host's address, so that the host's large pages can be the machine's
-            ulong gpaStart = ((NextGpa.Value + LargePage - 1) & ~(LargePage - 1)) + ((ulong)first & (LargePage - 1));
-            int slot = MapRange(first, gpaStart, size);
-            NextGpa.Value = (gpaStart + size + LargePage - 1) & ~(LargePage - 1);
-            var mapped = (first, last, gpaStart, slot);
-            Ranges.Add(mapped);
-            _known.Add(mapped);
-            made = true;
-            return gpaStart + (ulong)(p - first);
-        }
-    }
-
-    private const ulong LargePage = 2UL << 20;
+    public abstract ulong GpaOf(void* host);
 
     /// <summary>
     /// Memory of this engine's own (its code, its state, its stack), of so many bytes, made the machine's: taken out
     /// of the machine when the engine goes, while the machine's other CPUs go on in it (and the host may use the
-    /// address for something else). Before any of it is mapped otherwise; where it lies in a range that is the
-    /// machine's already (another's, or of the process's mapping), it stays as it is.
+    /// address for something else). Before any of it is mapped otherwise.
     /// </summary>
-    public void Private(void* host, nuint bytes)
-    {
-        GpaOf(host, bytes, out bool made);
-        if (made) _private.Add(_known[^1].Start);
-    }
+    public abstract void Private(void* host, nuint bytes);
 
     // ---- page tables ----
 
@@ -514,7 +399,7 @@ internal abstract unsafe partial class Hypervisor : IDisposable
         $"[host] cpu: {PlatformName}{(Spinning ? $" without exits: {Calls:N0} calls and {SpunFaults:N0} page faults by the mailbox, {Parks:N0} times the machine's thread slept, {HostSleeps:N0} times the host's ({Wakes:N0} woken by the machine);" : Mailbox ? $" with exits: {Calls:N0} calls and {SpunFaults:N0} page faults by the mailbox;" : ":")} {Runs:N0} runs of the virtual processor in {Stopwatch.GetElapsedTime(0, Ticks).TotalMilliseconds:F0} ms "
         + $"({Stopwatch.GetElapsedTime(0, Ticks).TotalNanoseconds / Math.Max(1, Runs):F0} ns each), {IoExits:N0} ways out of generated code, {PageFaults:N0} page faults; "
         + $"{Mapped:N0} guest pages mapped, {Unmapped:N0} unmapped, {Clears:N0} times all, {Flushes:N0} flushes of the processor's TLB; "
-        + $"{_tablesUsed / 4096:N0} pages of page tables ({_freeTables.Count:N0} free), virtual processor {_vp} of the machine, {_known.Count} ranges of the host's in use"
+        + $"{_tablesUsed / 4096:N0} pages of page tables ({_freeTables.Count:N0} free), virtual processor {Processor} of the machine, {Reservations} ranges of the host's in use"
         + ReportPlatform();
 
     /// <summary>
@@ -525,42 +410,13 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     {
         // (a machine's thread that would not stop may still use the page tables and the machine's own page: they stay)
         _keepMemory |= !StopSpinning();
-        if (_joined)
-        {
-            lock (ShareLock)
-            {
-                LeaveProcessor();
-                Processors.Value![_vp] = false;
-                if (--Engines.Value == 0)
-                {
-                    DeleteMachine();
-                    SharedPartition.Value = 0;
-                    Ranges.Clear();
-                    NextGpa.Value = FirstGpa;
-                    Processors.Value = null;
-                    PlatformShare.Value = null;
-                }
-                else
-                {
-                    foreach (nint start in _private)
-                    {
-                        int i = Ranges.FindIndex(r => r.Start == start);
-                        if (i < 0) continue;
-                        UnmapRange(Ranges[i]);
-                        Ranges.RemoveAt(i);
-                    }
-                }
-            }
-            _joined = false;
-            _partition = 0;
-        }
+        DisposeProcessor();
         if (!_keepMemory)
         {
             if (_tables != null) FreeHost(_tables, (nuint)TablesBytes);
             if (_system != null) FreeHost(_system, SystemBytes);
         }
         _tables = _system = null;
-        DisposePlatform();
     }
 
     // ---- the host's memory ----
@@ -596,7 +452,7 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     // its programs at 0xAAAA... and its mappings at 0xFFFF... down, has nothing to put at 2^47 above it
     // (0x9000_0000_0000 up), and where a Linux host maps nothing of its own (its programs are at 0x55..., its
     // mappings at 0x7F... down)
-    private const long OwnFirst = 0x1000_0000_0000, OwnLast = 0x2000_0000_0000;
+    private const long OwnFirst = 0x1000_0000_0000, OwnLast = 0x2000_0000_0000, LargePage = 2 << 20;
     private static long s_ownNext = OwnFirst;
 
     /// <summary>
@@ -609,7 +465,7 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     public static byte* AllocateOwn(nuint bytes, bool exec)
     {
         if (OperatingSystem.IsWindows()) return null;
-        long room = ((long)bytes + (long)LargePage - 1) & ~((long)LargePage - 1);
+        long room = ((long)bytes + LargePage - 1) & ~(LargePage - 1);
         for (int tries = 0; tries < 256; tries++)
         {
             long at = Interlocked.Add(ref s_ownNext, room) - room;
@@ -621,7 +477,7 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     }
 
     private const int ProtRead = 1, ProtWrite = 2, ProtExec = 4, MapPrivate = 2, MapAnonymous = 0x20, MapNoReserve = 0x4000, MapFixedNoReplace = 0x100000;
-    protected const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000, MemFree = 0x10000, PageReadWrite = 0x04, PageExecuteReadWrite = 0x40;
+    protected const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000, PageReadWrite = 0x04, PageExecuteReadWrite = 0x40;
 
     [LibraryImport("libc", SetLastError = true)] private static partial nint mmap(nint addr, nuint length, int prot, int flags, int fd, nint offset);
     [LibraryImport("libc")] private static partial int munmap(nint addr, nuint length);

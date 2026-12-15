@@ -423,13 +423,13 @@ internal unsafe sealed class Arm64Translator : ITranslator
     private void Behind(ulong pc, bool charged)
     {
         // The budget does not cover the block, or something waits for this CPU
-        foreach (nint at in _stops) Patch((byte*)at, a.P);
+        foreach (nint at in _stops) a.Patch((byte*)at, a.P);
         if (charged) a.AddI12(true, Budget, Budget, (uint)_count);
         Exit(CpuEngine.ExitBudget, pc);
 
         foreach (var (at, target) in _guards)
         {
-            Patch((byte*)at, a.P);
+            a.Patch((byte*)at, a.P);
             Guarded(target);
         }
         // The words of the jumps into other pages: where the page's slot is, and the page the jump was linked to
@@ -437,29 +437,29 @@ internal unsafe sealed class Arm64Translator : ITranslator
         byte* words = a.P;
         foreach (Guard g in _guarded)
         {
-            Patch((byte*)g.LoadSlot, a.P);
+            a.Patch((byte*)g.LoadSlot, a.P);
             ulong slot = (ulong)_e.SlotAddress(g.Target >> 12);
             a.Data((uint)slot); a.Data((uint)(slot >> 32));
-            Patch((byte*)g.LoadId, a.P);
+            a.Patch((byte*)g.LoadId, a.P);
             a.Data(g.PageId); a.Data(0);
         }
         for (int i = 0; i < _guarded.Count; i++)
         {
             Guard g = _guarded[i];
             byte* stub = Leave((nint)g.Jump, (nint)(words + 16 * i + 8), g.Target, 0);
-            Patch((byte*)g.Fail, stub);
-            if (g.Host == 0) Patch((byte*)g.Jump, stub);
+            a.Patch((byte*)g.Fail, stub);
+            if (g.Host == 0) a.Patch((byte*)g.Jump, stub);
         }
         foreach (var (at, target, host) in _taken)
         {
-            Patch((byte*)at, a.P);
+            a.Patch((byte*)at, a.P);
             if (host != 0) a.B((byte*)host);
             else Leave(0, 0, target, at);
         }
-        foreach (var (at, target) in _links) Patch((byte*)at, Leave(at, 0, target, 0));
+        foreach (var (at, target) in _links) a.Patch((byte*)at, Leave(at, 0, target, 0));
         foreach (var (at, reg, info, missPc, resume, aligned) in _misses)
         {
-            Patch((byte*)at, a.P);
+            a.Patch((byte*)at, a.P);
             if (aligned != 0)
             {
                 // The look took the address for a multiple of the access's size, and it is not one, or the entry
@@ -477,17 +477,13 @@ internal unsafe sealed class Arm64Translator : ITranslator
                     a.Str(3, S2, State, CpuEngine.A64Unaligned);
                 }
                 a.B((byte*)at + 4);
-                Patch(miss, a.P);
+                a.Patch(miss, a.P);
             }
             if (reg != S0) a.MovRR(true, S0, reg);
             // (X30 says which access it is. Not by a BL: that would be a call the host never sees return.)
-            PatchAdr(a.Adr(Lr), a.P + 4);
+            a.PatchAdr(a.Adr(Lr), a.P + 4);
             a.B(_x.TlbMiss);
-            var site = (CpuEngine.MissSite*)a.P;
-            a.P += sizeof(CpuEngine.MissSite);
-            site->Info = info;
-            site->Resume = checked((int)((byte*)resume - ((byte*)site + 8)));
-            site->Pc = missPc;
+            MissSite(info, resume, missPc);
         }
         foreach (var (at, reg, info, missPc, resume, refund) in _groupMisses)
         {
@@ -495,41 +491,37 @@ internal unsafe sealed class Arm64Translator : ITranslator
             // the check is made again. Else the block goes on in its plain form: by this B, once that form is
             // made. (The engine writes a B over the ADR when a load's check for the group's stores keeps failing:
             // CpuEngine.MissOfOthers.)
-            Patch((byte*)at, a.P);
+            a.Patch((byte*)at, a.P);
             if (reg != S0) a.MovRR(true, S0, reg);
             a.AndI(true, S1, S0, ~0xFFFUL);
             a.EorRR(true, S1, S1, S3);
             byte* straddles = a.Branch(WordCbz(true, S1, nonzero: true));
-            PatchAdr(a.Adr(Lr), a.P + 4);
+            a.PatchAdr(a.Adr(Lr), a.P + 4);
             a.B(_x.TlbMiss);
-            var site = (CpuEngine.MissSite*)a.P;
-            a.P += sizeof(CpuEngine.MissSite);
-            site->Info = info;
-            site->Resume = checked((int)((byte*)resume - ((byte*)site + 8)));
-            site->Pc = missPc;
-            Patch(straddles, a.P);
+            MissSite(info, resume, missPc);
+            a.Patch(straddles, a.P);
             a.AddI12(true, Budget, Budget, (uint)refund); // what the stretch was charged for this instruction and those behind it
             byte* patch = a.Branch(WordB);
-            Patch(patch, a.P);
+            a.Patch(patch, a.P);
             a.MovI(S0, (ulong)_e.PlainSites.Count);
             _e.PlainSites.Add(new CpuEngine.PlainSite { PatchAt = (nint)patch, Pc = missPc });
             a.B(_x.ExitPlainCommon);
         }
         foreach (var (at, info, backPc) in _handBacks)
         {
-            Patch((byte*)at, a.P);
+            a.Patch((byte*)at, a.P);
             a.MovI(S0, (ulong)info);
             a.Str(2, S0, State, CpuEngine.SInfo);
             Exit(CpuEngine.ExitHandBack, backPc);
         }
         foreach (nint at in _others)
         {
-            Patch((byte*)at, a.P);
+            a.Patch((byte*)at, a.P);
             IndirectJump();
         }
         foreach (var (at, reload) in _indirect)
         {
-            Patch((byte*)at, a.P);
+            a.Patch((byte*)at, a.P);
             if (reload) a.Ldr(3, S0, S1, JcLow); // (the pc again, from the jump cache's entry, which had it)
             a.B(_x.IndirectMiss);
         }
@@ -537,11 +529,19 @@ internal unsafe sealed class Arm64Translator : ITranslator
         {
             // Guest calls nested deeper than their stack: it starts anew, and the returns that find nothing of
             // theirs there go through the jump cache
-            Patch((byte*)at, a.P);
+            a.Patch((byte*)at, a.P);
             a.Ldr(3, S2, State, CpuEngine.SSpBase);
             a.MovToSp(S2);
             a.B((byte*)back);
         }
+    }
+
+    /// <summary>What the engine needs to know of an access that missed, behind the way out that names it.</summary>
+    private void MissSite(int info, nint resume, ulong pc)
+    {
+        byte* at = a.P;
+        a.P += sizeof(CpuEngine.MissSite);
+        *_e.Writable((CpuEngine.MissSite*)at) = new() { Info = info, Resume = checked((int)((byte*)resume - (at + 8))), Pc = pc };
     }
 
     /// <summary>Out of generated code, with the reason and the pc to go on at.</summary>
@@ -581,9 +581,9 @@ internal unsafe sealed class Arm64Translator : ITranslator
         if (!_opt.CountHostInstructions) return;
         if (_counted != null)
         {
-            *(uint*)_counted |= checked((uint)(a.Written - _countedFrom)) << 10; // (the ADD's immediate, twelve bits)
+            *_e.Writable((uint*)_counted) |= checked((uint)(a.Written - _countedFrom)) << 10; // (the ADD's immediate, twelve bits)
             if (_opt.CountKinds)
-                for (int k = 0; k < Kinds; k++) *(uint*)_countedOf[k] |= checked((uint)(a.WrittenOf[k] - _countedFromOf[k])) << 10;
+                for (int k = 0; k < Kinds; k++) *_e.Writable((uint*)_countedOf[k]) |= checked((uint)(a.WrittenOf[k] - _countedFromOf[k])) << 10;
         }
         _counted = null;
         if (last) return;
@@ -652,7 +652,7 @@ internal unsafe sealed class Arm64Translator : ITranslator
             return;
         }
         byte* at = a.Branch(conditional);
-        if (host != 0 && Reaches(at, (byte*)host)) Patch(at, (byte*)host);
+        if (host != 0 && Reaches(at, (byte*)host)) a.Patch(at, (byte*)host);
         else _taken.Add(((nint)at, target, host));
     }
 
@@ -733,7 +733,7 @@ internal unsafe sealed class Arm64Translator : ITranslator
             if (!callRet) { DirectJump(target); return; }
             byte* back = PushReturn(d);
             DirectJump(target, call: true);
-            PatchAdr(back, a.P);
+            a.PatchAdr(back, a.P);
             a.Kind = Transfer;
             DirectJump(pc + 4); // where the callee's return lands
         }
@@ -761,9 +761,9 @@ internal unsafe sealed class Arm64Translator : ITranslator
                 {
                     byte* back = PushReturn(d);
                     byte* toJump = a.Branch(WordBl);
-                    PatchAdr(back, a.P);
+                    a.PatchAdr(back, a.P);
                     DirectJump(pc + 4);
-                    Patch(toJump, a.P);
+                    a.Patch(toJump, a.P);
                 }
             }
             else if (kind == 2 && callRet)
@@ -1491,10 +1491,10 @@ internal unsafe sealed class Arm64Translator : ITranslator
         int status = rs == 31 ? S2 : Dst(rs, S2);
         a.MovI(status, 0);
         byte* done = a.Branch(WordB);
-        Patch(other, a.P); Patch(otherSize, a.P);
-        if (differs != null) Patch(differs, a.P);
+        a.Patch(other, a.P); a.Patch(otherSize, a.P);
+        if (differs != null) a.Patch(differs, a.P);
         a.MovI(status, 1);
-        Patch(done, a.P);
+        a.Patch(done, a.P);
         a.MovI(S1, ulong.MaxValue);
         a.Str(3, S1, State, CpuEngine.SExclAddr);
         a.Kind = Own;

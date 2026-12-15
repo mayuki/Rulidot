@@ -764,7 +764,12 @@ It talks to the daemon over the Engine API when one is running (so the CLI is al
 otherwise runs the engine in its own process: images and inspection work on the store directly, and containers run
 in sandbox helper processes, so `run -d` and `start` leave them running and any `rulic` reaches them
 (`RULIDOT_CONTAINERS_IN_PROCESS=1` keeps a container in the command's own process instead). Options for the machines (`--precompile`,
-`--kernel`) are the main CLI's.
+`--kernel`) are the main CLI's, but for the host's hypervisor: `--hypervisor off|auto|required` and `--hypervisor-mode
+latency|efficiency` go before the command, as Docker's global options do (`rulic --hypervisor auto run ...`, `rulic
+--hypervisor auto daemon`), and say whether containers' machines run the guest's code in a virtual machine of the
+host's hypervisor, and how (`ContainerEngineOptions.Hypervisor`; docs/guest-cpu-engine.md, Generated code in a
+virtual machine on x64). Helper processes are told them as arguments; without them, `RULIDOT_HYPERVISOR` and
+`RULIDOT_HYPERVISOR_MODE` say, else no virtual machine. With a daemon running, the daemon's are what count.
 
 With `-t` (`run`, `create`, `exec`) the container gets a terminal the size of the CLI's window. `run -it`, `start -ai`,
 `attach` and `exec -it` then put the CLI's terminal in raw mode (`cfmakeraw` on Unix, VT input on Windows), so keys,
@@ -836,6 +841,131 @@ Verdict: feasible for apps whose containers have linux/arm64 images (PostgreSQL,
 MongoDB, MySQL, Kafka, Azurite, the Service Bus and Event Hubs emulators, Keycloak, Seq, ...). Start-up takes seconds
 per container rather than Docker's fraction of a second, and the container tunnel stays off.
 
+### Without the Docker CLI
+
+`src/Rulidot.Containers.DockerCli` builds a `docker` of Rulidot's own: a thin client of the Engine API (only the base
+class library, Native AOT) that answers the commands above with the Docker CLI's output and exit codes, so that DCP
+finds a runtime with no Docker installed. Put its directory first on `PATH` (it reads `DOCKER_HOST` and `-H` as the
+Docker CLI does); nothing else changes.
+
+```bash
+dotnet publish src/Rulidot.Containers.DockerCli -c Release -r linux-x64 -p:PublishAot=true -o ~/.rulidot/bin
+export PATH=$HOME/.rulidot/bin:$PATH             # `docker --version`: Docker version 28.0.4-rulidot, build rulidot
+```
+
+What it matches, checked against the Docker CLI 29.9.3 on the same daemon (every form DCP runs, from DCP's
+`cli_orchestrator.go`): stdout, stderr and the exit code of each, including the partial failures DCP reads
+(`start`/`stop`/`inspect`/`rm` of several objects with one missing, `network rm`'s `exit status 1`, `--force`
+ignoring missing containers); the rows of `container ls`/`network ls --format "{{json .}}"` field for field (Go's
+escaping of `<>&` in rows and not in `inspect`, sorted labels, `DisplayablePorts`, `HealthStatus`); attached `start`,
+`run` and `exec` with the container's or process's exit code and stdout and stderr apart; `cp -` with a tar on stdin;
+`events` as JSON lines; the implicit pull of `create --pull missing` on stderr only. `inspect` passes the daemon's
+JSON through, so fields the Docker CLI adds (zero values of its Go types) or drops are not there; DCP reads none of
+them. Not there: `build` (an error), `compose`, `buildx`, contexts other than the default, terminals in raw mode.
+
+Verified with DCP itself: a Go test run inside a DCP checkout (`eng/dcp/rulidot_shim_test.go`) drives DCP's real
+`DockerCliOrchestrator` through status, networks, volumes, images, create/start/inspect/list, a published port, exec
+with stdin, `CreateFiles`, logs, network connect, attached start, run, stop, remove and both event streams; it passes
+with the Docker CLI and with this `docker` alike. An AppHost on Aspire 17.0.1 and its DCP (Redis, nginx and a
+container reaching `cache.dev.internal`, images from `mirror.gcr.io`) ran, checked and cleaned up with this `docker`
+first on `PATH`. Started as DCP starts it every 5 s (`network ls --no-trunc --format "{{json .}}"`), the Native AOT
+build takes 3 ms a run, the Docker CLI 15 ms, the JIT build 58 ms.
+
+### In the AppHost's process (Rulidot.Aspire.Hosting)
+
+The `Rulidot.Aspire.Hosting` package makes the daemon and the Docker CLI unnecessary: the AppHost references it and
+calls `UseRulidotContainers()`, and its containers run on Rulidot in the AppHost's own process.
+
+```csharp
+var builder = DistributedApplication.CreateBuilder(args);
+builder.UseRulidotContainers();
+var cache = builder.AddRedis("cache");
+builder.AddProject<Projects.Api>("api").WithReference(cache).WaitFor(cache);
+builder.Build().Run();
+```
+
+How it works:
+
+- **On build**, the package's `buildTransitive` targets lay Rulidot's `docker` (the look-alike above) in
+  `rulidot/bin/` under the AppHost's output: the Native AOT build for the machine's runtime identifier when the
+  package has one (`tools/docker/<rid>/`), else the framework-dependent `docker.dll` with an apphost the SDK makes for
+  the machine (`tools/docker/any/`), so that every machine .NET runs on has one. The kernel comes beside the AppHost
+  as for any application of `Rulidot` (`Rulidot.Kernel`).
+- **When the builder is set up** (run mode only), it sets three of Aspire's settings, which DCP's options read when
+  they are first resolved: `DcpPublisher:ContainerRuntime=docker` (ahead of `ASPIRE_CONTAINER_RUNTIME`),
+  `ASPIRE_ENABLE_CONTAINER_TUNNEL=false`, and `DcpPublisher:WaitForResourceCleanup=true`, so that the AppHost waits
+  for DCP to remove its containers before it stops.
+- **On `BeforeStartEvent`**, before DCP is started, it opens a `ContainerEngine` on the store (the one `rulic`
+  uses), removes what an AppHost that ended without cleaning up left (below), starts a `DockerApiServer` on a socket
+  of its own (`/tmp/rulidot-aspire-<pid>-<n>.sock`; a named pipe on Windows), checks it with
+  `docker version`, and sets `DOCKER_HOST` and `PATH` (`rulidot/bin` first) in the process's environment, which DCP
+  and the `docker` commands it runs inherit. The store's containers with a restart policy are left to
+  `rulic daemon` (`StartContainersByRestartPolicy=false`).
+- **Containers run in the AppHost's process** (sandboxes in process, not helper processes), so they end with it.
+  When the AppHost stops, DCP removes its containers and networks; the containers it leaves (persistent ones) are
+  stopped (`StopTimeout`, 10 s), then the server and the engine are disposed and the environment put back.
+- **An AppHost that was killed** leaves its containers exited (their machines ended with the process) and its
+  network. DCP removes, when it starts, the containers of its creator labels whose creator process is gone, but
+  lists running ones only (`container ls` without `--all`); so at start the integration removes the containers
+  that are created or exited, have no process of the store running them, carry DCP's creator labels with
+  `persistent=false`, and whose creator process is not running, and the sockets of AppHosts that are gone. DCP
+  itself removes the network.
+
+Settings, from the configuration section `Rulidot:Containers` (`--Rulidot:Containers:Enabled=false` on the command
+line, `Rulidot__Containers__StoreDirectory` in the environment, `appsettings.json`), then from the callback
+(`UseRulidotContainers(o => o.Engine = o.Engine with { ... })`):
+
+| Setting | What |
+|---|---|
+| `Enabled` | `false` leaves the AppHost to Docker (or to `rulic daemon` with the settings above): the same AppHost runs on either |
+| `StoreDirectory` | The store (`ContainerEngineOptions.StoreDirectory`; default `RULIDOT_CONTAINERS_DIR`, else `~/.local/share/rulidot/containers`, which `rulic` uses too) |
+| `KernelPath` | The kernel (default `kernel/` beside the AppHost) |
+| `DockerCliDirectory` | The directory of the `docker` DCP runs (default `rulidot/bin` beside the AppHost) |
+| `Engine` (callback) | The rest of `ContainerEngineOptions`: registries, credentials, the HTTP client, logs |
+| `StopTimeout` (callback) | How long a container left running at the end has to stop before it is killed (10 s) |
+
+In the AppHost's project, `RulidotDockerCli` chooses the `docker` laid: `auto` (the default: native where the
+package has one), `native` (or an error), `framework`, or `false` (none; `DockerCliDirectory` then says where one
+is). The package has the native builds that `eng/build-docker-cli.sh` put in `artifacts/docker-cli/<rid>/` when it
+was packed; the Release workflow builds linux-x64, linux-arm64, osx-arm64, osx-x64, win-x64 and win-arm64, each on
+its own platform (Native AOT does not build for another operating system).
+
+**Verified** on Linux x64 with Aspire 17.0.1 and its DCP, an AppHost that references the package from a local feed
+and nothing else of Rulidot (images from `mirror.gcr.io`):
+
+- Redis, nginx and a container that reaches `cache.dev.internal`: every check passed, all resources running in 5.4
+  to 5.9 s whether DCP ran the native `docker` or the framework-dependent one, 4.9 s under `aspire run`, and 5.8 s
+  from an empty store (the pulls included). The first run on a machine first precompiles the kernel (17 s, once).
+  Nothing was left after it stopped: no containers, networks, volumes or sockets.
+- The checks of `samples/Rulidot.Containers.AspireCheck` (Redis over TLS, PostgreSQL 17 with a database, nginx, a
+  process on the host reached at `host.docker.internal`, a container reaching `cache.dev.internal`) in an AppHost that
+  calls `UseRulidotContainers()`: every check passed, in 11.3 s.
+- Aspire 13.6.5, the lowest version the package takes, with its DCP (0.26.6): the same checks passed.
+- An AppHost killed with `SIGKILL`: its three containers (exited), its network and its socket were left, and its DCP
+  stayed a few minutes; on the next run DCP removed the network and the integration the containers and the socket.
+- A persistent Redis with a data volume: its counter went 1, then 2 on the next run. The container itself is made
+  again on each run (below); the data is the volume's.
+- `tests/Rulidot.Aspire.Hosting.Test` runs an AppHost in the test process with the Aspire CLI's DCP: a container of
+  the tests' own image, its log through Aspire's resource logs, its endpoint through DCP's proxy, and nothing left
+  after.
+
+Limits:
+
+- **Containers end with the AppHost.** A persistent container (`ContainerLifetime.Persistent`) is found again on the
+  next run but is not running, so DCP removes it and makes it again: what it keeps across runs has to be in a
+  volume (`WithDataVolume`). With `rulic daemon` (and `Enabled=false`), persistent containers keep running between
+  runs.
+- **Run mode only.** Publishing is left as it is; `AddDockerfile` and the container tunnel need `docker build`,
+  which there is not.
+- **linux/arm64 images**, as everywhere in Rulidot. Docker Hub limits anonymous pulls: log in (`docker login`'s
+  credentials are read) or use a mirror. A pull that fails is a warning in the AppHost's log
+  (`Rulidot.Aspire.Hosting.RulidotContainerRuntime`), and the resource fails to start.
+- **The AppHost's environment** has `DOCKER_HOST` and `PATH` changed while it runs, and the projects and executables
+  DCP starts inherit them: a `docker` or Testcontainers in them reaches the AppHost's engine.
+- **Only Linux x64 has been run.** Windows (the named pipe, `docker.exe`) and macOS (the socket under `/tmp`, the
+  native builds) have not.
+- **The kernel is GPL-2.0** (`Rulidot.Kernel`), laid beside the AppHost as for any application of `Rulidot`.
+
 ## Testcontainers
 
 What Testcontainers for .NET 4.17 (and `main`, 4.18) requires, from its sources and its client's
@@ -882,6 +1012,87 @@ dotnet test
 Verdict: feasible, and the better first target: its API surface is smaller than Aspire's, it needs no `docker` CLI,
 and its own module tests (PostgreSQL, Redis, RabbitMQ, Kafka, ...) are a ready acceptance suite.
 
+### In the test process (Rulidot.Testcontainers)
+
+The `Rulidot.Testcontainers` package makes the daemon unnecessary: a test project references it, and the
+Testcontainers code in it, unchanged, runs its containers on Rulidot in the test process.
+
+```xml
+<PackageReference Include="Rulidot.Testcontainers" Version="..." />
+```
+
+```csharp
+// As it was: the container runs on Rulidot
+await using var postgres = new PostgreSqlBuilder("postgres:17-alpine").Build();
+await postgres.StartAsync();
+```
+
+How it works:
+
+- **Before any test.** Testcontainers reads where Docker is once, the first time it is used: `EnvironmentConfiguration`
+  takes a copy of the environment, and `TestcontainersSettings`' static constructor picks the first endpoint that
+  applies (`tc.host` in `~/.testcontainers.properties`, then TLS, then `DOCKER_HOST`, then the usual sockets) and pings
+  it. So the package's `buildTransitive` targets compile a module initializer into test projects
+  (`RulidotTestcontainersStartup.g.cs`), which runs when the test assembly is loaded, under any test framework, and
+  calls `RulidotTestcontainers.Start()`.
+- **`Start`** opens a `ContainerEngine` on the store (the one `rulic` uses), removes what sessions whose processes
+  ended left (below), starts a `DockerApiServer` on a socket of its own (`/tmp/rulidot-testcontainers-<pid>-<n>.sock`;
+  a named pipe on Windows), sets `DOCKER_HOST` in the process (and clears `DOCKER_TLS`, `DOCKER_TLS_VERIFY` and
+  `DOCKER_CERT_PATH`, which were the replaced host's), and checks that Testcontainers took it
+  (`TestcontainersSettings.OS.DockerEndpointAuthConfig`): if Testcontainers was used before, or `tc.host` or TLS in
+  `~/.testcontainers.properties` came first, it says so and puts the environment back. Once per process.
+- **Containers run in the test process** (sandboxes in process), and Testcontainers' Ryuk is served by the Engine API
+  itself, as with the daemon. Testcontainers labels what it creates with its session
+  (`org.testcontainers.resource-reaper-session`); with no Ryuk to outlive the process, the package removes the
+  session's containers, networks and volumes when the process ends, as Ryuk would.
+- **A test process that was killed** leaves its containers exited, with its networks and volumes. Each session has a
+  file in the store (`run/testcontainers/<session>.session`: the process ID and its start time), and the next process
+  that starts removes the resources of the sessions whose processes have ended, and their files and sockets. Sessions
+  without a file (Testcontainers on `rulic daemon`, whose Ryuk removes them) are never touched.
+
+Settings:
+
+| Setting | What |
+|---|---|
+| `RULIDOT_TESTCONTAINERS=false` (environment) | Leaves Testcontainers to Docker for that run (a CI machine with Docker, say): the same tests run on either |
+| `RULIDOT_CONTAINERS_DIR` (environment) | The store (default `~/.local/share/rulidot/containers`, shared with `rulic` and the Aspire integration) |
+| `RulidotTestcontainersAutoStart` (MSBuild) | `false` compiles no module initializer: call `RulidotTestcontainers.Start()` before Testcontainers is used. Default `true` in test projects (`IsTestProject`) and executables, `false` in libraries (a library of test helpers that references the package passes it on to the test projects that reference it) |
+| `RulidotTestcontainersStartup.Configure` (C#) | `static partial void Configure(RulidotTestcontainersOptions options)` in `internal static partial class RulidotTestcontainersStartup` (namespace `Rulidot.Testcontainers`) changes the options of the module initializer: `Engine` (store, kernel, registries, credentials, HTTP client) and `Log` (the engine's and the Engine API's messages) |
+
+**Verified** on Linux x64 from the package in a local feed, with images from `mirror.gcr.io`:
+
+- xUnit v3 (Microsoft.Testing.Platform) with Testcontainers 4.17.0 and its PostgreSQL module (a table created,
+  written and summed through Npgsql) and Redis module (`PING` over the mapped port); MSTest (VSTest) with
+  Testcontainers 4.14.0, the lowest the package takes, and a generic Redis container (`redis-cli ping` by exec);
+  NUnit (VSTest) with a generic nginx container (its page through the mapped port). All passed, also run at the same
+  time on the same store (three processes, three engines; the PostgreSQL module ready in 11 to 22 s, most of it
+  `initdb`; Redis and nginx in 2 to 3 s). Nothing was left in the store afterwards: no containers, networks, session
+  files or sockets.
+- A test process killed with `SIGKILL` while its Redis container ran left the container (exited), its session file
+  and its socket; the next test run (another project) removed all three before its tests.
+- `RULIDOT_TESTCONTAINERS=false`: nothing started (`IsStarted` false), Testcontainers looks for Docker.
+- `RulidotTestcontainersAutoStart=false`: no module initializer; `Start()` called by hand runs a container; called
+  after Testcontainers had been used, it fails with the message above and leaves the environment as it was.
+- A library that references the package gets no module initializer; a test project that references the library
+  does, through `buildTransitive`.
+- `tests/Rulidot.Testcontainers.Test` runs on the package's own module initializer (given a store and the registry in
+  memory through `Configure`): Testcontainers takes the endpoint, a container's port, exec, logs and removal, and the
+  removal of what ended sessions left.
+
+Limits:
+
+- **Containers end with the test process.** `WithReuse(true)` finds nothing to reuse on the next run.
+- **linux/arm64 images**, no `ImageFromDockerfileBuilder` and no Compose (they build), and Docker Hub's limit on
+  anonymous pulls (`docker login`'s credentials are read). `ExposeHostPortsAsync` has not been tried;
+  `host.docker.internal` reaches the host's loopback.
+- **With Ryuk turned off** (`TESTCONTAINERS_RYUK_DISABLED=true`) or `WithCleanUp(false)`, resources carry no session
+  and are left, exited, as Docker would leave them running.
+- **The module initializer is C#'s.** F# and Visual Basic test projects call `RulidotTestcontainers.Start()` before
+  Testcontainers is used.
+- **Every test project starts its own engine** (a fraction of a second, and the kernel's precompilation once per machine,
+  17 s); test projects run at the same time share the store, so an image is pulled once.
+- **Only Linux x64 has been run**; Windows (the named pipe) and macOS have not.
+
 ## Public API (sketch)
 
 ```csharp
@@ -926,8 +1137,14 @@ Docker shapes (inspect JSON, filters) in `Rulidot.Containers.DockerApi` rather t
 | `src/Rulidot.Containers` | The engine: image references, registry client, store, layer conversion, sandboxes, networks, volumes | health checks and restart policies (7): `ContainerHealthCheck`, `ContainerHealth`, `ContainerRestartPolicy`, `ContainerStatus.Restarting`, `Container.WaitUntilHealthyAsync`/`UpdateRestartPolicyAsync`, `ContainerService.StartByRestartPolicyAsync`, `HealthMonitor`; images (milestone 1): `ContainerEngine`, `ImageService`, `RegistryClient`, `DockerConfigCredentials`; containers (milestone 2): `ContainerService`, `Container`, `ContainerSpec`, `ContainerProcess`, `Sandbox` and the shell agent; helper processes (2b): `ContainerSandboxHelper`, `SandboxHelperCommand`, and kept ready (7): `ContainerEngineOptions.WarmSandboxHelpers`, `HelperPool`, the helper's `--pool`; storage (3): `VolumeService`, `ContainerMount`, `Container.CopyToAsync`/`CopyFromAsync`/`StatPathAsync`, `DataDisk`; networks (5): `NetworkService`, `ContainerNetworkBackend`, `ContainerSpec.NetworkMode`/`Networks`, the helper's `connect`; terminals (7): `ContainerSpec.Tty`/`ConsoleSize`, `TerminalSize`, `ContainerExecOptions.Tty`/`ConsoleSize`, `Container.ResizeAsync`, `ContainerProcess.IsTerminal`/`ResizeAsync`, the helper's `resize` |
 | `src/Rulidot.Containers.Cli` | `rulic`, the Docker-like CLI (System.CommandLine) | images: `pull`, `images`, `rmi`, `tag`, `image ...`; containers: `run [-d]`, `create`, `start [-a]`, `stop`, `kill`, `restart`, `rm`, `ps`, `logs`, `exec`, `attach`, `port`, `wait`, `inspect`, `container ...`, with each container in a helper process (`rulic __sandbox`); storage: `-v`, `--mount`, `--tmpfs`, `volume create`/`ls`/`inspect`/`rm`/`prune`, `cp`; `daemon` (`--warm-helpers`, 7), `context`, `system info`/`df`/`prune`; networks: `network create`/`ls`/`inspect`/`connect`/`disconnect`/`rm`/`prune`, `--network`, `--network-alias`, `--ip`; terminals (7): `-t`, `--detach-keys`, raw mode and window sizes (`ConsoleTerminal`, `TerminalAttachment`); `--restart`, `--health-*`, `--no-healthcheck`, `update --restart`, health in `ps` |
 | `src/Rulidot.Containers.DockerApi` | The Engine API daemon (its own HTTP/1.1 server, no ASP.NET Core) | milestone 4: `DockerApiServer`, `DockerApiOptions`, `DockerShapes` (Docker's JSON for images, containers, volumes; the CLI's `inspect` uses it), `DockerSpecs` (create bodies and `-v` binds to specs), the endpoints, the Ryuk emulation; milestone 5: the network endpoints and events, API 1.48; milestone 7: terminals, the resize endpoints, `DetachKeys`; health and restart policies in create, inspect, `ps` and events, `update`, the start by restart policy (`DockerApiOptions.StartContainersByRestartPolicy`) |
+| `src/Rulidot.Containers.DockerCli` | `docker`, a Docker CLI look-alike over the Engine API for Aspire's DCP (base class library only, Native AOT) | the commands and output DCP reads (`create`/`run`/`start [--attach]`/`stop`/`rm`/`ls`/`inspect`/`logs`/`exec`/`attach`/`cp`/`wait`, `network ...`, `volume ...`, `image pull`/`inspect`/`rm`, `images`, `version`, `info`, `events`), Go's JSON and template subset, `DOCKER_HOST`/`-H` |
 | `tests/Rulidot.Containers.Test` | Unit tests, and tests that boot sandboxes (skipped without the kernel) | references, credentials, pulls against a registry in memory; containers of an image made from the guest's own BusyBox (layers, whiteouts, users, environment, ports, exec, stop, restart, tmpfs, bind mounts, volumes, copying files), in process and in helper processes reached by other engines, and helpers kept ready (taken, given back, ended with the pool); networks (names, aliases, addresses, the bridge, the gateway, `none`) in process and in helper processes; terminals (sizes, `TERM`, resizes, input, Ctrl-C) in process, in helper processes and over the Engine API; health checks and restart policies (Docker's rules without a machine, then in process, in helper processes, over the Engine API and with Testcontainers); the Engine API with raw requests and with Testcontainers |
 | `samples/Rulidot.Containers.AspireCheck` | An Aspire AppHost that checks itself against the daemon (not in the solution: it needs the Aspire CLI and the `docker` CLI) | milestone 5 |
+| `src/Rulidot.Aspire.Hosting` | The Aspire integration: `UseRulidotContainers()`, the engine and the Engine API in the AppHost's process, Rulidot's `docker` laid beside the AppHost | `RulidotContainersBuilderExtensions`, `RulidotContainersOptions`, `RulidotContainerRuntime`, `DockerCliCommand`, `AbandonedResources`, `buildTransitive/Rulidot.Aspire.Hosting.targets`; `eng/build-docker-cli.sh` and the Release workflow's native builds |
+| `tests/Rulidot.Aspire.Hosting.Test` | Unit tests, and an AppHost run with Aspire's DCP (skipped without DCP or the kernel) | the builder's settings and options, the clean-up of a killed AppHost's containers and sockets, `docker` beside the application, the server's messages, an AppHost with a container end to end |
+| `samples/Rulidot.Aspire.Sample` | An AppHost whose containers run on Rulidot in its own process (not in the solution: it needs the Aspire CLI or its DCP) | Redis and nginx, with `UseRulidotContainers()` and nothing else |
+| `src/Rulidot.Testcontainers` | The Testcontainers integration: the engine and the Engine API in the test process, started by a module initializer compiled into test projects | `RulidotTestcontainers`, `RulidotTestcontainersOptions`, `TestcontainersSessions`, `buildTransitive/Rulidot.Testcontainers.targets` and `RulidotTestcontainersStartup.g.cs` |
+| `tests/Rulidot.Testcontainers.Test` | Tests on the package's module initializer (a store and the registry in memory) | Testcontainers takes Rulidot's endpoint, a container end to end, sessions whose processes ended and their resources, stale sockets, the environment switch |
 
 ## Milestones
 
@@ -992,8 +1209,9 @@ Docker shapes (inspect JSON, filters) in `Rulidot.Containers.DockerApi` rather t
   starts many containers will feel it.
 - **Memory.** About 95 MiB per sandbox besides the guest's own use, and guest memory sized for the image (1 GiB
   default). Ten containers are a few GiB.
-- **Windows hosts.** Everything is managed code and runs there in principle (the named pipe for the daemon, Docker's
-  static `docker.exe` for Aspire), but none of it has been run on Windows.
+- **Windows hosts.** Everything is managed code and runs there in principle (the named pipe for the daemon and for
+  `Rulidot.Aspire.Hosting`, Docker's static `docker.exe` or Rulidot's own for Aspire), but none of it has been run on
+  Windows; nor has macOS.
 - **Docker's version number.** Decided: `/version` reports a Docker version with Rulidot's own in `Components`,
   as Podman does with its API: `27.5.1-rulidot` (API 1.47) in milestone 4, `28.0.4-rulidot` (API 1.48) since
   milestone 5, which `aspire doctor` accepts. A later API version is worth taking when a client needs it.
