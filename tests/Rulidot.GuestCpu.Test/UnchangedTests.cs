@@ -24,6 +24,9 @@ public unsafe class UnchangedTests
         Assert.SkipWhen(CpuEngine.WhyNoHypervisor() is not null, CpuEngine.WhyNoHypervisor() ?? "");
         var m = new TestMachine(options);
         Assert.True(m.Engine.Unchanged);
+        // (the budget is time here, and goes on while the host runs something else on the processor's core: a run that
+        // is to end by itself gets ten seconds)
+        m.Budget = 10_000_000_000;
         words.CopyTo(new Span<uint>(m.Page(TestMachine.SparePage), words.Length));
         m.Map(At, TestMachine.SparePage, execute: true);
         m.Pc = At;

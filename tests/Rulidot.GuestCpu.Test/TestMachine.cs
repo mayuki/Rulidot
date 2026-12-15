@@ -76,7 +76,12 @@ internal sealed unsafe class TestMachine : IGuestPages, IDisposable
     /// code here yet": the end of the budget, an instruction without a translation (every program ends in one), an
     /// instruction handed back.
     /// </summary>
-    public CpuExit Run(out long used, long budget = 1_000_000)
+    /// <summary>The budget of a run that names none.</summary>
+    public long Budget = 1_000_000;
+
+    public CpuExit Run(out long used) => Run(out used, Budget);
+
+    public CpuExit Run(out long used, long budget)
     {
         long left = budget;
         while (true)
