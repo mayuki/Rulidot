@@ -1,6 +1,8 @@
-# Releases Rulidot: runs the tests, packs the NuGet packages (eng/pack.sh), pushes them to nuget.org and creates the
-# GitHub release v<version> with the packages attached. Run by hand (Actions → Release → Run workflow) on the commit to
-# release, normally main.
+# Releases Rulidot: builds Rulidot's docker for each platform (Native AOT, eng/build-docker-cli.sh), runs the tests,
+# packs the NuGet packages (eng/pack.sh), builds rulidot and rulic as single files for each platform
+# (eng/publish-binary.sh), pushes the packages to nuget.org and creates the GitHub release v<version> with the
+# packages and the binaries attached. Run by hand (Actions → Release → Run workflow) on the commit
+# to release, normally main.
 #
 # Set up once:
 #   - nuget.org: a Trusted Publishing policy for this repository with the workflow file release.yml and the
@@ -41,21 +43,24 @@ env:
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "true"
 
 jobs:
-  pack:
-    name: Test and pack
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+  version:
+    name: Check the version
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check the version
         id: version
         env:
           VERSION: ${{ inputs.version }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
             echo "::error::'$VERSION' is not a version (1.2.3 or 1.2.3-preview.1, without a leading v)"
@@ -71,14 +76,77 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           if [[ "$VERSION" == *-* ]]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
 
-      - uses: actions/setup-dotnet@v5
+  # Rulidot's docker for Rulidot.Aspire.Hosting, with Native AOT: it builds only for the operating system it runs on
+  # (other architectures of it on Windows and macOS), so each on a runner of its own (eng/build-docker-cli.sh).
+  # Linux on 22.04, so that the files run on the glibc of older distributions too.
+  docker-cli:
+    name: docker (${{ matrix.rid }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { rid: linux-x64, os: ubuntu-22.04, runs: true }
+          - { rid: linux-arm64, os: ubuntu-22.04-arm, runs: true }
+          - { rid: osx-arm64, os: macos-15, runs: true }
+          - { rid: osx-x64, os: macos-15, runs: false }
+          - { rid: win-x64, os: windows-2025, runs: true }
+          - { rid: win-arm64, os: windows-11-arm, runs: true }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish
+        env:
+          RID: ${{ matrix.rid }}
+        run: eng/build-docker-cli.sh "$RID"
+
+      - name: Check
+        if: ${{ matrix.runs }}
+        env:
+          RID: ${{ matrix.rid }}
+        run: |
+          docker_cli="artifacts/docker-cli/$RID/docker"
+          [[ -f "$docker_cli.exe" ]] && docker_cli="$docker_cli.exe"
+          "$docker_cli" --version | grep -q '^Docker version .*-rulidot'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docker-cli-${{ matrix.rid }}
+          path: artifacts/docker-cli/
+          if-no-files-found: error
+
+  pack:
+    name: Test and pack
+    needs: [version, docker-cli]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
 
       # Each project on its own: the solution has a Windows-only project (src/Rulidot.Desktop.Windows). Among them,
       # Rulidot.Test fails when the repository's saved kernel (kernel/unkernel.cil.dll) is stale.
       - name: Test
-        if: inputs.run-tests
+        if: ${{ inputs.run-tests }}
         run: |
           for project in tests/*/*.Test.csproj; do
             echo "::group::$project"
@@ -86,17 +154,24 @@ jobs:
             echo "::endgroup::"
           done
 
+      # artifacts/docker-cli/<rid>/docker(.exe), packed into Rulidot.Aspire.Hosting by eng/pack.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: docker-cli-*
+          path: artifacts/docker-cli
+          merge-multiple: true
+
       - name: Pack
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: eng/pack.sh artifacts/packages "-p:Version=$VERSION"
 
       - name: Check the packages
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           cd artifacts/packages
-          for id in Rulidot.Runtime Rulidot.Host Rulidot.Kernel Rulidot Rulidot.Containers Rulidot.Containers.DockerApi Rulidot.Cli rulic; do
+          for id in Rulidot.Runtime Rulidot.Host Rulidot.Kernel Rulidot Rulidot.Containers Rulidot.Containers.DockerApi Rulidot.Aspire.Hosting Rulidot.Testcontainers Rulidot.Cli rulic; do
             test -f "$id.$VERSION.nupkg" || { echo "::error::$id.$VERSION.nupkg is missing"; exit 1; }
           done
           # The kernel's package carries the kernel; the host's (MIT) carries nothing of it
@@ -106,37 +181,138 @@ jobs:
             echo "::error::Rulidot.Host carries the kernel's CPU"; exit 1
           fi
           unzip -p "Rulidot.$VERSION.nupkg" Rulidot.nuspec | grep -q "id=\"Rulidot.Kernel\" version=\"$VERSION\""
+          # The Aspire integration carries its docker: framework-dependent, and native for each runtime identifier
+          unzip -l "Rulidot.Aspire.Hosting.$VERSION.nupkg" | grep -q 'tools/docker/any/docker.dll'
+          for rid in linux-x64 linux-arm64 osx-arm64 osx-x64; do
+            unzip -l "Rulidot.Aspire.Hosting.$VERSION.nupkg" | grep -q "tools/docker/$rid/docker$" || { echo "::error::no docker for $rid"; exit 1; }
+          done
+          for rid in win-x64 win-arm64; do
+            unzip -l "Rulidot.Aspire.Hosting.$VERSION.nupkg" | grep -q "tools/docker/$rid/docker.exe" || { echo "::error::no docker for $rid"; exit 1; }
+          done
+          # The Testcontainers integration carries the module initializer it compiles into test projects
+          unzip -l "Rulidot.Testcontainers.$VERSION.nupkg" | grep -q 'buildTransitive/Rulidot.Testcontainers.targets'
+          unzip -l "Rulidot.Testcontainers.$VERSION.nupkg" | grep -q 'buildTransitive/RulidotTestcontainersStartup.g.cs'
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages
           path: artifacts/packages/
           if-no-files-found: error
 
+  # rulidot and rulic as single self-contained files, each built and started on a machine of its platform
+  binaries:
+    name: Binaries (${{ matrix.rid }})
+    needs: version
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - rid: linux-x64
+            os: ubuntu-24.04
+          - rid: linux-arm64
+            os: ubuntu-24.04-arm
+          - rid: win-x64
+            os: windows-2025
+          - rid: win-arm64
+            os: windows-11-arm
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          RID: ${{ matrix.rid }}
+        run: |
+          eng/publish-binary.sh rulidot "$RID" "$VERSION" artifacts/binaries
+          eng/publish-binary.sh rulic "$RID" "$VERSION" artifacts/binaries
+
+      # From the archives, outside the repository: rulidot boots the kernel in it and runs a command in the guest
+      - name: Start the binaries
+        if: ${{ runner.os != 'Windows' }}
+        timeout-minutes: 10
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          RID: ${{ matrix.rid }}
+          DOTNET_BUNDLE_EXTRACT_BASE_DIR: ${{ runner.temp }}/bundle
+        run: |
+          dir="$RUNNER_TEMP/start"
+          mkdir -p "$dir"
+          for tool in rulidot rulic; do tar -xzf "artifacts/binaries/$tool-$VERSION-$RID.tar.gz" -C "$dir"; done
+          cd "$dir"
+          ./rulic version
+          out="$(./rulidot --distro none --exec 'echo rulidot-$((40 + 2))')"
+          echo "$out"
+          [[ "$out" == *rulidot-42* ]]
+
+      - name: Start the binaries
+        if: ${{ runner.os == 'Windows' }}
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          RID: ${{ matrix.rid }}
+          DOTNET_BUNDLE_EXTRACT_BASE_DIR: ${{ runner.temp }}\bundle
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP start
+          foreach ($tool in 'rulidot', 'rulic') {
+            Expand-Archive "artifacts/binaries/$tool-$env:VERSION-$env:RID.zip" -DestinationPath $dir -Force
+          }
+          Set-Location $dir
+          ./rulic.exe version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $out = ./rulidot.exe --distro none --exec 'echo rulidot-$((40 + 2))'
+          $out
+          if (-not ($out -match 'rulidot-42')) { exit 1 }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries-${{ matrix.rid }}
+          path: artifacts/binaries/
+          if-no-files-found: error
+
   publish:
     name: Publish
-    needs: pack
-    if: inputs.publish
-    runs-on: ubuntu-latest
+    needs: [version, pack, binaries]
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release
     permissions:
       contents: write # the tag and the GitHub release
       id-token: write # nuget.org Trusted Publishing
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: packages
           path: packages
 
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binaries-*
+          path: binaries
+          merge-multiple: true
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
 
       # A short-lived API key (an hour), requested just before the push
       - name: NuGet login
         id: login
-        uses: NuGet/login@v1
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         with:
           user: ${{ secrets.NUGET_USER }}
 
@@ -149,13 +325,14 @@ jobs:
 
       - name: Create the GitHub release
         env:
-          VERSION: ${{ needs.pack.outputs.version }}
-          PRERELEASE: ${{ needs.pack.outputs.prerelease }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          (cd binaries && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt)
           flags=()
           [[ "$PRERELEASE" == "true" ]] && flags+=(--prerelease)
-          gh release create "v$VERSION" packages/*.nupkg \
+          gh release create "v$VERSION" binaries/* packages/*.nupkg \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "v$VERSION" \

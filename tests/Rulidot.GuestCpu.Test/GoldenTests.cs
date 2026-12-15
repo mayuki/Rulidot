@@ -28,7 +28,7 @@ public class GoldenTests
     {
         bool il = name.StartsWith("fuzz-il", StringComparison.Ordinal) || name.StartsWith("fuzz-own", StringComparison.Ordinal);
         if (il) Assert.SkipUnless(CpuEngine.IlSupported, "blocks as CIL need a 64-bit process that compiles dynamic code");
-        else Assert.SkipUnless(CpuEngine.IsSupported, "the engine makes x64 code (AVX2, BMI) and arm64 code, for Linux and Windows");
+        else Assert.SkipUnless(CpuEngine.IsSupported, "the engine makes x64 code (AVX2, BMI) and arm64 code, where the host lets the process run it");
         // Each back end has its own files: which instructions have a translation, and which cases are handed
         // back to the interpreter, is each one's own, and both are part of what is digested
         bool arm = !il && CpuEngine.DefaultHost == System.Runtime.InteropServices.Architecture.Arm64;

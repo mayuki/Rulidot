@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Testcontainers" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rulidot.Testcontainers\Rulidot.Testcontainers.csproj" />
+  </ItemGroup>
+
+  <!-- The image and registry of the container tests: no network -->
+  <ItemGroup>
+    <Compile Include="..\Rulidot.Containers.Test\FakeRegistry.cs" Link="Shared\FakeRegistry.cs" />
+    <Compile Include="..\Rulidot.Containers.Test\TestImage.cs" Link="Shared\TestImage.cs" />
+  </ItemGroup>
+
+  <!-- As the package does: its module initializer starts Rulidot before any test (TestStartup.cs gives it the options) -->
+  <Import Project="..\..\src\Rulidot.Testcontainers\buildTransitive\Rulidot.Testcontainers.targets" />
+
+</Project>

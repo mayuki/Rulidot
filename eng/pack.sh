@@ -6,7 +6,9 @@
 #   eng/pack.sh artifacts/packages -p:Version=0.1.0
 #
 # OUTPUT defaults to artifacts/packages. The projects are packed one by one: the solution has a Windows-only project
-# (src/Rulidot.Desktop.Windows) that is not packed and does not build elsewhere.
+# (src/Rulidot.Desktop.Windows) that is not packed and does not build elsewhere. Rulidot.Aspire.Hosting takes the
+# native builds of its docker that are in artifacts/docker-cli (eng/build-docker-cli.sh; or
+# -p:RulidotDockerCliNativeDirectory=...), and has the framework-dependent one in any case.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,6 +24,8 @@ projects=(
   Rulidot
   Rulidot.Containers
   Rulidot.Containers.DockerApi
+  Rulidot.Aspire.Hosting
+  Rulidot.Testcontainers
   Rulidot.Cli
   Rulidot.Containers.Cli
 )

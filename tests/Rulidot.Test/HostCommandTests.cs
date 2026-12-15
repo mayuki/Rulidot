@@ -250,6 +250,27 @@ public class HostCommandTests(HostCommandMachine fixture) : IClassFixture<HostCo
             """.ReplaceLineEndings("\n"), r.StandardOutput);
     }
 
+    /// <summary>A managed file system mounted inside a host directory's mount hides that part of it: its paths have no host path.</summary>
+    [Fact]
+    public async Task APathInAManagedMountHasNoHostPath()
+    {
+        await using var mount = await fixture.Machine.MountAsync(new EmptyFileSystem(), "/work/managed", cancellationToken: Token);
+        var r = await fixture.RunAsync("whereis /work/managed /work/managed/x /work/sub");
+        Assert.Equal("/work/managed -> none\n/work/managed/x -> none\n/work/sub -> sub\n", r.StandardOutput);
+    }
+
+    private sealed class EmptyFileSystem : Rulidot.Devices.ManagedFileSystem
+    {
+        public override ValueTask<Rulidot.Devices.ManagedFileInfo> GetInfoAsync(string path, CancellationToken cancellationToken)
+            => path == "/" ? new(new Rulidot.Devices.ManagedFileInfo(Rulidot.Devices.ManagedFileType.Directory)) : throw new Rulidot.Devices.FileSystemException(Rulidot.Devices.LinuxErrno.ENOENT);
+
+        public override ValueTask<IReadOnlyList<Rulidot.Devices.ManagedDirectoryEntry>> ReadDirectoryAsync(string path, CancellationToken cancellationToken)
+            => new([]);
+
+        public override ValueTask<Rulidot.Devices.ManagedFile> OpenAsync(string path, Rulidot.Devices.ManagedFileOpenContext context, CancellationToken cancellationToken)
+            => throw new Rulidot.Devices.FileSystemException(Rulidot.Devices.LinuxErrno.ENOENT);
+    }
+
     [Fact]
     public async Task HostProgramsRunInTheMountedDirectory()
     {
