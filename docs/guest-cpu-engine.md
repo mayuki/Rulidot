@@ -2443,19 +2443,58 @@ and stage-1 tables in Arm's format made from kwemu's Sv48 ones, kept right by th
 (`kw_set_pgd` and the flushes). Against it:
 
 - The budget cannot be counted exactly. A timer would end the slices, which loosens kwemu's contract.
-- Every system call and every fault is an exit of microseconds, and the SDK script has 2.0 M TLB fills alone; the
+- Every system call and every fault is an exit of microseconds (25 on the Snapdragon X measured below), unless a
+  host thread answers them through memory that both sides share, and the SDK script has 2.0 M TLB fills alone; the
   tables would have to outlive the turns of address spaces.
 - It runs only where it is let: `/dev/kvm` and its permissions, nested virtualization in a cloud's machines,
   macOS's hypervisor entitlement, the Windows feature turned on.
 
 So it would be a tier above the translator where it is available, not one in its place.
 
-`eng/whp-arm64` measures the pieces on Windows on Arm before any of them goes into the engine. It times the exits (a
-write to an unmapped page, HVC), a stage-2 fault that the host maps, and reads and writes of the processor's
-registers. It times an SVC and a data abort that an EL1 shim takes inside the machine, and a system call passed to a
-host thread through a mailbox without an exit. It tries WHvCancelRunVirtualProcessor and the virtual timer's interrupt
-as ends of a slice, and runs the same functions at EL0 in the machine and in the host's process. It has not been run
-on Windows on Arm yet ([its README](../eng/whp-arm64/README.md)).
+`eng/whp-arm64` measures the pieces on Windows on Arm before any of them goes into the engine
+([its README](../eng/whp-arm64/README.md)). It times the exits (a write to an unmapped page, HVC), a stage-2 fault
+that the host maps, and reads and writes of the processor's registers. It times an SVC and a data abort that an EL1
+shim takes inside the machine, and a system call passed to a host thread through a mailbox without an exit. It tries
+WHvCancelRunVirtualProcessor and the virtual timer's interrupt as ends of a slice, and runs the same functions at EL0
+in the machine and in the host's process. On a Snapdragon X (Qualcomm Oryon, MIDR 0x511F0011) under Windows 11 on
+Arm, one virtual processor:
+
+| | |
+|---|---|
+| HVC #0 that the hypervisor answers (PSCI_VERSION) | 302 ns |
+| An exit to the process and back: HVC #1, or a write to an unmapped page, the PC stepped by the host | 25 µs |
+| A call that reads or writes the processor's registers (the PC alone, or X0–X17 at once) | 11–20 µs |
+| A stage-2 fault: the exit, the page mapped (10 µs of it) and the run again | 37 µs |
+| SVC from EL0 to the shim and back | 20 ns |
+| A data abort from EL0 that the shim maps | 128 ns |
+| A system call that the shim hands to a host thread through the mailbox, answered | 94 ns |
+| WHvCancelRunVirtualProcessor until the run returns, and the run again until the guest runs (medians of 300) | 8 µs and 18 µs; the slowest 1.5 ms |
+| The virtual timer's interrupt, from its deadline to the shim's handler | 13–15 µs; single ones up to 4 ms |
+| The same functions at EL0 in the machine, for the host's process | 1.08 times (a dependent multiply, random reads in 1 MiB, sequential reads); 1.25 times (random reads in 64 MiB) |
+
+- **Nothing but the slices may leave the machine.** An exit costs eight times x64's (2.9 to 3.0 µs, below), and
+  about 11 µs of it is the call that steps the PC past the HVC or the store, which the platform leaves at the
+  instruction. HVC #0 is the hypervisor's (PSCI, SMCCC, Hyper-V's hypercalls) and costs 0.3 µs: what is slow is the
+  way out to the process. 200,000 system calls would take 5 s by exits, and 19 ms by the mailbox besides the
+  kernel's own work. Only the form without exits can pay (x64's `spin`, below): the guest's memory mapped at stage 2
+  once (one reservation of the host's, one WHvMapGpaRange), stage-1 tables in the machine that the shim keeps, and
+  faults and system calls handed to the kernel through the mailbox, for a second core while the guest runs. The
+  host cannot invalidate the machine's TLB; the processor that made a system call can, on its way back, and
+  TLBI ...IS reaches the partition's other processors without an exit (not measured).
+- **A timer ends the slices, not the host.** The virtual timer's interrupt reaches the shim 13 to 15 µs after its
+  deadline (the means, 36 µs at 1 ms and 15 µs at 100 µs, are pulled up by one late interrupt in each run: 4.2 and
+  2.6 ms). A cancel and the run again cost 26 µs, with a tail of 1.5 ms. What an interrupt costs EL0 is not known:
+  the run without interrupts that it is measured against was not steady (the run at 1 ms came out ahead of it).
+- **Computing in the machine costs 8 %, and 25 % where the TLB misses.** 8 % with no memory at all is not the
+  paging. The run in the process was on whatever processor the scheduler gave it, and the Snapdragon's clusters do
+  not reach the same clocks, so it may be that (not known yet). The 16 % more of random reads in 64 MiB is the walk
+  through both stages, with 4 KiB pages in each.
+
+What decides it is not measured yet: how much slower the translator's code is on the same machine. `eng/a64x` runs
+on Linux x64 only; the same workloads in Rulidot and in WSL 2 (arm64 Linux in Hyper-V's virtual machine, a ceiling
+of this approach where the guest computes) would say it. Not measured either: WHvRequestInterrupt as a cheaper way
+than a cancel to call a running processor back, TLBI ...IS between two virtual processors, and large pages for the
+host's memory behind stage 2.
 
 ## Generated code in a virtual machine on x64: a prototype
 
