@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- WinExe: no console window on Windows (the same as Exe elsewhere) -->
+    <OutputType>WinExe</OutputType>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <!-- No dynamic PGO, as in Rulidot.Cli. -->
+    <TieredPGO>false</TieredPGO>
+    <Description>Linux GUI apps of a Rulidot guest as windows of the host's desktop (Windows, Linux, macOS): an Avalonia host for the Wayland compositor.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Avalonia.Fonts.Inter" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rulidot\Rulidot.csproj" />
+    <ProjectReference Include="..\Rulidot.Wayland\Rulidot.Wayland.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rulidot.Desktop.Avalonia.Test" />
+  </ItemGroup>
+
+</Project>

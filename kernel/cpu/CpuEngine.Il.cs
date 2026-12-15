@@ -52,6 +52,8 @@ public sealed unsafe partial class CpuEngine
     // ---- code made when it is hot, compiled in the background (CpuEngineOptions.IlHot) ----
 
     private readonly ConcurrentQueue<(Block Block, nint Entry, int Generation)> _ilMade = new();
+    // How many it holds, about: the run loop asks at every block it looks up, and the queue's own answer is a call
+    private int _ilMadeCount;
     private int _ilGeneration;
     private long _ilStretches, _ilInstalled, _ilPendingHits;
     private readonly Block _notMade = new(); // (what LookupOrMake gives for code that is not made yet)
@@ -201,6 +203,7 @@ public sealed unsafe partial class CpuEngine
             try { entry = il.Compile(dm); }
             catch (Exception) { entry = 0; } // (the interpreter's, then, as code without a translation)
             _ilMade.Enqueue((b, entry, generation));
+            Interlocked.Increment(ref _ilMadeCount);
         });
     }
 
@@ -209,6 +212,7 @@ public sealed unsafe partial class CpuEngine
     {
         while (_ilMade.TryDequeue(out var made))
         {
+            Interlocked.Decrement(ref _ilMadeCount);
             Block b = made.Block;
             if (made.Generation != _ilGeneration) continue;
             if (b.Replaces is { } replaced) { Install(replaced, b, made.Entry); continue; }

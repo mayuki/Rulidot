@@ -5,6 +5,13 @@
   <ItemGroup>
     <!-- The lowest Aspire that src/Rulidot.Aspire.Hosting supports (what its package depends on); the tests run a later one -->
     <PackageVersion Include="Aspire.Hosting" Version="13.6.5" />
+    <!-- The desktop app on Avalonia (src/Rulidot.Desktop.Avalonia) and its tests -->
+    <PackageVersion Include="Avalonia" Version="12.2.1" />
+    <PackageVersion Include="Avalonia.Desktop" Version="12.2.1" />
+    <PackageVersion Include="Avalonia.Fonts.Inter" Version="12.2.1" />
+    <PackageVersion Include="Avalonia.Headless" Version="12.2.1" />
+    <PackageVersion Include="Avalonia.Skia" Version="12.2.1" />
+    <PackageVersion Include="Avalonia.Themes.Fluent" Version="12.2.1" />
     <PackageVersion Include="System.CommandLine" Version="3.0.1" />
     <PackageVersion Include="Testcontainers" Version="4.17.0" />
     <PackageVersion Include="xunit.v3" Version="4.0.4" />
