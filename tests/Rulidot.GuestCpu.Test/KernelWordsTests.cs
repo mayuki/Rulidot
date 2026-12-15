@@ -82,6 +82,33 @@ public unsafe class KernelWordsTests
     }
 
     [Fact]
+    public void TheHostsHypervisorIsAskedForByNameAndRefusedWithWhy()
+    {
+        using var kernel = new Kernel();
+        Assert.Equal(-1, kernel.Option("hypervisor=maybe"));
+        Assert.Contains("auto", kernel.Said);
+        Assert.Equal(-1, kernel.Option("hypervisor_mode=fast"));
+        Assert.Contains("latency", kernel.Said);
+        Assert.Equal(0, kernel.Option("hypervisor=auto"));
+        Assert.Equal(0, kernel.Option("hypervisor_mode=efficiency"));
+        Assert.Equal(0, kernel.Option("engine=interpreter"));
+        // (no machine code, so no virtual machine: as ever, and the log says why)
+        Assert.Equal(["the guest CPU engine, its interpreter alone"], kernel.Lines(0));
+        Assert.Contains(kernel.Lines(1), note => note.Contains("no virtual machine") && note.Contains("interpreter"));
+        Assert.Equal(-1, kernel.Option("hypervisor=off"));
+    }
+
+    [Fact]
+    public void AHypervisorThatIsRequiredAndCannotBeHadStopsTheCpuBeingMade()
+    {
+        using var kernel = new Kernel();
+        Assert.Equal(0, kernel.Option("hypervisor=required"));
+        Assert.Equal(0, kernel.Option("engine=interpreter"));
+        var refused = Assert.Throws<InvalidOperationException>(() => kernel.Lines(0));
+        Assert.Contains("required", refused.Message);
+    }
+
+    [Fact]
     public void TheCpusOfOneMemoryAreMadeAndClosedEachForItself()
     {
         using var first = new Kernel();

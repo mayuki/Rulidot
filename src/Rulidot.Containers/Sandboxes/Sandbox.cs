@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text;
 using Rulidot.Containers.Images;
 using Rulidot.Devices;
+using Rulidot.Host;
 using Rulidot.Networking;
 
 namespace Rulidot.Containers.Sandboxes;
@@ -20,6 +21,8 @@ internal sealed record SandboxOptions
     public bool Precompile { get; init; } = true;
     public Action<KernelPrecompileProgress>? PrecompileProgress { get; init; }
     public Action<string>? Log { get; init; }
+    public GuestCpuHypervisor Hypervisor { get; init; }
+    public GuestCpuHypervisorMode HypervisorMode { get; init; }
 
     /// <summary>The volumes' disks, attached after the container's (wdb, wdc, ...; made from the template when missing).</summary>
     public IReadOnlyList<string> Volumes { get; init; } = [];
@@ -128,6 +131,8 @@ internal sealed class Sandbox : IAsyncDisposable
                 PrecompilerOptions = new KernelPrecompilerOptions { Progress = options.PrecompileProgress },
                 ConsoleCaptureLimit = 64 * 1024,
                 Log = options.Log,
+                Hypervisor = options.Hypervisor,
+                HypervisorMode = options.HypervisorMode,
             });
             var sandbox = new Sandbox(machine, network, options.NetworkBackend, [.. disks], layers);
             await machine.StartAsync(cancellationToken);

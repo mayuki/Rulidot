@@ -79,10 +79,18 @@ public sealed class CpuEngineOptions
     /// A prototype: generated code runs in a virtual machine of the Windows Hypervisor Platform (Hypervisor.cs), and
     /// reaches guest memory at [R15 + address] through the machine's page tables, which the engine fills from the
     /// guest's as it fills the TLB: no look into a TLB in generated code (CpuEngine.Hypervisor.cs). Windows on x64,
-    /// machine code (RULIDOT_CPU_WHP=1). Several CPUs (<see cref="Peers"/>) share the machine: a virtual processor
-    /// each in one partition.
+    /// machine code (KernelCpu's hypervisor). Several CPUs (<see cref="Peers"/>) share the machine: a virtual
+    /// processor each in one partition. Where the machine cannot be had, the engine runs its code as ever.
     /// </summary>
     public bool Hypervisor { get; init; }
+    /// <summary>With <see cref="Hypervisor"/>: a machine that cannot be had is an error, not the engine's code as ever.</summary>
+    public bool HypervisorRequired { get; init; }
+    /// <summary>
+    /// With <see cref="Hypervisor"/>: every way out of generated code and every page fault is an exit (the
+    /// efficiency mode); otherwise the virtual processor stays in the machine on a thread of its own and the two
+    /// hand calls and faults to each other through memory (the latency mode, Hypervisor.Spin.cs).
+    /// </summary>
+    public bool HypervisorEfficiency { get; init; }
     /// <summary>With <see cref="Hypervisor"/>: how many CPUs the machine may have, which is how many virtual processors its partition is made with.</summary>
     public int HypervisorProcessors { get; init; } = 1;
     /// <summary>Leave generated code after every block (lock-step checks).</summary>
