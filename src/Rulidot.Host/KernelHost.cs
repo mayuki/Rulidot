@@ -126,10 +126,10 @@ public sealed record KernelOptions
     public KernelSnapshot? Restore { get; init; }
 
     /// <summary>
-    /// With <see cref="Restore"/>: the host directory for each mount the snapshot has (<see cref="VsockSnapshot.Mounts"/>),
-    /// by guest path and read-only as it was. Each mount continues on it with its open files opened again by path
-    /// (<see cref="KernelHost.RestoredMounts"/>); a restore without one for each mount of the snapshot, or with one for
-    /// a path the snapshot has nothing mounted at, is refused.
+    /// With <see cref="Restore"/>: the file system for each mount the snapshot has (<see cref="VsockSnapshot.Mounts"/>), a
+    /// host directory or a <see cref="ManagedFileSystem"/>, by guest path and read-only as it was. Each mount continues on
+    /// it with its open files opened again by path (<see cref="KernelHost.RestoredMounts"/>); a restore without one for
+    /// each mount of the snapshot, or with one for a path the snapshot has nothing mounted at, is refused.
     /// </summary>
     public IReadOnlyList<HostMount> RestoreMounts { get; init; } = [];
 }
@@ -1007,9 +1007,9 @@ public sealed class KernelHost : IDisposable
         foreach (var m in saved)
         {
             var given = _options.RestoreMounts.FirstOrDefault(g => g.GuestPath == m.GuestPath)
-                ?? throw new SnapshotException($"snapshot: the snapshot has {m.HostDirectory} mounted at {m.GuestPath}, which this machine is not given (RestoreMounts)");
+                ?? throw new SnapshotException($"snapshot: the snapshot has {(m.IsManaged ? $"a {nameof(ManagedFileSystem)}" : m.HostDirectory)} mounted at {m.GuestPath}, which this machine is not given (RestoreMounts)");
             if (given.ReadOnly != m.ReadOnly) throw new SnapshotException($"snapshot: the mount at {m.GuestPath} is {(m.ReadOnly ? "" : "not ")}read-only in the snapshot");
-            if (!Directory.Exists(given.HostDirectory)) throw new SnapshotException($"snapshot: the mount at {m.GuestPath}: {given.HostDirectory} is not a directory");
+            if (given.FileSystem is null && !Directory.Exists(given.HostDirectory)) throw new SnapshotException($"snapshot: the mount at {m.GuestPath}: {given.HostDirectory} is not a directory");
         }
         foreach (var g in _options.RestoreMounts)
         {
@@ -1040,7 +1040,7 @@ public sealed class KernelHost : IDisposable
             foreach (var m in vsock.Mounts)
             {
                 var given = _options.RestoreMounts.First(g => g.GuestPath == m.GuestPath);
-                var fileSystem = new HostDirectoryFileSystem(given.HostDirectory);
+                var fileSystem = given.FileSystem ?? new HostDirectoryFileSystem(given.HostDirectory);
                 _restoredMounts.Add(FileServer.Restore(m, fileSystem, Vsock!.Adopt(m.Connection)));
             }
             _vsockDevice.KeepConnections(vsock.Mounts.Select(m => (m.Connection.RemotePort, m.Connection.LocalPort)));

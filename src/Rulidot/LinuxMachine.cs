@@ -157,17 +157,19 @@ public sealed record LinuxMachineOptions
     /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="FreePageReporting"/>; no <see cref="Gpu"/>), and runs on the
     /// snapshot's CPUs: <see cref="Cpus"/>, <see cref="MemoryMiB"/>, <see cref="CommandLine"/>,
     /// <see cref="ExtraCommandLine"/> and <see cref="Initrd"/> do not apply. <see cref="LinuxMachine.StartAsync"/> fails
-    /// with a <see cref="SnapshotException"/> naming what does not match. Mounts survive, given their directories again
+    /// with a <see cref="SnapshotException"/> naming what does not match. Mounts survive, given their file systems again
     /// (<see cref="RestoreMounts"/>); programs and port forwards of the old machine do not (their vsock connections are
     /// reset in the guest), nor do the guest's TCP connections.
     /// </summary>
     public KernelSnapshot? Restore { get; init; }
     /// <summary>
-    /// With <see cref="Restore"/>: the host directory for each mount the snapshot has (<see cref="VsockSnapshot.Mounts"/>),
-    /// by guest path and read-only as it was. Each continues where it was, with the guest's open files opened again by
-    /// path, and is in <see cref="LinuxMachine.Mounts"/> once the machine started. A restore without one for each mount of
-    /// the snapshot, or with one for a path the snapshot has nothing mounted at, is refused (<see cref="LinuxMachine.MountAsync"/>
-    /// mounts more).
+    /// With <see cref="Restore"/>: the file system for each mount the snapshot has (<see cref="VsockSnapshot.Mounts"/>), by
+    /// guest path and read-only as it was: a host directory (<c>new HostMount(directory, guestPath)</c>) or a
+    /// <see cref="ManagedFileSystem"/> (<c>new HostMount(fileSystem, guestPath)</c>). Each continues where it was, with
+    /// the guest's open files opened again on it by path (what a <see cref="ManagedFile"/> held is not in the snapshot:
+    /// the file system keeps what it needs), and is in <see cref="LinuxMachine.Mounts"/> once the machine started. A
+    /// restore without one for each mount of the snapshot, or with one for a path the snapshot has nothing mounted at,
+    /// is refused (<see cref="LinuxMachine.MountAsync(string, string, bool, CancellationToken)"/> mounts more).
     /// </summary>
     public IReadOnlyList<HostMount> RestoreMounts { get; init; } = [];
 
@@ -460,7 +462,7 @@ public sealed class LinuxMachine : IAsyncDisposable
             lock (_mountLock)
             {
                 foreach (var export in _host.RestoredMounts)
-                    _mounts.Add(new GuestMount(this, server, export, ((HostDirectoryFileSystem)export.FileSystem).Root, export.GuestPath!));
+                    _mounts.Add(new GuestMount(this, server, export, export.GuestPath!));
             }
         }
         lock (_lock)
@@ -749,7 +751,11 @@ public sealed class LinuxMachine : IAsyncDisposable
     private readonly Lock _mountLock = new();
     private readonly List<GuestMount> _mounts = [];
 
-    /// <summary>The host directories mounted in the guest: by <see cref="MountAsync"/>, and those a restore continued (<see cref="LinuxMachineOptions.RestoreMounts"/>).</summary>
+    /// <summary>
+    /// The file systems mounted in the guest: by <see cref="MountAsync(string, string, bool, CancellationToken)"/> and
+    /// <see cref="MountAsync(ManagedFileSystem, string, bool, CancellationToken)"/>, and those a restore continued
+    /// (<see cref="LinuxMachineOptions.RestoreMounts"/>).
+    /// </summary>
     public IReadOnlyList<GuestMount> Mounts
     {
         get { lock (_mountLock) return [.. _mounts]; }
@@ -768,9 +774,39 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// <exception cref="GuestMountException">The guest could not mount it (its message says why).</exception>
     public async Task<GuestMount> MountAsync(string hostDirectory, string guestPath, bool readOnly = false, CancellationToken cancellationToken = default)
     {
-        if (!guestPath.StartsWith('/') || guestPath.Contains('\0')) throw new ArgumentException($"bad guest path {guestPath}", nameof(guestPath));
+        CheckGuestPath(guestPath);
         RequireVsock();
-        var fileSystem = new HostDirectoryFileSystem(hostDirectory);
+        return await MountCoreAsync(new HostDirectoryFileSystem(hostDirectory), guestPath, readOnly, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Mounts <paramref name="fileSystem"/> at <paramref name="guestPath"/> in the guest (9P2000.L over vsock, as a host
+    /// directory is; the guest's <c>kwbox 9p</c> mounts it, creating the directory if needed): every lookup, listing,
+    /// open, read, write and change a guest program makes below it is answered by <paramref name="fileSystem"/>
+    /// (docs/managed-file-systems.md). Read-only answers every change with EROFS before the file system sees it. One
+    /// file system may be mounted several times, in one machine or several. Waits for the guest while it boots.
+    /// </summary>
+    /// <remarks>
+    /// A snapshot keeps the mount (when no request of it is in flight); a restore is given the file system again
+    /// (<see cref="LinuxMachineOptions.RestoreMounts"/>).
+    /// </remarks>
+    /// <exception cref="GuestMountException">The guest could not mount it (its message says why).</exception>
+    public async Task<GuestMount> MountAsync(ManagedFileSystem fileSystem, string guestPath, bool readOnly = false, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        CheckGuestPath(guestPath);
+        RequireVsock();
+        return await MountCoreAsync(fileSystem, guestPath, readOnly, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void CheckGuestPath(string guestPath)
+    {
+        ArgumentNullException.ThrowIfNull(guestPath);
+        if (!guestPath.StartsWith('/') || guestPath.Contains('\0')) throw new ArgumentException($"bad guest path {guestPath}", nameof(guestPath));
+    }
+
+    private async Task<GuestMount> MountCoreAsync(ManagedFileSystem fileSystem, string guestPath, bool readOnly, CancellationToken cancellationToken)
+    {
         var server = _host.FileServer;
         var export = server.Add(fileSystem, readOnly, guestPath);
         try
@@ -794,7 +830,7 @@ public sealed class LinuxMachine : IAsyncDisposable
             server.Remove(export);
             throw;
         }
-        var mount = new GuestMount(this, server, export, fileSystem.Root, guestPath);
+        var mount = new GuestMount(this, server, export, guestPath);
         lock (_mountLock) _mounts.Add(mount);
         return mount;
     }

@@ -9,6 +9,10 @@ public sealed class HostDirectoryFileSystemTests : IDisposable
     private readonly string _outside = Directory.CreateTempSubdirectory("rulidot-9p-outside-").FullName;
     private readonly HostDirectoryFileSystem _fs;
 
+    private static readonly ManagedFileOpenContext ReadOnly = new(FileAccess.Read, false, 1000);
+    private static readonly ManagedFileOpenContext ReadWrite = new(FileAccess.ReadWrite, false, 1000);
+    private static readonly UnixFileMode NewFileMode = (UnixFileMode)0x1A4, NewDirectoryMode = (UnixFileMode)0x1ED;
+
     public HostDirectoryFileSystemTests()
     {
         File.WriteAllText(Path.Combine(_outside, "secret.txt"), "secret");
@@ -23,53 +27,76 @@ public sealed class HostDirectoryFileSystemTests : IDisposable
         Directory.Delete(_outside, recursive: true);
     }
 
-    private static int ErrnoOf(Action action) => Errno.Of(Assert.ThrowsAny<Exception>(action));
+    // Every call of the host directory completes synchronously
+    private static T Done<T>(ValueTask<T> task)
+    {
+        Assert.True(task.IsCompleted);
+        return task.GetAwaiter().GetResult();
+    }
+
+    private static void Done(ValueTask task)
+    {
+        Assert.True(task.IsCompleted);
+        task.GetAwaiter().GetResult();
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static LinuxErrno ErrnoOf(Action action) => Errno.Of(Assert.ThrowsAny<Exception>(action));
+
+    private ManagedFileInfo Info(string path) => Done(_fs.GetInfoAsync(path, Ct));
 
     [Fact]
-    public void FilesAndDirectories()
+    public async Task FilesAndDirectories()
     {
-        Assert.Equal(P9FileType.Directory, _fs.GetAttr("/").Type);
-        var hello = _fs.GetAttr("/hello.txt");
-        Assert.Equal((P9FileType.File, 5L), (hello.Type, hello.Size));
-        Assert.Equal(["dir", "hello.txt"], _fs.ReadDir("/").Select(e => e.Name).Order());
+        Assert.Equal(ManagedFileType.Directory, Info("/").Type);
+        var hello = Info("/hello.txt");
+        Assert.Equal((ManagedFileType.File, 5L), (hello.Type, hello.Size));
+        Assert.NotNull(hello.Version); // host files are cached in the guest
+        Assert.NotEqual(0u, hello.Version);
+        Assert.Equal(["dir", "hello.txt"], Done(_fs.ReadDirectoryAsync("/", Ct)).Select(e => e.Name).Order());
 
-        using (var f = _fs.Create("/dir/new.txt", 0x1A4))
+        await using (var f = Done(_fs.CreateAsync("/dir/new.txt", NewFileMode, ReadWrite, Ct)))
         {
-            f.Write(0, "abcdef"u8);
-            f.SetSize(3);
+            Assert.Equal(6, Done(f.WriteAsync(0, "abcdef"u8.ToArray(), Ct)));
+            Done(f.SetLengthAsync(3, Ct));
             var buffer = new byte[10];
-            Assert.Equal(3, f.Read(0, buffer));
+            Assert.Equal(3, Done(f.ReadAsync(0, buffer, Ct)));
             Assert.Equal("abc"u8.ToArray(), buffer[..3]);
+            Assert.Equal(3, Done(f.GetInfoAsync(Ct))!.Size);
         }
-        Assert.Equal(Errno.EEXIST, ErrnoOf(() => _fs.Create("/dir/new.txt", 0x1A4).Dispose()));
-        Assert.Equal(Errno.ENOENT, ErrnoOf(() => _fs.GetAttr("/missing")));
-        Assert.Equal(Errno.EISDIR, ErrnoOf(() => _fs.Open("/dir", true, false, false)));
+        Assert.Equal(LinuxErrno.EEXIST, ErrnoOf(() => Done(_fs.CreateAsync("/dir/new.txt", NewFileMode, ReadWrite, Ct))));
+        Assert.Equal(LinuxErrno.ENOENT, ErrnoOf(() => Info("/missing")));
+        Assert.Equal(LinuxErrno.EISDIR, ErrnoOf(() => Done(_fs.OpenAsync("/dir", ReadOnly, Ct))));
 
-        _fs.Mkdir("/dir/sub", 0x1ED);
-        Assert.Equal(Errno.EEXIST, ErrnoOf(() => _fs.Mkdir("/dir/sub", 0x1ED)));
-        Assert.Equal(Errno.ENOTEMPTY, ErrnoOf(() => _fs.Remove("/dir", directory: true)));
-        Assert.Equal(Errno.ENOTDIR, ErrnoOf(() => _fs.Remove("/hello.txt", directory: true)));
-        _fs.Remove("/dir/sub", directory: true);
+        Done(_fs.CreateDirectoryAsync("/dir/sub", NewDirectoryMode, Ct));
+        Assert.Equal(LinuxErrno.EEXIST, ErrnoOf(() => Done(_fs.CreateDirectoryAsync("/dir/sub", NewDirectoryMode, Ct))));
+        Assert.Equal(LinuxErrno.ENOTEMPTY, ErrnoOf(() => Done(_fs.DeleteAsync("/dir", directory: true, Ct))));
+        Assert.Equal(LinuxErrno.ENOTDIR, ErrnoOf(() => Done(_fs.DeleteAsync("/hello.txt", directory: true, Ct))));
+        Done(_fs.DeleteAsync("/dir/sub", directory: true, Ct));
 
-        _fs.Rename("/dir/new.txt", "/hello.txt"); // replaces the file
-        Assert.Equal(3, _fs.GetAttr("/hello.txt").Size);
-        Assert.Equal(Errno.ENOENT, ErrnoOf(() => _fs.GetAttr("/dir/new.txt")));
-        Assert.Equal(Errno.EISDIR, ErrnoOf(() => _fs.Rename("/hello.txt", "/dir")));
-        _fs.Rename("/dir", "/renamed");
+        Done(_fs.RenameAsync("/dir/new.txt", "/hello.txt", Ct)); // replaces the file
+        Assert.Equal(3, Info("/hello.txt").Size);
+        Assert.Equal(LinuxErrno.ENOENT, ErrnoOf(() => Info("/dir/new.txt")));
+        Assert.Equal(LinuxErrno.EISDIR, ErrnoOf(() => Done(_fs.RenameAsync("/hello.txt", "/dir", Ct))));
+        Done(_fs.RenameAsync("/dir", "/renamed", Ct));
         Assert.True(Directory.Exists(Path.Combine(_root, "renamed")));
 
-        _fs.SetAttr("/hello.txt", null, 1, null, new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc));
-        var a = _fs.GetAttr("/hello.txt");
+        var time = new DateTimeOffset(2020, 1, 2, 3, 4, 5, TimeSpan.Zero);
+        uint? before = Info("/hello.txt").Version;
+        Done(_fs.SetInfoAsync("/hello.txt", new ManagedFileChanges { Size = 1, LastWriteTime = time }, Ct));
+        var a = Info("/hello.txt");
         Assert.Equal(1, a.Size);
-        Assert.Equal(new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc), a.ModifyTime);
+        Assert.Equal(time, a.LastWriteTime);
+        Assert.NotEqual(before, a.Version); // the guest's cached data goes
     }
 
     [Fact]
     public void BadPathsAreRefused()
     {
-        Assert.Equal(Errno.EINVAL, ErrnoOf(() => _fs.GetAttr("relative")));
-        Assert.Equal(Errno.EINVAL, ErrnoOf(() => _fs.GetAttr("/dir/../hello.txt")));
-        Assert.Equal(Errno.EINVAL, ErrnoOf(() => _fs.GetAttr("/./hello.txt")));
+        Assert.Equal(LinuxErrno.EINVAL, ErrnoOf(() => Info("relative")));
+        Assert.Equal(LinuxErrno.EINVAL, ErrnoOf(() => Info("/dir/../hello.txt")));
+        Assert.Equal(LinuxErrno.EINVAL, ErrnoOf(() => Info("/./hello.txt")));
     }
 
     [Fact]
@@ -80,22 +107,38 @@ public sealed class HostDirectoryFileSystemTests : IDisposable
         Directory.CreateSymbolicLink(Path.Combine(_root, "out"), _outside);
 
         // The links themselves are visible and readable as links
-        Assert.Equal(P9FileType.Symlink, _fs.GetAttr("/secret").Type);
-        Assert.Equal(Path.Combine(_outside, "secret.txt"), _fs.ReadLink("/secret"));
-        Assert.Contains(("out", P9FileType.Symlink), _fs.ReadDir("/"));
+        Assert.Equal(ManagedFileType.SymbolicLink, Info("/secret").Type);
+        Assert.Equal(Path.Combine(_outside, "secret.txt"), Done(_fs.ReadSymbolicLinkAsync("/secret", Ct)));
+        Assert.Contains(new ManagedDirectoryEntry("out", ManagedFileType.SymbolicLink), Done(_fs.ReadDirectoryAsync("/", Ct)));
 
         // ... but never followed: not as the final name, not as a directory on the way
-        Assert.Equal(Errno.ELOOP, ErrnoOf(() => _fs.Open("/secret", true, false, false)));
-        Assert.Equal(Errno.ESTALE, ErrnoOf(() => _fs.GetAttr("/out/secret.txt")));
-        Assert.Equal(Errno.ESTALE, ErrnoOf(() => _fs.Open("/out/secret.txt", true, false, false)));
-        Assert.Equal(Errno.ESTALE, ErrnoOf(() => _fs.Create("/out/planted.txt", 0x1A4)));
-        Assert.Equal(Errno.ESTALE, ErrnoOf(() => _fs.ReadDir("/out/x")));
+        Assert.Equal(LinuxErrno.ELOOP, ErrnoOf(() => Done(_fs.OpenAsync("/secret", ReadOnly, Ct))));
+        Assert.Equal(LinuxErrno.ESTALE, ErrnoOf(() => Info("/out/secret.txt")));
+        Assert.Equal(LinuxErrno.ESTALE, ErrnoOf(() => Done(_fs.OpenAsync("/out/secret.txt", ReadOnly, Ct))));
+        Assert.Equal(LinuxErrno.ESTALE, ErrnoOf(() => Done(_fs.CreateAsync("/out/planted.txt", NewFileMode, ReadWrite, Ct))));
+        Assert.Equal(LinuxErrno.ESTALE, ErrnoOf(() => Done(_fs.ReadDirectoryAsync("/out/x", Ct))));
         Assert.False(File.Exists(Path.Combine(_outside, "planted.txt")));
 
         // A symlink made by the guest is just a link on the host; removing it leaves its target alone
-        _fs.Symlink("/mine", "/etc/passwd");
-        Assert.Equal("/etc/passwd", _fs.ReadLink("/mine"));
-        _fs.Remove("/out", directory: false);
+        Done(_fs.CreateSymbolicLinkAsync("/mine", "/etc/passwd", Ct));
+        Assert.Equal("/etc/passwd", Done(_fs.ReadSymbolicLinkAsync("/mine", Ct)));
+        Done(_fs.DeleteAsync("/out", directory: false, Ct));
         Assert.True(Directory.Exists(_outside));
+    }
+
+    [Fact]
+    public void ErrorsMapToLinuxErrno()
+    {
+        Assert.Equal(LinuxErrno.EACCES, Errno.Of(new FileSystemException(LinuxErrno.EACCES)));
+        Assert.Equal(LinuxErrno.EIO, Errno.Of(new FileSystemException((LinuxErrno)512), out bool unexpected));
+        Assert.True(unexpected);
+        Assert.Equal(LinuxErrno.EIO, Errno.Of(new FileSystemException(LinuxErrno.EIO), out unexpected));
+        Assert.False(unexpected);
+        Assert.Equal(LinuxErrno.ENOENT, Errno.Of(new FileNotFoundException()));
+        Assert.Equal(LinuxErrno.EACCES, Errno.Of(new UnauthorizedAccessException()));
+        Assert.Equal(LinuxErrno.EOPNOTSUPP, Errno.Of(new NotSupportedException()));
+        Assert.Equal(LinuxErrno.ETIMEDOUT, Errno.Of(new TimeoutException()));
+        Assert.Equal(LinuxErrno.EIO, Errno.Of(new InvalidOperationException(), out unexpected));
+        Assert.True(unexpected);
     }
 }

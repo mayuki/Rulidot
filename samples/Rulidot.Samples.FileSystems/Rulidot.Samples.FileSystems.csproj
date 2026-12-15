@@ -1,0 +1,13 @@
+<!-- Managed file systems: file trees that C# serves to the guest (docs/managed-file-systems.md). Run it from the
+     repository, which has the kernel: dotnet run (-c Release) with this project. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <!-- As the CLI's (src/Rulidot.Cli): no dynamic PGO, which compiles the kernel's interpreter loop into slower code -->
+    <TieredPGO>false</TieredPGO>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rulidot\Rulidot.csproj" />
+  </ItemGroup>
+</Project>
