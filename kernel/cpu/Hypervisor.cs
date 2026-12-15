@@ -253,6 +253,9 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     /// <summary>The platform's part of the report (<see cref="Report"/>), from "; " on, or "".</summary>
     protected virtual string ReportPlatform() => "";
 
+    /// <summary>What the platform counted of its own, as a line for a host's log (KVM's statistics); null: nothing.</summary>
+    public virtual string? PlatformCounts() => null;
+
     // ---- guest-physical memory ----
 
     /// <summary>

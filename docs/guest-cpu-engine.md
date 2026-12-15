@@ -2688,6 +2688,11 @@ the same, its page tables, calls and page faults too; where KVM meets the host d
   processor on a thread of the machine's own that every call was handed to and back (as without exits, but the
   thread sleeping) took 102 s for the whole run against 74: two wakeups of a thread a call cost more than the
   grace periods.
+- *What KVM counts of its own*: the host's log (`-v`) has a line of KVM's statistics (KVM_GET_STATS_FD) that are
+  not 0, of the engine's virtual processors and of the VM: the exits KVM takes itself (`exits`, `irq_exits`), the
+  faults of the machine's memory in its own paging (`pf_taken`, `pf_fixed`), and the host's pages it maps, by size
+  (`pages_4k`, `pages_2m`), which the host sees nothing of otherwise; and the report says how long the host took
+  to answer the machine's page faults.
 - *Where there is no machine to have*, the engine's code runs as ever and the host's log says why, after
   `RULIDOT_CPU_KVM: generated code cannot run in a virtual machine here:`. As `/dev/kvm cannot be opened:
   Permission denied`, where the user is not in the group of `/dev/kvm` (`kvm` as a rule: `sudo usermod -aG kvm

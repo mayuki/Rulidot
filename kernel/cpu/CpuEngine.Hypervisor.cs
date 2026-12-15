@@ -32,6 +32,8 @@ public sealed unsafe partial class CpuEngine
     private ulong _vmFaultPc;
     private int _vmFaultGive;
     private long _vmGuestFaults;
+    // The host's time with the machine's page faults: from the fault in the mailbox (or at the exit) to the answer
+    private long _vmAnswerTicks;
 
     /// <summary>Blocks reach guest memory at [R15 + address], with no look into the TLB: a fixed offset, or a virtual machine.</summary>
     internal bool Direct => Opt.FixedOffset || _vm is not null;
@@ -148,6 +150,7 @@ public sealed unsafe partial class CpuEngine
             {
                 throw new InvalidOperationException(e.Message + Where(e.Rip), e);
             }
+            long answer = System.Diagnostics.Stopwatch.GetTimestamp();
             ulong linear = f.Address, rip = f.Rip, rflags = f.Rflags;
             uint error = f.ErrorCode;
             // The guest's address: the linear one less the base, which wraps for the upper half of 48 bits. (A
@@ -167,6 +170,7 @@ public sealed unsafe partial class CpuEngine
                     throw new InvalidOperationException($"a page fault at {linear:x} came again after its page was mapped{Where(rip)}");
                 lastFault = linear; lastRip = rip;
                 VmFaultAround(address >> 12);
+                _vmAnswerTicks += System.Diagnostics.Stopwatch.GetTimestamp() - answer;
                 vm.Resume();
                 continue;
             }
@@ -182,6 +186,7 @@ public sealed unsafe partial class CpuEngine
             _vmFaultGive = info & (RecFlags - 1);
             // NZCV in the host's flags alone: in its stored form, as LAHF and SETO make it (the way out leaves it)
             if ((info & RecFlags) != 0) *(ushort*)(_state + SFlags) = (ushort)((rflags & 0xFF) << 8 | (rflags >> 11 & 1));
+            _vmAnswerTicks += System.Diagnostics.Stopwatch.GetTimestamp() - answer;
             vm.Redirect((ulong)_maps[info >> RecMapShift].FaultExit);
             lastFault = ulong.MaxValue;
         }
@@ -271,5 +276,7 @@ public sealed unsafe partial class CpuEngine
 
     public string? HypervisorReport => _vm is null
         ? _vmRefused is null ? null : $"[host] cpu: no virtual machine for generated code, which runs as ever: {_vmRefused}"
-        : _vm.Report() + $"; {_vmGuestFaults:N0} guest faults, {_vmPrefilled:N0} of their pages mapped before the guest ran again, {_vmAround:N0} pages mapped around page faults";
+        : _vm.Report() + $"; {_vmGuestFaults:N0} guest faults, {_vmPrefilled:N0} of their pages mapped before the guest ran again, {_vmAround:N0} pages mapped around page faults; "
+            + $"the host answered the machine's page faults in {System.Diagnostics.Stopwatch.GetElapsedTime(0, _vmAnswerTicks).TotalMilliseconds:F0} ms"
+            + (_vm.PlatformCounts() is { } counts ? "\n" + counts : "");
 }

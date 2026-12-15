@@ -44,7 +44,7 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
     private const nuint KvmGetApiVersion = 0xAE00, KvmCreateVm = 0xAE01, KvmCheckExtension = 0xAE03, KvmGetVcpuMmapSize = 0xAE04,
         KvmGetSupportedCpuid = 0xC008AE05, KvmCreateVcpu = 0xAE41, KvmSetUserMemoryRegion = 0x4020AE46, KvmSetTssAddr = 0xAE47,
         KvmRun = 0xAE80, KvmGetRegs = 0x8090AE81, KvmSetRegs = 0x4090AE82, KvmGetSregs = 0x8138AE83, KvmSetSregs = 0x4138AE84,
-        KvmSetCpuid2 = 0x4008AE90, KvmSetXcrs = 0x4188AEA7;
+        KvmSetCpuid2 = 0x4008AE90, KvmSetXcrs = 0x4188AEA7, KvmGetStatsFd = 0xAECE;
     private const int CapUserMemory = 3, CapNrMemslots = 10, CapXcrs = 56, CapImmediateExit = 136;
 
     // Exit reasons (KVM_EXIT_*), and the parts of struct kvm_run that are read: the reason, and its union
@@ -680,6 +680,69 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
         }
     }
 
+    /// <summary>
+    /// KVM's own counts (its binary statistics, KVM_GET_STATS_FD, from Linux 5.14): of this engine's virtual
+    /// processors, summed, and of the VM, those that are not 0. What KVM does that the host does not see: the exits
+    /// it takes itself, the faults of the machine's memory in its own paging (EPT, NPT: pf_taken, pf_fixed), the
+    /// pages of the host's that it maps, by their size (pages_4k, pages_2m).
+    /// </summary>
+    public override string? PlatformCounts()
+    {
+        Dictionary<string, ulong> processors = [];
+        foreach (Lane lane in _allLanes)
+            if (Statistics(lane.Vcpu, cumulativeOnly: true) is { } of)
+                foreach ((string name, ulong value) in of) processors[name] = processors.GetValueOrDefault(name) + value;
+        Dictionary<string, ulong>? vm = _partition != 0 ? Statistics((int)_partition, cumulativeOnly: false) : null;
+        if (processors.Count == 0 && vm is null) return null;
+        static string List(Dictionary<string, ulong> counts)
+            => string.Join(", ", counts.Where(c => c.Value != 0).Select(c => $"{c.Key} {c.Value:N0}"));
+        return $"[host] cpu: KVM's own counts: of the virtual processors {List(processors)}; of the VM {(vm is null ? "none" : List(vm))}";
+    }
+
+    /// <summary>KVM's statistics of a VM or a virtual processor by name, those of one value each (not the histograms); null: none to read.</summary>
+    private static Dictionary<string, ulong>? Statistics(int fd, bool cumulativeOnly)
+    {
+        int stats = ioctl(fd, KvmGetStatsFd, 0);
+        if (stats < 0) return null;
+        try
+        {
+            // struct kvm_stats_header: flags, name_size, num_desc, id_offset, desc_offset, data_offset
+            uint* header = stackalloc uint[6];
+            if (pread(stats, header, 24, 0) != 24) return null;
+            int nameSize = (int)header[1], count = (int)header[2], descSize = 16 + nameSize;
+            // struct kvm_stats_desc each: flags (its type in the low four bits: 0 cumulative, 1 instant, 2 peak, 3 and 4
+            // histograms), exponent, size (how many values), offset (in the data), bucket_size, and its name
+            byte[] descs = new byte[count * descSize];
+            int dataBytes = 0;
+            fixed (byte* d = descs)
+            {
+                if (pread(stats, d, (nuint)descs.Length, header[4]) != descs.Length) return null;
+                for (int i = 0; i < count; i++)
+                    dataBytes = Math.Max(dataBytes, (int)*(uint*)(d + i * descSize + 8) + 8 * *(ushort*)(d + i * descSize + 6));
+            }
+            byte[] data = new byte[dataBytes];
+            Dictionary<string, ulong> counts = [];
+            fixed (byte* d = descs)
+            fixed (byte* v = data)
+            {
+                if (pread(stats, v, (nuint)dataBytes, header[5]) != dataBytes) return null;
+                for (int i = 0; i < count; i++)
+                {
+                    byte* desc = d + i * descSize;
+                    uint type = *(uint*)desc & 0xF;
+                    if (*(ushort*)(desc + 6) != 1 || type > 2 || cumulativeOnly && type != 0) continue;
+                    string name = Marshal.PtrToStringUTF8((nint)(desc + 16)) ?? "";
+                    counts[name] = *(ulong*)(v + *(uint*)(desc + 8));
+                }
+            }
+            return counts;
+        }
+        finally
+        {
+            close(stats);
+        }
+    }
+
     protected override string ReportPlatform()
     {
         int slots;
@@ -700,6 +763,7 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
 
     [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)] private static partial int open(string path, int flags);
     [LibraryImport("libc", SetLastError = true)] private static partial int close(int fd);
+    [LibraryImport("libc", SetLastError = true)] private static partial nint pread(int fd, void* buffer, nuint count, long offset);
     [LibraryImport("libc", SetLastError = true)] private static partial int fcntl(int fd, int command, int argument);
     [LibraryImport("libc", SetLastError = true)] private static partial int ioctl(int fd, nuint request, nint argument);
     [LibraryImport("libc", SetLastError = true)] private static partial nint mmap(nint address, nuint length, int protection, int flags, int fd, nint offset);
