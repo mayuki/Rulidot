@@ -1,0 +1,122 @@
+# Building, Testing & Packaging
+
+## Prerequisites
+
+- **.NET 10 SDK** or later (`global.json` selects Microsoft.Testing.Platform / xUnit v3).
+- The repository already contains the compiled Linux kernel (`kernel/unkernel.wasm`) and its saved CIL assemblies (`kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll`), so you can build and run immediately without a C/LLVM toolchain.
+- Optional:
+  - **OpenGL 3D on Windows:** run `eng/fetch-virglrenderer.ps1` (see [Linux GUI Apps](desktop.md#3d-acceleration-virglrenderer)).
+  - **Building the kernel from source (Linux):** clang 21+ with lld/LLVM tools, cmake, ninja, gcc, make, flex, bison, bc, m4, perl, python3, and Node.js (see [kernel/SOURCE.md](../kernel/SOURCE.md)).
+
+## Repository Layout
+
+### Libraries & Applications (`src/` & `kernel/cpu/`)
+
+| Project | Description |
+|---|---|
+| `src/Rulidot.Runtime` | WebAssembly parser, Wasm-to-CIL compiler (`Reflection.Emit`, dynamic or saved assemblies), linear memory, instantiation |
+| `src/Rulidot.Host` | Kernel host: WASI, `unkernel` imports, task switching, IRQs, console, devices (block, vsock, 9P, network, shm, virtio-gpu, virtio-balloon, rlcdev) |
+| `src/Rulidot` | Public API: `LinuxMachine`, guest processes, port forwarding, mounts, host commands, distro images, kernel precompiler |
+| `src/Rulidot.Kernel` | NuGet packaging project for `kernel/` (`unkernel.wasm`, saved CIL assemblies) and `Rulidot.Kernel.Cpu.dll` (`buildTransitive`) |
+| `kernel/cpu` | Guest AArch64 CPU engine (`Rulidot.Kernel.Cpu.dll`, GPL-2.0-or-later) and `kw_emu.c` |
+| `src/Rulidot.Cli` | The `rulidot` console CLI |
+| `src/Rulidot.Containers` | OCI container engine: image references, registry client, erofs layer store, per-container sandboxes, guest agent, volumes, networks |
+| `src/Rulidot.Containers.Cli` | The `rulic` Docker-like CLI and daemon command |
+| `src/Rulidot.Containers.DockerApi` | Docker Engine API 1.48 server (HTTP/1.1 over Unix socket, named pipe, or TCP) with built-in Testcontainers Ryuk emulation |
+| `src/Rulidot.Containers.DockerCli` | Native AOT `docker` CLI look-alike over the Engine API for Aspire's DCP |
+| `src/Rulidot.Aspire.Hosting` | Aspire integration (`UseRulidotContainers()`) with bundled `docker` shim (`buildTransitive`) |
+| `src/Rulidot.Testcontainers` | Testcontainers integration with auto-start module initializer (`buildTransitive`) |
+| `src/Rulidot.Wayland` | Platform-independent Wayland compositor over vsock + `kwshm` |
+| `src/Rulidot.Desktop.Windows` | Windows WPF desktop host for Linux GUI apps |
+| `src/Rulidot.Desktop.Avalonia` | Cross-platform Avalonia desktop host for Linux GUI apps (Windows, Linux, macOS) |
+| `src/Rulidot.Tools.Inspect` | Prints Wasm imports, exports, and instruction statistics as JSON |
+
+### Tests, Samples & Tooling
+
+| Path | Description |
+|---|---|
+| `tests/Rulidot.Runtime.Test` | Wasm-to-CIL compiler unit tests |
+| `tests/Rulidot.GuestCpu.Test` | Guest CPU engine unit tests and Unicorn-recorded golden fuzz tests |
+| `tests/Rulidot.Host.Test` | Task switcher, devices, 9P, managed filesystems, network stack, virtio, GPU, and snapshot unit tests |
+| `tests/Rulidot.Test` | End-to-end kernel boot, SMP, snapshots, devices, host commands, and guest .NET integration tests |
+| `tests/Rulidot.Containers.Test` | Container engine, registry, network, Docker Engine API, and Testcontainers integration tests |
+| `tests/Rulidot.Aspire.Hosting.Test` | Aspire integration tests (options, cleanup, `docker` shim, and live DCP run) |
+| `tests/Rulidot.Testcontainers.Test` | Testcontainers auto-start module initializer end-to-end tests |
+| `tests/Rulidot.Wayland.Test` | Wayland compositor unit tests against a scripted relay |
+| `tests/Rulidot.Desktop.Avalonia.Test` | Avalonia desktop window, popup, and input unit tests on Avalonia's headless platform |
+| `tests/guest` | Guest .NET test apps (runtime checks and ASP.NET Core app), built into `artifacts/guest` |
+| `samples/Rulidot.Aspire.Sample` | Aspire AppHost using `UseRulidotContainers()` (not in solution; requires Aspire CLI) |
+| `samples/Rulidot.Containers.AspireCheck` | Self-checking Aspire AppHost against `rulic daemon` (not in solution; requires Aspire & Docker CLIs) |
+| `samples/Rulidot.Samples.FileSystems` | Managed file system examples (in-memory tree with live log, directory cache, inter-VM wormhole) |
+| `kernel/` | `unkernel.wasm`, saved CIL (`unkernel.cil.dll`, `unkernel.smp.cil.dll`), `cpu/`, `patches/`, `SOURCE.md`, `COPYING` |
+| `upstream/manifest.json` | Pinned upstream `unkernel` commit, release version, and SHA-256 hashes |
+| `eng/` | Tool/packaging targets, `pack.sh`, `publish-binary.sh`, kernel build/update scripts, `build-docker-cli.sh`, `a64x` CPU harness |
+
+## Running Tests
+
+```bash
+dotnet test
+```
+
+Notes on test coverage and environment-dependent tests:
+- Uses **Microsoft.Testing.Platform** (xUnit v3), configured in `global.json`.
+- On non-Windows hosts, test projects can be run individually (as CI does) because `Rulidot.Desktop.Windows` is Windows-only:
+  ```bash
+  for project in tests/*/*.Test.csproj; do dotnet test --project "$project" -c Release; done
+  ```
+- Alpine and Debian integration tests download distro images on first run (skipped if offline).
+- The Aspire DCP integration test runs when the Aspire CLI's DCP is on `PATH` (or `RULIDOT_DCP_PATH`), and is skipped otherwise.
+- Guest .NET Native AOT tests require `eng/build-guest-aot.sh` first; the long-running guest SDK test requires `eng/fetch-guest-sdk.sh` and `dotnet test -- --explicit on`.
+- 3D GPU tests run only when `virglrenderer` has been fetched and host OpenGL is available.
+
+## Updating or Rebuilding the Kernel
+
+The saved CIL assemblies (`kernel/unkernel.cil.dll` and `kernel/unkernel.smp.cil.dll`) are keyed to the source hash of `src/Rulidot.Runtime`. After modifying the compiler, Rulidot automatically falls back to compiling at startup until you refresh the saved assemblies:
+
+```bash
+# POSIX
+eng/update-kernel.sh
+
+# Windows PowerShell
+eng/update-kernel.ps1
+```
+
+To rebuild `kernel/unkernel.wasm` from upstream `unkernel` + `kernel/patches/` + `kernel/cpu/kw_emu.c` (Linux), run `eng/build-kernel.sh`. See [kernel/SOURCE.md](../kernel/SOURCE.md) for full details.
+
+## Packaging & Releases
+
+### Packing NuGet Packages Locally
+
+```bash
+eng/pack.sh artifacts/packages -p:Version=0.1.0
+```
+
+Version defaults to `VersionPrefix` in `Directory.Build.props` (override with `-p:VersionSuffix=preview.1` or `-p:Version=...`).
+
+| Package | Project | License | Notes |
+|---|---|---|---|
+| `Rulidot.Runtime`, `Rulidot.Host`, `Rulidot`, `Rulidot.Containers`, `Rulidot.Containers.DockerApi` | `src/` | MIT | Core libraries (`Rulidot` depends on `Rulidot.Kernel`) |
+| `Rulidot.Kernel` | `src/Rulidot.Kernel` | GPL-2.0-only (CPU: GPL-2.0-or-later) | Places `kernel/` and `Rulidot.Kernel.Cpu.dll` beside apps via `buildTransitive` (`RulidotKernelFiles=false` / `RulidotKernelCpuBeside=false` opt out) |
+| `Rulidot.Cli` (`rulidot`), `rulic` | `src/Rulidot.Cli`, `src/Rulidot.Containers.Cli` | MIT + GPL-2.0 | Framework-dependent .NET tools bundling the kernel (`eng/RulidotTool.targets`) |
+| `Rulidot.Aspire.Hosting` | `src/Rulidot.Aspire.Hosting` | MIT | Includes framework-dependent and per-RID Native AOT `docker` shims (`eng/build-docker-cli.sh`) |
+| `Rulidot.Testcontainers` | `src/Rulidot.Testcontainers` | MIT | Includes auto-start module initializer (`RulidotTestcontainersAutoStart=false` opts out); requires Testcontainers 4.14.0+ |
+
+`Rulidot.Wayland`, `Rulidot.Desktop.Windows`, `Rulidot.Desktop.Avalonia`, and `Rulidot.Tools.Inspect` are not packed.
+
+### Single-File Binaries
+
+Each release publishes standalone `rulidot` and `rulic` executables for `linux-x64`, `linux-arm64`, `win-x64`, and `win-arm64` (no .NET runtime required):
+
+```bash
+eng/publish-binary.sh rulidot linux-x64 0.1.0 artifacts/binaries
+```
+
+Because the host loads the kernel, CPU engine, and runtime assemblies as files, single-file executables extract their bundle (~100 MB) on first launch to `~/.net` (`%TEMP%\.net` on Windows, or `DOTNET_BUNDLE_EXTRACT_BASE_DIR`).
+
+### Release Workflow
+
+Releases are triggered manually via [`.github/workflows/release.yml`](../.github/workflows/release.yml) (`Actions → Release → Run workflow`):
+1. Builds Native AOT `docker` shims for `linux-x64`, `linux-arm64`, `osx-arm64`, `osx-x64`, `win-x64`, and `win-arm64`.
+2. Runs the test suite and packs all NuGet packages.
+3. Builds and smoke-tests single-file `rulidot` and `rulic` binaries on each target OS/arch.
+4. Pushes packages to nuget.org (via Trusted Publishing) and creates GitHub release `v<version>` with packages, binaries, and `SHA256SUMS.txt`.
