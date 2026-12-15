@@ -69,10 +69,16 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     /// Whether this process can have such a machine: Windows or Linux on x64, with the platform there and usable
     /// (asked the first time this is: KVM's /dev/kvm is opened then, and stays so).
     /// </summary>
-    public static bool IsAvailable => s_available.Value;
+    public static bool IsAvailable => Unavailable is null;
 
-    private static readonly Lazy<bool> s_available = new(() => RuntimeInformation.ProcessArchitecture == Architecture.X64
-        && (OperatingSystem.IsWindows() ? WhpHypervisor.Probe() : OperatingSystem.IsLinux() && KvmHypervisor.Probe()));
+    /// <summary>Why this process cannot have such a machine, for a host's log (null: it can; <see cref="IsAvailable"/>).</summary>
+    public static string? Unavailable => s_unavailable.Value;
+
+    private static readonly Lazy<string?> s_unavailable = new(() => RuntimeInformation.ProcessArchitecture != Architecture.X64
+        ? $"this process is {RuntimeInformation.ProcessArchitecture}, and the machine's code is x64"
+        : OperatingSystem.IsWindows() ? WhpHypervisor.Probe()
+        : OperatingSystem.IsLinux() ? KvmHypervisor.Probe()
+        : $"{RuntimeInformation.OSDescription} has neither the Windows Hypervisor Platform nor KVM");
 
     /// <summary>The platform's machine (<see cref="Hypervisor(bool, object[])"/>).</summary>
     public static Hypervisor Create(bool spin, object[]? share, int processors)

@@ -48,7 +48,7 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
     private const uint ExitIo = 2, ExitHlt = 5, ExitMmio = 6, ExitShutdown = 8, ExitFailEntry = 9, ExitIntr = 10, ExitInternalError = 17, ExitMemoryFault = 39;
     private const int RunImmediateExit = 1, RunExitReason = 8, RunData = 32;
     private const int RegsSize = 144, SregsSize = 312, XcrsSize = 392;
-    private const int Eintr = 4, Eagain = 11, E2big = 7, Efault = 14;
+    private const int Eperm = 1, Enoent = 2, Eintr = 4, Enxio = 6, E2big = 7, Eagain = 11, Eacces = 13, Efault = 14, Enodev = 19;
 
     // /dev/kvm, what is learned of it once, and of the host's processor
     private static int s_kvm = -1, s_runBytes, s_slots, s_physicalBits;
@@ -74,20 +74,39 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
     /// <summary>With exits, the mailbox serves calls and page faults just the same (the exceptions are the machine's own).</summary>
     public override bool Mailbox => true;
 
-    /// <summary>Whether this process can have such a machine: Linux on x64 with /dev/kvm there and usable.</summary>
-    internal static bool Probe()
+    /// <summary>
+    /// Whether this process can have such a machine: Linux on x64 with /dev/kvm there and usable. Null if so, else
+    /// why not, for a host's log.
+    /// </summary>
+    internal static string? Probe()
     {
         try
         {
             int fd = open("/dev/kvm", ORdWr | OCloExec);
-            if (fd < 0) return false;
-            int run = ioctl(fd, KvmGetVcpuMmapSize, 0);
-            byte[]? cpuid = ioctl(fd, KvmGetApiVersion, 0) == 12 && ioctl(fd, KvmCheckExtension, CapUserMemory) > 0 && run > 0 ? SupportedCpuid(fd) : null;
-            if (cpuid is null)
+            if (fd < 0)
             {
-                close(fd);
-                return false;
+                int error = Marshal.GetLastPInvokeError();
+                return $"/dev/kvm cannot be opened: {Marshal.GetPInvokeErrorMessage(error)}" + error switch
+                {
+                    Eacces or Eperm => " (to use KVM a user is in the group of /dev/kvm, kvm as a rule: sudo usermod -aG kvm $USER, then log in again)",
+                    Enoent or Enxio or Enodev => " (KVM is not loaded: the module kvm_intel or kvm_amd, which needs virtualization on in the firmware"
+                        + " or, in a virtual machine, nested virtualization)",
+                    _ => "",
+                };
             }
+            // (what failed, with the error; /dev/kvm closed)
+            string Failed(string what, bool error = true)
+            {
+                string why = error ? $": {Marshal.GetLastPInvokeErrorMessage()}" : "";
+                close(fd);
+                return what + why;
+            }
+            int version = ioctl(fd, KvmGetApiVersion, 0);
+            if (version != 12) return Failed($"KVM's API is version {version}, not 12", error: version < 0);
+            if (ioctl(fd, KvmCheckExtension, CapUserMemory) <= 0) return Failed("KVM has no KVM_CAP_USER_MEMORY", error: false);
+            int run = ioctl(fd, KvmGetVcpuMmapSize, 0);
+            if (run <= 0) return Failed("KVM_GET_VCPU_MMAP_SIZE failed", error: run < 0);
+            if (SupportedCpuid(fd) is not { } cpuid) return Failed("KVM_GET_SUPPORTED_CPUID failed");
             s_kvm = fd;
             s_runBytes = run;
             s_cpuid = cpuid;
@@ -96,11 +115,11 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
             int slots = ioctl(fd, KvmCheckExtension, CapNrMemslots);
             s_slots = slots > 0 ? slots : 32;
             s_physicalBits = PhysicalBits(cpuid);
-            return true;
+            return null;
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
         {
-            return false;
+            return $"libc cannot be called: {e.Message}";
         }
     }
 
@@ -140,7 +159,7 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
     /// <param name="processors">The VM's virtual processors at most, where this engine makes it: one for each CPU the machine may have.</param>
     public KvmHypervisor(bool spin, object[]? share, int processors) : base(spin, share)
     {
-        if (!IsAvailable) throw new PlatformNotSupportedException("KVM is not available (Linux on x64, with /dev/kvm there and usable)");
+        if (Unavailable is { } why) throw new PlatformNotSupportedException($"KVM is not available: {why}");
         Open(processors);
     }
 

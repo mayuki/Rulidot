@@ -29,17 +29,30 @@ internal sealed unsafe partial class WhpHypervisor : Hypervisor
     private readonly ulong* _values; // 16 bytes a register
     private int _count;
 
-    /// <summary>Whether this process can have such a machine: Windows on x64 with the platform's feature on.</summary>
-    internal static bool Probe()
+    /// <summary>
+    /// Whether this process can have such a machine: Windows on x64 with the platform's feature on and the hypervisor
+    /// running (WHvCapabilityCodeHypervisorPresent). Null if so, else why not, for a host's log.
+    /// </summary>
+    internal static string? Probe()
     {
         try
         {
-            uint present = 0, written;
-            return WHvGetCapability(0, &present, 4, &written) >= 0 && present != 0;
+            // (the buffer as large as a 64-bit value, as the capabilities ask; this one is a BOOL)
+            ulong present = 0;
+            uint written;
+            int result = WHvGetCapability(0, &present, sizeof(ulong), &written);
+            return result < 0 ? $"WHvGetCapability(WHvCapabilityCodeHypervisorPresent) failed: {Marshal.GetExceptionForHR(result, -1)?.Message} (0x{result:X8})"
+                : (uint)present == 0 ? "the Windows hypervisor is not running (the Windows Hypervisor Platform is on, but Windows has not been restarted since,"
+                    + " virtualization is off in the firmware, or bcdedit's hypervisorlaunchtype is off)"
+                : null;
         }
-        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        catch (DllNotFoundException)
         {
-            return false;
+            return "WinHvPlatform.dll is not there: turn on the Windows Hypervisor Platform in Windows features (optionalfeatures.exe) and restart Windows";
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return "WinHvPlatform.dll has no WHvGetCapability (it is from Windows 10, version 1803)";
         }
     }
 
@@ -47,7 +60,7 @@ internal sealed unsafe partial class WhpHypervisor : Hypervisor
     /// <param name="processors">The partition's virtual processors, where this engine makes it: one for each CPU the machine may have.</param>
     public WhpHypervisor(bool spin, object[]? share, int processors) : base(spin, share)
     {
-        if (!IsAvailable) throw new PlatformNotSupportedException("the Windows Hypervisor Platform is not available (Windows on x64, with the feature turned on)");
+        if (Unavailable is { } why) throw new PlatformNotSupportedException($"the Windows Hypervisor Platform is not available: {why}");
         _exit = (byte*)NativeMemory.AlignedAlloc(256, 64);
         _names = (uint*)NativeMemory.Alloc(64 * sizeof(uint));
         _values = (ulong*)NativeMemory.AlignedAlloc(64 * 16, 16);

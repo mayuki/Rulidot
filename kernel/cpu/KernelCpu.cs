@@ -107,7 +107,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         if (backend == CpuBackend.Il && !CpuEngine.IlSupported) backend = CpuBackend.None;
         // (asked for by name and not to be had: said in the log. Without a name the best is taken, silently)
         if (engine is not null && backend != asked)
-            _gaveWay = $"the guest CPU engine cannot be \"{engine}\" in this process ({(asked == CpuBackend.Native ? "it makes x64 code, with AVX2, and arm64 code, for Linux and Windows" : "the runtime compiles no dynamic methods here")}): it is \"{NameOf(backend)}\"";
+            _gaveWay.Add($"the guest CPU engine cannot be \"{engine}\" in this process ({(asked == CpuBackend.Native ? "it makes x64 code, with AVX2, and arm64 code, for Linux and Windows" : "the runtime compiles no dynamic methods here")}): it is \"{NameOf(backend)}\"");
 
         _options = new CpuEngineOptions
         {
@@ -131,7 +131,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             IlHot = Env("RULIDOT_CPU_IL_HOT") is { } hot ? int.Parse(hot) : DefaultIlHot,
             // The engine runs every instruction itself, behind its blocks by its interpreter
             Complete = true,
-            // (a prototype, RULIDOT_CPU_WHP=1 on Windows, RULIDOT_CPU_KVM=1 on Linux: generated code in a virtual
+            // (RULIDOT_CPU_WHP=1 on Windows, RULIDOT_CPU_KVM=1 on Linux: generated code in a virtual
             // machine of the host's hypervisor, with the guest's memory by the machine's page tables; machine code;
             // =spin: without exits, the machine's processor on a thread of its own)
             Hypervisor = HypervisorAsked && backend == CpuBackend.Native && CpuEngine.HypervisorSupported,
@@ -139,9 +139,10 @@ public sealed unsafe partial class KernelCpu : IDisposable
             // (one virtual processor for each CPU the machine may have, in the one partition they share)
             HypervisorProcessors = cpus,
         };
+        // (asked for and not to be had: why, in the log)
         if (HypervisorAsked && !_options.Hypervisor)
-            _gaveWay = $"{GuestCpu.Hypervisor.Variable}: generated code cannot run in a virtual machine here ("
-                + (OperatingSystem.IsWindows() ? "Windows on x64 with the Windows Hypervisor Platform" : "Linux on x64 with /dev/kvm there and usable") + ", machine code)";
+            _gaveWay.Add($"{GuestCpu.Hypervisor.Variable}: generated code cannot run in a virtual machine here: "
+                + (backend != CpuBackend.Native ? $"only the machine code of the engine \"jit\" can, and the guest CPU engine is \"{NameOf(backend)}\"" : CpuEngine.HypervisorUnsupported));
     }
 
     /// <summary>
@@ -171,12 +172,11 @@ public sealed unsafe partial class KernelCpu : IDisposable
     {
         get
         {
-            List<string> notes = [];
-            if (_gaveWay is not null) notes.Add(_gaveWay);
+            List<string> notes = [.. _gaveWay];
             if (MakesCil) notes.Add("the guest CPU engine makes its blocks as CIL for the runtime's JIT");
             if (Interprets) notes.Add("the guest CPU engine makes no blocks: it interprets the guest's code");
             if (ReturnsAreChecked && !_options.Hypervisor) notes.Add("this process has a shadow stack: the guest CPU engine makes the guest's calls and returns jumps");
-            if (_options.Hypervisor) notes.Add($"the guest CPU engine runs its code in a virtual machine of {GuestCpu.Hypervisor.PlatformName} (a prototype, {HypervisorMode})");
+            if (_options.Hypervisor) notes.Add($"the guest CPU engine runs its code in a virtual machine of {GuestCpu.Hypervisor.PlatformName} ({HypervisorMode})");
             return [.. notes];
         }
     }
@@ -188,7 +188,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
     /// <summary>The names a host can ask for an engine by (the constructor's engine).</summary>
     public static string[] Engines => ["interpreter", "il", "jit"];
 
-    private readonly string? _gaveWay;
+    // (what the host asked for and this process cannot give, for the log)
+    private readonly List<string> _gaveWay = [];
 
     private static string NameOf(CpuBackend backend) => backend switch { CpuBackend.None => "interpreter", CpuBackend.Il => "il", _ => "jit" };
 

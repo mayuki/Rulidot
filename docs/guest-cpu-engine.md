@@ -76,7 +76,7 @@ host's side kwemu's JIT, which the comparisons are with.
   kwemu's interpreter as it was built, and at about that interpreter's speed since it goes by a decoded form
   (The interpreter on a decoded form, below). What is left of kwemu is its code in the kernel's file, of which
   the flushes of its own TLBs still run.
-- **In a virtual machine of the Windows Hypervisor Platform or of KVM on x64** (a prototype, `RULIDOT_CPU_WHP` on
+- **In a virtual machine of the Windows Hypervisor Platform or of KVM on x64** (`RULIDOT_CPU_WHP` on
   Windows, `RULIDOT_CPU_KVM` on Linux: Generated code in a virtual machine on x64, below) the engine's code reaches
   guest memory by the processor's own paging, with no TLB in generated code: a quarter to a half less time where
   the guest computes (measured with WHP), but an exit costs three microseconds, twelve system calls' worth, unless
@@ -2628,6 +2628,12 @@ the same, its page tables, calls and page faults too; where KVM meets the host d
   EFER.NXE), XCR0 of x87, SSE and AVX, and the segments of 64-bit mode at CPL 0 (the GDT and IDT on the machine's
   page, a busy TSS that is never read). Without exits the machine's threads keep to the first logical processor of
   each core (`sched_setaffinity`, from `/sys`'s `thread_siblings_list`), as with WHP.
+- *Where there is no machine to have*, the engine's code runs as ever and the host's log says why, after
+  `RULIDOT_CPU_KVM: generated code cannot run in a virtual machine here:`. As `/dev/kvm cannot be opened:
+  Permission denied`, where the user is not in the group of `/dev/kvm` (`kvm` as a rule: `sudo usermod -aG kvm
+  $USER`, and log in again), or `No such file or directory`, where KVM is not loaded (no virtualization in the
+  firmware, or none nested in a virtual machine). WHP's says whether WinHvPlatform.dll is there (the Windows
+  feature) and whether the hypervisor runs.
 
 **Checked**, where no KVM of the hardware's is at hand: in QEMU's emulator (TCG, its `max` processor with SVM and
 nested paging) running Ubuntu's Linux 6.8 with `kvm_amd`, the host's files shared into it. There the tests of

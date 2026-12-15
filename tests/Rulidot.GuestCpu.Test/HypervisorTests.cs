@@ -11,7 +11,7 @@ public unsafe class HypervisorTests
     private const ulong Code = TestMachine.CodeAt, Data = TestMachine.DataAt;
 
     private static void SkipUnlessSupported()
-        => Assert.SkipUnless(CpuEngine.HypervisorSupported, "generated code in a virtual machine needs x64 code and a hypervisor the process can use (WHP, /dev/kvm)");
+        => Assert.SkipWhen(CpuEngine.HypervisorUnsupported is not null, $"generated code cannot run in a virtual machine here: {CpuEngine.HypervisorUnsupported}");
 
     private static CpuEngineOptions InVm(bool spin, CpuEnginePeers? peers = null, int processors = 1, bool complete = false)
         => new() { Hypervisor = true, HypervisorSpin = spin, Peers = peers, HypervisorProcessors = processors, Complete = complete };

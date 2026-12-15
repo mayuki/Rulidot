@@ -43,7 +43,11 @@ public sealed unsafe partial class CpuEngine
     private string? _vmRefused;
 
     /// <summary>Whether this process can run the engine's code in a virtual machine (<see cref="CpuEngineOptions.Hypervisor"/>).</summary>
-    public static bool HypervisorSupported => Hypervisor.IsAvailable && Supports(Architecture.X64);
+    public static bool HypervisorSupported => HypervisorUnsupported is null;
+
+    /// <summary>Why this process cannot run the engine's code in a virtual machine, for a host's log (null: it can).</summary>
+    public static string? HypervisorUnsupported => Hypervisor.Unavailable
+        ?? (Supports(Architecture.X64) ? null : "the engine's x64 code needs a processor with LZCNT, BMI1 and AVX2");
 
     /// <summary>
     /// The machine, made before anything of generated code is (which is made for it). The CPUs of a machine share
