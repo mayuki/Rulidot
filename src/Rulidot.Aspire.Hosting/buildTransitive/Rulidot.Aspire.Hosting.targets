@@ -1,0 +1,102 @@
+<Project>
+
+  <!--
+    Rulidot.Aspire.Hosting: lays Rulidot's `docker` (src/Rulidot.Containers.DockerCli, the Docker CLI look-alike
+    that Aspire's orchestrator runs) in rulidot/bin/ under the AppHost's output directory, where
+    UseRulidotContainers() finds it and puts it first on the PATH that DCP inherits. On build, after the output is
+    copied.
+
+    It is the Native AOT build for the machine's runtime identifier when the package has one (tools/docker/<rid>/,
+    one native file that starts in milliseconds), else the framework-dependent build (tools/docker/any/: docker.dll)
+    with an apphost made from the SDK's for this machine, as the AppHost's own is (it runs on the installed .NET).
+
+      RulidotDockerCli=auto        the default: native when there is one for the runtime identifier, else framework
+      RulidotDockerCli=native      native, or an error
+      RulidotDockerCli=framework   the framework-dependent build
+      RulidotDockerCli=false       lay none (UseRulidotContainers then needs DockerCliDirectory)
+
+    The repository's projects import this file with RulidotDockerCliFrameworkDirectory at
+    src/Rulidot.Containers.DockerCli's output.
+  -->
+  <PropertyGroup>
+    <RulidotDockerCli Condition="'$(RulidotDockerCli)' == ''">auto</RulidotDockerCli>
+    <RulidotDockerCliNativeDirectory Condition="'$(RulidotDockerCliNativeDirectory)' == ''">$(MSBuildThisFileDirectory)../tools/docker/</RulidotDockerCliNativeDirectory>
+    <RulidotDockerCliFrameworkDirectory Condition="'$(RulidotDockerCliFrameworkDirectory)' == ''">$(MSBuildThisFileDirectory)../tools/docker/any/</RulidotDockerCliFrameworkDirectory>
+  </PropertyGroup>
+
+  <Target Name="RulidotCopyDockerCli"
+          AfterTargets="CopyFilesToOutputDirectory"
+          Condition="'$(RulidotDockerCli)' != 'false'"
+          DependsOnTargets="_RulidotResolveDockerCli;_RulidotCopyNativeDockerCli;_RulidotCopyFrameworkDockerCli;_RulidotCreateDockerCliAppHost" />
+
+  <Target Name="_RulidotResolveDockerCli">
+    <PropertyGroup>
+      <_RulidotDockerCliRid>$(AppHostRuntimeIdentifier)</_RulidotDockerCliRid>
+      <_RulidotDockerCliRid Condition="'$(_RulidotDockerCliRid)' == ''">$(RuntimeIdentifier)</_RulidotDockerCliRid>
+      <_RulidotDockerCliRid Condition="'$(_RulidotDockerCliRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</_RulidotDockerCliRid>
+      <_RulidotDockerCliExtension Condition="$(_RulidotDockerCliRid.StartsWith('win'))">.exe</_RulidotDockerCliExtension>
+      <_RulidotDockerCliNativeFile>$(RulidotDockerCliNativeDirectory)$(_RulidotDockerCliRid)/docker$(_RulidotDockerCliExtension)</_RulidotDockerCliNativeFile>
+      <!-- A distribution's own SDK names its distribution (ubuntu.24.04-x64): the portable identifier is the one packed -->
+      <_RulidotDockerCliNativeFile Condition="!Exists('$(_RulidotDockerCliNativeFile)') and '$(NETCoreSdkPortableRuntimeIdentifier)' != ''">$(RulidotDockerCliNativeDirectory)$(NETCoreSdkPortableRuntimeIdentifier)/docker$(_RulidotDockerCliExtension)</_RulidotDockerCliNativeFile>
+      <_RulidotDockerCliNative Condition="'$(RulidotDockerCli)' != 'framework' and Exists('$(_RulidotDockerCliNativeFile)')">true</_RulidotDockerCliNative>
+      <_RulidotDockerCliOutput>$(OutDir)rulidot/bin/</_RulidotDockerCliOutput>
+    </PropertyGroup>
+    <Error Condition="'$(RulidotDockerCli)' == 'native' and '$(_RulidotDockerCliNative)' != 'true'"
+           Text="Rulidot.Aspire.Hosting has no native docker for $(_RulidotDockerCliRid) (RulidotDockerCli=native); leave RulidotDockerCli out for the framework-dependent one." />
+  </Target>
+
+  <Target Name="_RulidotCopyNativeDockerCli" Condition="'$(_RulidotDockerCliNative)' == 'true'">
+    <Copy SourceFiles="$(_RulidotDockerCliNativeFile)"
+          DestinationFolder="$(_RulidotDockerCliOutput)"
+          SkipUnchangedFiles="true"
+          Retries="$(CopyRetryCount)"
+          RetryDelayMilliseconds="$(CopyRetryDelayMilliseconds)" />
+    <!-- What the framework-dependent build left, if it was there before -->
+    <Delete Files="$(_RulidotDockerCliOutput)docker.dll;$(_RulidotDockerCliOutput)docker.runtimeconfig.json;$(_RulidotDockerCliOutput)docker.deps.json" />
+    <ItemGroup>
+      <FileWrites Include="$(_RulidotDockerCliOutput)docker$(_RulidotDockerCliExtension)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_RulidotCopyFrameworkDockerCli" Condition="'$(_RulidotDockerCliNative)' != 'true'">
+    <ItemGroup>
+      <_RulidotDockerCliFrameworkFile Include="$(RulidotDockerCliFrameworkDirectory)docker.dll;$(RulidotDockerCliFrameworkDirectory)docker.runtimeconfig.json;$(RulidotDockerCliFrameworkDirectory)docker.deps.json" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(RulidotDockerCliFrameworkDirectory)docker.dll')"
+           Text="Rulidot's docker is not in $(RulidotDockerCliFrameworkDirectory) (docker.dll)." />
+    <Copy SourceFiles="@(_RulidotDockerCliFrameworkFile)"
+          DestinationFolder="$(_RulidotDockerCliOutput)"
+          SkipUnchangedFiles="true"
+          Retries="$(CopyRetryCount)"
+          RetryDelayMilliseconds="$(CopyRetryDelayMilliseconds)" />
+    <ItemGroup>
+      <FileWrites Include="@(_RulidotDockerCliFrameworkFile->'$(_RulidotDockerCliOutput)%(Filename)%(Extension)')" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The apphost of docker.dll: the SDK's for this machine (the AppHost's runtime identifier), as for the AppHost itself -->
+  <Target Name="_RulidotCreateDockerCliAppHost"
+          Condition="'$(_RulidotDockerCliNative)' != 'true'"
+          DependsOnTargets="_RulidotResolveDockerCliAppHost"
+          Inputs="$(RulidotDockerCliFrameworkDirectory)docker.dll;$(AppHostSourcePath)"
+          Outputs="$(_RulidotDockerCliOutput)docker$(_NativeExecutableExtension)">
+    <CreateAppHost AppHostSourcePath="$(AppHostSourcePath)"
+                   AppHostDestinationPath="$(_RulidotDockerCliOutput)docker$(_NativeExecutableExtension)"
+                   AppBinaryName="docker.dll"
+                   IntermediateAssembly="$(RulidotDockerCliFrameworkDirectory)docker.dll"
+                   EnableMacOSCodeSign="$(_EnableMacOSCodeSign)"
+                   Retries="$(CopyRetryCount)"
+                   RetryDelayMilliseconds="$(CopyRetryDelayMilliseconds)" />
+    <ItemGroup>
+      <FileWrites Include="$(_RulidotDockerCliOutput)docker$(_NativeExecutableExtension)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_RulidotResolveDockerCliAppHost"
+          Condition="'$(_RulidotDockerCliNative)' != 'true'"
+          DependsOnTargets="_GetAppHostPaths;_GetAppHostCreationConfiguration">
+    <Error Condition="'$(AppHostSourcePath)' == '' or !Exists('$(AppHostSourcePath)')"
+           Text="Rulidot's docker needs the SDK's apphost for $(_RulidotDockerCliRid), and there is none (UseAppHost=false?); set RulidotDockerCli=false and UseRulidotContainers' DockerCliDirectory to a docker of your own." />
+  </Target>
+
+</Project>
