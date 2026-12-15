@@ -142,7 +142,13 @@ internal sealed class TaskSwitcher
         dropped?.Baton.Release(here: false);
         wake?.Baton.Release(here: true);
 
-        if (self is null) throw new StackDroppedException(); // prev is dead: its stack unwinds, and the thread is free
+        // prev is dead: its stack unwinds, and the thread is free. Where tasks stay on a processor
+        // (TaskBaton.Settle) it unwinds on the one it has woken the next task on, which takes as long as a
+        // hand-over does. Allowing it its processors first, before the wake-up or after it, is a system call
+        // here and another when the thread is given its next task: measured both ways, a loop of forks took
+        // 0.92 to 1.02 of its time and loops of fork and exec 0.78 to 1.19, nothing either way
+        // (docs/process-start-performance.md, What is left)
+        if (self is null) throw new StackDroppedException();
 
         self.Baton.Wait();
         if (self.Drop) throw new StackDroppedException();

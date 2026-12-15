@@ -12,11 +12,11 @@ namespace Rulidot.Host;
 /// data is in the caches of the processor that the last task ran on. On Linux the wait is a futex, and the waker
 /// first allows the sleeper only the processor it is on itself; the sleeper allows itself its own processors
 /// again, so the scheduler can still move whichever task is running: as soon as it runs, or (a baton that stays)
-/// once it has run for half a millisecond (<see cref="Settle"/>). Tasks that hand over to each other faster than
-/// that stay where they are then, and a hand-over between them is the futex's two system calls and no more:
-/// allowing and disallowing processors was two more, half of what a hand-over cost. A task that is about to wait
-/// for the host and not for another task allows itself its processors first (<see cref="Unplace"/>). Elsewhere
-/// it is a semaphore.
+/// at the kernel's first look at its clock half a millisecond after it woke up (<see cref="Settle"/>). Tasks that
+/// hand over to each other faster than that stay where they are then, and a hand-over between them is the futex's
+/// two system calls and no more: allowing and disallowing processors was two more, half of what a hand-over cost.
+/// A task that is about to wait for the host and not for another task allows itself its processors first
+/// (<see cref="Unplace"/>). Elsewhere it is a semaphore.
 ///
 /// A machine's only CPU has its tasks stay. Those of one CPU among several do not: there the threads of several
 /// CPUs run at once, each CPU's on a processor of its own where the system can find one, and a CPU that idles
@@ -42,8 +42,8 @@ internal abstract partial class TaskBaton : IDisposable
     public abstract void Wait();
 
     /// <summary>
-    /// The owner has run for a while since it woke up: it may run wherever the system finds best again (called by
-    /// the owner, now and then while it runs). Nothing where wake-ups are not placed.
+    /// Called by the owner, now and then while it runs: once it woke up long enough ago, it may run wherever the
+    /// system finds best again. Nothing where wake-ups are not placed.
     /// </summary>
     /// <param name="now">The time, in <see cref="System.Diagnostics.Stopwatch"/>'s ticks.</param>
     public virtual void Settle(long now)
@@ -101,9 +101,9 @@ internal abstract partial class TaskBaton : IDisposable
         // The processors the owner may run on, to go back to after a placed wake-up; null: wake-ups are not placed
         private readonly ulong[]? _allowed;
         private readonly bool _stay;
-        // The one processor the owner is allowed since a placed wake-up (-1: all of its own), and when it was first
-        // seen to run there (0: not yet). Written by whoever wakes the owner, before the wake-up, and by the owner
-        // while it runs.
+        // The one processor the owner is allowed since a placed wake-up (-1: all of its own), and when it last
+        // woke up while it was. Written by whoever wakes the owner, before the wake-up, and by the owner while it
+        // runs.
         private int _placedOn = -1;
         private long _placedAt;
         // For so long a woken task stays where it was woken: tasks that hand over to each other faster than that
@@ -169,15 +169,13 @@ internal abstract partial class TaskBaton : IDisposable
             // The wait returns early for a signal, or at once when the word is no longer 0
             while (Interlocked.CompareExchange(ref *_word, 0, 1) != 1)
                 Syscall(s_calls.Futex, _word, FutexWaitPrivate, 0, 0, 0, 0);
-            _placedAt = 0;
             if (!_stay) Unplace();
+            else if (_placedOn >= 0) _placedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         }
 
         public override void Settle(long now)
         {
-            if (_placedOn < 0) return;
-            if (_placedAt == 0) _placedAt = now;
-            else if (now - _placedAt >= s_settleAfter) Unplace();
+            if (_placedOn >= 0 && now - _placedAt >= s_settleAfter) Unplace();
         }
 
         public override void Unplace()

@@ -226,10 +226,10 @@ that hands over first allowed it only its own processor, and the woken thread al
 processors again as soon as it ran: four system calls a hand-over, of which the two `sched_setaffinity` were half
 the time.
 
-Changed: a woken thread stays where it was woken until it has run for half a millisecond, which it learns where
-the kernel reads its clock (`TaskBaton.Settle`, from `clock_time_get`: at every scheduler decision and at the end
-of every slice). The thread that hands over allows the sleeper its processor only if the sleeper is not there
-already. Two tasks that take turns faster than that (a pipe's ends, a shell and its child) make the futex's two
+Changed: a woken thread stays where it was woken until the kernel's first read of its clock half a millisecond
+after it woke up (`TaskBaton.Settle`, from `clock_time_get`: at every scheduler decision and at the end of every
+slice of guest code, so a little later than the half millisecond). The thread that hands over allows the sleeper
+its processor only if the sleeper is not there already. Two tasks that take turns faster than that (a pipe's ends, a shell and its child) make the futex's two
 calls and no more: the pipe's round went from 6.9 µs to 5.0 with it, `fork` from 47 to 38 µs. A task that
 computes is moved by the scheduler as before, half a millisecond later.
 
@@ -313,7 +313,11 @@ By what the profiles and experiments above say, largest first for a system call,
    with the kernel's help (which page of which file a page of memory is, or a word from the kernel when it frees
    one), which is a change to the contract with the kernel.
 3. **A dead task's stack** is unwound by an exception, which costs 1.3 µs and 0.3 µs a frame on this runtime
-   (`eng/a64x/bench/os/unwind.cs`): 5 µs a process. Managed code has no other way to leave ten frames.
+   (`eng/a64x/bench/os/unwind.cs`): 5 µs a process. Managed code has no other way to leave ten frames. Since
+   tasks stay on a processor, the thread unwinds on the one where it has just woken the next task, and not
+   beside it on another. Letting it go first (a system call there, and one more when the thread gets its next
+   task) was tried before the wake-up and after it: a loop of forks took 0.92 to 1.02 of its time and loops of
+   fork and exec 0.78 to 1.19, six rounds each, which is nothing either way. Left as it is.
 4. **Ways out of generated code in a new address space**: 400 a process on Debian (171 for a jump into a page
    whose slot is empty, 185 for a TLB entry). Each is the unmanaged call's return and the next one's set-up
    beside the work itself.

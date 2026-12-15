@@ -42,6 +42,11 @@ static void *thread_main(void *arg)
     return arg;
 }
 
+static void on_signal(int number)
+{
+    (void)number;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -194,7 +199,7 @@ int main(int argc, char **argv)
         }
     } else if (!strcmp(mode, "signal")) {
         // A signal to oneself, with a handler: a delivery and a sigreturn
-        signal(SIGUSR1, (void (*)(int))thread_main);
+        signal(SIGUSR1, on_signal);
         for (long i = 0; i < n; i++) raise(SIGUSR1);
     } else {
         fprintf(stderr, "osb: unknown mode %s\n", mode);

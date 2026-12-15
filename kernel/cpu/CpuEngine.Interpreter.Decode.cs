@@ -226,11 +226,16 @@ public sealed unsafe partial class CpuEngine
     /// one the interpreter started in, or, for an engine that makes no blocks, another that its loop went on into.
     /// (Not a part of <see cref="Interpret"/>: an op is made once, and that method's frame is entered at every stretch.)
     /// </summary>
+    /// <param name="word">
+    /// The word the op was made of, as the decoder read it (<see cref="Op.Word"/>), and not the memory read once
+    /// more: another CPU may have stored the snapshot's word there in between, and the op of the word before
+    /// would pass for one of the snapshot's.
+    /// </param>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void Decoded(PageCode started, byte* source, byte* at)
+    private void Decoded(PageCode started, byte* source, byte* at, uint word)
     {
         SourcePage? of = started.Source == source ? started.Of : _bySource.GetValueOrDefault((nint)source);
-        if (of is { OpsOfSnapshot: true } && *(uint*)(of.Snapshot + (at - source)) != *(uint*)at) of.OpsOfSnapshot = false;
+        if (of is { OpsOfSnapshot: true } && *(uint*)(of.Snapshot + (at - source)) != word) of.OpsOfSnapshot = false;
     }
 
     /// <summary>Compares a page's ops with what the page holds: an op of another word than is there is no op.</summary>

@@ -411,7 +411,7 @@ public sealed unsafe partial class CpuEngine
                     Op* op = (Op*)(lap.ToOp + ((nint)lap.At << 2));
                     Decode(op, *(uint*)lap.At);
                     if (op->Kind == (byte)Kind.None) op->Kind = (byte)Kind.Slow;
-                    Decoded(page, lap.Source, lap.At);
+                    Decoded(page, lap.Source, lap.At, op->Word);
                     continue;
                 }
                 if (why == Why.Slow)

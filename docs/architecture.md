@@ -317,9 +317,10 @@ Upstream suspends and resumes a Wasm stack per Linux task with JSPI. Rulidot fol
   (`sched_setaffinity`), then wakes it (`KernelOptions.PlaceTasks`, on by default). Left to the scheduler, the
   woken thread goes to an idle processor: it starts running some 12 µs later instead of 1 µs, and without the
   kernel's data in its caches. The woken thread allows itself its own processors again, so that the scheduler can
-  still move whichever task is running, and the next one follows it: on a machine's only CPU once it has run for
-  half a millisecond, which it learns where the kernel reads its clock (`TaskBaton.Settle`), or when the kernel
-  idles (what wakes it then is the host's, on another processor); on a CPU among several, as soon as it runs.
+  still move whichever task is running, and the next one follows it: on a machine's only CPU where the kernel
+  first reads its clock half a millisecond after the thread woke up (`TaskBaton.Settle`; the kernel reads it at
+  every scheduler decision and at the end of every slice of guest code), or when the kernel idles (what wakes it
+  then is the host's, on another processor); on a CPU among several, as soon as it runs.
   Tasks of the one CPU that take turns faster than that (the two ends of a pipe, a shell and the program it waits
   for) stay on one processor, and a hand-over between them is the futex's two system calls and no more. Allowing
   a processor before every wake-up and all of them after it was two more, half of a hand-over: a byte passed

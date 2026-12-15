@@ -1,7 +1,8 @@
 #!/bin/sh
-# The base shell's workloads of docs/architecture.md, each timed by the kernel's uptime (10 ms), in the form ab.py reads.
+# The base shell's workloads of docs/architecture.md, each timed by the kernel's uptime (10 ms), in the form ab.py
+# reads: a step's exit status (its last command's) and a digest of what it printed, which every build must agree on.
 now() { read up rest < /proc/uptime; s=${up%.*}; c=${up#*.}; c=${c#0}; echo $(( s * 100 + c )); }
-t() { name=$1; shift; a=$(now); "$@" >/dev/null 2>&1; b=$(now); echo "@@ $name rc=0 ms=$(( (b - a) * 10 ))"; }
+t() { name=$1; shift; a=$(now); "$@" >/tmp/shell-work.out 2>&1; rc=$?; b=$(now); echo "@@ $name rc=$rc ms=$(( (b - a) * 10 )) $(md5sum < /tmp/shell-work.out | cut -c1-8)"; }
 loop() { i=0; while [ $i -lt 60000 ]; do i=$((i+1)); done; }
 awks() { seq 1 900000 | awk '{s+=$1} END {print s}'; }
 sorts() { seq 1 300000 | sort -r | tail -1; }
