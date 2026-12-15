@@ -76,7 +76,7 @@ host's side kwemu's JIT, which the comparisons are with.
   kwemu's interpreter as it was built, and at about that interpreter's speed since it goes by a decoded form
   (The interpreter on a decoded form, below). What is left of kwemu is its code in the kernel's file, of which
   the flushes of its own TLBs still run.
-- **In a virtual machine of the Windows Hypervisor Platform on x64** (a prototype, off unless `--hypervisor` asks:
+- **In a virtual machine of the Windows Hypervisor Platform on x64** (off unless `--hypervisor` asks:
   Generated code in a virtual machine on x64, below) the engine's code reaches guest memory by the processor's own
   paging, with no TLB in generated code: a quarter to a half less time where the guest computes, but an exit costs
   three microseconds, twelve system calls' worth, unless the machine's processor never leaves the machine and a
@@ -2496,8 +2496,8 @@ What decides it is not measured yet: how much slower the translator's code is on
 on Linux x64 only; the same workloads in Rulidot and in WSL 2 (arm64 Linux in Hyper-V's virtual machine, a ceiling
 of this approach where the guest computes) would say it. Not measured either: WHvRequestInterrupt as a cheaper way
 than a cancel to call a running processor back, TLBI ...IS between two virtual processors, and large pages for the
-host's memory behind stage 2. The platform's calls for such a machine are those the x64 prototype uses
-(`WhpProcessor`, below).
+host's memory behind stage 2. The platform's calls for such a machine are those that the one on x64
+uses (`WhpProcessor`, below).
 
 ### The engine on macOS
 
@@ -2542,11 +2542,11 @@ in the base shell, by the guest's clock, the same output from each:
 | CoreCLR's runtime checks (Debian), the first time | 1.0 | 2.3 | |
 | and the third | 0.35 | 0.96 | |
 
-## Generated code in a virtual machine on x64: a prototype
+## Generated code in a virtual machine on x64
 
 On an x64 host the Windows Hypervisor Platform cannot run the guest's AArch64 code (that is for an arm64 host,
 above), but it can run the engine's own code, and what that brings is the processor's own paging in place of the
-TLB. A prototype does that (Windows on x64 with the platform's feature on, machine code, one CPU or several;
+TLB. The engine does that (Windows on x64 with the platform's feature on, machine code, one CPU or several;
 `kernel/cpu/Hypervisor.cs`, `Hypervisor.Spin.cs`, `CpuEngine.Hypervisor.cs`, on `WhpProcessor.cs`), off unless it
 is asked for (Asking for it, below). Generated code reaches guest memory at `[R15 + address]`, as with a fixed
 offset (the harness's `--fixed-offset`), and the machine's page tables are what the TLB is otherwise.
@@ -2569,7 +2569,7 @@ and `--hypervisor-mode latency|efficiency` for the CLI, the desktop app and `rul
 Docker's global options go: `rulic --hypervisor auto run ...`). What none of them names is what the environment
 says, `RULIDOT_HYPERVISOR` and `RULIDOT_HYPERVISOR_MODE`, which a container's helper process has from the process
 that starts it. The kernel's CPU is told them as "hypervisor" and "hypervisor_mode" (One file with the kernel,
-above), and a value it does not know is refused with why. The finer knobs of the prototype stay in the environment:
+above), and a value it does not know is refused with why. The finer knobs stay in the environment:
 `RULIDOT_CPU_WHP_SPIN_US` (how long the host spins before it sleeps), `RULIDOT_CPU_WHP_AROUND` (the pages mapped
 after a page fault's), `RULIDOT_CPU_WHP_CORES` and `RULIDOT_CPU_WHP_PAUSE`.
 

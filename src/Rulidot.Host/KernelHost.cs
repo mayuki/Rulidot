@@ -33,7 +33,7 @@ public enum GuestCpuEngine
 
 /// <summary>
 /// Whether the kernel's CPU runs the guest's code in a virtual machine of the host's hypervisor
-/// (docs/guest-cpu-engine.md). A prototype so far: the engine's machine code in a virtual machine of the Windows
+/// (docs/guest-cpu-engine.md). So far that is the engine's machine code in a virtual machine of the Windows
 /// Hypervisor Platform, on Windows on x64, where the processor's own paging takes the place of the engine's TLB.
 /// </summary>
 public enum GuestCpuHypervisor

@@ -108,7 +108,7 @@ public sealed record LinuxMachineOptions
     /// <summary>
     /// Whether the kernel's CPU runs the guest's code in a virtual machine of the host's hypervisor: off, auto (where
     /// this process can have one, and the log says why not where it cannot), or required (the machine does not start
-    /// without one). A prototype so far, on Windows on x64 with the Windows Hypervisor Platform turned on, with machine
+    /// without one). So far it takes Windows on x64 with the Windows Hypervisor Platform turned on, and machine
     /// code (<see cref="CpuEngine"/>). Default: what the environment variable RULIDOT_HYPERVISOR says, else off.
     /// </summary>
     public GuestCpuHypervisor Hypervisor { get; init; }

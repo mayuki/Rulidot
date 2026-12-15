@@ -92,7 +92,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
     /// <param name="hypervisor">
     /// Whether the engine's code runs in a virtual machine of the host's hypervisor (<see cref="Hypervisors"/>):
     /// "off"; "auto", where this process can have one, and as ever where not (<see cref="Notes"/> says why);
-    /// "required", and the CPU is not made where it cannot (a prototype: Windows on x64 with the Windows Hypervisor
+    /// "required", and the CPU is not made where it cannot (Windows on x64 with the Windows Hypervisor
     /// Platform, machine code). Null: what RULIDOT_HYPERVISOR says, or "off".
     /// </param>
     /// <param name="hypervisorMode">
@@ -134,7 +134,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             throw new ArgumentException($"{(hypervisorMode is null ? "RULIDOT_HYPERVISOR_MODE" : "hypervisor mode")}: no such mode: {mode} ({string.Join(", ", HypervisorModes)})");
         string? cannot = use == "off" ? null
             : backend != CpuBackend.Native ? $"the guest CPU engine makes no machine code here (it is \"{NameOf(backend)}\")"
-            : !CpuEngine.HypervisorSupported ? "a prototype, for Windows on x64 with the Windows Hypervisor Platform turned on"
+            : !CpuEngine.HypervisorSupported ? "that takes Windows on x64 with the Windows Hypervisor Platform turned on"
             : null;
         if (use == "required" && cannot is not null)
             throw new InvalidOperationException($"the guest CPU engine's code cannot run in a virtual machine of the host's hypervisor, which was required: {cannot}");
@@ -163,7 +163,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             IlHot = Env("RULIDOT_CPU_IL_HOT") is { } hot ? int.Parse(hot) : DefaultIlHot,
             // The engine runs every instruction itself, behind its blocks by its interpreter
             Complete = true,
-            // (a prototype: generated code in a virtual machine of the Windows Hypervisor Platform, with the guest's
+            // (generated code in a virtual machine of the Windows Hypervisor Platform, with the guest's
             // memory by the machine's page tables; machine code)
             Hypervisor = use != "off" && cannot is null,
             HypervisorRequired = use == "required",
@@ -214,7 +214,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             if (MakesCil) notes.Add("the guest CPU engine makes its blocks as CIL for the runtime's JIT");
             if (Interprets) notes.Add("the guest CPU engine makes no blocks: it interprets the guest's code");
             if (ReturnsAreChecked && !_options.Hypervisor) notes.Add("this process has a shadow stack: the guest CPU engine makes the guest's calls and returns jumps");
-            if (_options.Hypervisor) notes.Add($"the guest CPU engine runs its code in a virtual machine of the Windows Hypervisor Platform (a prototype, {HypervisorMode})");
+            if (_options.Hypervisor) notes.Add($"the guest CPU engine runs its code in a virtual machine of the Windows Hypervisor Platform ({HypervisorMode})");
             return [.. notes];
         }
     }
