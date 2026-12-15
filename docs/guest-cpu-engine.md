@@ -2784,7 +2784,7 @@ Seconds in the base shell by the guest's clock, the best of three boots, one CPU
 | awk and `sort -n` of 200,000 numbers | 1.67 | 0.78 | 3.04 |
 | `dd`, 400,000 system calls | 0.04 | 0.08 | 2.28 |
 | `dd` to `dd` through a pipe, 50,000 blocks of 512 bytes | 0.03 | 0.05 | 1.22 |
-| 1,000 processes, one after the other | 0.13 | 0.15 | 0.94 |
+| 1,000 processes, one after the other | 0.08 | 0.14 | 0.92 |
 | CoreCLR's runtime checks (Debian), the first time | 1.07 | 0.36 | 0.47 |
 | and the tenth | 0.28 | 0.15 | 0.25 |
 

@@ -6,7 +6,7 @@
     asks for no virtual machine. Off with -p:RulidotHypervisorEntitlement=false.
   -->
   <PropertyGroup>
-    <RulidotHypervisorEntitlement Condition="'$(RulidotHypervisorEntitlement)' == '' and '$(OutputType)' == 'Exe' and $([MSBuild]::IsOSPlatform('OSX'))">true</RulidotHypervisorEntitlement>
+    <RulidotHypervisorEntitlement Condition="'$(RulidotHypervisorEntitlement)' == '' and ('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe') and $([MSBuild]::IsOSPlatform('OSX'))">true</RulidotHypervisorEntitlement>
     <RulidotHypervisorEntitlements>$(MSBuildThisFileDirectory)eng/hypervisor.entitlements</RulidotHypervisorEntitlements>
   </PropertyGroup>
 
