@@ -286,6 +286,14 @@ little where it starts programs and reads files (`npm ls` four times over in one
 Two things were found on the way and are in What was changed: tasks that stayed on a processor through the
 kernel's idle wait cost `npm ls` 5 to 8%, and with two CPUs the same script was 2% slower with tasks that stay.
 
+In the comparisons above the build before was run from the checkout of the build after, where the CLI finds the
+kernel: its saved assembly there holds the engine after, so the build before compiled the kernel when the machine
+started and ran its own engine beside it (One file with the kernel, in guest-cpu-engine.md). What the scripts time
+begins after the boot, and the numbers before are those of the build run from its own checkout; `ab.py` runs each
+build from its own now. So compared once more, after main's engine for macOS was merged in, main and the merge
+(the host a fifth slower by then): the Node.js script 0.98 of main's time in five rounds, the SDK's 1.01 in
+three, `getppid` 0.36 to 0.47, `fork` 0.80 to 0.87, the shell's loops 0.46 to 0.62.
+
 ## What is left
 
 By what the profiles and experiments above say, largest first for a system call, then for a process start.

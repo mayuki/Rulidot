@@ -17,10 +17,18 @@ builds = [(name, os.environ[name]) for name in os.environ.get('BUILDS', 'BASE NE
 # (a build's own environment: $NAME_ENV, "VARIABLE=value ..." for the build NAME)
 envs = {name: dict(os.environ, **dict(pair.split('=', 1) for pair in os.environ.get(name + '_ENV', '').split())) for name, _ in builds}
 failed = []; digests = {}
+def checkout(directory):
+    # (a build runs in its own checkout, where there is one above it: the CLI finds the kernel, and its saved
+    # assemblies, from where it is run)
+    d = os.path.abspath(directory)
+    while d != os.path.dirname(d):
+        if os.path.exists(os.path.join(d, 'kernel', 'unkernel.wasm')): return d
+        d = os.path.dirname(d)
+    return None
 def run(name, dll):
     args = ['dotnet', dll + '/Rulidot.Cli.dll', '--no-net', '--mount', bench + ':/b:ro'] + extra + ['--exec', command]
     if not any(a == '--distro' for a in extra): args[2:2] = ['--distro', 'none']
-    out = subprocess.run(args, capture_output=True, text=True, env=envs[name], timeout=3600).stdout
+    out = subprocess.run(args, capture_output=True, text=True, env=envs[name], cwd=checkout(dll), timeout=3600).stdout
     found = []; seen = {}
     def add(step, value, unit):
         seen[step] = seen.get(step, 0) + 1
