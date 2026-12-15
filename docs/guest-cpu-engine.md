@@ -76,11 +76,11 @@ host's side kwemu's JIT, which the comparisons are with.
   kwemu's interpreter as it was built, and at about that interpreter's speed since it goes by a decoded form
   (The interpreter on a decoded form, below). What is left of kwemu is its code in the kernel's file, of which
   the flushes of its own TLBs still run.
-- **In a virtual machine of the Windows Hypervisor Platform on x64** (a prototype, `RULIDOT_CPU_WHP`: Generated
-  code in a virtual machine on x64, below) the engine's code reaches guest memory by the processor's own paging,
-  with no TLB in generated code: a quarter to a half less time where the guest computes, but an exit costs three
-  microseconds, twelve system calls' worth, unless the machine's processor never leaves the machine and a second
-  core waits for it.
+- **In a virtual machine of the Windows Hypervisor Platform or of KVM on x64** (a prototype, `RULIDOT_CPU_WHP` on
+  Windows, `RULIDOT_CPU_KVM` on Linux: Generated code in a virtual machine on x64, below) the engine's code reaches
+  guest memory by the processor's own paging, with no TLB in generated code: a quarter to a half less time where
+  the guest computes (measured with WHP), but an exit costs three microseconds, twelve system calls' worth, unless
+  the machine's processor never leaves the machine and a second core waits for it.
 
 ## The engine as built
 
@@ -2462,8 +2462,13 @@ on Windows on Arm yet ([its README](../eng/whp-arm64/README.md)).
 On an x64 host the Windows Hypervisor Platform cannot run the guest's AArch64 code (that is for an arm64 host,
 above), but it can run the engine's own code, and what that brings is the processor's own paging in place of the
 TLB. A prototype does that: `RULIDOT_CPU_WHP=1` or `RULIDOT_CPU_WHP=spin` (Windows on x64 with the platform's
-feature on, machine code, one CPU or several; `kernel/cpu/Hypervisor.cs`, `Hypervisor.Spin.cs`,
-`CpuEngine.Hypervisor.cs`; the desktop app takes `--whp spin|exits`).
+feature on, machine code, one CPU or several; the desktop app takes `--whp spin|exits`), and the same with KVM:
+`RULIDOT_CPU_KVM=1` or `RULIDOT_CPU_KVM=spin` (Linux on x64, with /dev/kvm that the process may open; KVM, below).
+`kernel/cpu/Hypervisor.cs` is what the two have in common (the machine's memory and page tables, what the CPUs of
+a machine share), `Hypervisor.Mailbox.cs` the calls without exits (the mailbox, the machine's loop and exception
+handlers, the machine's thread), `Hypervisor.Whp.cs` and `Hypervisor.Kvm.cs` each platform's own, and
+`CpuEngine.Hypervisor.cs` the engine's side. The settings below are named for both (`RULIDOT_CPU_WHP_CORES`,
+`RULIDOT_CPU_KVM_CORES`, ...).
 Generated code reaches guest memory at `[R15 + address]`, as with a fixed offset (the harness's `--fixed-offset`),
 and the machine's page tables are what the TLB is otherwise.
 
@@ -2484,7 +2489,15 @@ and the machine's page tables are what the TLB is otherwise.
   it, and the page of a guest fault that the kernel has answered is mapped before the guest runs again. A page that
   the guest may not access so is the guest's fault: the translator notes, for each guest instruction's code, its
   pc, the instructions of its stretch to give back and whether NZCV is in the host's flags alone there, and the
-  block leaves by its register map's way out, as a miss would have.
+  block leaves by its register map's way out, as a miss would have. The engine's interpreter then runs the
+  instruction again, and what it finds is what a block outside the machine finds: a fault at the access's address
+  (a page fault's CR2 is that of the byte that faulted, which may be in the second page of an access in two), or an
+  access in two pages, which is the caller's interpreter's. An access at a guest address of more than 48 bits is a general
+  protection fault in the machine (its linear address is not canonical), which gives no address: the guest's fault
+  just the same. Where a pair's or a structure's bytes lie in two pages and the second faults, the machine has made
+  the first part (a register loaded, a half stored: one x64 access after another), which the engine outside a
+  machine never does; AArch64 leaves what such an instruction loads and stores UNKNOWN after its fault, and the
+  kernel runs it again whole.
 - Two ways back from the machine. *Exits* (`=1`): generated code runs at CPL 3; a way out of it returns to a
   trampoline whose `out` is an exit, and a page fault is an exception exit. *No exits* (`=spin`): the virtual
   processor stays in the machine, at CPL 0, on a thread of its own. A loop there waits for a call in a page that
@@ -2577,6 +2590,60 @@ kernel's, which nothing keeps apart.)
   machine of the process makes its own (not tried yet). One partition for all of a process's machines, each with
   virtual processors and page tables of its own, or a process of its own for each machine's partition, as
   Hyperlight's surrogate processes do, would lift that.
+
+**KVM** (`Hypervisor.Kvm.cs`; Linux on x64, `/dev/kvm` opened once, when the engine first asks). The machine is
+the same, its page tables, calls and page faults too; where KVM meets the host differently, so is it made:
+
+- *An exception in the machine is the machine's.* KVM delivers it by the machine's IDT and tells the host nothing
+  (WHP's exception exits have no counterpart; one it cannot deliver shuts the machine down). So calls and page
+  faults always go by the mailbox, at CPL 0, and with exits (`=1`) the virtual processor runs on the CPU's own
+  thread, in KVM_RUN while the engine waits: the machine's loop makes the call and always does its `out` (an exit)
+  when the call is done or a page fault waits for the host, so that a call is one KVM_RUN and a page fault one more.
+  The host sets no register for a call: what it is and what it did is in the mailbox. Without exits (`=spin`) as
+  with WHP. A general protection fault goes to the page fault's handler, marked; every other exception has a
+  handler that writes which it was, its error code, RIP and CR2 to the mailbox and halts, and the host throws with
+  the guest's pc.
+- *Memory is the process's, by address.* A memory slot is a range of the process's addresses at a guest-physical
+  address, and KVM finds the pages behind it as the process would when the machine touches them: what is committed
+  later, or given back (madvise, free page reporting) and touched again, is there, and nothing is registered page
+  by page. The engine's own memory goes in with its size; anything else (the kernel's memory, where the guest's
+  pages, the register files and the word of pending interrupts are) as the mapping of `/proc/self/maps` that holds
+  it, cut where a slot is already. Guest-physical addresses are given from 4 GiB on, at the same offset within
+  2 MiB as the host's address, so that KVM may map a large page of the host's as one.
+- *Addresses.* Linux puts a process's mappings at the top of the lower half (0x7F...), where Windows puts them low:
+  just where an aarch64 Linux's own addresses land with the base (its programs at 0xAAAA..., its stack and what is
+  mapped below it at 0xFFFF..., which are 0x2AAA... and 0x7FFF... in the machine). The engine's own memory at its
+  host addresses would hide the guest's pages there; so on Linux the engine puts its code cache, its state, its
+  stack and the machine's page at fixed addresses of [0x1000_0000_0000, 0x2000_0000_0000) (`MAP_FIXED_NOREPLACE`),
+  guest addresses 0x9000_0000_0000 and on, where an AArch64 process has nothing unless it asks for it there. The
+  kernel's memory is where the runtime put it: a guest page that falls on a register file's page is refused, and
+  the engine says so (one page in the whole of the guest's address space, near the top where the guest's own
+  mappings are: not seen yet).
+- *No limit of one VM a process*: each machine of a process has its own, also where machines run at once in one
+  process (a test run's; the containers of `ContainerEngine` in its own process would be such, not tried).
+- *A virtual processor stays*: KVM takes none out of a VM before the VM goes. An engine that leaves the machine
+  leaves its processor (its descriptor and its `struct kvm_run`) to the next engine of the machine, which sets its
+  registers again, after a KVM_RUN with `immediate_exit` that completes the I/O the processor was left at.
+- *What the processor is*: KVM's supported CPUID (`KVM_SET_CPUID2`; without it KVM refuses CR4.OSXSAVE and
+  EFER.NXE), XCR0 of x87, SSE and AVX, and the segments of 64-bit mode at CPL 0 (the GDT and IDT on the machine's
+  page, a busy TSS that is never read). Without exits the machine's threads keep to the first logical processor of
+  each core (`sched_setaffinity`, from `/sys`'s `thread_siblings_list`), as with WHP.
+
+**Checked**, where no KVM of the hardware's is at hand: in QEMU's emulator (TCG, its `max` processor with SVM and
+nested paging) running Ubuntu's Linux 6.8 with `kvm_amd`, the host's files shared into it. There the tests of
+`HypervisorTests` (tests/Rulidot.GuestCpu.Test) pass with exits and without: the golden tests' random tests one by
+one against the engine outside a machine (20,000 of each set: integer, FP and SIMD, and a CPU among several), each
+test program the same way (and as the kernel runs it, with `CpuEngineOptions.Complete`), two CPUs of one machine
+counting together, code announced on one CPU reaching another that runs it, engines that come to a machine's
+processors after others, and machines one after another. (They are skipped where the process has no hypervisor
+to use; `RULIDOT_TEST_VM_TESTS` makes the random tests fewer than their 100,000 each, where the machine is slow.)
+The random tests are what found that a general protection fault is the guest's too, and that a page fault's CR2
+is not the address of an access in two pages (above); WHP's machine takes both the same way now (not run on
+Windows since). And a machine of the base shell,
+of one CPU and of two, boots with `RULIDOT_CPU_KVM=1` and `=spin` and runs a shell loop, `seq | md5sum` (two at
+once on two CPUs) and `dd`, with what it prints the same as without a machine. The times there are an emulator's
+and say nothing of KVM's (a run of the virtual processor, nested in it, took a fifth of a millisecond and more):
+what the machine costs and brings on a host's own KVM is not measured yet.
 
 **What it is not, yet.** A sandbox: a guest address of 2^47 plus one of the engine's pages is that page, without
 a fault, and the engine's state and stack are writable there; without exits the code runs at CPL 0. A bound on

@@ -1,0 +1,491 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Mayuki Sawatari
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
+
+namespace Rulidot.GuestCpu;
+
+/// <summary>
+/// The machine of KVM (<see cref="Hypervisor"/>): a VM of /dev/kvm, with a virtual processor for each of the
+/// machine's CPUs, on Linux on x64.
+/// </summary>
+/// <remarks>
+/// <para>
+/// KVM differs from the Windows Hypervisor Platform where the machine meets the host:
+/// </para>
+/// <list type="bullet">
+/// <item>An exception in the machine is the machine's: KVM delivers it by the machine's IDT and tells the host
+/// nothing (an exception it cannot deliver shuts the machine down). So calls and page faults always go by the
+/// mailbox (Hypervisor.Mailbox.cs), whose loop and handler run at CPL 0; with exits (not
+/// <see cref="Hypervisor.Spinning"/>) the processor runs on the host's thread, and the machine tells it of every
+/// call's end and every page fault by an exit (the OUT of the host's wakeup, which it always makes then). The host
+/// reads and writes no register per call: what a call is and what it did is in the mailbox. A general protection
+/// fault (an access at a guest address of more than 48 bits) goes to the page fault's handler, marked; the other
+/// exceptions have handlers that write which it was to the mailbox and halt.</item>
+/// <item>Memory is the process's own as KVM finds it by address: a memory slot is a range of the process's
+/// addresses at a guest-physical address, and what is there (committed, given back to the system, mapped again)
+/// is what the machine sees, page by page, as the process does. A range is the engine's own allocation, given
+/// with its size, or the mapping of the process's that holds an address (/proc/self/maps): the kernel's memory,
+/// the register files.</item>
+/// <item>A VM has no limit of one for a process: every machine of a process has its own.</item>
+/// <item>A virtual processor cannot be taken out of a VM: one that an engine leaves stays, and the next engine of
+/// the machine takes it over (its registers set again).</item>
+/// </list>
+/// </remarks>
+internal sealed unsafe partial class KvmHypervisor : Hypervisor
+{
+    // ioctls (x86-64) and capabilities
+    private const nuint KvmGetApiVersion = 0xAE00, KvmCreateVm = 0xAE01, KvmCheckExtension = 0xAE03, KvmGetVcpuMmapSize = 0xAE04,
+        KvmGetSupportedCpuid = 0xC008AE05, KvmCreateVcpu = 0xAE41, KvmSetUserMemoryRegion = 0x4020AE46, KvmSetTssAddr = 0xAE47,
+        KvmRun = 0xAE80, KvmGetRegs = 0x8090AE81, KvmSetRegs = 0x4090AE82, KvmGetSregs = 0x8138AE83, KvmSetSregs = 0x4138AE84,
+        KvmSetCpuid2 = 0x4008AE90, KvmSetXcrs = 0x4188AEA7;
+    private const int CapUserMemory = 3, CapNrMemslots = 10, CapXcrs = 56, CapImmediateExit = 136;
+
+    // Exit reasons (KVM_EXIT_*), and the parts of struct kvm_run that are read: the reason, and its union
+    private const uint ExitIo = 2, ExitHlt = 5, ExitMmio = 6, ExitShutdown = 8, ExitFailEntry = 9, ExitIntr = 10, ExitInternalError = 17, ExitMemoryFault = 39;
+    private const int RunImmediateExit = 1, RunExitReason = 8, RunData = 32;
+    private const int RegsSize = 144, SregsSize = 312, XcrsSize = 392;
+    private const int Eintr = 4, Eagain = 11, E2big = 7, Efault = 14;
+
+    // /dev/kvm, what is learned of it once, and of the host's processor
+    private static int s_kvm = -1, s_runBytes, s_slots, s_physicalBits;
+    private static byte[]? s_cpuid;   // KVM_GET_SUPPORTED_CPUID's answer: struct kvm_cpuid2 with its entries
+    private static bool s_xcrs, s_immediateExit;
+
+    // This engine's virtual processor: its descriptor, and its struct kvm_run
+    private int _vcpu = -1;
+    private byte* _run;
+    private bool _reused;
+    private int _ranOn;
+    public long Interrupted, ThreadChanges;
+
+    // What KVM keeps of a machine besides (Hypervisor.PlatformShare, made with the VM; of the runtime's own types): the
+    // virtual processors' descriptors (-1: not made yet) and their struct kvm_run; the next memory slot, and slots
+    // given back
+    private object[] Kvm => (object[])PlatformShare.Value!;
+    private int[] Vcpus => (int[])Kvm[0];
+    private nint[] RunsOf => (nint[])Kvm[1];
+    private StrongBox<int> NextSlot => (StrongBox<int>)Kvm[2];
+    private Stack<int> FreeSlots => (Stack<int>)Kvm[3];
+
+    /// <summary>With exits, the mailbox serves calls and page faults just the same (the exceptions are the machine's own).</summary>
+    public override bool Mailbox => true;
+
+    /// <summary>Whether this process can have such a machine: Linux on x64 with /dev/kvm there and usable.</summary>
+    internal static bool Probe()
+    {
+        try
+        {
+            int fd = open("/dev/kvm", ORdWr | OCloExec);
+            if (fd < 0) return false;
+            int run = ioctl(fd, KvmGetVcpuMmapSize, 0);
+            byte[]? cpuid = ioctl(fd, KvmGetApiVersion, 0) == 12 && ioctl(fd, KvmCheckExtension, CapUserMemory) > 0 && run > 0 ? SupportedCpuid(fd) : null;
+            if (cpuid is null)
+            {
+                close(fd);
+                return false;
+            }
+            s_kvm = fd;
+            s_runBytes = run;
+            s_cpuid = cpuid;
+            s_xcrs = ioctl(fd, KvmCheckExtension, CapXcrs) > 0;
+            s_immediateExit = ioctl(fd, KvmCheckExtension, CapImmediateExit) > 0;
+            int slots = ioctl(fd, KvmCheckExtension, CapNrMemslots);
+            s_slots = slots > 0 ? slots : 32;
+            s_physicalBits = PhysicalBits(cpuid);
+            return true;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>KVM_GET_SUPPORTED_CPUID: what a virtual processor of this host can be, which each one is made as.</summary>
+    private static byte[]? SupportedCpuid(int fd)
+    {
+        for (int entries = 128; entries <= 4096; entries *= 2)
+        {
+            byte[] buffer = new byte[8 + entries * 40];
+            fixed (byte* p = buffer)
+            {
+                *(uint*)p = (uint)entries;
+                if (ioctl(fd, KvmGetSupportedCpuid, (nint)p) == 0) return buffer[..(8 + (int)*(uint*)p * 40)];
+                if (Marshal.GetLastPInvokeError() != E2big) return null;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>The guest-physical addresses the machine's page tables can name: CPUID 0x80000008's, as KVM gives it.</summary>
+    private static int PhysicalBits(byte[] cpuid)
+    {
+        fixed (byte* p = cpuid)
+        {
+            uint count = *(uint*)p;
+            for (uint i = 0; i < count; i++)
+            {
+                byte* entry = p + 8 + i * 40;
+                if (*(uint*)entry == 0x8000_0008) return (int)(*(uint*)(entry + 12) & 0xFF);
+            }
+        }
+        return X86Base.IsSupported && (uint)X86Base.CpuId(unchecked((int)0x8000_0000), 0).Eax >= 0x8000_0008
+            ? X86Base.CpuId(unchecked((int)0x8000_0008), 0).Eax & 0xFF : 36;
+    }
+
+    /// <inheritdoc cref="Hypervisor(bool, object[])"/>
+    /// <param name="processors">The VM's virtual processors at most, where this engine makes it: one for each CPU the machine may have.</param>
+    public KvmHypervisor(bool spin, object[]? share, int processors) : base(spin, share)
+    {
+        if (!IsAvailable) throw new PlatformNotSupportedException("KVM is not available (Linux on x64, with /dev/kvm there and usable)");
+        Open(processors);
+    }
+
+    protected override nint CreateMachine(int processors)
+    {
+        int vm = ioctl(s_kvm, KvmCreateVm, 0);
+        if (vm < 0) throw new InvalidOperationException($"KVM: KVM_CREATE_VM failed (errno {Marshal.GetLastPInvokeError()})");
+        if (vm == 0)
+        {
+            // (a descriptor of 0 would read as no machine in the share)
+            int moved = fcntl(vm, FDupFdCloExec, 1);
+            close(vm);
+            if (moved < 0) throw new InvalidOperationException("KVM: the VM's descriptor");
+            vm = moved;
+        }
+        // (Intel's processors want three pages of guest-physical space for a TSS of real mode, which this machine
+        // never has; below 4 GiB, where none of its memory is)
+        ioctl(vm, KvmSetTssAddr, unchecked((nint)0xFFFB_D000));
+        PlatformShare.Value = new object[] { Enumerable.Repeat(-1, processors).ToArray(), new nint[processors], new StrongBox<int>(), new Stack<int>() };
+        return vm;
+    }
+
+    protected override void CreateProcessor(uint index)
+    {
+        int[] vcpus = Vcpus;
+        if (vcpus[index] < 0)
+        {
+            int fd = ioctl((int)_partition, KvmCreateVcpu, (nint)index);
+            if (fd < 0) throw new InvalidOperationException($"KVM: KVM_CREATE_VCPU failed (errno {Marshal.GetLastPInvokeError()})");
+            nint run = mmap(0, (nuint)s_runBytes, ProtRead | ProtWrite, MapShared, fd, 0);
+            if (run == -1)
+            {
+                close(fd);
+                throw new InvalidOperationException($"KVM: the virtual processor's struct kvm_run (errno {Marshal.GetLastPInvokeError()})");
+            }
+            fixed (byte* cpuid = s_cpuid) Check(ioctl(fd, KvmSetCpuid2, (nint)cpuid), "KVM_SET_CPUID2");
+            vcpus[index] = fd;
+            RunsOf[index] = run;
+        }
+        else _reused = true;
+        _vcpu = vcpus[index];
+        _run = (byte*)RunsOf[index];
+    }
+
+    protected override void StartProcessor()
+    {
+        if (_reused && s_immediateExit)
+        {
+            // (a processor that another engine ran: the I/O it left the host at is completed before its registers change)
+            _run[RunImmediateExit] = 1;
+            ioctl(_vcpu, KvmRun, 0);
+            _run[RunImmediateExit] = 0;
+        }
+
+        // 64-bit mode at CPL 0, with no interrupts: the GDT's segments, the IDT of the machine's own page, the page tables
+        byte* s = stackalloc byte[SregsSize];
+        Check(ioctl(_vcpu, KvmGetSregs, (nint)s), "KVM_GET_SREGS");
+        Segment(s + 0, SelectorCode, type: 11, db: 0, l: 1);           // CS: 64-bit code
+        foreach (int at in (ReadOnlySpan<int>)[24, 48, 72, 96, 120])     // DS, ES, FS, GS, SS
+            Segment(s + at, SelectorData, type: 3, db: 1, l: 0);
+        Segment(s + 144, 0x28, type: 11, db: 0, l: 0, limit: 0x67, system: true); // TR: a busy TSS, never read
+        new Span<byte>(s + 168, 24).Clear();                            // LDTR: none
+        *(ushort*)(s + 168 + 14) = 2; s[168 + 22] = 1;
+        *(ulong*)(s + 192) = (ulong)(_system + SystemGdt); *(ushort*)(s + 200) = GdtLimit;
+        *(ulong*)(s + 208) = (ulong)(_system + SystemIdt); *(ushort*)(s + 216) = IdtLimit;
+        *(ulong*)(s + 224) = 0x8001_0033;                               // CR0: PG, WP, NE, ET, MP, PE
+        *(ulong*)(s + 232) = 0;                                         // CR2
+        *(ulong*)(s + 240) = _root;                                     // CR3
+        *(ulong*)(s + 248) = 1UL << 5 | 1UL << 9 | 1UL << 10 | 1UL << 18; // CR4: PAE, OSFXSR, OSXMMEXCPT, OSXSAVE
+        *(ulong*)(s + 256) = 0;                                         // CR8
+        *(ulong*)(s + 264) = 1UL << 8 | 1UL << 10 | 1UL << 11;          // EFER: LME, LMA, NXE
+        new Span<byte>(s + 280, 32).Clear();                            // no interrupt pending
+        Check(ioctl(_vcpu, KvmSetSregs, (nint)s), "KVM_SET_SREGS");
+
+        // At the loop, with RBX at the mailbox (the loop takes its stack from a call)
+        byte* r = stackalloc byte[RegsSize];
+        new Span<byte>(r, RegsSize).Clear();
+        *(ulong*)(r + 8) = (ulong)_box;                                 // RBX
+        *(ulong*)(r + 48) = (ulong)_box + 4096;                         // RSP
+        *(ulong*)(r + 128) = _loop;                                     // RIP
+        *(ulong*)(r + 136) = 0x2;                                       // RFLAGS: no interrupts
+        Check(ioctl(_vcpu, KvmSetRegs, (nint)r), "KVM_SET_REGS");
+
+        if (s_xcrs)
+        {
+            // XCR0: x87, SSE, AVX
+            byte* x = stackalloc byte[XcrsSize];
+            new Span<byte>(x, XcrsSize).Clear();
+            *(uint*)x = 1;
+            *(ulong*)(x + 16) = 7;
+            Check(ioctl(_vcpu, KvmSetXcrs, (nint)x), "KVM_SET_XCRS");
+        }
+
+        // With exits the machine always wakes the host (an exit) when a call is done or faults: the host waits
+        // in KVM_RUN then. And whatever the processor knew of another engine's tables goes before the first call.
+        *(int*)(_box + BoxHostSleeps) = Spinning ? 0 : 1;
+        _flushPending = true;
+    }
+
+    /// <summary>A segment of struct kvm_segment: flat, present, DPL 0.</summary>
+    private static void Segment(byte* at, ushort selector, byte type, byte db, byte l, uint limit = 0xFFFF_FFFF, bool system = false)
+    {
+        new Span<byte>(at, 24).Clear();
+        *(uint*)(at + 8) = limit;
+        *(ushort*)(at + 12) = selector;
+        at[14] = type;
+        at[15] = 1;                     // present
+        at[17] = db;
+        at[18] = (byte)(system ? 0 : 1); // a code or data segment
+        at[19] = l;
+        at[20] = (byte)(limit == 0xFFFF_FFFF ? 1 : 0); // granularity of pages
+    }
+
+    // ---- guest-physical memory ----
+
+    protected override (nint Start, nint End) Reservation(nint address, nuint bytes)
+    {
+        if (bytes != 0) return (address & ~(nint)0xFFF, (address + (nint)bytes + 0xFFF) & ~(nint)0xFFF);
+        // The mapping of the process's that holds the address (a range of its addresses with the same protection
+        // and kind, which may have grown into its neighbours: what of them is the machine's already, stays so)
+        foreach (string line in File.ReadLines("/proc/self/maps"))
+        {
+            int dash = line.IndexOf('-'), space = line.IndexOf(' ');
+            if (dash <= 0 || space <= dash) continue;
+            ulong start = ulong.Parse(line.AsSpan(0, dash), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+            ulong end = ulong.Parse(line.AsSpan(dash + 1, space - dash - 1), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+            if ((ulong)address >= start && (ulong)address < end) return ((nint)start, (nint)end);
+        }
+        throw new InvalidOperationException($"no mapping of the process's at {address:x} for the machine's memory");
+    }
+
+    protected override int MapRange(nint start, ulong gpa, ulong size)
+    {
+        if (s_physicalBits < 64 && gpa + size > 1UL << s_physicalBits)
+            throw new InvalidOperationException($"KVM: the machine's guest-physical addresses are full ({s_physicalBits} bits) with {size:N0} bytes more at {start:x}");
+        int slot = FreeSlots.Count != 0 ? FreeSlots.Pop() : NextSlot.Value++;
+        if (slot >= s_slots) throw new InvalidOperationException($"KVM: the machine's {s_slots} memory slots are all taken");
+        if (SetSlot(slot, gpa, size, start) < 0)
+        {
+            int errno = Marshal.GetLastPInvokeError();
+            FreeSlots.Push(slot);
+            throw new InvalidOperationException($"KVM: KVM_SET_USER_MEMORY_REGION of {size:N0} bytes at {start:x} failed (errno {errno})");
+        }
+        return slot;
+    }
+
+    protected override void UnmapRange((nint Start, nint End, ulong Gpa, int Slot) range)
+    {
+        if (SetSlot(range.Slot, range.Gpa, 0, 0) == 0) FreeSlots.Push(range.Slot);
+    }
+
+    /// <summary>KVM_SET_USER_MEMORY_REGION: a slot of so many bytes of the process's at a guest-physical address, or none (size 0).</summary>
+    private int SetSlot(int slot, ulong gpa, ulong size, nint host)
+    {
+        // struct kvm_userspace_memory_region: slot, flags, guest_phys_addr, memory_size, userspace_addr
+        ulong* region = stackalloc ulong[4];
+        *(uint*)region = (uint)slot;
+        *((uint*)region + 1) = 0;
+        region[1] = gpa;
+        region[2] = size;
+        region[3] = (ulong)host;
+        return ioctl((int)_partition, KvmSetUserMemoryRegion, (nint)region);
+    }
+
+    // (KVM has no way to take a virtual processor out of a VM: it stays for the next engine of the machine)
+    protected override void LeaveProcessor()
+    {
+        _vcpu = -1;
+        _run = null;
+    }
+
+    protected override void DeleteMachine()
+    {
+        int[] vcpus = Vcpus;
+        nint[] runs = RunsOf;
+        for (int i = 0; i < vcpus.Length; i++)
+        {
+            if (vcpus[i] < 0) continue;
+            munmap(runs[i], (nuint)s_runBytes);
+            close(vcpus[i]);
+        }
+        close((int)_partition);
+    }
+
+    // ---- the virtual processor ----
+
+    public override void Call(ulong function, ulong rsp, ulong a0, ulong a1, ulong a2, ulong a3) => Post(function, rsp, a0, a1, a2, a3);
+
+    public override bool Await(out ulong rax, out Fault fault)
+    {
+        if (Spinning) return AwaitSpinning(out rax, out fault);
+        // With exits the processor runs here until the mailbox has the call's end or a page fault: the machine says
+        // so by an exit, and whatever else it stops for (a signal to this thread) it is run again
+        while (true)
+        {
+            if (Take(out rax, out fault) is { } done) return done;
+            switch (RunProcessor())
+            {
+                case Stop.Failed:
+                    Volatile.Write(ref *(int*)(_box + BoxState), StateFailed);
+                    throw Failure();
+                case Stop.Halted when Volatile.Read(ref *(int*)(_box + BoxState)) != StateFailed:
+                    _failure ??= "it halted";
+                    throw Failure();
+            }
+        }
+    }
+
+    public override void Resume() => ResumeByMailbox();
+
+    public override void Redirect(ulong rip) => RedirectByMailbox(rip);
+
+    protected override Stop RunProcessor()
+    {
+        // (KVM_RUN from another thread than the last costs more, on older kernels a grace period of RCU: counted)
+        int thread = Environment.CurrentManagedThreadId;
+        if (thread != _ranOn)
+        {
+            if (_ranOn != 0) ThreadChanges++;
+            _ranOn = thread;
+        }
+        long t = Stopwatch.GetTimestamp();
+        int result = ioctl(_vcpu, KvmRun, 0);
+        int errno = result < 0 ? Marshal.GetLastPInvokeError() : 0;
+        Ticks += Stopwatch.GetTimestamp() - t;
+        Runs++;
+        if (result < 0)
+        {
+            if (errno is Eintr or Eagain)
+            {
+                Interrupted++;
+                return Stop.Interrupted;
+            }
+            return Fail($"KVM_RUN failed (errno {errno}{(errno == Efault ? ": the machine reached memory of the host's that is not there" : "")})");
+        }
+        uint reason = *(uint*)(_run + RunExitReason);
+        switch (reason)
+        {
+            // (KVM leaves RIP at the OUT and goes on behind it when it runs next, unless RIP is set meanwhile)
+            case ExitIo when _run[RunData] == 1 && *(ushort*)(_run + RunData + 2) is PortPark or PortWake:
+                IoExits++;
+                return *(ushort*)(_run + RunData + 2) == PortPark ? Stop.Park : Stop.Wake;
+            case ExitIntr:
+                Interrupted++;
+                return Stop.Interrupted;
+            case ExitHlt:
+                return Stop.Halted;
+            case ExitShutdown:
+                return Fail("the machine shut down (an exception it could not take, as a fault on its own stack)");
+            case ExitFailEntry:
+                return Fail($"the processor did not enter the machine (reason {*(ulong*)(_run + RunData):x})");
+            case ExitInternalError:
+                return Fail($"KVM's internal error {*(uint*)(_run + RunData)}");
+            case ExitMmio:
+                return Fail($"an access to guest-physical {*(ulong*)(_run + RunData):x}, where the machine has no memory");
+            case ExitMemoryFault:
+                return Fail($"an access to guest-physical {*(ulong*)(_run + RunData + 8):x}, which KVM could not give memory of the host's");
+            case ExitIo:
+                return Fail($"an I/O exit at port {*(ushort*)(_run + RunData + 2):x}");
+            default:
+                return Fail($"exit {reason}");
+        }
+
+        Stop Fail(string what)
+        {
+            byte* r = stackalloc byte[RegsSize];
+            _failureRip = ioctl(_vcpu, KvmGetRegs, (nint)r) == 0 ? *(ulong*)(r + 128) : 0;
+            _failure = $"{what} at {_failureRip:x}";
+            return Stop.Failed;
+        }
+    }
+
+    // (a thread that waits in the machine's loop parks by itself within some hundred microseconds; one that waits for
+    // the host's word on a page fault is sent to the HLT by Hypervisor.StopSpinning)
+
+    /// <summary>
+    /// The first logical processor of each of the host's cores that this process may run on, as an affinity mask
+    /// (cpu_set_t); null: not known, or fewer than two. The machine's threads keep to them: the virtual processor
+    /// runs on the thread that runs it, and two of them on the two logical processors of one core compute slower
+    /// each (WhpHypervisor.KeepToCores). RULIDOT_CPU_KVM_CORES=0: anywhere.
+    /// </summary>
+    private static readonly byte[]? s_firstOfEachCore = Setting("_CORES") == "0" ? null : FirstOfEachCore();
+
+    protected override void KeepToCores()
+    {
+        if (s_firstOfEachCore is null) return;
+        fixed (byte* mask = s_firstOfEachCore) sched_setaffinity(0, (nuint)s_firstOfEachCore.Length, mask);
+    }
+
+    private static byte[]? FirstOfEachCore()
+    {
+        try
+        {
+            byte[] allowed = new byte[128];
+            fixed (byte* p = allowed) if (sched_getaffinity(0, (nuint)allowed.Length, p) != 0) return null;
+            byte[] mask = new byte[128];
+            int count = 0;
+            for (int cpu = 0; cpu < allowed.Length * 8; cpu++)
+            {
+                if ((allowed[cpu >> 3] >> (cpu & 7) & 1) == 0) continue;
+                string path = $"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list";
+                if (!File.Exists(path)) return null;
+                // "0,8" or "0-1": the lowest of the core's logical processors that this process may run on
+                int first = int.MaxValue;
+                foreach (string part in File.ReadAllText(path).Trim().Split(','))
+                {
+                    string[] bounds = part.Split('-');
+                    int low = int.Parse(bounds[0], CultureInfo.InvariantCulture), high = bounds.Length > 1 ? int.Parse(bounds[1], CultureInfo.InvariantCulture) : low;
+                    for (int sibling = low; sibling <= high && sibling < allowed.Length * 8; sibling++)
+                        if ((allowed[sibling >> 3] >> (sibling & 7) & 1) != 0) { first = Math.Min(first, sibling); break; }
+                }
+                if (first != cpu) continue;
+                mask[cpu >> 3] |= (byte)(1 << (cpu & 7));
+                count++;
+            }
+            return count >= 2 ? mask : null;
+        }
+        catch (Exception e) when (e is IOException or FormatException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    protected override string ReportPlatform()
+    {
+        int slots;
+        lock (ShareLock) slots = Ranges.Count;
+        return $"; {Interrupted:N0} runs cut short (signals), the processor run from another thread than the time before {ThreadChanges:N0} times, {slots} memory slots in the machine";
+    }
+
+    private static void Check(int result, string what)
+    {
+        if (result < 0) throw new InvalidOperationException($"KVM: {what} failed (errno {Marshal.GetLastPInvokeError()})");
+    }
+
+    // ---- the system's calls ----
+
+    private const int ORdWr = 2, OCloExec = 0x80000, FDupFdCloExec = 1030, ProtRead = 1, ProtWrite = 2, MapShared = 1;
+
+    [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)] private static partial int open(string path, int flags);
+    [LibraryImport("libc", SetLastError = true)] private static partial int close(int fd);
+    [LibraryImport("libc", SetLastError = true)] private static partial int fcntl(int fd, int command, int argument);
+    [LibraryImport("libc", SetLastError = true)] private static partial int ioctl(int fd, nuint request, nint argument);
+    [LibraryImport("libc", SetLastError = true)] private static partial nint mmap(nint address, nuint length, int protection, int flags, int fd, nint offset);
+    [LibraryImport("libc")] private static partial int munmap(nint address, nuint length);
+    [LibraryImport("libc", SetLastError = true)] private static partial int sched_setaffinity(int pid, nuint size, byte* mask);
+    [LibraryImport("libc", SetLastError = true)] private static partial int sched_getaffinity(int pid, nuint size, byte* mask);
+}

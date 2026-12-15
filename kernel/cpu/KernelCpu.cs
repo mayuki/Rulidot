@@ -88,7 +88,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
     /// For one more CPU of a machine: what the machine's first has to share (<see cref="Shared"/>). Each CPU of a
     /// machine is an instance of the kernel, with the kernel's assembly loaded for itself and this type in it.
     /// </param>
-    /// <param name="cpus">How many CPUs the machine may come to have (RULIDOT_CPU_WHP: the virtual processors of its partition).</param>
+    /// <param name="cpus">How many CPUs the machine may come to have (RULIDOT_CPU_WHP, RULIDOT_CPU_KVM: the virtual processors of its partition).</param>
     public KernelCpu(bool severalCpus = false, string? engine = null, object? shared = null, int cpus = 1)
     {
         // (RULIDOT_CPU_CACHE_MB: the size of a CPU's code cache; RULIDOT_CPU_MAP, _TLB, _GROUPS: the guest
@@ -131,14 +131,17 @@ public sealed unsafe partial class KernelCpu : IDisposable
             IlHot = Env("RULIDOT_CPU_IL_HOT") is { } hot ? int.Parse(hot) : DefaultIlHot,
             // The engine runs every instruction itself, behind its blocks by its interpreter
             Complete = true,
-            // (a prototype, RULIDOT_CPU_WHP=1: generated code in a virtual machine of the Windows Hypervisor Platform,
-            // with the guest's memory by the machine's page tables; one CPU, machine code)
-            Hypervisor = Env("RULIDOT_CPU_WHP") is "1" or "spin" && backend == CpuBackend.Native && CpuEngine.HypervisorSupported,
+            // (a prototype, RULIDOT_CPU_WHP=1 on Windows, RULIDOT_CPU_KVM=1 on Linux: generated code in a virtual
+            // machine of the host's hypervisor, with the guest's memory by the machine's page tables; machine code;
+            // =spin: without exits, the machine's processor on a thread of its own)
+            Hypervisor = HypervisorAsked && backend == CpuBackend.Native && CpuEngine.HypervisorSupported,
+            HypervisorSpin = Env(GuestCpu.Hypervisor.Variable) == "spin",
             // (one virtual processor for each CPU the machine may have, in the one partition they share)
             HypervisorProcessors = cpus,
         };
-        if (Env("RULIDOT_CPU_WHP") is "1" or "spin" && !_options.Hypervisor)
-            _gaveWay = "RULIDOT_CPU_WHP: generated code cannot run in a virtual machine here (Windows on x64 with the Windows Hypervisor Platform, machine code)";
+        if (HypervisorAsked && !_options.Hypervisor)
+            _gaveWay = $"{GuestCpu.Hypervisor.Variable}: generated code cannot run in a virtual machine here ("
+                + (OperatingSystem.IsWindows() ? "Windows on x64 with the Windows Hypervisor Platform" : "Linux on x64 with /dev/kvm there and usable") + ", machine code)";
     }
 
     /// <summary>
@@ -173,7 +176,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             if (MakesCil) notes.Add("the guest CPU engine makes its blocks as CIL for the runtime's JIT");
             if (Interprets) notes.Add("the guest CPU engine makes no blocks: it interprets the guest's code");
             if (ReturnsAreChecked && !_options.Hypervisor) notes.Add("this process has a shadow stack: the guest CPU engine makes the guest's calls and returns jumps");
-            if (_options.Hypervisor) notes.Add($"the guest CPU engine runs its code in a virtual machine of the Windows Hypervisor Platform (a prototype, {HypervisorMode})");
+            if (_options.Hypervisor) notes.Add($"the guest CPU engine runs its code in a virtual machine of {GuestCpu.Hypervisor.PlatformName} (a prototype, {HypervisorMode})");
             return [.. notes];
         }
     }
@@ -202,12 +205,15 @@ public sealed unsafe partial class KernelCpu : IDisposable
         CpuBackend.Il => "the guest CPU engine, blocks as CIL for the runtime's JIT",
         _ => $"the guest CPU engine, {(CpuEngine.DefaultHost == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64")} code"
             + (CpuEngine.DefaultHostIsEmulated ? " on an emulated CPU (RULIDOT_CPU_HOST)" : "")
-            + (_options.Hypervisor ? $" in a virtual machine of the Windows Hypervisor Platform ({HypervisorMode})" : ""),
+            + (_options.Hypervisor ? $" in a virtual machine of {GuestCpu.Hypervisor.PlatformName} ({HypervisorMode})" : ""),
     };
 
-    /// <summary>How generated code goes in and out of the virtual machine, as RULIDOT_CPU_WHP asks for it.</summary>
-    private static string HypervisorMode => Environment.GetEnvironmentVariable("RULIDOT_CPU_WHP") == "spin"
-        ? "RULIDOT_CPU_WHP=spin: without exits" : "RULIDOT_CPU_WHP=1: with exits";
+    /// <summary>Whether generated code is asked to run in a virtual machine: RULIDOT_CPU_WHP (Windows) or RULIDOT_CPU_KVM (Linux), 1 or spin.</summary>
+    private static bool HypervisorAsked => Environment.GetEnvironmentVariable(GuestCpu.Hypervisor.Variable) is "1" or "spin";
+
+    /// <summary>How generated code goes in and out of the virtual machine, as RULIDOT_CPU_WHP or RULIDOT_CPU_KVM asks for it.</summary>
+    private static string HypervisorMode => Environment.GetEnvironmentVariable(GuestCpu.Hypervisor.Variable) == "spin"
+        ? $"{GuestCpu.Hypervisor.Variable}=spin: without exits" : $"{GuestCpu.Hypervisor.Variable}=1: with exits";
 
     /// <summary>
     /// Whether the host checks returns against a shadow stack (Windows, on CPUs that have one): the engine then
