@@ -73,10 +73,10 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     public static string? Unavailable => s_unavailable.Value;
 
     private static readonly Lazy<string?> s_unavailable = new(() => RuntimeInformation.ProcessArchitecture != Architecture.X64
-        ? $"this process is {RuntimeInformation.ProcessArchitecture}, and the machine's code is x64"
+        ? $"this process is {RuntimeInformation.ProcessArchitecture}: it is for Windows on x64 with the Windows Hypervisor Platform, Linux on x64 with KVM, and macOS on Apple silicon"
         : OperatingSystem.IsWindows() ? WhpProcessor.Unavailable
         : OperatingSystem.IsLinux() ? KvmProcessor.Unavailable
-        : $"{RuntimeInformation.OSDescription} has neither the Windows Hypervisor Platform nor KVM");
+        : $"{RuntimeInformation.OSDescription} has neither the Windows Hypervisor Platform nor KVM: it is for Windows on x64 with the Windows Hypervisor Platform, Linux on x64 with KVM, and macOS on Apple silicon");
 
     /// <summary>
     /// The platform's machine, with a virtual processor for this engine: the Windows Hypervisor Platform's
@@ -95,8 +95,12 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     public static Hypervisor Create(bool spin, object[]? share, int processors)
         => OperatingSystem.IsWindows() ? new WhpHypervisor(spin, share, processors) : new KvmHypervisor(spin, share, processors);
 
-    /// <summary>What the engines of a machine's CPUs share of their virtual machine: the first CPU's makes it, the others are given it.</summary>
-    public static object[] NewShare() => OperatingSystem.IsWindows() ? WhpProcessor.NewShare() : KvmProcessor.NewShare();
+    /// <summary>
+    /// What the engines of a machine's CPUs share of their virtual machine: the first CPU's makes it, the others are
+    /// given it (KVM's on Linux; elsewhere WHP's, whose first item macOS's CPUs take for whether they run the guest's
+    /// code unchanged: CpuEnginePeers.AllUnchanged).
+    /// </summary>
+    public static object[] NewShare() => OperatingSystem.IsLinux() ? KvmProcessor.NewShare() : WhpProcessor.NewShare();
 
     // The page tables: pages of a reservation that is the machine's from the start, committed as they are taken
     private byte* _tables;

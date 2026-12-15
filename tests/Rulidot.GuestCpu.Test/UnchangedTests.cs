@@ -1,0 +1,394 @@
+using System.Runtime.InteropServices;
+
+namespace Rulidot.GuestCpu.Test;
+
+/// <summary>
+/// The guest's code unchanged in a virtual machine of the host's (<see cref="CpuEngineOptions.Hypervisor"/> on macOS on
+/// Apple silicon, CpuEngine.Unchanged.cs): the page tables that the engine makes of the guest's, what an exception of
+/// the guest's code becomes, and the slices of time. Skipped where this process can have no virtual machine.
+/// </summary>
+public unsafe class UnchangedTests
+{
+    private const ulong At = 0x50_0000, Data = TestMachine.DataAt;
+    private const uint Nop = 0xD503201F, Svc = 0xD4000001, Self = 0x14000000;
+
+    private static CpuEngineOptions Options(bool efficiency = false, int spaces = 16, CpuEnginePeers? peers = null) => new()
+    {
+        Hypervisor = true, HypervisorRequired = true, HypervisorEfficiency = efficiency, Complete = true, SvcExits = true, Spaces = spaces,
+        Peers = peers, PollInterrupts = peers is not null,
+    };
+
+    private static TestMachine NewMachine(CpuEngineOptions options, params uint[] words)
+    {
+        Assert.SkipUnless(RuntimeInformation.ProcessArchitecture == Architecture.Arm64 && OperatingSystem.IsMacOS(), "the guest's code runs unchanged on macOS on Apple silicon");
+        Assert.SkipWhen(CpuEngine.WhyNoHypervisor() is not null, CpuEngine.WhyNoHypervisor() ?? "");
+        var m = new TestMachine(options);
+        Assert.True(m.Engine.RunsUnchanged);
+        // (the budget is time here, and goes on while the host runs something else on the processor's core: a run that
+        // is to end by itself gets ten seconds)
+        m.Budget = 10_000_000_000;
+        words.CopyTo(new Span<uint>(m.Page(TestMachine.SparePage), words.Length));
+        m.Map(At, TestMachine.SparePage, execute: true);
+        m.Pc = At;
+        return m;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASystemCallComesBackWithTheRegistersAsTheyAre(bool efficiency)
+    {
+        // ADD X0, X1, X2; ADDS X3, X3, #1; FADD D2, D0, D1; MSR TPIDR_EL0, X0; SVC
+        using var m = NewMachine(Options(efficiency), 0x8B020020, 0xB1000463, 0x1E612802, 0xD51BD040, Svc, Svc);
+        for (int i = 4; i < 31; i++) m.X(i) = (ulong)i * 0x1_0001_0001;
+        for (int v = 3; v < 32; v++) { m.V(v) = (ulong)v << 33; m.V(v, 1) = ~(ulong)v; }
+        m.X(1) = 40; m.X(2) = 2; m.X(3) = ulong.MaxValue; m.D(0) = 1.5; m.D(1) = 0.25;
+        Assert.Equal(CpuExit.Syscall, m.Run(out long used));
+        Assert.True(used > 0);
+        Assert.Equal(At + 20, m.Pc);
+        Assert.Equal(42UL, m.X(0));
+        Assert.Equal(0UL, m.X(3));
+        Assert.Equal(0b0110u, m.Nzcv);
+        Assert.Equal(1.75, m.D(2));
+        Assert.Equal(42UL, *(ulong*)(m.Regs + 280));
+        Assert.Equal(TestMachine.StackTop, m.X(31));
+        for (int i = 4; i < 31; i++) Assert.Equal((ulong)i * 0x1_0001_0001, m.X(i));
+        for (int v = 3; v < 32; v++) { Assert.Equal((ulong)v << 33, m.V(v)); Assert.Equal(~(ulong)v, m.V(v, 1)); }
+        // and on from there
+        m.X(0) = 7;
+        Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        Assert.Equal(At + 24, m.Pc);
+        Assert.Equal(7UL, m.X(0));
+    }
+
+    [Fact]
+    public void AnAccessThatThePagesDoNotAllowIsAFaultAndThenIsMade()
+    {
+        // LDR X0, [X1]; STR X0, [X1, #8]; SVC
+        using var m = NewMachine(Options(), 0xF9400020, 0xF9000420, Svc);
+        m.X(1) = 0x7000_0000;
+        Assert.Equal(CpuExit.Fault, m.Run(out _));
+        Assert.Equal((At, 0x7000_0000UL, false, false), (m.Pc, m.Engine.FaultAddress, m.Engine.FaultWrite, m.Engine.FaultExec));
+        *(ulong*)m.Page(TestMachine.SparePage + 1) = 99;
+        m.Map(0x7000_0000, TestMachine.SparePage + 1);
+        Assert.Equal(CpuExit.Fault, m.Run(out _));
+        Assert.Equal((At + 4, 0x7000_0008UL, true, false), (m.Pc, m.Engine.FaultAddress, m.Engine.FaultWrite, m.Engine.FaultExec));
+        Assert.Equal(99UL, m.X(0));
+        m.Map(0x7000_0000, TestMachine.SparePage + 1, write: true);
+        Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        Assert.Equal(99UL, ((ulong*)m.Page(TestMachine.SparePage + 1))[1]);
+    }
+
+    [Theory]
+    [InlineData(0x0001_0000_0000_0000UL)]
+    [InlineData(0x8000_0000_0000_0000UL)]
+    [InlineData(0xFFFF_8000_0000_0000UL)] // (where the machine's own code has its memory)
+    [InlineData(0xFFFF_8001_0000_0000UL)]
+    [InlineData(0xFFFF_FFFF_FFFF_FFF8UL)]
+    public void AnAddressThatIsNoneOfTheGuestsIsAFault(ulong address)
+    {
+        using var m = NewMachine(Options(), 0xF9400020, Svc);
+        m.X(1) = address;
+        Assert.Equal(CpuExit.Fault, m.Run(out _));
+        Assert.Equal((At, address), (m.Pc, m.Engine.FaultAddress));
+        using var jumps = NewMachine(Options(), 0xD61F0020); // BR X1
+        jumps.X(1) = address;
+        Assert.Equal(CpuExit.Fault, jumps.Run(out _));
+        Assert.Equal((address, address, true), (jumps.Pc, jumps.Engine.FaultAddress, jumps.Engine.FaultExec));
+    }
+
+    [Fact]
+    public void AFlushTakesThePageThatWasThere()
+    {
+        using var m = NewMachine(Options(), 0xF9400020, Svc);
+        *(ulong*)m.Page(TestMachine.DataPage) = 1;
+        *(ulong*)m.Page(TestMachine.SparePage + 1) = 2;
+        ulong Load()
+        {
+            m.Pc = At; m.X(1) = Data;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            return m.X(0);
+        }
+        Assert.Equal(1UL, Load());
+        m.Map(Data, TestMachine.SparePage + 1);
+        m.Engine.FlushRange(Data, Data + 4096);
+        Assert.Equal(2UL, Load());
+        m.Map(Data, TestMachine.DataPage);
+        m.Engine.FlushAll();
+        Assert.Equal(1UL, Load());
+        // A page less: the access is the guest's fault
+        m.Unmap(Data);
+        m.Engine.FlushRange(Data, Data + 4096);
+        m.Pc = At;
+        Assert.Equal(CpuExit.Fault, m.Run(out _));
+        // Read-only where it was not
+        m.Map(Data, TestMachine.DataPage, write: true);
+        Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        ((uint*)m.Page(TestMachine.SparePage))[0] = 0xF9000020; // STR X0, [X1]
+        m.Engine.FlushRange(At, At + 4096);
+        Assert.Equal(1UL, Load());
+        m.Map(Data, TestMachine.DataPage);
+        m.Engine.FlushRange(Data, Data + 4096);
+        m.Pc = At;
+        Assert.Equal(CpuExit.Fault, m.Run(out _));
+        Assert.True(m.Engine.FaultWrite);
+    }
+
+    [Fact]
+    public void CodeThatTheKernelWroteRunsAfterItsFlush()
+    {
+        using var m = NewMachine(Options(), 0xD2800020, Svc); // MOVZ X0, #1
+        for (uint n = 1; n < 200; n++)
+        {
+            ((uint*)m.Page(TestMachine.SparePage))[0] = 0xD2800000 | n << 5;
+            m.Engine.FlushRange(At, At + 4096);
+            m.Pc = At;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            Assert.Equal(n, m.X(0));
+        }
+    }
+
+    [Fact]
+    public void CodeThatTheGuestWroteRunsAfterItsOwnCacheMaintenance()
+    {
+        // STR W0, [X1]; DC CVAU, X1; DSB ISH; IC IVAU, X1; DSB ISH; ISB; BR X1, where an SVC follows
+        using var m = NewMachine(Options(), 0xB9000020, 0xD50B7B21, 0xD5033B9F, 0xD50B7521, 0xD5033B9F, 0xD5033FDF, 0xD61F0020);
+        m.Map(0x60_0000, TestMachine.SparePage + 1, write: true, execute: true);
+        ((uint*)m.Page(TestMachine.SparePage + 1))[1] = Svc;
+        for (uint n = 1; n < 200; n++)
+        {
+            m.Pc = At; m.X(0) = 0xD2800002 | n << 5; m.X(1) = 0x60_0000; // MOVZ X2, #n
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            Assert.Equal(n, m.X(2));
+        }
+    }
+
+    [Fact]
+    public void ASliceEndsWhereItsTimeDoes()
+    {
+        using var m = NewMachine(Options(), 0x91000400, 0x17FFFFFF); // ADD X0, X0, #1; B .-4
+        long t = System.Diagnostics.Stopwatch.GetTimestamp();
+        for (int i = 0; i < 50; i++)
+        {
+            ulong before = m.X(0);
+            Assert.Equal(CpuExit.Stop, m.Run(out long used, budget: 200_000));
+            Assert.Equal(200_000, used);
+            Assert.True(m.X(0) > before);
+        }
+        TimeSpan took = System.Diagnostics.Stopwatch.GetElapsedTime(t);
+        Assert.True(took >= TimeSpan.FromMilliseconds(10), $"fifty slices of 200 microseconds in {took}");
+    }
+
+    [Fact]
+    public void ABudgetOfOneIsOneInstruction()
+    {
+        using var m = NewMachine(Options(), 0x91000400, 0x91000400, 0x17FFFFFE); // ADD X0, X0, #1, twice; B .-8
+        ulong[] pcs = [At + 4, At + 8, At, At + 4];
+        foreach (ulong pc in pcs)
+        {
+            Assert.Equal(CpuExit.Stop, m.Run(out long used, budget: 1));
+            Assert.Equal(1, used);
+            Assert.Equal(pc, m.Pc);
+        }
+        Assert.Equal(3UL, m.X(0));
+    }
+
+    [Fact]
+    public void TheCounterCountsNanosecondsThatTheGuestsCodeRan()
+    {
+        // MRS X0, CNTFRQ_EL0; MRS X1, CNTVCT_EL0; SUBS X3, X3, #1; B.NE .-4; MRS X2, CNTVCT_EL0; SVC
+        using var m = NewMachine(Options(), 0xD53BE000, 0xD53BE041, 0xF1000463, 0x54FFFFE1, 0xD53BE042, Svc);
+        m.X(3) = 1_000_000;
+        Assert.Equal(CpuExit.Syscall, m.Run(out long used, budget: 1_000_000_000));
+        Assert.Equal(1_000_000_000UL, m.X(0));
+        Assert.True(m.X(2) > m.X(1) && m.X(2) - m.X(1) <= (ulong)used, $"{m.X(1)} to {m.X(2)} in {used}");
+        Assert.True(m.X(2) - m.X(1) > 100_000, $"a million turns in {m.X(2) - m.X(1)} ns");
+    }
+
+    [Fact]
+    public void AnotherCpusInterruptEndsASlice()
+    {
+        using var m = NewMachine(Options(peers: new CpuEnginePeers()), Self);
+        uint* word = (uint*)(m.Page(TestMachine.DataPage) + 64);
+        m.Engine.InterruptWord = word;
+        for (int after = 0; after < 3; after++)
+        {
+            // (while the engine spins, and once it sleeps)
+            *word = 0;
+            int delay = after * 20;
+            nint at = (nint)word;
+            var raise = new Thread(() => { Thread.Sleep(delay); Volatile.Write(ref *(uint*)at, 1); });
+            raise.Start();
+            long t = System.Diagnostics.Stopwatch.GetTimestamp();
+            Assert.Equal(CpuExit.Stop, m.Run(out _, budget: 5_000_000_000));
+            Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(t) < TimeSpan.FromSeconds(2), "the interrupt waited for the end of the slice");
+            raise.Join();
+        }
+    }
+
+    [Theory]
+    [InlineData(16)]
+    [InlineData(2)]
+    [InlineData(1)]
+    [InlineData(0)]
+    public void AnAddressSpaceComesBackAsItsTablesHaveItThen(int spaces)
+    {
+        using var m = NewMachine(Options(spaces: spaces), 0xF9400020, Svc);
+        ulong Load()
+        {
+            m.Pc = At; m.X(1) = Data;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            return m.X(0);
+        }
+        int[] pages = [TestMachine.DataPage, TestMachine.SparePage + 1, TestMachine.SparePage + 2];
+        for (int i = 0; i < 3; i++) *(ulong*)m.Page(pages[i]) = (ulong)i + 10;
+        for (int turn = 0; turn < 12; turn++)
+        {
+            // Each space has a page of its own there, and another one from turn to turn, which nothing says
+            for (ulong space = 1; space <= 3; space++)
+            {
+                int page = (int)(space + (ulong)turn) % 3;
+                m.Map(Data, pages[page]);
+                m.Engine.SwitchSpace(space);
+                Assert.Equal((ulong)page + 10, Load());
+            }
+        }
+        m.Unmap(Data);
+        m.Engine.SwitchSpace(1);
+        m.Pc = At; m.X(1) = Data;
+        Assert.Equal(CpuExit.Fault, m.Run(out _));
+    }
+
+    [Fact]
+    public void CodeThatWasWrittenWhileItsSpaceWasAwayIsNewAfterItsFlush()
+    {
+        using var m = NewMachine(Options(), 0xD2800020, Svc);
+        m.Engine.SwitchSpace(1);
+        for (uint n = 1; n < 50; n++)
+        {
+            m.Engine.SwitchSpace(2);
+            ((uint*)m.Page(TestMachine.SparePage))[0] = 0xD2800000 | n << 5;
+            // (a debugger's write, said by the page's address; or everything flushed)
+            if (n % 2 == 0) m.Engine.FlushRange(At, At + 4096); else m.Engine.FlushAll();
+            m.Engine.SwitchSpace(1);
+            m.Pc = At;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            Assert.Equal(n, m.X(0));
+        }
+    }
+
+    [Fact]
+    public void CodeThatChangedWhileItsSpaceWasAwayIsNewWithNoFlushAtAll()
+    {
+        // As when a process ends and another has its first table, and one of its pages at the same address: nothing
+        // says so but that the address space is the CPU's again, and the entry is as it was
+        using var m = NewMachine(Options(), 0xD2800020, Svc);
+        int wrong = 0;
+        for (uint n = 1; n < 2000; n++)
+        {
+            m.Engine.SwitchSpace(2);
+            ((uint*)m.Page(TestMachine.SparePage))[0] = 0xD2800000 | n << 5;
+            m.Engine.SwitchSpace(1);
+            m.Pc = At;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            if (m.X(0) != n) wrong++;
+        }
+        Assert.Equal(0, wrong);
+    }
+
+    [Fact]
+    public void MoreAddressSpacesAndPagesThanThereAreTablesFor()
+    {
+        // LDR X0, [X1]; SVC, at addresses gigabytes from each other: three tables for each
+        using var m = NewMachine(Options(), 0xF9400020, Svc);
+        *(ulong*)m.Page(TestMachine.DataPage) = 77;
+        for (ulong i = 1; i < 8000; i++)
+        {
+            ulong address = i << 33;
+            m.Map(address, TestMachine.DataPage);
+            m.Pc = At; m.X(1) = address; m.X(0) = 0;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            Assert.Equal(77UL, m.X(0));
+        }
+    }
+
+    [Fact]
+    public void MachinesOfOneProcessRunAtTheSameTime()
+    {
+        NewMachine(Options(), Nop).Dispose(); // (skips)
+        Parallel.For(0, 12, new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = TestContext.Current.CancellationToken }, n =>
+        {
+            using var m = NewMachine(Options(), 0xF9400020, 0x91000400, 0xF9000020, Svc); // LDR X0, [X1]; ADD X0, X0, #1; STR X0, [X1]; SVC
+            m.Map(Data, TestMachine.DataPage, write: true);
+            *(ulong*)m.Page(TestMachine.DataPage) = (ulong)n << 32;
+            for (int i = 0; i < 2000; i++)
+            {
+                m.Pc = At; m.X(1) = Data;
+                Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            }
+            Assert.Equal(((ulong)n << 32) + 2000, *(ulong*)m.Page(TestMachine.DataPage));
+        });
+    }
+
+    [Fact]
+    public void AProcessorMoreThanAProcessHasIsRefusedAndTheEngineRunsAsEver()
+    {
+        // (macOS gives a process 64)
+        List<TestMachine> all = [];
+        try
+        {
+            var peers = new CpuEnginePeers();
+            all.Add(NewMachine(Options(peers: peers), Nop, Svc));
+            while (all.Count < 64) all.Add(NewMachine(Options(), Nop, Svc));
+            Assert.Contains("64", Assert.Throws<InvalidOperationException>(() => new TestMachine(Options())).Message);
+            // Where it is not required, the engine makes its own code
+            using (var other = new TestMachine(new CpuEngineOptions { Hypervisor = true }))
+            {
+                Assert.False(other.Engine.RunsUnchanged);
+                Assert.Contains("64", other.Engine.HypervisorReport);
+            }
+            // But not for one more CPU of a machine whose other CPU has one
+            Assert.Contains("another CPU", Assert.Throws<InvalidOperationException>(() => new TestMachine(all[0], new CpuEngineOptions { Hypervisor = true, Peers = peers })).Message);
+            // And a machine whose first CPU has none has none
+            var none = new CpuEnginePeers();
+            using var first = new TestMachine(new CpuEngineOptions { Hypervisor = true, Peers = none });
+            Assert.False(first.Engine.RunsUnchanged);
+            all[^1].Dispose();
+            all.RemoveAt(all.Count - 1);
+            using var second = new TestMachine(first, new CpuEngineOptions { Hypervisor = true, Peers = none });
+            Assert.False(second.Engine.RunsUnchanged);
+            foreach (TestMachine m in all) Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        }
+        finally
+        {
+            foreach (TestMachine m in all) m.Dispose();
+        }
+        using var again = NewMachine(Options(), Nop, Svc);
+        Assert.Equal(CpuExit.Syscall, again.Run(out _));
+    }
+
+    [Fact]
+    public void TwoCpusAddToOneWordWithoutLosingAny()
+    {
+        var peers = new CpuEnginePeers();
+        // LDXR X0, [X1]; ADD X0, X0, #1; STXR W2, X0, [X1]; CBNZ W2, .-12; LDADD X4, X5, [X6]; SUBS X3, X3, #1; B.NE .-24; SVC
+        using var a = NewMachine(Options(peers: peers), 0xC85F7C20, 0x91000400, 0xC8027C20, 0x35FFFFA2, 0xF82400C5, 0xF1000463, 0x54FFFF41, Svc);
+        using var b = new TestMachine(a, Options(peers: peers));
+        const int Turns = 300_000;
+        void Go(TestMachine m)
+        {
+            m.Pc = At; m.X(1) = Data; m.X(3) = Turns; m.X(4) = 3; m.X(6) = Data + 256;
+            CpuExit exit;
+            do exit = m.Run(out _, budget: 200_000); while (exit == CpuExit.Stop);
+            Assert.Equal(CpuExit.Syscall, exit);
+        }
+        Exception? failed = null;
+        var other = new Thread(() => { try { Go(b); } catch (Exception e) { failed = e; } });
+        other.Start();
+        Go(a);
+        other.Join();
+        Assert.Null(failed);
+        Assert.Equal(2UL * Turns, *(ulong*)a.At(Data));
+        Assert.Equal(6UL * Turns, *(ulong*)a.At(Data + 256));
+    }
+}

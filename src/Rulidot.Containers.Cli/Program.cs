@@ -25,12 +25,12 @@ var root = new RootCommand("Run OCI (Docker) images on Rulidot: linux/arm64 cont
 root.Options.Add(new Option<string>("--hypervisor")
 {
     Description = "Whether containers' machines run the guest's code in a virtual machine of the host's hypervisor: auto where "
-        + "they can (Windows on x64 with the Windows Hypervisor Platform, Linux on x64 with KVM), required, or off. Default: RULIDOT_HYPERVISOR, else off",
+        + "they can (Windows on x64 with the Windows Hypervisor Platform, Linux on x64 with KVM, macOS on Apple silicon), required, or off. Default: RULIDOT_HYPERVISOR, else off",
     HelpName = "off|auto|required",
 });
 root.Options.Add(new Option<string>("--hypervisor-mode")
 {
-    Description = "With a hypervisor: latency (no exits; a core beside the kernel's while a guest runs) or efficiency (an exit "
+    Description = "With a hypervisor: latency (no exits; a core beside the kernel's while a guest runs) or efficiency (microseconds "
         + "for each system call and fault). Default: RULIDOT_HYPERVISOR_MODE, else latency",
     HelpName = "latency|efficiency",
 });

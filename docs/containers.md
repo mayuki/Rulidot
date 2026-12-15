@@ -768,7 +768,7 @@ in sandbox helper processes, so `run -d` and `start` leave them running and any 
 latency|efficiency` go before the command, as Docker's global options do (`rulic --hypervisor auto run ...`, `rulic
 --hypervisor auto daemon`), and say whether containers' machines run the guest's code in a virtual machine of the
 host's hypervisor, and how (`ContainerEngineOptions.Hypervisor`; docs/guest-cpu-engine.md, Generated code in a
-virtual machine on x64). Helper processes are told them as arguments; without them, `RULIDOT_HYPERVISOR` and
+virtual machine on x64, and The guest's code unchanged on macOS). Helper processes are told them as arguments; without them, `RULIDOT_HYPERVISOR` and
 `RULIDOT_HYPERVISOR_MODE` say, else no virtual machine. With a daemon running, the daemon's are what count.
 
 With `-t` (`run`, `create`, `exec`) the container gets a terminal the size of the CLI's window. `run -it`, `start -ai`,
