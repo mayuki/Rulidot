@@ -67,4 +67,12 @@ public sealed class CompiledModule
         if (Interlocked.Exchange(ref _instantiated, 1) != 0)
             throw new InvalidOperationException("this compiled module has already been instantiated; compile the module again for another instance");
     }
+
+    /// <summary>
+    /// The module's instance is gone: no thread runs its code, and its state (the static fields of the generated
+    /// code) is the caller's to clear. The module can then be instantiated again as it is, which spares binding
+    /// the assembly to its module anew (<see cref="WasmCompiler.Load"/>: some thousands of methods looked up by
+    /// name, milliseconds for a kernel).
+    /// </summary>
+    public void MarkReleased() => Volatile.Write(ref _instantiated, 0);
 }

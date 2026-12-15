@@ -217,6 +217,50 @@ public class SnapshotTests
     }
 
     [Fact]
+    public async Task AMachineSavedWithAPlaceholderResumesWithADiskOfItsOwn()
+    {
+        // The disk a resumed machine brings: nothing of it was there when the saved machine booted
+        using var disk = new MemoryBlockDevice(8 << 20);
+        var block = new byte[MemoryBlockDevice.OverlayBlockSize];
+        "disk-of-its-own\n"u8.CopyTo(block);
+        disk.LoadBlock(0, block);
+
+        KernelSnapshot snapshot;
+        await using (var m = await StartWithShellAsync(o => o with { Disks = [PlaceholderBlockDevice.For(disk)] }))
+        {
+            // The guest reads the placeholder, all zeros, and its page cache keeps what it read
+            Assert.Equal("0\n", await RunAsync(m, "head -c 4096 /dev/wda | tr -d '\\0' | wc -c"));
+            await RunAsync(m, "echo kept > /tmp/state");
+            // The machine runs on and nothing is asked of its caches: with a placeholder they are dropped all the same
+            snapshot = RoundTrip(await m.SnapshotAsync(cancellationToken: Token));
+            Assert.Equal("kept\n", await RunAsync(m, "cat /tmp/state"));
+        }
+        Assert.Equal("placeholder size=8388608 block=512 rw features=14", Assert.Single(snapshot.Disks).Identity);
+
+        await using (var m = BootedMachine.CreateOrSkip(o => o with { Restore = snapshot, Disks = [disk] }))
+        {
+            await m.StartAsync(Token);
+            Assert.Equal("kept\n", await RunAsync(m, "cat /tmp/state"));
+            // What the disk holds, not the zeros the saved machine had read there
+            Assert.Equal("disk-of-its-own\n", await RunAsync(m, "head -c 16 /dev/wda"));
+            await RunAsync(m, "echo written-by-the-guest | dd of=/dev/wda bs=4096 seek=5 conv=notrunc 2>/dev/null && sync");
+            var written = new byte[21];
+            await disk.ReadAsync(5 * 4096, written, Token);
+            Assert.Equal("written-by-the-guest\n", System.Text.Encoding.ASCII.GetString(written));
+        }
+
+        // Only a disk of the placeholder's shape takes its place
+        using var larger = new MemoryBlockDevice(16 << 20);
+        await using (var m = BootedMachine.CreateOrSkip(o => o with { Restore = snapshot, Disks = [larger] }))
+        {
+            var e = await Assert.ThrowsAsync<SnapshotException>(() => m.StartAsync(Token));
+            Assert.Contains("not of the shape of the snapshot's placeholder", e.Message);
+        }
+        await using (var m = BootedMachine.CreateOrSkip(o => o with { Restore = snapshot }))
+            await Assert.ThrowsAsync<SnapshotException>(() => m.StartAsync(Token));
+    }
+
+    [Fact]
     public async Task ARestoreNeedsTheSameKernelAndDevices()
     {
         KernelSnapshot snapshot;

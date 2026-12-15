@@ -4,6 +4,8 @@
 # /data/rootfs, is the image's layers (erofs images on a disk of their own) under an overlay whose upper directory is
 # /data/upper, or (for containers made before, and layers that could not be made erofs images) unpacked there.
 #
+#   agent data DEV                mounts the container's disk on /data as the base's init does at a boot (a machine
+#                                 resumed from a template booted without it: SandboxTemplates)
 #   agent setup HOSTNAME [ADDR]   hosts, hostname and resolv.conf for the container (extra hosts lines on stdin); ADDR,
 #                                 its address on its network, is its hostname's (and the machine's, on lo)
 #   agent ready IMAGE-ID          exits 0 when the root is unpacked from that image, 4 when it is the image's layers
@@ -29,6 +31,17 @@ R=/data/rootfs
 K=/run/kw-ctr
 
 case $1 in
+data)
+	# The base's init, for a disk labelled kwdata: noatime, commit=1, discard if the device has it; the file system
+	# grown to the disk; 1 s dirty expiry
+	o=noatime,commit=1
+	[ "$($bb cat /sys/class/block/${2#/dev/}/queue/discard_max_bytes 2>/dev/null)" -gt 0 ] 2>/dev/null && o=$o,discard
+	$bb mount -t ext4 -o $o "$2" /data || exit 1
+	[ "$($bb stat -c %u:%g /data)" = 0:0 ] || $bb chown 0:0 /data
+	/usr/bin/kwbox growfs "$2" /data > /dev/null 2>&1
+	$bb sysctl -q -w vm.dirty_expire_centisecs=100 vm.dirty_writeback_centisecs=100
+	exit 0
+	;;
 setup)
 	$bb mkdir -p $K "$R"
 	echo "$2" > $K/hostname

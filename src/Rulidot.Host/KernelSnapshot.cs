@@ -320,8 +320,28 @@ public sealed class SnapshotMemory
             var chunk = new Span<byte>(p + c * ChunkSize, ChunkSize);
             if (chunk.IndexOfAnyExcept((byte)0) >= 0) chunk.Clear();
         }
-        for (int i = 0; i < _indices.Length; i++)
-            _chunks[i].CopyTo(new Span<byte>(p + (long)_indices[i] * ChunkSize, ChunkSize));
+        // The chunks are apart from one another and each is written once: several threads copy them, a share of
+        // the chunks each (most of a copy's time is the system giving the memory its pages, which it does for the
+        // threads side by side). A small snapshot is not worth the threads' start.
+        int threads = Math.Min(Math.Min(Environment.ProcessorCount, 4), _indices.Length / ParallelChunks);
+        if (threads <= 1)
+        {
+            CopyChunks(p, 0, _indices.Length);
+            return;
+        }
+        int share = (_indices.Length + threads - 1) / threads;
+        nint memoryBase = (nint)p;
+        Parallel.For(0, threads, new ParallelOptions { MaxDegreeOfParallelism = threads },
+            t => CopyChunks((byte*)memoryBase, t * share, Math.Min(_indices.Length, (t + 1) * share)));
+    }
+
+    // (a thread for at least 4 MiB)
+    private const int ParallelChunks = 64;
+
+    private unsafe void CopyChunks(byte* memory, int from, int to)
+    {
+        for (int i = from; i < to; i++)
+            _chunks[i].CopyTo(new Span<byte>(memory + (long)_indices[i] * ChunkSize, ChunkSize));
     }
 }
 
@@ -730,7 +750,9 @@ public sealed record SnapshotOptions
     /// <summary>
     /// Have the guest write back its dirty file data and drop its clean file cache on the way to the snapshot, so that
     /// the cache is not saved (its pages are free then, and left out). Default: true for a snapshot the machine stops at
-    /// (<see cref="Stop"/> or <see cref="Commit"/>), false for one it runs on from.
+    /// (<see cref="Stop"/> or <see cref="Commit"/>), false for one it runs on from. A machine with a
+    /// <see cref="PlaceholderBlockDevice"/> drops its caches whatever this says: no page of a placeholder may be in
+    /// the snapshot.
     /// </summary>
     public bool? DropCaches { get; init; }
 }

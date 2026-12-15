@@ -19,6 +19,10 @@ public sealed record DistroIndex(
     [property: JsonPropertyName("base")] string? Base,
     [property: JsonPropertyName("distros")] IReadOnlyList<DistroIndexEntry> Distros);
 
+/// <summary>distros.json read by generated code, not by reflection (an application that is trimmed or compiled ahead has none for it).</summary>
+[JsonSerializable(typeof(DistroIndex))]
+internal sealed partial class DistroJson : JsonSerializerContext;
+
 /// <summary>What <see cref="DistroImages.FetchAsync"/> is doing.</summary>
 public sealed record DistroFetchProgress(string Stage, string Name, long Loaded = 0, long? Total = null);
 
@@ -87,7 +91,7 @@ public static class DistroImages
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
         {
-            if (File.Exists(cached)) return Parse(await File.ReadAllBytesAsync(cached, cancellationToken).ConfigureAwait(false));
+            if (await ReadAsync(cached, cancellationToken).ConfigureAwait(false) is { } copy) return Parse(copy);
             throw new IOException($"cannot read {release}distros.json and there is no cached copy: {ex.Message}", ex);
         }
     }
@@ -140,18 +144,26 @@ public static class DistroImages
             string hash = Convert.ToHexStringLower(sha.GetHashAndReset());
             if (loaded != entry.Size || hash != entry.Sha256)
                 throw new InvalidDataException($"{entry.File}: got {loaded} bytes with SHA-256 {hash}, expected {entry.Size} bytes with {entry.Sha256}");
-            try
+            // (the file keeps its time of change when it gets its name)
+            byte[] stamp;
+            await using (var file = File.OpenRead(temp)) stamp = Stamp(file, entry);
+            for (int attempt = 0; ; attempt++)
             {
-                File.Move(temp, path);
+                try
+                {
+                    File.Move(temp, path, overwrite: attempt > 0);
+                    break;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < Attempts)
+                {
+                    // Another fetch may have published the image and a machine may already have it open.
+                    // Only replace a stale or corrupt copy.
+                    if (await IsVerifiedAsync(path, entry, cancellationToken).ConfigureAwait(false)) return Done();
+                    // (which Windows refuses while another fetch looks at that copy too, or replaces it)
+                    if (attempt > 0) await Task.Delay(AttemptDelay, cancellationToken).ConfigureAwait(false);
+                }
             }
-            catch (IOException) when (File.Exists(path))
-            {
-                // Another fetch may have published the image and a machine may already have it open.
-                // Only replace a stale or corrupt copy.
-                if (await IsVerifiedAsync(path, entry, cancellationToken).ConfigureAwait(false)) return Done();
-                File.Move(temp, path, overwrite: true);
-            }
-            await WriteAtomicallyAsync(path + ".verified", Encoding.UTF8.GetBytes(Stamp(path, entry)), cancellationToken).ConfigureAwait(false);
+            await WriteAtomicallyAsync(path + ".verified", stamp, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -163,21 +175,20 @@ public static class DistroImages
     // A cached image is hashed in full once; the sidecar records the size, mtime and hash it was checked with
     private static async Task<bool> IsVerifiedAsync(string path, DistroIndexEntry entry, CancellationToken cancellationToken)
     {
+        // (the stamp is of the file that is hashed, whatever comes to have its name meanwhile)
+        await using var file = await OpenAsync(path, cancellationToken).ConfigureAwait(false);
+        if (file is null || file.Length != entry.Size) return false;
         string sidecar = path + ".verified";
-        if (File.Exists(sidecar) && await File.ReadAllTextAsync(sidecar, cancellationToken).ConfigureAwait(false) == Stamp(path, entry)) return true;
-        await using var file = File.OpenRead(path);
-        if (file.Length != entry.Size) return false;
+        byte[] stamp = Stamp(file, entry);
+        if (await ReadAsync(sidecar, cancellationToken).ConfigureAwait(false) is { } known && known.AsSpan().SequenceEqual(stamp)) return true;
         string hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(file, cancellationToken).ConfigureAwait(false));
         if (hash != entry.Sha256) return false;
-        await WriteAtomicallyAsync(sidecar, Encoding.UTF8.GetBytes(Stamp(path, entry)), cancellationToken).ConfigureAwait(false);
+        await WriteAtomicallyAsync(sidecar, stamp, cancellationToken).ConfigureAwait(false);
         return true;
     }
 
-    private static string Stamp(string path, DistroIndexEntry entry)
-    {
-        var info = new FileInfo(path);
-        return $"size={info.Length} mtime={info.LastWriteTimeUtc.Ticks} sha256={entry.Sha256}\n";
-    }
+    private static byte[] Stamp(FileStream file, DistroIndexEntry entry)
+        => Encoding.UTF8.GetBytes($"size={file.Length} mtime={File.GetLastWriteTimeUtc(file.SafeFileHandle).Ticks} sha256={entry.Sha256}\n");
 
     private static string ReleaseCache(string release, DistroFetchOptions? options)
     {
@@ -187,13 +198,73 @@ public static class DistroImages
     }
 
     private static DistroIndex Parse(byte[] json)
-        => JsonSerializer.Deserialize<DistroIndex>(json) ?? throw new InvalidDataException("distros.json is empty");
+        => JsonSerializer.Deserialize(json, DistroJson.Default.DistroIndex) ?? throw new InvalidDataException("distros.json is empty");
 
+    // Fetches of this process and of others share the cache. On Windows a file is not replaced while another fetch
+    // replaces it or reads it, and while it is replaced it can be neither opened nor, for a moment, found: whoever
+    // meets that waits a little and looks again.
+    private const int Attempts = 20;
+    private static readonly TimeSpan AttemptDelay = TimeSpan.FromMilliseconds(25);
+
+    /// <summary>
+    /// Publishes a small file whole: whoever reads it finds the one before or this one. Where Windows does not replace
+    /// the file that is there, that file stays: what is written so only spares a later fetch some work (the index for
+    /// when the network fails, the stamp of an image that has been hashed), and a fetch that finds it out of date
+    /// writes it again.
+    /// </summary>
     private static async Task WriteAtomicallyAsync(string path, byte[] data, CancellationToken cancellationToken)
     {
         string temp = $"{path}.{Guid.NewGuid():N}.tmp";
-        await File.WriteAllBytesAsync(temp, data, cancellationToken).ConfigureAwait(false);
-        File.Move(temp, path, overwrite: true);
+        try
+        {
+            await File.WriteAllBytesAsync(temp, data, cancellationToken).ConfigureAwait(false);
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(temp, path, overwrite: true);
+                    return;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && OperatingSystem.IsWindows() && attempt < Attempts)
+                {
+                    if (File.Exists(path)) return;
+                    await Task.Delay(AttemptDelay, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
+    }
+
+    /// <summary>Opens a file of the cache, which other fetches may replace meanwhile; null: there is none.</summary>
+    private static async Task<FileStream?> OpenAsync(string path, CancellationToken cancellationToken)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, useAsync: true);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException && (!OperatingSystem.IsWindows() || attempt > 0))
+            {
+                return null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && OperatingSystem.IsWindows() && attempt < Attempts)
+            {
+                await Task.Delay(AttemptDelay, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static async Task<byte[]?> ReadAsync(string path, CancellationToken cancellationToken)
+    {
+        await using var file = await OpenAsync(path, cancellationToken).ConfigureAwait(false);
+        if (file is null) return null;
+        byte[] data = new byte[file.Length];
+        await file.ReadExactlyAsync(data, cancellationToken).ConfigureAwait(false);
+        return data;
     }
 
     private static readonly Lazy<HttpClient> SharedHttp = new(() => new HttpClient { Timeout = TimeSpan.FromMinutes(30) });

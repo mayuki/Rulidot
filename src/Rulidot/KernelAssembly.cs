@@ -63,7 +63,7 @@ public static class KernelAssembly
     public static KernelAssemblyStatus Check(WasmModule kernel, string assemblyPath, bool guardedMemory = true)
     {
         if (!File.Exists(assemblyPath)) return KernelAssemblyStatus.Missing;
-        var info = WasmCompiler.ReadSavedAssemblyInfo(assemblyPath);
+        var info = Read(assemblyPath).Info;
         if (info is null) return KernelAssemblyStatus.Invalid;
         if (info.CompilationId != WasmCompiler.GetCompilationId(kernel)) return KernelAssemblyStatus.Stale;
         return info.GuardedMemory == Guarded(guardedMemory) ? KernelAssemblyStatus.Current : KernelAssemblyStatus.OtherMemory;
@@ -73,7 +73,22 @@ public static class KernelAssembly
     /// Whether the saved assembly at <paramref name="assemblyPath"/> holds the kernel with its huge functions split
     /// (<see cref="SaveAsync"/>): what the JIT needs, and not what crossgen2 compiles best.
     /// </summary>
-    public static bool IsSplit(string assemblyPath) => WasmCompiler.ReadSavedAssemblyInfo(assemblyPath)?.SplitFunctions ?? false;
+    public static bool IsSplit(string assemblyPath) => Read(assemblyPath).Info?.SplitFunctions ?? false;
+
+    // What a saved assembly's metadata says, by the file as it is (its path, length and time): a machine's start
+    // asks three times over, and a process starts machine after machine of one file
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (SavedAssemblyInfo? Info, string? CpuSources)> s_read = new();
+
+    private static (SavedAssemblyInfo? Info, string? CpuSources) Read(string assemblyPath)
+    {
+        var file = new FileInfo(assemblyPath);
+        if (!file.Exists) return (null, null);
+        string key = $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}";
+        if (s_read.TryGetValue(key, out var read)) return read;
+        read = (WasmCompiler.ReadSavedAssemblyInfo(assemblyPath), ReadCpuSources(assemblyPath));
+        if (s_read.Count >= 16) s_read.Clear();
+        return s_read[key] = read;
+    }
 
     /// <summary>
     /// The kernel's CPU for guest code in a saved assembly, where the two are one file (eng/update-kernel puts the
@@ -81,7 +96,9 @@ public static class KernelAssembly
     /// <c>SourceHash</c> that a part of a kernel's side has in its types, and nothing of the kernel's code or of
     /// the runtime's), read without loading the file. Null: the assembly holds none.
     /// </summary>
-    public static string? CpuSources(string assemblyPath)
+    public static string? CpuSources(string assemblyPath) => Read(assemblyPath).CpuSources;
+
+    private static string? ReadCpuSources(string assemblyPath)
     {
         try
         {

@@ -157,10 +157,12 @@ internal sealed class MainWindow : Window
 
     /// <summary>
     /// --distro NAME, --mem MIB, --cpus N, --data FILE, --no-precompile, --no-gl (GL apps render in software), --cpu-engine interpreter|il|jit
-    /// (how the kernel's CPU engine runs guest code, as the CLI's option), --tz NAME|none (the time zone of the commands
-    /// run in the guest: by default the host's, none for the guest's own), --keymap us|jp (the keyboard layout apps
-    /// get: by default the host's); --run CMD and --run-root CMD run commands once the guest is up (in order, each after
-    /// the last one ended; a Wayland app's command ends when the app does, so put it last).
+    /// (how the kernel's CPU engine runs guest code, as the CLI's option), --hypervisor off|auto|required and
+    /// --hypervisor-mode latency|efficiency (whether that code runs in a virtual machine of the host's hypervisor, and
+    /// how, as the CLI's options), --tz NAME|none (the time zone of the commands run in the guest: by default the
+    /// host's, none for the guest's own), --keymap us|jp (the keyboard layout apps get: by default the host's); --run CMD
+    /// and --run-root CMD run commands once the guest is up (in order, each after the last one ended; a Wayland app's
+    /// command ends when the app does, so put it last).
     /// </summary>
     private SessionOptions ParseOptions(string[] args)
     {
@@ -176,6 +178,10 @@ internal sealed class MainWindow : Window
                 case "--no-precompile": o = o with { Precompile = false }; break;
                 case "--cpu-engine" when i + 1 < args.Length && Enum.TryParse(args[i + 1], ignoreCase: true, out Rulidot.Host.GuestCpuEngine engine) && engine != Rulidot.Host.GuestCpuEngine.Default:
                     o = o with { CpuEngine = engine }; i++; break;
+                case "--hypervisor" when i + 1 < args.Length && Enum.TryParse(args[i + 1], ignoreCase: true, out Rulidot.Host.GuestCpuHypervisor hypervisor) && hypervisor != Rulidot.Host.GuestCpuHypervisor.Default:
+                    o = o with { Hypervisor = hypervisor }; i++; break;
+                case "--hypervisor-mode" when i + 1 < args.Length && Enum.TryParse(args[i + 1], ignoreCase: true, out Rulidot.Host.GuestCpuHypervisorMode mode) && mode != Rulidot.Host.GuestCpuHypervisorMode.Default:
+                    o = o with { HypervisorMode = mode }; i++; break;
                 case "--no-gl": o = o with { Gl = false }; break;
                 case "--tz" when i + 1 < args.Length:
                 {

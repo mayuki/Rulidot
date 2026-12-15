@@ -31,6 +31,43 @@ public enum GuestCpuEngine
     Jit,
 }
 
+/// <summary>
+/// Whether the kernel's CPU runs the guest's code in a virtual machine of the host's hypervisor
+/// (docs/guest-cpu-engine.md). On Windows on x64 it is the engine's machine code in a virtual machine of
+/// the Windows Hypervisor Platform, where the processor's own paging takes the place of the engine's TLB; on macOS on
+/// Apple silicon the guest's own code, unchanged, in one of Hypervisor.framework, where the process's executable is
+/// signed with the entitlement <c>com.apple.security.hypervisor</c>.
+/// </summary>
+public enum GuestCpuHypervisor
+{
+    /// <summary>What the environment variable RULIDOT_HYPERVISOR says (off, auto or required), else <see cref="Off"/>.</summary>
+    Default,
+    /// <summary>No virtual machine.</summary>
+    Off,
+    /// <summary>A virtual machine where the process can have one; the engine as ever where not, and the log says why.</summary>
+    Auto,
+    /// <summary>A virtual machine, or the machine does not start (where the process can have none), or its CPU stops (where its virtual machine cannot be made).</summary>
+    Required,
+}
+
+/// <summary>How the kernel's CPU and its virtual machine hand work to each other (<see cref="GuestCpuHypervisor"/>).</summary>
+public enum GuestCpuHypervisorMode
+{
+    /// <summary>What the environment variable RULIDOT_HYPERVISOR_MODE says (latency or efficiency), else <see cref="Latency"/>.</summary>
+    Default,
+    /// <summary>
+    /// The virtual machine's processor stays in it, on a thread of its own, and the two hand system calls and faults
+    /// to each other through memory, without exits: the fastest, for a core of the host's beside the kernel's
+    /// while the guest runs.
+    /// </summary>
+    Latency,
+    /// <summary>
+    /// Every system call and fault leaves the virtual machine (an exit, of microseconds each), and no core waits: less
+    /// CPU time, and slower where the guest makes many system calls.
+    /// </summary>
+    Efficiency,
+}
+
 public sealed record KernelOptions
 {
     /// <summary>Guest memory in MiB: the size of the whole Wasm memory, from which the kernel sizes its RAM.</summary>
@@ -111,6 +148,14 @@ public sealed record KernelOptions
     /// the engine: <see cref="KernelPart"/>). With an SMP kernel every CPU has an engine of its own.
     /// </summary>
     public GuestCpuEngine CpuEngine { get; init; }
+    /// <summary>
+    /// Whether the kernel's CPU runs the guest's code in a virtual machine of the host's hypervisor. Default:
+    /// RULIDOT_HYPERVISOR, else off. Only with machine code (<see cref="GuestCpuEngine.Jit"/>, or the default where
+    /// the process has it; on macOS on Apple silicon, the default or <see cref="GuestCpuEngine.Jit"/>).
+    /// </summary>
+    public GuestCpuHypervisor Hypervisor { get; init; }
+    /// <summary>With <see cref="Hypervisor"/>: latency (a core beside the kernel's, no exits) or efficiency (exits). Default: RULIDOT_HYPERVISOR_MODE, else latency.</summary>
+    public GuestCpuHypervisorMode HypervisorMode { get; init; }
     /// <summary>
     /// Give the guest a guarded memory (<see cref="LinearMemory.TryAllocateGuarded"/>): the kernel's code then
     /// accesses it without bounds checks, which is markedly faster. An access out of bounds (a bug in the
@@ -209,6 +254,8 @@ public sealed class KernelHost : IDisposable
     // file's assemblies go back for the next machine of the process
     private CompiledModule? _compiled;
     private string? _kernelAssemblyPath;
+    // The kernel is the one linked into the application (LinkedKernel), which the next machine takes after this one
+    private bool _linked;
     private readonly KernelThreads _threads = new();
     private readonly Lock _teardownLock = new();
     private Task<bool>? _teardown;
@@ -247,6 +294,10 @@ public sealed class KernelHost : IDisposable
         _partOptions["instances"] = Cpus.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (options.CpuEngine != GuestCpuEngine.Default)
             _partOptions["engine"] = options.CpuEngine switch { GuestCpuEngine.Interpreter => "interpreter", GuestCpuEngine.IL => "il", _ => "jit" };
+        if (options.Hypervisor != GuestCpuHypervisor.Default)
+            _partOptions["hypervisor"] = options.Hypervisor switch { GuestCpuHypervisor.Auto => "auto", GuestCpuHypervisor.Required => "required", _ => "off" };
+        if (options.HypervisorMode != GuestCpuHypervisorMode.Default)
+            _partOptions["hypervisor_mode"] = options.HypervisorMode == GuestCpuHypervisorMode.Efficiency ? "efficiency" : "latency";
         foreach (var (name, provider) in KernelPart.Beside)
         {
             if (!module.FunctionImports.Any(f => f.Module == name) || !KernelPart.IsSupported(provider)) continue;
@@ -480,8 +531,21 @@ public sealed class KernelHost : IDisposable
         _memory ??= LinearMemory.Allocate(pages);
 
         var parse = sw.Elapsed;
+        StartTrace.Mark("kernel: memory allocated");
         CompiledModule? compiled = null;
-        if (precompiledKernelPath is not null)
+        if (LinkedKernel.IsTheOnlyWay)
+        {
+            // Nothing can be loaded or compiled in this process: the kernel is the one linked into the application
+            if (Cpus > 1) throw new NotSupportedException("an application with its kernel linked in (Native AOT) has one instance of it, and every CPU of an SMP kernel is one: it runs machines of one CPU");
+            compiled = LinkedKernel.Take(_module);
+            _linked = true;
+            if (compiled.GuardedMemory && !_memory.IsGuarded)
+            {
+                LinkedKernel.Return(compiled);
+                throw new PlatformNotSupportedException("the linked kernel needs a guarded memory, which this process cannot reserve the address space for");
+            }
+        }
+        else if (precompiledKernelPath is not null)
         {
             try
             {
@@ -509,7 +573,8 @@ public sealed class KernelHost : IDisposable
         // The generated code keeps its state in static fields, so every CPU needs its own copy: another load of the
         // image, or another compile. The other CPUs' copies are made while CPU 0 boots
         Func<CompiledModule> another;
-        if (compiled is not null)
+        if (_linked) another = () => throw new NotSupportedException("a linked kernel has one instance");
+        else if (compiled is not null)
         {
             _kernelAssemblyPath = precompiledKernelPath;
             another = () => KernelLoadContext.Load(_module, precompiledKernelPath!);
@@ -524,6 +589,7 @@ public sealed class KernelHost : IDisposable
         _compiled = compiled ??= another();
         TakePartsOf(compiled);
         var compile = sw.Elapsed - parse;
+        StartTrace.Mark(precompiled ? "kernel: assembly loaded" : "kernel: compiled");
 
         var args = string.IsNullOrEmpty(cmdline) ? new[] { "vmlinux" } : ["vmlinux", cmdline];
         var files = new Dictionary<string, byte[]>();
@@ -534,14 +600,20 @@ public sealed class KernelHost : IDisposable
         _wasi.Register(imports);
         RegisterUnkernelImports(imports);
         StubMissingImports(imports);
+        StartTrace.Mark("kernel: imports made");
 
         _instance = WasmInstance.Instantiate(compiled, imports);
         StartParts(_parts, _instance, log: true);
+        StartTrace.Mark("kernel: instantiated");
         _irqAddr = (ulong)Convert.ToInt64(_instance.GetGlobal("wasm_host_irqs"));
         DeliverPendingIrqs();
         if (_instance.HasExport("linux_banner"))
             Banner = _memory.ReadCString((ulong)Convert.ToInt64(_instance.GetGlobal("linux_banner")), 512).Trim();
-        if (restore is not null) LoadSnapshot(restore);
+        if (restore is not null)
+        {
+            LoadSnapshot(restore);
+            StartTrace.Mark("kernel: snapshot loaded");
+        }
 
         if (initrd is not null)
         {
@@ -587,6 +659,7 @@ public sealed class KernelHost : IDisposable
         try
         {
             thread.Start();
+            StartTrace.Mark($"kernel: {entry} entered");
         }
         catch
         {
@@ -839,7 +912,8 @@ public sealed class KernelHost : IDisposable
             FailSnapshot(waiter, new SnapshotException("snapshot: the kernel is not running"));
         else
         {
-            bool dropCaches = options.DropCaches ?? (options.Stop || options.Commit is not null);
+            // (a placeholder's pages must not be in the snapshot: the disk that takes its place has another content)
+            bool dropCaches = (options.DropCaches ?? (options.Stop || options.Commit is not null)) || _options.Disks.Any(d => d is PlaceholderBlockDevice);
             RaiseIrqs(1 << IrqSnapshot | (dropCaches ? 1 << IrqDropCaches : 0));
         }
         return waiter.Done.Task;
@@ -1177,6 +1251,15 @@ public sealed class KernelHost : IDisposable
             Trace($"[host] imports without a device (trap if called): {stubbed.Count}");
     }
 
+    /// <summary>
+    /// Loads a kernel's saved or precompiled assembly ahead of the first machine of the process that will run it
+    /// (<see cref="StartAsync"/> with that path), on another thread: the start then takes it loaded, and waits for
+    /// a load that is still under way. Of use where something else is to be done first (a container's helper
+    /// process opens its store and waits to be given its container). Nothing is loaded when an assembly of the
+    /// file waits for a machine already: one loaded ahead before, or the one of a machine that was taken apart.
+    /// </summary>
+    public static Task PreloadAsync(WasmModule module, string kernelAssemblyPath) => KernelLoadContext.Preload(module, kernelAssemblyPath);
+
     /// <summary>How long <see cref="TearDownAsync"/> waits for the kernel's threads by default.</summary>
     public static readonly TimeSpan DefaultTearDownTimeout = TimeSpan.FromSeconds(10);
 
@@ -1242,7 +1325,8 @@ public sealed class KernelHost : IDisposable
         foreach (var kernel in kernels.Distinct())
         {
             ReleaseState(kernel);
-            if (_kernelAssemblyPath is { } path) KernelLoadContext.Return(kernel, path);
+            if (_linked) LinkedKernel.Return(kernel);
+            else if (_kernelAssemblyPath is { } path) KernelLoadContext.Return(kernel, path);
         }
         if (Gpu is null && !_shm.Enabled)
         {

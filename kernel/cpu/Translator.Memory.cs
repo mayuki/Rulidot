@@ -489,6 +489,13 @@ internal unsafe sealed partial class Translator
             if (option == 2) { a.MovRR(false, RCX, m); m = RCX; }
             else if (option == 6) { a.Movsxd(RCX, m); m = RCX; }
             if (shift <= 3) a.LeaIdx(true, RAX, b, m, shift, 0);
+            else if (!_soft)
+            {
+                // (a Q register's 16: twice, then eight times, by LEAs, which leave the flags alone: no look into a TLB
+                // clobbers them here, and the instruction is not classified as one that does)
+                a.LeaIdx(true, RCX, m, m, 0, 0);
+                a.LeaIdx(true, RAX, b, RCX, 3, 0);
+            }
             else
             {
                 if (m != RCX) a.MovRR(true, RCX, m);

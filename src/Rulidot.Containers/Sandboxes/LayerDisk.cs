@@ -13,7 +13,8 @@ internal sealed class LayerDisk : IBlockDevice
     private const int Alignment = 4096;
     private readonly (long Offset, long Length, SafeFileHandle File)[] _layers;
 
-    public LayerDisk(IReadOnlyList<string> layers)
+    /// <param name="minimumCapacity">The disk is at least this large, whatever the layers take: the rest reads as zeros.</param>
+    public LayerDisk(IReadOnlyList<string> layers, long minimumCapacity = 0)
     {
         _layers = new (long, long, SafeFileHandle)[layers.Count];
         long offset = 0;
@@ -32,7 +33,7 @@ internal sealed class LayerDisk : IBlockDevice
             Dispose();
             throw;
         }
-        Capacity = Math.Max(offset, Alignment);
+        Capacity = Math.Max(Math.Max(offset, Alignment), minimumCapacity / Alignment * Alignment);
     }
 
     /// <summary>Each layer's offset on the disk, lowest first.</summary>

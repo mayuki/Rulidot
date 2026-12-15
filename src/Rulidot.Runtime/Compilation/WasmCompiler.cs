@@ -170,13 +170,18 @@ public static partial class WasmCompiler
     /// it; it also names caches of saved assemblies. It does not depend on the machine or the build, so an assembly
     /// saved by one build of the compiler loads in any other build of the same source.
     /// </summary>
-    public static string GetCompilationId(WasmModule module)
+    public static string GetCompilationId(WasmModule module) => s_compilationIds.GetValue(module, static module =>
     {
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         sha.AppendData(Encoding.UTF8.GetBytes(CompilerSourceHash));
         sha.AppendData(module.Bytes.Span);
         return Convert.ToHexStringLower(sha.GetHashAndReset());
-    }
+    });
+
+    // A module's bytes do not change, and hashing a kernel's takes as long as instantiating it: once per module,
+    // not once per question (a machine's start asks several times: is the saved assembly current, which image is
+    // the precompiled one, is the loaded assembly of this module)
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WasmModule, string> s_compilationIds = [];
 
     /// <summary>
     /// A SHA-256 of the source of this assembly (Rulidot.Runtime: the compiler and the helpers the generated code

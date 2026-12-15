@@ -80,6 +80,45 @@ public sealed class KwsparseImage
         return output.ToArray();
     }
 
+    /// <summary>
+    /// An image of <paramref name="size"/> bytes with the given 4096-byte blocks (by index, in any order; a block
+    /// that is all zeros is left out).
+    /// </summary>
+    public static KwsparseImage Create(long size, IEnumerable<KeyValuePair<long, byte[]>> blocks)
+    {
+        const int blockSize = MemoryBlockDevice.OverlayBlockSize;
+        var kept = blocks.Where(b => b.Value.AsSpan().IndexOfAnyExcept((byte)0) >= 0).OrderBy(b => b.Key).ToArray();
+        var data = new byte[(long)kept.Length * blockSize];
+        var indices = new long[kept.Length];
+        for (int i = 0; i < kept.Length; i++)
+        {
+            var (index, block) = kept[i];
+            if (block.Length != blockSize || index < 0 || (index + 1) * blockSize > size || (i > 0 && index == indices[i - 1]))
+                throw new ArgumentException($"kwsparse: bad block {index} ({block.Length} bytes) for a disk of {size} bytes", nameof(blocks));
+            indices[i] = index;
+            block.CopyTo(data, (long)i * blockSize);
+        }
+        return new KwsparseImage(size, blockSize, indices, data, 0);
+    }
+
+    /// <summary>Writes the image as <see cref="Parse"/> reads it, not compressed.</summary>
+    public void WriteTo(Stream stream)
+    {
+        Span<byte> header = stackalloc byte[HeaderSize];
+        Magic.CopyTo(header);
+        BinaryPrimitives.WriteUInt64LittleEndian(header[8..], (ulong)Size);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[16..], (uint)BlockSize);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[20..], (uint)_indices.Length);
+        stream.Write(header);
+        Span<byte> word = stackalloc byte[8];
+        foreach (long index in _indices)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(word, (ulong)index);
+            stream.Write(word);
+        }
+        stream.Write(_data, _dataOffset, _indices.Length * BlockSize);
+    }
+
     /// <summary>An in-memory disk with this content (writes stay in memory).</summary>
     public MemoryBlockDevice ToMemoryDevice()
     {
@@ -99,8 +138,14 @@ public sealed class KwsparseImage
         using var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, bufferSize: 0);
         if (OperatingSystem.IsWindows()) MakeSparse(file.SafeFileHandle);
         file.SetLength(Size);
-        for (int i = 0; i < _indices.Length; i++)
-            RandomAccess.Write(file.SafeFileHandle, GetBlock(i), _indices[i] * BlockSize);
+        // (blocks that follow one another on the disk follow one another here too: a write for each run of them)
+        for (int i = 0; i < _indices.Length;)
+        {
+            int run = 1;
+            while (i + run < _indices.Length && _indices[i + run] == _indices[i] + run) run++;
+            RandomAccess.Write(file.SafeFileHandle, _data.AsSpan(_dataOffset + i * BlockSize, run * BlockSize), _indices[i] * BlockSize);
+            i += run;
+        }
         file.Flush(flushToDisk: true);
     }
 

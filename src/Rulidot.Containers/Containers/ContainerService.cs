@@ -7,6 +7,7 @@ using Rulidot.Containers.Images;
 using Rulidot.Containers.Internal;
 using Rulidot.Containers.Sandboxes;
 using Rulidot.Containers.Store;
+using Rulidot.Host;
 using Rulidot.Networking;
 
 namespace Rulidot.Containers;
@@ -43,6 +44,7 @@ public sealed partial class ContainerService
     private readonly ConcurrentDictionary<string, TimeSpan> _backoff = new();
     private volatile bool _shuttingDown;
     private readonly HelperPool? _helperPool;
+    private readonly SandboxTemplates? _templates;
 
     internal ContainerService(string storeDirectory, ImageService images, VolumeService volumes, NetworkService networks, ContainerEngineOptions options)
     {
@@ -56,10 +58,17 @@ public sealed partial class ContainerService
         _options = options;
         _names = new StoreFile<ContainerNamesFile>(Path.Combine(_directory, "names.json"), ContainerJson.Default.ContainerNamesFile);
         images.UsedBy = imageId => List(all: true).FirstOrDefault(c => c.ImageId == imageId)?.Name;
+        if (options.SandboxTemplates) _templates = new SandboxTemplates(Path.Combine(storeDirectory, "templates"), options.Log);
         if (options is { SandboxHelper: { } helper, WarmSandboxHelpers: > 0 and var warm })
         {
             _helperPool = new HelperPool(helper, storeDirectory, options, warm);
             _helperPool.Fill();
+        }
+        else if (options is { SandboxHelper: { } first, PrelaunchSandboxHelper: true })
+        {
+            // (a pool that keeps none ready: the one helper started now is the first container's)
+            _helperPool = new HelperPool(first, storeDirectory, options, 0);
+            _helperPool.Prelaunch();
         }
     }
 
@@ -68,6 +77,7 @@ public sealed partial class ContainerService
     /// <exception cref="ContainerConflictException">The name is taken.</exception>
     public async Task<Container> CreateAsync(ContainerSpec spec, CancellationToken cancellationToken = default)
     {
+        StartTrace.Mark("container: creating");
         var image = _images.Get(spec.Image);
         var config = _images.GetConfig(image).Config ?? new ContainerConfig();
         if (spec.Name is { } requested && !NamePattern().IsMatch(requested))
@@ -213,6 +223,7 @@ public sealed partial class ContainerService
             await DeleteAsync(id, record.Name, removeVolumes: true);
             throw;
         }
+        StartTrace.Mark("container: created");
         return new Container(this, id);
     }
 
@@ -475,6 +486,12 @@ public sealed partial class ContainerService
     /// <summary>The helper processes kept ready (<see cref="ContainerEngineOptions.WarmSandboxHelpers"/>), or null.</summary>
     internal HelperPool? HelperPool => _helperPool;
 
+    /// <summary>The sandbox templates (<see cref="ContainerEngineOptions.SandboxTemplates"/>), or null when machines boot.</summary>
+    internal SandboxTemplates? Templates => _templates;
+
+    /// <summary>Waits for the sandbox templates made in this process to be in the store.</summary>
+    internal Task FlushTemplatesAsync() => _templates?.FlushAsync() ?? Task.CompletedTask;
+
     /// <summary>Ends the helpers kept ready (those with a container end once it stops).</summary>
     internal async Task DisposeHelperPoolAsync()
     {
@@ -497,6 +514,8 @@ public sealed partial class ContainerService
                 KernelPath = _options.KernelPath,
                 MemoryMiB = 256,
                 Precompile = _options.Precompile,
+                Hypervisor = _options.Hypervisor,
+                HypervisorMode = _options.HypervisorMode,
                 PrecompileProgress = progress,
                 Log = _options.Log,
             }, cancellationToken);
@@ -519,9 +538,11 @@ public sealed partial class ContainerService
         var info = Inspect(id);
         if (info.Status == ContainerStatus.Running) throw new ContainerConflictException($"container {info.Name} is already running");
         if (info.Status == ContainerStatus.Restarting) throw new ContainerConflictException($"container {info.Name} is restarting (its restart policy starts it)");
+        StartTrace.Mark("container: asking for a helper");
         string socket = _helperPool is { } pool
             ? await pool.BindAsync(id, cancellationToken)
             : await HelperClient.LaunchAsync(helper, _store, id, _options, cancellationToken);
+        StartTrace.Mark("container: helper ready");
         // Attached before the start, so that no output is missed
         ContainerAttachment? attachment = output is not null || info.OpenStdin
             ? await HelperClient.AttachAsync(socket, info.OpenStdin, output, cancellationToken, terminal: info.Tty)
@@ -529,6 +550,7 @@ public sealed partial class ContainerService
         try
         {
             await HelperClient.RequestAsync(socket, new HelperRequest { Op = "start" }, _options.PrecompileProgress, cancellationToken);
+            StartTrace.Mark("container: helper started it");
         }
         catch
         {
@@ -558,6 +580,7 @@ public sealed partial class ContainerService
         var locks = new List<FileStream>();
         try
         {
+            StartTrace.Mark("container: start asked here");
             locks.AddRange(LockDisks(id, record));
             // Its address on its primary network, for its hosts file
             var networks = _networks.ListFor(id);
@@ -565,6 +588,7 @@ public sealed partial class ContainerService
                 .Endpoints.First(e => e.ContainerId == id).IPAddress;
             var volumes = record.Host.Mounts.Where(m => m.Type == ContainerMountType.Volume).Select(m => m.Source!).Distinct().ToList();
             var layers = await RootLayersAsync(id, image, cancellationToken);
+            StartTrace.Mark("container: starting here");
             sandbox = await Sandbox.BootAsync(new SandboxOptions
             {
                 Volumes = [.. volumes.Select(_volumes.DiskPath)],
@@ -574,14 +598,21 @@ public sealed partial class ContainerService
                 MemoryMiB = record.Host.MemoryMiB,
                 Cpus = record.Host.Cpus,
                 Precompile = _options.Precompile,
+                Hypervisor = _options.Hypervisor,
+                HypervisorMode = _options.HypervisorMode,
                 PrecompileProgress = _options.PrecompileProgress,
                 Log = _options.Log,
+                Templates = _templates,
                 NetworkBackend = new ContainerNetworkBackend(this, _networks, id, noNetwork: record.Host.NetworkMode == "none"),
             }, cancellationToken);
+            StartTrace.Mark("container: sandbox booted");
             await sandbox.SetupAsync(record.Config.Hostname, record.Host.ExtraHosts, hostsAddress, cancellationToken);
+            StartTrace.Mark("container: set up");
             await sandbox.MountAsync([.. record.Host.Mounts.Select(m => new SandboxMount(m.Type, m.Target, m.ReadOnly, m.Source,
                 m.Type == ContainerMountType.Volume ? volumes.IndexOf(m.Source!) : -1, m.TmpfsOptions))], cancellationToken);
+            StartTrace.Mark("container: mounts written");
             await sandbox.PrepareRootAsync(_images, image, cancellationToken);
+            StartTrace.Mark("container: root prepared");
             await ApplyArchivesAsync(id, sandbox, cancellationToken);
 
             var published = new List<PublishedPort>();
@@ -609,6 +640,7 @@ public sealed partial class ContainerService
             var terminal = record.Config.Tty ? record.Host.ConsoleSize ?? TerminalSize.Default : null;
             var main = await sandbox.StartAsync(record.Config.Hostname, new ExecSpec(record.Config.Args, env, record.Config.WorkingDir, record.Config.User),
                 terminal is null ? null : new GuestTerminal(terminal.Columns, terminal.Rows), cancellationToken);
+            StartTrace.Mark("container: main process started");
             if (!record.Config.OpenStdin) await main.StandardInput.DisposeAsync();
 
             var running = new RunningContainer(sandbox, main, log, output) { Locks = locks };
@@ -812,6 +844,8 @@ public sealed partial class ContainerService
                 KernelPath = _options.KernelPath,
                 MemoryMiB = 256,
                 Precompile = _options.Precompile,
+                Hypervisor = _options.Hypervisor,
+                HypervisorMode = _options.HypervisorMode,
                 PrecompileProgress = _options.PrecompileProgress,
                 Log = _options.Log,
             }, cancellationToken);

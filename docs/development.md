@@ -50,7 +50,7 @@
 | `samples/Rulidot.Samples.FileSystems` | Managed file system examples (in-memory tree with live log, directory cache, inter-VM wormhole) |
 | `kernel/` | `unkernel.wasm`, saved CIL (`unkernel.cil.dll`, `unkernel.smp.cil.dll`), `cpu/`, `patches/`, `SOURCE.md`, `COPYING` |
 | `upstream/manifest.json` | Pinned upstream `unkernel` commit, release version, and SHA-256 hashes |
-| `eng/` | Tool/packaging targets, `pack.sh`, `publish-binary.sh`, kernel build/update scripts, `build-docker-cli.sh`, `a64x` CPU harness |
+| `eng/` | Tool/packaging targets, `pack.sh`, `publish-binary.sh`, kernel build/update scripts, `build-docker-cli.sh`, `a64x` CPU harness, `start-bench.cs`, and `aot/` (Native AOT spike of `rulidot`) |
 
 ## Running Tests
 
@@ -111,7 +111,7 @@ Each release publishes standalone `rulidot` and `rulic` executables for `linux-x
 eng/publish-binary.sh rulidot linux-x64 0.1.0 artifacts/binaries
 ```
 
-Because the host loads the kernel, CPU engine, and runtime assemblies as files, single-file executables extract their bundle (~100 MB) on first launch to `~/.net` (`%TEMP%\.net` on Windows, or `DOTNET_BUNDLE_EXTRACT_BASE_DIR`).
+Because the host loads the kernel, CPU engine, and runtime assemblies as files, single-file executables extract their bundle (~100 MB) on first launch to `~/.net` (`%TEMP%\.net` on Windows, or `DOTNET_BUNDLE_EXTRACT_BASE_DIR`). The tools' own code is precompiled with ReadyToRun (`-p:PublishReadyToRun=false` disables it), cutting a short `rulic run` from ~0.9 s (repository build) to ~0.5 s.
 
 ### Release Workflow
 

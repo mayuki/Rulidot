@@ -1,5 +1,6 @@
 using Rulidot.Containers.Images;
 using Rulidot.Containers.Registry;
+using Rulidot.Host;
 
 namespace Rulidot.Containers;
 
@@ -31,12 +32,35 @@ public sealed record ContainerEngineOptions
     public Action<KernelPrecompileProgress>? PrecompileProgress { get; init; }
 
     /// <summary>
+    /// Whether containers' machines run the guest's code in a virtual machine of the host's hypervisor (see
+    /// <see cref="LinuxMachineOptions.Hypervisor"/>; their helper processes are told so). Default: what the
+    /// environment variable RULIDOT_HYPERVISOR says where the machine runs, else off. On Windows the platform gives the
+    /// memory of a process to one virtual machine at a time: of the containers that run at once in one process (without
+    /// <see cref="SandboxHelper"/>), the first has it. On macOS they share one, with 64 processors for all of them.
+    /// </summary>
+    public GuestCpuHypervisor Hypervisor { get; init; }
+
+    /// <summary>With <see cref="Hypervisor"/>: latency or efficiency (<see cref="LinuxMachineOptions.HypervisorMode"/>). Default: RULIDOT_HYPERVISOR_MODE, else latency.</summary>
+    public GuestCpuHypervisorMode HypervisorMode { get; init; }
+
+    /// <summary>
     /// Make containers' roots of their image's layers, shared: each layer an erofs image (made as the image is pulled),
     /// mounted read-only under an overlay whose upper directory is on the container's disk, instead of unpacking the
     /// layers onto each container's disk. Containers made before keep the root they have. Default: true, unless
     /// <c>RULIDOT_CONTAINERS_SHARED_LAYERS=0</c>.
     /// </summary>
     public bool ShareImageLayers { get; init; } = Environment.GetEnvironmentVariable("RULIDOT_CONTAINERS_SHARED_LAYERS") is not ("0" or "false");
+
+    /// <summary>
+    /// Resume containers' machines from a template instead of booting each: the first container of a shape (the
+    /// kernel, the memory, the CPUs, the number of volumes) boots a machine with placeholders for its disks, which is
+    /// saved in the store with the agent in it (<c>templates/</c>, some 20 MiB a shape), and every container of that
+    /// shape resumes it with its own disks, which takes a third of the time of a boot in a process that has run
+    /// machines and a smaller part still in one that has not. The machines of one template share what the base's
+    /// boot had made up (docs/containers.md, Templates); the kernel's random generator is seeded anew in each.
+    /// Default: true, unless <c>RULIDOT_CONTAINERS_TEMPLATES=0</c>.
+    /// </summary>
+    public bool SandboxTemplates { get; init; } = Environment.GetEnvironmentVariable("RULIDOT_CONTAINERS_TEMPLATES") is not ("0" or "false");
 
     /// <summary>The machines' messages (boot, devices).</summary>
     public Action<string>? Log { get; init; }
@@ -55,6 +79,14 @@ public sealed record ContainerEngineOptions
     /// for another. The helpers kept ready end with the engine; those with a container end once it stops.
     /// </summary>
     public int WarmSandboxHelpers { get; init; }
+
+    /// <summary>
+    /// With <see cref="SandboxHelper"/>, start a helper process as the engine is opened, for the first container
+    /// this engine starts: the helper's process starts, opens the store and loads the kernel while that container
+    /// is still being made. For an engine that is opened to start a container at once (a command that runs one);
+    /// the helper ends with the engine when no container took it. Default: false.
+    /// </summary>
+    public bool PrelaunchSandboxHelper { get; init; }
 }
 
 /// <summary>
@@ -137,6 +169,7 @@ public sealed class ContainerEngine : IAsyncDisposable
     public static Task<ContainerEngine> OpenAsync(ContainerEngineOptions? options = null, CancellationToken cancellationToken = default)
     {
         options ??= new ContainerEngineOptions();
+        Host.StartTrace.Mark("engine: opening");
         string store = Path.GetFullPath(options.StoreDirectory ?? DefaultStoreDirectory);
         Directory.CreateDirectory(store);
         var insecure = options.InsecureRegistries
@@ -149,6 +182,7 @@ public sealed class ContainerEngine : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         Containers.ShutDown();
+        await Containers.FlushTemplatesAsync();
         await Containers.DisposeHelperPoolAsync();
         await Containers.DetachAllAsync();
         await Containers.CancelRestartsAsync();

@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text;
 using Rulidot.Containers.Images;
 using Rulidot.Devices;
+using Rulidot.Host;
 using Rulidot.Networking;
 
 namespace Rulidot.Containers.Sandboxes;
@@ -20,6 +21,11 @@ internal sealed record SandboxOptions
     public bool Precompile { get; init; } = true;
     public Action<KernelPrecompileProgress>? PrecompileProgress { get; init; }
     public Action<string>? Log { get; init; }
+    public GuestCpuHypervisor Hypervisor { get; init; }
+    public GuestCpuHypervisorMode HypervisorMode { get; init; }
+
+    /// <summary>The engine's templates, for the machine to resume from one instead of booting; null: it boots.</summary>
+    public SandboxTemplates? Templates { get; init; }
 
     /// <summary>The volumes' disks, attached after the container's (wdb, wdc, ...; made from the template when missing).</summary>
     public IReadOnlyList<string> Volumes { get; init; } = [];
@@ -44,6 +50,13 @@ internal static class SandboxDefaults
 
     /// <summary>A container's disk (sparse: it takes what is written).</summary>
     public const long DiskSize = 16L << 30;
+
+    /// <summary>
+    /// The size of the disk of an image's layers where sandboxes resume from templates, whatever the layers take of
+    /// it (the rest reads as zeros): a template's placeholder for that disk is of one shape then, and the images
+    /// share the template.
+    /// </summary>
+    public const long LayersCapacity = 1L << 40;
 }
 
 
@@ -89,49 +102,70 @@ internal sealed class Sandbox : IAsyncDisposable
     /// <summary>The ports forwarded from the host, by container port.</summary>
     public IReadOnlyList<PortForward> Forwards => _forwards;
 
-    /// <summary>Boots a sandbox and waits for its agent.</summary>
+    /// <summary>
+    /// Makes a sandbox's machine and waits for its agent: booted, or, with <see cref="SandboxOptions.Templates"/>,
+    /// resumed from the template of its shape (<see cref="SandboxTemplates"/>), which the first sandbox of a shape
+    /// makes. A template that cannot be made or resumed is no error: the machine boots.
+    /// </summary>
     public static async Task<Sandbox> BootAsync(SandboxOptions options, CancellationToken cancellationToken)
     {
-        NetStack? network = null;
         var disks = new List<IBlockDevice>();
-        LinuxMachine? machine = null;
+        Sandbox? sandbox = null;
         try
         {
             string kernel = options.KernelPath ?? LinuxMachine.FindKernel()
                 ?? throw new FileNotFoundException("unkernel.wasm was not found: set RULIDOT_KERNEL, reference the Rulidot.Kernel package (kernel/unkernel.wasm beside the application), or run from the repository (kernel/unkernel.wasm)");
-            if (!File.Exists(options.DiskPath)) DataDisk.Create(kernel, options.DiskPath, options.DiskSize);
             int maxVolumes = options.Layers.Count > 0 ? 14 : 15;
             if (options.Volumes.Count > maxVolumes)
                 throw new ContainerException($"a container has at most {maxVolumes} volumes (a machine has 16 disks{(options.Layers.Count > 0 ? ", and its image's layers take one" : "")})");
+            bool newDisk = !File.Exists(options.DiskPath);
             bool[] fresh = [.. options.Volumes.Select(v => !File.Exists(v))];
-            for (int i = 0; i < fresh.Length; i++)
-                if (fresh[i]) DataDisk.Create(kernel, options.Volumes[i], SandboxDefaults.DiskSize, VolumeLabel);
+            var templates = options.Templates;
+            // (with templates, a disk of one size whatever the image's layers take: the template's placeholder is of that shape)
+            LayerDisk? layerDisk = options.Layers.Count > 0 ? new LayerDisk(options.Layers, templates is null ? 0 : SandboxDefaults.LayersCapacity) : null;
+            if (layerDisk is not null) disks.Add(layerDisk);
 
-            network = new NetStack(new NetStackOptions { HostLoopback = true, Backend = options.NetworkBackend });
-            foreach (string path in (string[])[options.DiskPath, .. options.Volumes]) disks.Add(new FileBlockDevice(path));
-            (string, long[])? layers = null;
-            if (options.Layers.Count > 0)
+            // The template is read (or made) while the disks are: it is known by the disks' shapes, which are known
+            // before the disks are there
+            (string Key, Task<KernelSnapshot> Template)? template = null;
+            if (templates is not null)
             {
-                var layerDisk = new LayerDisk(options.Layers);
-                disks.Add(layerDisk);
-                layers = ($"/dev/wd{(char)('a' + disks.Count - 1)}", [.. layerDisk.Offsets]);
+                IBlockDevice[] shapes =
+                [
+                    ShapeOfDisk(options.DiskPath, options.DiskSize),
+                    .. options.Volumes.Select(v => ShapeOfDisk(v, SandboxDefaults.DiskSize)),
+                    .. layerDisk is null ? (IBlockDevice[])[] : [PlaceholderBlockDevice.For(layerDisk)],
+                ];
+                template = TemplateOf(templates, kernel, options, shapes);
             }
-            machine = LinuxMachine.Create(new LinuxMachineOptions
+
+            // New disks are made of the template as a guest has grown it once, where the engine keeps such things
+            KwsparseImage? grown = null, grownVolume = null;
+            if (templates is not null)
             {
-                KernelPath = kernel,
-                MemoryMiB = options.MemoryMiB,
-                Cpus = options.Cpus,
-                ExtraCommandLine = "kw.root=base",
-                Disks = [.. disks],
-                Network = network,
-                Precompile = options.Precompile,
-                PrecompilerOptions = new KernelPrecompilerOptions { Progress = options.PrecompileProgress },
-                ConsoleCaptureLimit = 64 * 1024,
-                Log = options.Log,
-            });
-            var sandbox = new Sandbox(machine, network, options.NetworkBackend, [.. disks], layers);
-            await machine.StartAsync(cancellationToken);
-            await sandbox.InstallAgentAsync(cancellationToken);
+                if (newDisk) grown = await GrownAsync(templates, kernel, options.DiskSize, options, cancellationToken);
+                if (fresh.Contains(true))
+                    grownVolume = options.DiskSize == SandboxDefaults.DiskSize && grown is not null ? grown : await GrownAsync(templates, kernel, SandboxDefaults.DiskSize, options, cancellationToken);
+            }
+            if (newDisk) DataDisk.Create(kernel, options.DiskPath, options.DiskSize, grown: grown);
+            for (int i = 0; i < fresh.Length; i++)
+                if (fresh[i]) DataDisk.Create(kernel, options.Volumes[i], SandboxDefaults.DiskSize, VolumeLabel, grownVolume);
+            StartTrace.Mark("sandbox: disks made");
+
+            // /dev/wda is the container's disk, then its volumes', then the image's layers'
+            int at = 0;
+            foreach (string path in (string[])[options.DiskPath, .. options.Volumes]) disks.Insert(at++, new FileBlockDevice(path));
+            (string, long[])? layers = layerDisk is null ? null : ($"/dev/wd{(char)('a' + disks.Count - 1)}", [.. layerDisk.Offsets]);
+            StartTrace.Mark("sandbox: disks open");
+            if (templates is not null)
+            {
+                // (the disks as they are, should one not be of the shape that was expected of it)
+                var actual = TemplateOf(templates, kernel, options, [.. disks]);
+                if (actual.Key != template!.Value.Key) template = actual;
+                sandbox = await ResumeAsync(templates, template.Value.Key, template.Value.Template, kernel, options, [.. disks], layers, cancellationToken);
+            }
+            sandbox ??= await StartAsync(kernel, options, [.. disks], layers, template: null, cancellationToken);
+            StartTrace.Mark("sandbox: agent ready");
             // The volumes' disks, mounted in the machine (the container's init binds them into its root)
             for (int i = 0; i < fresh.Length; i++)
                 ThrowIfFailed(await sandbox.AgentAsync(["volume", $"/dev/wd{(char)('b' + i)}", i.ToString(), fresh[i] ? "1" : "0"], cancellationToken: cancellationToken),
@@ -140,21 +174,146 @@ internal sealed class Sandbox : IAsyncDisposable
         }
         catch
         {
-            if (machine is not null) await machine.DisposeAsync();
+            if (sandbox is not null)
+            {
+                await sandbox._machine.DisposeAsync();
+                sandbox._network.Dispose();
+            }
             foreach (var disk in disks) disk.Dispose();
-            network?.Dispose();
             options.NetworkBackend?.Dispose();
             throw;
         }
     }
 
-    private async Task InstallAgentAsync(CancellationToken cancellationToken)
+    /// <summary>The image of a new disk that needs no growing (<see cref="SandboxTemplates.GrownDiskAsync"/>); null when none could be made: the disk is the template then, and its first mount grows it.</summary>
+    private static async Task<KwsparseImage?> GrownAsync(SandboxTemplates templates, string kernel, long size, SandboxOptions options, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await templates.GrownDiskAsync(kernel, size, () => DataDisk.GrowAsync(kernel, size, options)).WaitAsync(cancellationToken);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            options.Log?.Invoke($"no grown data disk could be made ({e.Message}): new disks are grown when they are first mounted");
+            return null;
+        }
+    }
+
+    private static LinuxMachineOptions MachineOptions(string kernel, SandboxOptions options, IBlockDevice[] disks, NetStack network, KernelSnapshot? template) => new()
+    {
+        KernelPath = kernel,
+        MemoryMiB = options.MemoryMiB,
+        Cpus = options.Cpus,
+        ExtraCommandLine = "kw.root=base",
+        Disks = disks,
+        Network = network,
+        Precompile = options.Precompile,
+        PrecompilerOptions = new KernelPrecompilerOptions { Progress = options.PrecompileProgress },
+        ConsoleCaptureLimit = 64 * 1024,
+        Log = options.Log,
+        // (how the guest's code is run is the machine's own: a template made with a virtual machine resumes without one, and the other way)
+        Hypervisor = options.Hypervisor,
+        HypervisorMode = options.HypervisorMode,
+        // (a resumed machine has the template's memory, CPUs and command line, which are these: its key says so)
+        Restore = template,
+    };
+
+    /// <summary>
+    /// A sandbox's machine with the agent in it and the container's disk on <c>/data</c>: booted, or resumed from a
+    /// template, whose machine booted without the disk (the agent mounts it then, as the base's init does at a boot).
+    /// </summary>
+    private static async Task<Sandbox> StartAsync(string kernel, SandboxOptions options, IBlockDevice[] disks, (string, long[])? layers, KernelSnapshot? template, CancellationToken cancellationToken)
+    {
+        var network = new NetStack(new NetStackOptions { HostLoopback = true, Backend = options.NetworkBackend });
+        LinuxMachine? machine = null;
+        try
+        {
+            machine = LinuxMachine.Create(MachineOptions(kernel, options, disks, network, template));
+            var sandbox = new Sandbox(machine, network, options.NetworkBackend, disks, layers);
+            StartTrace.Mark("sandbox: machine created");
+            await machine.StartAsync(cancellationToken);
+            StartTrace.Mark("sandbox: machine started");
+            if (template is null) await InstallAgentAsync(machine, cancellationToken);
+            else ThrowIfFailed(await sandbox.AgentAsync(["data", "/dev/wda"], cancellationToken: cancellationToken), "mounting the container's disk");
+            return sandbox;
+        }
+        catch
+        {
+            if (machine is not null) await machine.DisposeAsync();
+            network.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>The shape of a container's or a volume's disk: of the file as it is, or as it will be made.</summary>
+    private static PlaceholderBlockDevice ShapeOfDisk(string path, long sizeWhenNew)
+    {
+        var file = new FileInfo(path);
+        return new PlaceholderBlockDevice((file.Exists ? file.Length : sizeWhenNew) / 512 * 512, readOnly: false, BlockDeviceFeatures.Flush);
+    }
+
+    /// <summary>The template of a sandbox with disks of these shapes, being read or made (<see cref="SandboxTemplates.GetAsync"/>), and its key.</summary>
+    private static (string Key, Task<KernelSnapshot> Template) TemplateOf(SandboxTemplates templates, string kernel, SandboxOptions options, IBlockDevice[] shapes)
     {
         var (agent, exec) = Scripts.Value;
-        var result = await _machine.ExecuteAsync(Busybox, ["sh", "-c", "mkdir -p /run/kw-ctr && cat > /run/kw-ctr/agent"],
+        string key = SandboxTemplates.Key(kernel, options.MemoryMiB, options.Cpus, shapes, agent + "\0" + exec);
+        return (key, templates.GetAsync(key, () => MakeTemplateAsync(kernel, options, shapes)));
+    }
+
+    /// <summary>
+    /// The sandbox resumed from the template of its shape; null when it could not be (the caller boots it then): a
+    /// template is a shortcut, and nothing depends on there being one.
+    /// </summary>
+    private static async Task<Sandbox?> ResumeAsync(SandboxTemplates templates, string key, Task<KernelSnapshot> made, string kernel, SandboxOptions options, IBlockDevice[] disks, (string, long[])? layers, CancellationToken cancellationToken)
+    {
+        KernelSnapshot template;
+        try
+        {
+            template = await made.WaitAsync(cancellationToken);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            templates.Remove(key);
+            options.Log?.Invoke($"no sandbox template could be made ({e.Message}): the machine boots");
+            return null;
+        }
+        try
+        {
+            var sandbox = await StartAsync(kernel, options, disks, layers, template, cancellationToken);
+            templates.CountResumed();
+            return sandbox;
+        }
+        catch (Exception e) when (e is SnapshotException or ContainerException or GuestProcessException or TimeoutException or InvalidOperationException)
+        {
+            // (of another kernel build behind the same file, say: the next sandbox of the shape makes it anew)
+            templates.Remove(key);
+            options.Log?.Invoke($"the sandbox template could not be resumed ({e.Message}): the machine boots");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// A template: a machine of the sandbox's shape, with a placeholder in the place of each of its disks and a network
+    /// of its own, booted up to where the agent is in it, then saved and stopped.
+    /// </summary>
+    private static async Task<KernelSnapshot> MakeTemplateAsync(string kernel, SandboxOptions options, IBlockDevice[] shapes)
+    {
+        StartTrace.Mark("sandbox: making a template");
+        using var network = new NetStack(new NetStackOptions { HostLoopback = true });
+        IBlockDevice[] placeholders = [.. shapes.Select(PlaceholderBlockDevice.For)];
+        await using var machine = LinuxMachine.Create(MachineOptions(kernel, options, placeholders, network, template: null));
+        await machine.StartAsync(CancellationToken.None);
+        await InstallAgentAsync(machine, CancellationToken.None);
+        return await machine.SnapshotAsync(new SnapshotOptions { Stop = true });
+    }
+
+    private static async Task InstallAgentAsync(LinuxMachine machine, CancellationToken cancellationToken)
+    {
+        var (agent, exec) = Scripts.Value;
+        var result = await machine.ExecuteAsync(Busybox, ["sh", "-c", "mkdir -p /run/kw-ctr && cat > /run/kw-ctr/agent"],
             Root(Encoding.UTF8.GetBytes(agent), TimeSpan.FromMinutes(2)), cancellationToken);
         ThrowIfFailed(result, "installing the agent");
-        result = await _machine.ExecuteAsync(Busybox, ["sh", "-c", "cat > /run/kw-ctr/exec.sh"], Root(Encoding.UTF8.GetBytes(exec)), cancellationToken);
+        result = await machine.ExecuteAsync(Busybox, ["sh", "-c", "cat > /run/kw-ctr/exec.sh"], Root(Encoding.UTF8.GetBytes(exec)), cancellationToken);
         ThrowIfFailed(result, "installing the agent");
     }
 

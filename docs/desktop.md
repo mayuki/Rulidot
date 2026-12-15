@@ -65,6 +65,8 @@ eng/fetch-virglrenderer.ps1
 | `--data FILE` | Path to the persistent data disk (default: `<platform desktop dir>/debian-data.img`) |
 | `--keymap us\|jp` | (`Rulidot.Desktop.Avalonia`) Guest keyboard layout (default: host layout — Windows keyboard language, elsewhere `XKB_DEFAULT_LAYOUT` or UI language) |
 | `--no-precompile` | Compile the kernel at startup instead of using the precompiled ReadyToRun kernel |
+| `--hypervisor off\|auto\|required` | Run guest code in a host hypervisor VM (`auto`, `required`, or `off`; same as `rulidot`, default: `RULIDOT_HYPERVISOR` or `off`) |
+| `--hypervisor-mode latency\|efficiency` | Hypervisor mode (`latency` or `efficiency`; default: `RULIDOT_HYPERVISOR_MODE` or `latency`) |
 | `--no-gl` | Disable the 3D graphics card on Windows (force software rendering) |
 | `--tz NAME\|none` | IANA time zone for guest commands (e.g. `UTC`, `America/New_York`; default: host's time zone; `none` keeps guest UTC) |
 | `--verbose` | Log Wayland compositor protocol traces (window, pointer, and state changes) |

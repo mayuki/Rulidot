@@ -225,6 +225,63 @@ A sandbox is a `LinuxMachine` built for one container:
   root onto `/`. `start` returns once the init's root is the container's (the agent waits for it in the guest), so
   an exec or a copy right after it finds the mounts in place.
 
+**Templates** (`Sandboxes/SandboxTemplates.cs`; `ContainerEngineOptions.SandboxTemplates`, on by default,
+`RULIDOT_CONTAINERS_TEMPLATES=0` turns it off). A sandbox's boot is the same for every container of a shape: the
+kernel's start, the base's init and its scripts, the agent's two files. In a process that has run machines that is
+a tenth of a second, and in a new one (a container's helper process) several times as much, most of it code that
+runs once. So the first container of a shape boots a machine that is no container's and saves it, and every
+container of that shape resumes the saved machine instead of booting:
+
+- **The shape** is what a snapshot is bound to: the kernel file, the memory, the CPUs, and the disks' sizes and
+  kinds in their order (so the number of volumes). A machine's disks are attached when it boots and none can be
+  added afterwards, so the template's machine boots with a placeholder for each (`PlaceholderBlockDevice` of
+  `Rulidot.Host`: zeros, never written), and a restore takes any disk of a placeholder's shape in its place where
+  it takes only the very disk for every other. That is sound because the guest knows nothing of a placeholder but
+  zeros that it could not change, has nothing of it in use, and drops its file caches at the snapshot (a snapshot
+  of a machine with a placeholder always does), so the resumed kernel holds no page of the disk and reads the
+  other's content when it first asks. The disk of an image's layers has one size for every image (1 TiB, of which
+  the layers take the start and the rest reads as zeros), so that images share a template.
+- **What is in it**: the machine as it is once the agent's scripts are in `/run/kw-ctr`, with its network up (the
+  address is the same in every sandbox, and so is the MAC). The container's disk is not mounted in it: the base's
+  init found no disk labelled `kwdata` in the placeholder. After the restore the agent mounts it (`agent data DEV`:
+  the init's own steps, `noatime,commit=1`, the file system grown to the disk, the dirty expiry), and everything
+  after that is as after a boot.
+- **Where it is**: `templates/KEY.kwsnap` in the store, some 20 MiB (the memory a booted base uses, most of it the
+  kernel's page structures for the machine's memory), made by the first container of a shape and taken by every
+  engine on the store; a process keeps the ones it used in memory. The key is a hash of the shape, the agent's
+  scripts and this build of the host and of the engine (a snapshot holds the host's side of the devices), so a
+  template is never resumed by another build; the least recently used are deleted past eight.
+- **When there is none, or it fails**: a template that cannot be made, read or resumed is no error. The machine
+  boots as it did before there were templates, the log says why, and the next sandbox of the shape makes the
+  template anew (a kernel that was replaced behind the same file name is caught by the restore's own check of
+  the kernel's banner).
+- **What the machines of a template share** is what the base had made up when it was saved: the kernel's hash
+  seeds, its boot ID if something had read it. The kernel reseeds its random generator when it is resumed (as for
+  a virtual machine that was forked: `random: crng reseeded due to virtual machine fork`), so what is drawn after
+  that differs: the stack protectors and addresses of the container's processes, `/proc/sys/kernel/random/uuid`.
+  The clock is stepped to the host's. A container is a machine of its own all the same; where that sharing is
+  not wanted, the option is off.
+
+A container's new disk is the other thing every start repeated: `rw.img` is the kernel's data disk template (an
+ext4 of 4 GiB) in a file of 16 GiB, and the base grew the file system to the file when it first mounted it, 60 ms
+of a start. With templates the engine keeps the template as a guest has grown it once (`DataDisk.GrowAsync`: a
+machine boots on a disk in memory that holds the template, its init mounts and grows it, the disk is unmounted,
+and what the disk holds is saved, `templates/disk-KEY.kwsparse`, 9 MiB, by the kernel file and the size; the
+four last used are kept), and new disks and new volumes are made of that.
+
+Measured (4 cores, Release, the precompiled kernel, `alpine:3.21` with `cat /etc/alpine-release`; medians):
+
+| | Before | Templates off | Templates |
+|---|---|---|---|
+| A container's start in a process that has run some (`StartAsync`, the second container on) | 340–390 ms | 200–300 ms | 107–128 ms |
+| The same, from `CreateAsync` to the container's exit | 360–430 ms | 220–330 ms | 132–153 ms |
+
+"Before" is without the changes to a machine's start that are not the containers' own
+([architecture.md](architecture.md), Start-up). The first container of a shape takes longer than a boot, once:
+it boots the template's machine, saves it (40 ms) and resumes it. Of a resumed start, the restore is 30 ms, the
+container's disk 10 to 15 ms to make and 20 ms to mount, the agent's set-up 25 ms and the container's own init
+45 ms (the mounts of its root, some forty processes of the guest).
+
 ### Images
 
 **References.** `[registry/]repository[:tag][@digest]` with Docker's normalization: no registry means `docker.io`,
@@ -764,7 +821,28 @@ It talks to the daemon over the Engine API when one is running (so the CLI is al
 otherwise runs the engine in its own process: images and inspection work on the store directly, and containers run
 in sandbox helper processes, so `run -d` and `start` leave them running and any `rulic` reaches them
 (`RULIDOT_CONTAINERS_IN_PROCESS=1` keeps a container in the command's own process instead). Options for the machines (`--precompile`,
-`--kernel`) are the main CLI's.
+`--kernel`) are the main CLI's, but for the host's hypervisor: `--hypervisor off|auto|required` and `--hypervisor-mode
+latency|efficiency` go before the command, as Docker's global options do (`rulic --hypervisor auto run ...`, `rulic
+--hypervisor auto daemon`), and say whether containers' machines run the guest's code in a virtual machine of the
+host's hypervisor, and how (`ContainerEngineOptions.Hypervisor`; docs/guest-cpu-engine.md, Generated code in a
+virtual machine on x64, and The guest's code unchanged on macOS). Helper processes are told them as arguments; without them, `RULIDOT_HYPERVISOR` and
+`RULIDOT_HYPERVISOR_MODE` say, else no virtual machine. With a daemon running, the daemon's are what count.
+
+A command that starts a container (`run`, `start`) starts the helper process first of all
+(`ContainerEngineOptions.PrelaunchSandboxHelper`: a helper of the pool's kind, `--pool --no-warm-up`, which the
+container is bound to once it is made), so that the helper's process, its store and its kernel are there by the
+time the command has looked up the image and made the container: the two processes take a third of a second each
+to get that far, most of it the runtime compiling their code, and now they take it side by side. The helper loads
+the kernel while it waits (`LinuxMachine.PreloadKernelAsync`: the kernel file parsed, the precompiled image
+loaded), and reads the template while the container's disk is made. A helper that no container took (the image
+was not there, the command failed) ends with the command. `rulic run --rm alpine:3.21 cat /etc/alpine-release`,
+the command's start to its end, on the machine of the table above: 1.34 s (1.26–1.42) before, 0.91 s (0.84–1.06) now, of
+which the helper's early start is 0.2 s, the template 0.2 s and the machine's own start 0.1 s; `redis:7-alpine`
+answers its first `PING` 1.23 s after `rulic run -d` (1.78 s before). What is left is mostly
+the two processes' own start: the runtime compiles some 2,600 methods of the command and 3,500 of the helper
+(0.2 s and 0.45 s of the JIT's time), which the tools with their own code precompiled spare in part: the single
+file of a release is published so, and takes 0.50 s for the same command where it took 0.82 s without
+([architecture.md](architecture.md), Start-up).
 
 With `-t` (`run`, `create`, `exec`) the container gets a terminal the size of the CLI's window. `run -it`, `start -ai`,
 `attach` and `exec -it` then put the CLI's terminal in raw mode (`cfmakeraw` on Unix, VT input on Windows), so keys,
@@ -1051,6 +1129,7 @@ Settings:
 |---|---|
 | `RULIDOT_TESTCONTAINERS=false` (environment) | Leaves Testcontainers to Docker for that run (a CI machine with Docker, say): the same tests run on either |
 | `RULIDOT_CONTAINERS_DIR` (environment) | The store (default `~/.local/share/rulidot/containers`, shared with `rulic` and the Aspire integration) |
+| `RULIDOT_CONTAINERS_TEMPLATES=0` (environment) | Boots every container's machine instead of resuming it from a template of the store (The sandbox, Templates) |
 | `RulidotTestcontainersAutoStart` (MSBuild) | `false` compiles no module initializer: call `RulidotTestcontainers.Start()` before Testcontainers is used. Default `true` in test projects (`IsTestProject`) and executables, `false` in libraries (a library of test helpers that references the package passes it on to the test projects that reference it) |
 | `RulidotTestcontainersStartup.Configure` (C#) | `static partial void Configure(RulidotTestcontainersOptions options)` in `internal static partial class RulidotTestcontainersStartup` (namespace `Rulidot.Testcontainers`) changes the options of the module initializer: `Engine` (store, kernel, registries, credentials, HTTP client) and `Log` (the engine's and the Engine API's messages) |
 
@@ -1129,7 +1208,7 @@ Docker shapes (inspect JSON, filters) in `Rulidot.Containers.DockerApi` rather t
 
 | Project | Contents | State |
 |---|---|---|
-| `src/Rulidot.Containers` | The engine: image references, registry client, store, layer conversion, sandboxes, networks, volumes | health checks and restart policies (7): `ContainerHealthCheck`, `ContainerHealth`, `ContainerRestartPolicy`, `ContainerStatus.Restarting`, `Container.WaitUntilHealthyAsync`/`UpdateRestartPolicyAsync`, `ContainerService.StartByRestartPolicyAsync`, `HealthMonitor`; images (milestone 1): `ContainerEngine`, `ImageService`, `RegistryClient`, `DockerConfigCredentials`; containers (milestone 2): `ContainerService`, `Container`, `ContainerSpec`, `ContainerProcess`, `Sandbox` and the shell agent; helper processes (2b): `ContainerSandboxHelper`, `SandboxHelperCommand`, and kept ready (7): `ContainerEngineOptions.WarmSandboxHelpers`, `HelperPool`, the helper's `--pool`; storage (3): `VolumeService`, `ContainerMount`, `Container.CopyToAsync`/`CopyFromAsync`/`StatPathAsync`, `DataDisk`; networks (5): `NetworkService`, `ContainerNetworkBackend`, `ContainerSpec.NetworkMode`/`Networks`, the helper's `connect`; terminals (7): `ContainerSpec.Tty`/`ConsoleSize`, `TerminalSize`, `ContainerExecOptions.Tty`/`ConsoleSize`, `Container.ResizeAsync`, `ContainerProcess.IsTerminal`/`ResizeAsync`, the helper's `resize` |
+| `src/Rulidot.Containers` | The engine: image references, registry client, store, layer conversion, sandboxes, networks, volumes | health checks and restart policies (7): `ContainerHealthCheck`, `ContainerHealth`, `ContainerRestartPolicy`, `ContainerStatus.Restarting`, `Container.WaitUntilHealthyAsync`/`UpdateRestartPolicyAsync`, `ContainerService.StartByRestartPolicyAsync`, `HealthMonitor`; images (milestone 1): `ContainerEngine`, `ImageService`, `RegistryClient`, `DockerConfigCredentials`; containers (milestone 2): `ContainerService`, `Container`, `ContainerSpec`, `ContainerProcess`, `Sandbox` and the shell agent; helper processes (2b): `ContainerSandboxHelper`, `SandboxHelperCommand`, and kept ready (7): `ContainerEngineOptions.WarmSandboxHelpers`, `HelperPool`, the helper's `--pool`; storage (3): `VolumeService`, `ContainerMount`, `Container.CopyToAsync`/`CopyFromAsync`/`StatPathAsync`, `DataDisk`; templates: `SandboxTemplates`, `ContainerEngineOptions.SandboxTemplates` and `PrelaunchSandboxHelper`, the agent's `data`; networks (5): `NetworkService`, `ContainerNetworkBackend`, `ContainerSpec.NetworkMode`/`Networks`, the helper's `connect`; terminals (7): `ContainerSpec.Tty`/`ConsoleSize`, `TerminalSize`, `ContainerExecOptions.Tty`/`ConsoleSize`, `Container.ResizeAsync`, `ContainerProcess.IsTerminal`/`ResizeAsync`, the helper's `resize` |
 | `src/Rulidot.Containers.Cli` | `rulic`, the Docker-like CLI (System.CommandLine) | images: `pull`, `images`, `rmi`, `tag`, `image ...`; containers: `run [-d]`, `create`, `start [-a]`, `stop`, `kill`, `restart`, `rm`, `ps`, `logs`, `exec`, `attach`, `port`, `wait`, `inspect`, `container ...`, with each container in a helper process (`rulic __sandbox`); storage: `-v`, `--mount`, `--tmpfs`, `volume create`/`ls`/`inspect`/`rm`/`prune`, `cp`; `daemon` (`--warm-helpers`, 7), `context`, `system info`/`df`/`prune`; networks: `network create`/`ls`/`inspect`/`connect`/`disconnect`/`rm`/`prune`, `--network`, `--network-alias`, `--ip`; terminals (7): `-t`, `--detach-keys`, raw mode and window sizes (`ConsoleTerminal`, `TerminalAttachment`); `--restart`, `--health-*`, `--no-healthcheck`, `update --restart`, health in `ps` |
 | `src/Rulidot.Containers.DockerApi` | The Engine API daemon (its own HTTP/1.1 server, no ASP.NET Core) | milestone 4: `DockerApiServer`, `DockerApiOptions`, `DockerShapes` (Docker's JSON for images, containers, volumes; the CLI's `inspect` uses it), `DockerSpecs` (create bodies and `-v` binds to specs), the endpoints, the Ryuk emulation; milestone 5: the network endpoints and events, API 1.48; milestone 7: terminals, the resize endpoints, `DetachKeys`; health and restart policies in create, inspect, `ps` and events, `update`, the start by restart policy (`DockerApiOptions.StartContainersByRestartPolicy`) |
 | `src/Rulidot.Containers.DockerCli` | `docker`, a Docker CLI look-alike over the Engine API for Aspire's DCP (base class library only, Native AOT) | the commands and output DCP reads (`create`/`run`/`start [--attach]`/`stop`/`rm`/`ls`/`inspect`/`logs`/`exec`/`attach`/`cp`/`wait`, `network ...`, `volume ...`, `image pull`/`inspect`/`rm`, `images`, `version`, `info`, `events`), Go's JSON and template subset, `DOCKER_HOST`/`-H` |

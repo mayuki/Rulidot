@@ -853,6 +853,15 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   kwshm's exports with their pages (the kernel keeps the pages held), and the mounts (below). A device is in the snapshot when it was
   configured, null inside when its driver had not started (it starts after the restore, as at boot); a restore needs
   the same devices configured. The graphics card is refused.
+- **Placeholders.** A machine's disks are attached when it boots and none can be added afterwards, and a snapshot
+  is bound to its disks as they were. A machine that is saved once to be resumed many times, each time with a disk
+  of the resuming machine's own (the containers' templates: containers.md), boots with a
+  `PlaceholderBlockDevice` where that disk will be: zeros that cannot be written, of the disk's shape (capacity,
+  block size, read-only or not, and what it can do, which is what the guest's driver asks once, at its start).
+  The snapshot records the shape, and a restore takes any disk of that shape in the placeholder's place
+  (`DiskSnapshots.Mismatch`). The kernel can know nothing of such a disk's content but zeros that are in its file
+  cache, so a snapshot of a machine with a placeholder drops the caches whatever its options say; the guest must
+  not have the placeholder in use (mounted, or under a loop device) when it is saved.
 - **Disks** are not copied. `ISnapshotBlockDevice` gives each disk's identity, write generation and stamp
   (`DiskSnapshotState`), which a restore compares (`DiskSnapshots.Mismatch`): a disk written since would not match
   the restored kernel's caches. A writable `FileBlockDevice` keeps a sidecar, `IMAGE.kwsnap` (`{"uid", "gen"}`):
@@ -898,7 +907,9 @@ Rulidot has no host side for (display, input, sound, camera, serial, USB, Blueto
 Measured on the 4-core container that runs the tests (Release, the precompiled kernel): a snapshot of Alpine with
 the network and vsock, 256 MiB, stores 26.6 MiB (209 MiB of free pages left out), parked and copied in 27 ms and
 written in 25 ms; the base shell's 22.5 MiB, two CPUs' 34.9 MiB. `--restore` and an `--exec` that reads a file the
-guest wrote before the snapshot take 0.73 s, a boot and the same `--exec` 1.6 s.
+guest wrote before the snapshot take 0.73 s, a boot and the same `--exec` 1.6 s. (Those are a process's times,
+from before the work on the start: in a process that has run machines, a restore of the base shell's snapshot has
+its first program's result after 25 to 34 ms. See Start-up.)
 
 ## .NET in the guest (M7)
 
@@ -1133,7 +1144,10 @@ app), and closing the launcher stopping the guest. Not run yet on Windows or mac
   `ManagedFileTree` and its `Changed`; `GuestMount.FileSystem`), see [managed-file-systems.md](managed-file-systems.md).
 - Snapshots: `SnapshotAsync(SnapshotOptions)`, `LinuxMachineOptions.Restore` (`KernelSnapshot`: `SaveAsync`,
   `LoadAsync`, `WriteTo`, `ReadFrom`) and `RestoreMounts` (`HostMount` of a directory or of a `ManagedFileSystem`;
-  the restored mounts are in `Mounts`); see Snapshots.
+  the restored mounts are in `Mounts`); `PlaceholderBlockDevice` for a disk that the resumed machine brings; see
+  Snapshots.
+- `LinuxMachine.PreloadKernelAsync(options)`: the kernel parsed and its assembly loaded ahead of the first machine
+  of the process, on other threads (see Start-up).
 - `GuestProcessOptions.User` runs a guest program as another user (CLI `--user`); `GuestProcessOptions.Terminal` on
   a pseudo-terminal (`GuestProcess.IsTerminal`, `ResizeAsync`).
 - A stopped machine cannot be restarted; create a new instance. `DisposeAsync` takes the machine apart (see Exit,
@@ -1231,6 +1245,166 @@ API waits for the guest's kwtty server instead, which is up once the guest has b
   app. Guest OpenGL has no test that boots a guest (the image has no Mesa until it is installed on a data disk): the
   guest program's `gl` check and the apps above were run by hand.
   It is skipped when the kernel (`kernel/unkernel.wasm`) is missing (the Alpine test also when the image cannot be downloaded).
+
+## Start-up
+
+What a machine's start costs, where the time goes, and what was done about it. Everything here was measured on a
+4-core Linux x64 container (.NET 10 runtime, Release build, the precompiled kernel, the base shell with no distro
+image unless said), the build before the changes and the one after run in turns; this machine's times vary by
+10–20% from run to run, so ranges are given and small differences mean little.
+
+**How it is looked at.** `RULIDOT_TRACE_START=1` in the environment (`StartTrace` of `Rulidot.Host`) writes a
+line to standard error at each step of a machine's and of a container's start: the wall clock, the time since
+the process started, the process, and how many methods the runtime's JIT has compiled in the process so far and
+how long they took. Any other value names a file the lines are appended to, which is how a container's helper
+process is seen next to the command that started it. The guest's own account is `/proc/stat` (a guest that
+waits for the host is idle there) and the CPU engine's report (`LinuxMachine.GuestCpuReport`: instructions run,
+blocks translated and the time that took). `eng/start-bench.cs` takes the times below in one process:
+`dotnet run --file eng/start-bench.cs -c Release -- machines --precompile` (the first machine, eleven more, and
+eleven restores of a snapshot of the last), and `-- containers IMAGE` for containers (containers.md, Templates).
+
+**Where the time went.** A machine of a process that has run others took 190 ms from `LinuxMachine.Create` to
+the result of its first program, and a restore of a snapshot 80 ms. Of those:
+
+- 40 ms were a hash. A saved or precompiled kernel is known by a SHA-256 of the kernel's 12 MB and of the
+  compiler's source (`WasmCompiler.GetCompilationId`), and a start asked for it four times over (is the saved
+  assembly current, which image is the precompiled one and of which saved assembly, is the loaded assembly of
+  this module), 10 ms each. It is computed once for a parsed module now, and what a saved assembly's metadata
+  says is read once for the file as it is (`KernelAssembly`).
+- 40 ms on average, and up to 100, were waiting. The host's first program is started through the guest's kwtty
+  server, which is not up before the guest's init has run; the host asked again every 100 ms, so a guest that was
+  ready after 110 ms answered at 190. The guest's `/proc/stat` showed it: four of its thirteen ticks idle. A
+  refused connection costs the guest an interrupt and a reset packet, so the host asks every 2 ms in the first
+  second, every 20 ms up to ten, and every 100 ms after that (`Kwtty.RetryDelay`).
+- 10 ms were the kernel's assembly bound to its module again. A machine that is taken apart hands its compiled
+  kernel back for the next (Tear-down), and the next looked up the assembly's 14,000 methods by name anew. What is
+  handed back now is the compiled module as it is bound (`CompiledModule.MarkReleased`, `KernelLoadContext`).
+- 5 ms (and 27 ms in a new process, where it was the first use of the expression compiler) were the stubs for
+  the fifty imports the host does not serve, compiled for every machine. They are made once for the process
+  (`ImportStubs`), and as IL written out, not as expression trees.
+- 10 ms of a restore were its copy of the snapshot's memory where that is 24 MiB (a machine of 1 GiB: most of it
+  the kernel's page structures). Several threads copy it now, a share of the chunks each (4 ms).
+
+What is left is the guest. Its kernel is at `/init` 27 ms after it is entered, of which 5 to 10 ms are the CPU
+engine's start (below). User space then takes 70 ms to the first program's result: the base's init and its
+scripts run some 45 processes, which together execute 4.5 million instructions, a few milliseconds' worth. The
+time is what a process costs (a fork and an exec are 0.5 to 0.9 ms of the kernel's own code, 2,000 page faults)
+and code that runs once: the engine translates 10,000 blocks (85,000 instructions) in 31 ms and most of them run
+a handful of times.
+
+| | Before | Now |
+|---|---|---|
+| A machine of a process that has run some, to its first program's result | 187–226 ms | 105–136 ms |
+| A restore, to its first program's result | 77–94 ms | 25–34 ms |
+| The first machine of a process, to its first program's result | 0.47–0.73 s (median 0.70) | 0.41–0.67 s (median 0.57) |
+| CLI: `--distro none --precompile --exec 'uname -r'`, process start to exit | 0.67 s (0.60–0.91) | 0.62 s (0.49–0.78) |
+
+The guest's code runs as it did: nothing of the CPU engine or of the kernel's compiled code changed. The shell
+workloads of Performance, three runs of each build in turns (the third round of a run: a 100,000-iteration
+shell loop, 20,000 reads of `/proc/uptime`, `seq 100000 | sort -r`, `sha256sum` of 16 MiB, 300 runs of
+`/bin/true`), took 0.52–0.68, 0.33–0.40, 0.31–0.38, 0.15–0.20 and 0.08–0.15 s before and 0.54–0.66, 0.34–0.47,
+0.29–0.42, 0.14–0.21 and 0.12–0.13 s after.
+
+**A restore now**, in a process that has run machines (30 ms): 4 ms on the host before the kernel is entered
+(the memory, the pooled kernel, the instance), 5 ms for the copy of 11 MiB, 6 ms for the CPU engine's start,
+7 ms for the kernel to resume (its tasks unparked, each on a new thread) up to the kwtty server's answer, and
+7 ms for the first program, whose code is translated anew (a restored machine's engine starts with none).
+
+**A new process** pays for more than the machine. The host's code is CIL that the runtime compiles as it is
+first run: `rulidot --exec` compiles 1,600 methods (0.27 s of the JIT's time, some of it on other threads), half
+of them before the kernel is entered, and the kernel's precompiled code binds its calls as they are first made,
+so the same boot takes 240 ms in a new process and 100 ms in one that has booted before. Two things are for
+that. `LinuxMachine.PreloadKernelAsync` loads the kernel ahead of the first machine, on other threads (the file
+parsed, the saved or precompiled assembly loaded and kept as one that was handed back), for a process that
+knows it will run a machine and has something else to do first: a container's helper process does it while it
+opens its store (containers.md, The CLI). And the tools can be published with their own code precompiled
+(`dotnet publish -r RID -p:PublishReadyToRun=true`; the single files of a release are published with
+`-p:RulidotSingleFile=true`, which has it by default: `eng/RulidotTool.targets`). As single files, `rulic run`
+of a small container took 0.82 s without it and 0.50 s with it, `rulic ps` 0.14 s and 0.09 s, and
+`rulidot --exec` on the base shell 0.65 s and 0.49 s, for a file of 59 MB where it was 53. A build in the
+repository and the tools as .NET tools are CIL for every platform and have none of it.
+
+**What is left**, by what it would gain:
+
+- The code that a start runs once. A third of a boot's time in user space is translating blocks that run a few
+  times, and a restored machine translates again what the saved one had. Translations kept across the machines
+  of a process (the base's BusyBox is the same pages in each) or with a snapshot would take most of that; the
+  engine's code is made for one engine's tables and addresses today (guest-cpu-engine.md).
+- The CPU engine's tables: its jump cache and data TLBs are 10 MiB that every engine fills with ones when it
+  starts (an entry that is all ones matches no address), which with the memory's first touch was 2 to 7 ms of
+  every boot and restore. Zero would do as well for every entry but the first of each table (no address that
+  selects another entry is zero), and would leave the memory untouched until an entry is filled; the places
+  that tell an empty entry by its ones (the lists of filled entries that a flush walks) would have to learn it.
+  Not tried, and likely worth less than it looks: the memory asks for huge pages, so the first entry that is
+  filled brings 2 MiB with it, and what is spared is the fill itself, a millisecond or two.
+- A restore's copy: mapping a snapshot's memory from its file, copy on write, would take the remaining 5 ms and
+  share the pages of machines resumed from one snapshot, for a file format that keeps the chunks page-aligned.
+- A boot that is not run at all: the containers' machines resume a saved one (containers.md, Templates). The
+  same would serve a machine that boots a read-only distro image without a data disk, which is what the CLI does
+  by default: the snapshot of the first boot, kept by the kernel, the image and the options, resumed by the
+  next run. (With a data disk it cannot be: a snapshot is bound to its disks as they were.)
+- The processes' own start: a runtime that starts in 50 ms and a kernel image that is loaded and bound in 150
+  are the floor of a command that runs one machine and ends, whatever the machine's start takes. Below that is
+  only a process that is there already (the daemon and its helpers kept ready) or code that is linked ahead of
+  time with nothing to bind, which the kernel as a loaded assembly is not: the spike below.
+
+**The kernel linked ahead of time** (a spike: `eng/aot`, `dotnet publish eng/aot -c Release -r linux-x64`).
+`rulidot` as a Native AOT executable that references the kernel's saved assembly (`kernel/unkernel.cil.dll`, the
+CPU engine in it) and keeps all of it, so that the compiler that makes the program's machine code makes the
+kernel's with it. Nothing is loaded, compiled or bound to its callers when a machine starts, and the runtime is
+up in a few milliseconds. The guest's code is translated as it runs, as in every other build: the CPU engine
+writes machine code itself and calls it through function pointers, which asks nothing of a runtime's JIT. A
+process that can load no assembly (`RuntimeFeature.IsDynamicCodeSupported` is false) runs the kernel that its
+application names in its assembly metadata (`Rulidot.LinkedKernel`; `LinkedKernel` in Rulidot.Host), and
+nothing else of the host had to change but the distro index, which was read with reflection (it has a
+source-generated reader now).
+
+`--distro none --no-net --exec 'uname -r'`, process start to exit, 15 runs of each in turns on the machine of the
+numbers above (median, and the range):
+
+| | Boot | `--restore` of the booted shell |
+|---|---|---|
+| The repository's build, `--precompile` | 526 ms (477–683) | 410 ms (381–521) |
+| The single file (ReadyToRun), `--precompile` | 400 ms (357–482) | 287 ms (250–351) |
+| Native AOT, the kernel linked in | 133 ms (124–184) | 88 ms (78–109) |
+
+With the network (the default) the boot is 158 ms. Of a boot's 135 ms, 17 are the way to the machine's start
+(the runtime, the kernel file read and parsed), 23 the linked kernel bound to the module, 5 the imports and the
+instance, 81 the guest up to the kwtty server's answer, and 9 the program and the exit. A restore has the
+reading of its file (11 MiB into arrays: some 20 ms in a process that has allocated nothing yet), 4 ms of copy
+and 16 to 19 ms from the resume to the answer in place of the 81. The 23 ms of binding are the host's own doing
+and need not be: 13 are the SHA-256 that tells that the assembly was saved from this kernel file (with the load
+of the system's crypto library, which nothing else of the run needs), which an executable that carries its
+kernel file, or a cheaper identity of it, would not compute; 10 are the kernel's 14,000 methods looked up by
+name (`WasmCompiler.Load`), of which the host asks for the few exports it calls. Without them a boot would be at
+110 ms and a restore at 65.
+
+The guest runs no slower. Six runs of each build in turns (rounds two and three of a run, median): the shell
+loop 0.54 s (0.55 for the single file with the runtime's JIT compiling the kernel, 0.55 for the repository's
+build with `--precompile`), 20,000 reads of `/proc/uptime` 0.27 s (0.33, 0.34), `sort` 0.30 s (0.31, 0.30),
+`sha256sum` 0.15 s (0.15, 0.16), 300 runs of `/bin/true` 0.10 s (0.11, 0.10); and of work that is the kernel's,
+four runs: 500 MB through two pipes 3.25 s (3.33, 3.39), 96 MB written to tmpfs and read back 0.74 s (0.77,
+0.77), 200 pipelines of two processes 0.13 s (0.14, 0.14). The reads of `/proc/uptime`, a few system calls
+each, are the one workload that differs by more than its runs do among themselves; why was not looked into.
+
+What such an executable does not do, and what the spike leaves open:
+
+- One machine at a time, of one CPU. The kernel's code keeps its instance in static fields, a loaded assembly is
+  loaded again for another instance (Several CPUs), and what is linked is there once. `--cpus 2` is refused, and
+  so is a second machine of the process until the first is taken apart.
+- The kernel that is linked, and no other: no compiling at start-up, no `--precompile`, no `--kernel` of
+  another build (the check says so). The kernel file is still read, for the module's imports, data and initramfs.
+- Machine code or the interpreter for the guest: the engine's blocks as CIL (`--cpu-engine il`) need the runtime's
+  JIT. The engine's x64 back end asks for AVX2, LZCNT and BMI1, which code compiled ahead of time for the least
+  x64 CPU answers with no, so the executable is built for x86-64-v3 (`IlcInstructionSet`) and does not start on
+  an older CPU.
+- Tried on Linux x64 only: the base shell and Alpine with the network, a host directory, the data disk, a host
+  command, stdin and exit status, a snapshot saved and resumed. Not tried: arm64, Windows and macOS, the
+  graphics card and the desktop, .NET in the guest, and the test suites, which run the other builds.
+- `rulic` was not tried. It is the larger gain (a container's start is two such processes, the command and its
+  helper, and a helper per container suits one machine per process as it is), with more code to prove under a
+  compiler that trims what it does not see used.
+- Its size is 25 MB (the single file is 56 MB), with the kernel file beside it (12 MB).
 
 ## Performance
 
@@ -1467,6 +1641,10 @@ of varying size compiled first made no measurable difference).
 
 Performance:
 
+- Start-up: what a start still costs and what would take it away is in Start-up, What is left (the code a start
+  runs once, the CPU engine's tables, a restore's copy, a boot kept for machines that are no containers', the
+  processes' own start), and what a Native AOT executable with the kernel linked in gains is measured there
+  (`eng/aot`, a spike: the CLIs are not built that way).
 - The guest CPU engine (`kernel/cpu`; `--cpu-native` then, the only CPU now): AArch64 translated straight to the host's machine
   code, in place of kwemu's Wasm modules and of nearly all its interpreter runs. It is there for x64 Linux (and for
   x64 Windows, run under Wine and not yet on a Windows machine; for arm64 hosts a first stage of a back end that

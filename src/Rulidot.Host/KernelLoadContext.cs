@@ -28,14 +28,19 @@ namespace Rulidot.Host;
 /// hands its assembly back (<see cref="Return"/>), with its instance's static fields cleared, and the next machine of
 /// the process that loads the same file takes it again instead of loading another copy: its code is compiled already
 /// (and, being hot, recompiled at tier 1), and the process does not grow by a copy of the kernel's code per machine.
+/// What is handed back is the compiled module, bound to its assembly as it is: a machine of the same parsed kernel
+/// (a kernel file is parsed once for the process) takes it as it stands, and only one of another parse of the
+/// file binds the assembly anew.
 /// </para>
 /// </remarks>
 internal sealed class KernelLoadContext : AssemblyLoadContext
 {
     private static readonly Assembly s_runtime = typeof(WasmCompiler).Assembly;
     private static readonly Dictionary<string, int> s_loads = new(StringComparer.OrdinalIgnoreCase);
-    // Per file: the assemblies of instances that have been released, for the next instances
-    private static readonly Dictionary<string, Stack<Assembly>> s_released = new(StringComparer.OrdinalIgnoreCase);
+    // Per file: the compiled modules of instances that have been released, for the next instances
+    private static readonly Dictionary<string, Stack<CompiledModule>> s_released = new(StringComparer.OrdinalIgnoreCase);
+    // Per file: a load that was started ahead of the first machine (Preload) and has not ended
+    private static readonly Dictionary<string, Task> s_preloading = new(StringComparer.OrdinalIgnoreCase);
     private static int s_count, s_reused;
 
     /// <summary>The kernel assemblies loaded in this process (each in a context of its own).</summary>
@@ -54,15 +59,63 @@ internal sealed class KernelLoadContext : AssemblyLoadContext
     {
     }
 
+    /// <summary>
+    /// Loads the kernel assembly at <paramref name="path"/> ahead of the first machine that will run it, on another
+    /// thread, and keeps it as one that was handed back: the machine's start takes it loaded (and waits for a
+    /// load that is still under way instead of loading the file a second time). Nothing is loaded when one waits
+    /// already (a machine that was taken apart handed it back, or it was loaded ahead before), and a file that
+    /// cannot be loaded is left for the machine's start to report.
+    /// </summary>
+    public static Task Preload(WasmModule module, string path)
+    {
+        path = Path.GetFullPath(path);
+        lock (s_released)
+        {
+            if (s_released.TryGetValue(path, out var stack) && stack.Count > 0) return Task.CompletedTask;
+            if (s_preloading.TryGetValue(path, out var running)) return running;
+            var preload = new Task(() =>
+            {
+                try
+                {
+                    var compiled = LoadNew(module, path);
+                    lock (s_released)
+                    {
+                        if (!s_released.TryGetValue(path, out var kept)) s_released[path] = kept = new();
+                        kept.Push(compiled);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or BadImageFormatException or UnauthorizedAccessException)
+                {
+                }
+                finally
+                {
+                    lock (s_released) s_preloading.Remove(path);
+                }
+            });
+            s_preloading[path] = preload;
+            preload.Start(TaskScheduler.Default);
+            return preload;
+        }
+    }
+
     /// <exception cref="InvalidDataException">The assembly was not compiled from this kernel by this build of Rulidot.</exception>
     public static CompiledModule Load(WasmModule module, string path)
     {
         path = Path.GetFullPath(path);
+        Task? preloading;
+        lock (s_released) s_preloading.TryGetValue(path, out preloading);
+        // (the load that is under way is the one this machine was going to make)
+        preloading?.Wait();
         while (TakeReturned(path) is { } returned)
         {
+            if (ReferenceEquals(returned.Module, module))
+            {
+                Interlocked.Increment(ref s_reused);
+                return returned;
+            }
             try
             {
-                var reused = WasmCompiler.Load(module, returned);
+                var reused = WasmCompiler.Load(module, returned.StateType.Assembly);
                 Interlocked.Increment(ref s_reused);
                 return reused;
             }
@@ -71,6 +124,11 @@ internal sealed class KernelLoadContext : AssemblyLoadContext
                 // Of another kernel or compiler (the file was replaced since it was loaded): not taken, nor kept
             }
         }
+        return LoadNew(module, path);
+    }
+
+    private static CompiledModule LoadNew(WasmModule module, string path)
+    {
         int load;
         lock (s_loads) s_loads[path] = load = s_loads.GetValueOrDefault(path) + 1;
         // Contexts are never unloaded, so a process that starts machine after machine keeps loading: past what one
@@ -81,9 +139,9 @@ internal sealed class KernelLoadContext : AssemblyLoadContext
     }
 
     /// <summary>
-    /// Takes back the assembly of a compiled module that <see cref="Load"/> made from <paramref name="path"/>, for the
-    /// next instance. Its instance must be released (<see cref="KernelHost.ReleaseState"/>) and no thread may run its
-    /// code; a module of another origin is ignored.
+    /// Takes back a compiled module that <see cref="Load"/> made from <paramref name="path"/>, for the next instance.
+    /// Its instance must be released (<see cref="KernelHost.ReleaseState"/>) and no thread may run its code; a
+    /// module of another origin is ignored.
     /// </summary>
     public static void Return(CompiledModule compiled, string path)
     {
@@ -93,13 +151,15 @@ internal sealed class KernelLoadContext : AssemblyLoadContext
         lock (s_released)
         {
             if (!s_released.TryGetValue(path, out var stack)) s_released[path] = stack = new();
-            if (!stack.Contains(assembly)) stack.Push(assembly);
+            if (stack.Any(kept => kept.StateType.Assembly == assembly)) return;
+            compiled.MarkReleased();
+            stack.Push(compiled);
         }
     }
 
-    private static Assembly? TakeReturned(string path)
+    private static CompiledModule? TakeReturned(string path)
     {
-        lock (s_released) return s_released.TryGetValue(path, out var stack) && stack.TryPop(out var assembly) ? assembly : null;
+        lock (s_released) return s_released.TryGetValue(path, out var stack) && stack.TryPop(out var compiled) ? compiled : null;
     }
 
     /// <summary>Whether the assembly file is a ReadyToRun image: its CLI header then names a native header.</summary>

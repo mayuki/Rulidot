@@ -97,7 +97,13 @@ How it works:
 
 ## The `rulic` CLI
 
-`rulic` provides a familiar Docker-like CLI. Containers run in isolated helper processes so detached containers outlive the CLI command.
+`rulic` provides a familiar Docker-like CLI. Containers run in isolated helper processes (so detached containers outlive the CLI command) and resume from a saved template micro-VM created by the first container of that shape (~3× faster than booting from scratch; set `RULIDOT_CONTAINERS_TEMPLATES=0` to boot every machine fresh).
+
+Global options before the subcommand:
+- `--hypervisor off|auto|required` (or `RULIDOT_HYPERVISOR`) — run container micro-VMs using the host hypervisor (default: `off`).
+- `--hypervisor-mode latency|efficiency` (or `RULIDOT_HYPERVISOR_MODE`) — hypervisor mode (default: `latency`).
+
+Example: `rulic --hypervisor auto run --rm alpine uname -a`.
 
 ### Installation
 

@@ -25,6 +25,10 @@ internal sealed record SessionOptions
     public int Cpus { get; init; } = 1;
     /// <summary>How the kernel's CPU engine runs the guest's code (<see cref="LinuxMachineOptions.CpuEngine"/>): by default the best this process can have.</summary>
     public Rulidot.Host.GuestCpuEngine CpuEngine { get; init; }
+    /// <summary>Whether the kernel's CPU runs the guest's code in a virtual machine of the host's hypervisor (<see cref="LinuxMachineOptions.Hypervisor"/>).</summary>
+    public Rulidot.Host.GuestCpuHypervisor Hypervisor { get; init; }
+    /// <summary>With a hypervisor: latency or efficiency (<see cref="LinuxMachineOptions.HypervisorMode"/>).</summary>
+    public Rulidot.Host.GuestCpuHypervisorMode HypervisorMode { get; init; }
     /// <summary>
     /// GL apps render on this machine's GPU: the guest gets a virtio-gpu card with 3D, when the native renderer is
     /// there (virglrenderer; without it, or without this, there is no card and GL apps render in software).
@@ -101,6 +105,8 @@ internal sealed class GuestSession(CompositorHost host) : IAsyncDisposable
             MemoryMiB = options.MemoryMiB,
             Cpus = options.Cpus,
             CpuEngine = options.CpuEngine,
+            Hypervisor = options.Hypervisor,
+            HypervisorMode = options.HypervisorMode,
             DistroImage = distro,
             DataDiskPath = dataDisk,
             ExtraCommandLine = "kw.wayland=1",

@@ -28,9 +28,9 @@ Linux unkernel 7.3.8-rulidot-0.1.0-gf23d7e64f8d0 #f4f23b1ef649 Thu Dec 10 17:13:
 
 ## Highlights
 
-- **Pure managed .NET** — Boots Linux 7.3 with no Node.js, Wasmtime, Docker daemon, or hypervisor required.
-- **Fast execution & instant boot** — Custom AArch64-to-x64/ARM64 JIT runs **3–4× faster** than upstream `kwemu` (**~3×** QEMU user-mode on .NET SDK, **5.7×** on Speedometer); micro-VMs boot in **~0.3 s** and snapshot in **~25 ms**.
-- **Dockerless Aspire & Testcontainers** — Runs `linux/arm64` OCI containers in isolated micro-VMs with shared `erofs` layers and a built-in Docker Engine API 1.48 server.
+- **Pure managed .NET** — Boots Linux 7.3 with no Node.js, Wasmtime, Docker daemon, or hypervisor required (optional host hypervisor supported via `--hypervisor`).
+- **Fast execution & instant boot** — Custom AArch64-to-x64/ARM64 JIT runs **3–4× faster** than upstream `kwemu` (**~3×** QEMU user-mode on .NET SDK, **5.7×** on Speedometer); in-process VMs boot in **~105–136 ms** and restore from snapshot in **~25–34 ms**.
+- **Dockerless Aspire & Testcontainers** — Runs `linux/arm64` OCI containers in template-restored micro-VMs with shared `erofs` layers and a built-in Docker Engine API 1.48 server.
 - **Programmable Linux from C#** — Mount Plan 9-style C# file systems, expose C# methods as guest executables, serve custom `/dev/*` devices, forward ports, and snapshot/restore live VMs.
 - **SMP & host memory reclamation** — Up to 16 guest CPUs, guarded memory, and `virtio_balloon` free page reporting to return freed memory to the host OS.
 - **Real workloads, CLI to GUI** — Runs .NET (CoreCLR, Native AOT, ASP.NET Core, SDK), Node.js, PostgreSQL, Redis, nginx, and Wayland GUI apps (GTK 3, `foot`, Chromium) on Windows, Linux, and macOS.
@@ -167,9 +167,10 @@ Each Linux app window opens as a native window via Rulidot's C# Wayland composit
 | **Kernel & CPU** | Linux 7.3 Wasm kernel (32-bit) | ✅ Supported | Bundled `unkernel.wasm`, saved CIL assemblies (`unkernel.cil.dll`), and ReadyToRun precompilation (`--precompile`) |
 | | 64-bit Wasm kernel (`memory64`) | ❌ Not supported | Only 32-bit linear memory (`vmlinux32.wasm`) is supported |
 | | Guest AArch64 CPU engine | ✅ Supported | Direct AArch64→x64 (Linux, Windows) and AArch64→ARM64 (Linux, Windows, macOS) JIT, CIL backend, and interpreter |
+| | Optional host hypervisor (`--hypervisor`) | ✅ Supported | Off by default; opt-in Windows x64 WHP, Linux x64 KVM, and macOS Apple silicon Hypervisor.framework (unchanged AArch64 guest code) with `latency` / `efficiency` modes |
 | | Multi-CPU (SMP) | ✅ Supported | Up to 16 guest CPUs (`--cpus N`) via the bundled SMP kernel patch |
 | | Free page reporting (`virtio_balloon`) | ✅ Supported | Reclaims freed guest memory back to the host OS (`madvise` / `DiscardVirtualMemory`), enabled by default |
-| | Snapshots & restore | ⚠️ Partial | Preserves memory (excluding free pages), processes, and 9P mounts with disk generation checks; active `--exec` sessions, port forwards, live TCP sockets, GPU, and managed devices are not preserved |
+| | Snapshots & restore | ⚠️ Partial | Preserves memory (excluding free pages), processes, and 9P mounts with disk generation checks, plus reusable `PlaceholderBlockDevice` templates (restore in ~25–34 ms); active `--exec` sessions, port forwards, live TCP sockets, GPU, and managed devices are not preserved |
 | **Host & Devices** | Console & guest processes (`kwtty`) | ⚠️ Partial | Interactive/scripted console and `ExecuteAsync`/`SpawnAsync` stdio + exit status; PTY sessions over vsock are not supported yet |
 | | Host directory mounts (9P2000.L) | ✅ Supported | Read-write or read-only mounts over vsock (`--mount`, `MountAsync`), preserved across snapshots |
 | | Managed file systems (C# / Plan 9) | ✅ Supported | Virtual `ManagedFileSystem`, `ManagedFileTree`, `ManagedFile.FromPipe`, concurrent 9P requests, snapshot-aware ([guide](docs/library.md#host-directories--managed-file-systems-plan-9-style), [design](docs/managed-file-systems.md)) |

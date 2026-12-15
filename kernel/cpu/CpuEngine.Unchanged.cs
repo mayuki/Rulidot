@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Mayuki Sawatari
+using System.Numerics;
+
+namespace Rulidot.GuestCpu;
+
+// The guest's code as it is, on the host's own processor (CpuEngineOptions.Hypervisor on macOS on Apple silicon): the
+// host's instruction set is the guest's, so in a virtual machine nothing is translated. The guest's code runs at EL0
+// of a virtual processor (AppleProcessor), on the registers of struct kw_regs, and reaches its memory through page
+// tables that are made here from the guest's as the guest comes to need them: the guest's are of another form (Sv48, as
+// the kernel's architecture has them), which no processor of the host's reads.
+//
+// What ends a stretch of the guest's code is an exception. An SVC is the kernel's system call. An access to a page
+// that the tables do not have is looked up in the guest's: the page is put into the tables and the access is made
+// again, or it is the guest's fault, and the kernel's. Everything else is left to the engine's interpreter for one
+// instruction, which knows what the kernel's contract has there: a word that is no instruction, a BRK, an access that
+// must be aligned and is not, the registers that say what the CPU is, and the guest's counter. So does a budget of
+// a few instructions (a debugger's single step is a budget of one), which only counting can keep to.
+//
+// What the processor has of the guest's code in its instruction cache is of the host's memory, and not of an address
+// space, and the kernel writes code by its own mapping. A page that comes to be run is dropped from the cache first;
+// the rest goes whenever the kernel flushes a mapping (it does after a write of its own into a page that is mapped, a
+// debugger's) and whenever another address space is the CPU's: the one that comes back may have pages of the same
+// memory at the same addresses and other code in them, with nothing said about it (a process that has the first
+// table and the pages of one that has ended). The guest's own writes are the guest's to say, as on any processor, and
+// its cache maintenance is the processor's.
+//
+// The budget is in instructions, and the processor counts none: a nanosecond of the guest's code is one, which is also
+// what the guest's counter (CNTVCT_EL0) counts by its frequency.
+public sealed unsafe partial class CpuEngine
+{
+    private AppleProcessor? _apple;
+
+    /// <summary>Whether the guest's code runs unchanged in a virtual machine of the host's (and no blocks are made of it).</summary>
+    internal bool RunsUnchanged => _apple is not null;
+
+    /// <summary>Why this process can have no virtual machine of the host's hypervisor for the guest's code or the engine's, or null.</summary>
+    internal static string? WhyNoHypervisor()
+        => AppleHypervisor.IsHost ? AppleHypervisor.WhyNot() : HypervisorUnsupported;
+
+    /// <summary>An address space's tables, made from the guest's.</summary>
+    private sealed class Shadow
+    {
+        public ulong Key;
+        public int Asid, Root;
+        public readonly List<int> Tables = [], Leaves = []; // every table but the first; and of them, those of pages
+        public long Used;
+    }
+
+    private readonly Dictionary<ulong, Shadow> _shadows = [];
+    private Shadow _shadow = null!;
+    private long _shadowClock;
+    private int _shadowsMost;
+    private ulong _asidsFree;
+    // By the number of a table of pages: which 2 MiB it is for, and which of its entries there are (a bit each)
+    private ulong[] _leafRegion = null!;
+    private ulong[] _leafHas = null!;
+    private ulong _faultedAt = ulong.MaxValue;
+    private PageRights _faultedFor;
+    private int _sameAgain;
+    private long _unchangedSystemCalls, _unchangedFaults, _unchangedAround, _unchangedAhead, _unchangedSingle, _unchangedRechecked, _unchangedGone, _unchangedCode, _unchangedDropped;
+
+    // Fewer nanoseconds than this are counted as instructions, by the interpreter
+    private const int LeastSlice = 256;
+    private const int AroundPages = 16;
+
+    // ESR_EL1: the exception's class, and what an abort says
+    private const uint ClassSvc = 0x15, ClassInstructionAbort = 0x20, ClassDataAbort = 0x24;
+    private const uint AbortWrite = 1 << 6, AbortCacheMaintenance = 1 << 8;
+
+    /// <summary>The virtual processor, and what is kept of address spaces; where it cannot be had, why is kept, or thrown where it is required.</summary>
+    private void StartUnchanged()
+    {
+        if (Opt.Peers is null) MakeUnchanged();
+        else lock (Opt.Peers.Machine) MakeUnchanged(); // (one CPU after the other: whether all do is the first one's to find out)
+    }
+
+    private void MakeUnchanged()
+    {
+        // Every CPU of a machine has one or none has: a guest's write to code is the other engines' to see, which
+        // keep what they made of it, and none sees those of a virtual machine's processor
+        if (Opt.Peers is { } peers && !peers.AllUnchanged(out _vmRefused)) return;
+        var memory = _pages.Memory;
+        try
+        {
+            _apple = new AppleProcessor((byte*)memory.Address, memory.Bytes, spins: !Opt.HypervisorEfficiency);
+        }
+        catch (InvalidOperationException e) when (!Opt.HypervisorRequired && Opt.Peers?.NoneUnchanged(e.Message) != false)
+        {
+            _vmRefused = e.Message;
+            return;
+        }
+        catch (InvalidOperationException e)
+        {
+            throw new InvalidOperationException($"the guest's code cannot run in a virtual machine of the host's hypervisor, which {(Opt.HypervisorRequired ? "was required" : "another CPU of the machine does")}: {e.Message}", e);
+        }
+        Opt.Peers?.SomeUnchanged();
+        // (the ASID 0 is the processor's, for no address space)
+        _shadowsMost = Math.Clamp(Opt.Spaces, 1, (1 << AppleHypervisor.AsidBits) - 1);
+        _asidsFree = (2UL << _shadowsMost) - 2;
+        _leafRegion = new ulong[AppleProcessor.TableCount];
+        _leafHas = new ulong[AppleProcessor.TableCount * 8];
+        _shadow = NewShadow(ulong.MaxValue);
+    }
+
+    // ---- running ----
+
+    private CpuExit RunUnchanged(byte* regs, ref long budget)
+    {
+        ulong* x = (ulong*)regs;
+        AppleProcessor apple = _apple!;
+        if (_faultedAt != ulong.MaxValue)
+        {
+            // The guest's fault that the kernel has answered since: the page is there now, and the access comes again
+            if (FillUnchanged(_faultedAt, _faultedFor) == Filled.Yes) _unchangedAhead++;
+            _faultedAt = ulong.MaxValue;
+        }
+        uint* interrupt = Opt.PollInterrupts ? *(uint**)(_state + SIrq) : null;
+        while (true)
+        {
+            if (budget <= 0 || **(uint**)(_state + SIrq) != 0) return CpuExit.Stop;
+            if (*(int*)(_state + SPoll) != 0) TakeAnnounced();
+            if (budget < LeastSlice || Opt.NoChain)
+            {
+                if (!Step(x, ref budget, budget, out CpuExit way)) return way;
+                if (Opt.NoChain) return CpuExit.Block;
+                continue;
+            }
+            *(uint*)(regs + 264) = NzcvFromFlags(Flags);
+            apple.Run(regs, apple.SpaceOf(_shadow.Root, _shadow.Asid), (ulong)(budget / AppleHypervisor.NanosecondsPerTick) + 1, interrupt);
+            Flags = FlagsFromNzcv(*(uint*)(regs + 264));
+            _nativeExits++;
+            budget -= Math.Clamp((long)(apple.Ran * AppleHypervisor.NanosecondsPerTick), 1, budget);
+            if (apple.Kind == AppleProcessor.KindInterrupt) continue;
+
+            uint syndrome = apple.Syndrome, kind = syndrome >> 26;
+            if (kind == ClassSvc)
+            {
+                _unchangedSystemCalls++;
+                return CpuExit.Syscall;
+            }
+            // (an abort by a translation, the access flag, or a permission: at the tables' levels 0 to 3; and an
+            // address that is not one, level 0 of an address size)
+            uint status = syndrome & 0x3F;
+            if (kind is ClassInstructionAbort or ClassDataAbort && status < 0x10)
+            {
+                _unchangedFaults++;
+                ulong address = apple.Address;
+                // (cache maintenance is said to write, and asks for a page that may be read)
+                PageRights need = kind == ClassInstructionAbort ? PageRights.Execute
+                    : (syndrome & (AbortWrite | AbortCacheMaintenance)) == AbortWrite ? PageRights.Write : PageRights.Read;
+                Filled filled = FillUnchanged(address, need);
+                if (filled == Filled.No)
+                {
+                    FaultAddress = address;
+                    FaultWrite = need == PageRights.Write;
+                    FaultExec = need == PageRights.Execute;
+                    _faults++;
+                    _faultedAt = address;
+                    _faultedFor = need;
+                    return CpuExit.Fault;
+                }
+                if (filled == Filled.Yes) { _sameAgain = 0; continue; }
+                // The entry is there already. The processor may not have seen it yet: once more; but not for ever
+                if (++_sameAgain < 3) continue;
+                _sameAgain = 0;
+            }
+            _unchangedSingle++;
+            if (!Step(x, ref budget, 1, out CpuExit why)) return why;
+        }
+    }
+
+    // ---- the tables ----
+
+    private enum Filled { No, Yes, Same }
+
+    private static bool IsCode(ulong entry) => entry != 0 && (entry & AppleProcessor.EntryUserNever) == 0;
+
+    /// <summary>The entry of a page: what the guest's own tables let it do, but for running it, which is said only once it is asked for.</summary>
+    private ulong EntryFor(byte* page, PageRights rights, bool code)
+    {
+        ulong entry = code ? 0 : AppleProcessor.EntryUserNever;
+        // (a page that may be run and not read: the processor has that too)
+        if ((rights & PageRights.Read) != 0) entry |= AppleProcessor.EntryUser;
+        else if (!code) return 0;
+        if ((rights & PageRights.Write) == 0) entry |= AppleProcessor.EntryReadOnly;
+        return _apple!.EntryOf(page, entry);
+    }
+
+    /// <summary>
+    /// The page at an address, as the guest's tables have it now, into the tables of the address space that is the
+    /// CPU's. No: the guest's do not let it be accessed so.
+    /// </summary>
+    private Filled FillUnchanged(ulong address, PageRights need)
+    {
+        ulong vpage = address >> 12;
+        if (vpage >> 36 != 0) return Filled.No;
+        byte* page = _pages.Resolve(vpage, out PageRights rights);
+        if (page == null || (rights & need) == 0) return Filled.No;
+        AppleProcessor apple = _apple!;
+        // (room for the tables that this may need; without it everything goes, which is said to be a few GiB in use)
+        if (apple.TablesLeft < 4) DropShadows();
+        Shadow s = _shadow;
+        int leaf = LeafOf(s, vpage, make: true);
+        ulong* entries = apple.Table(leaf);
+        int at = (int)(vpage & 511);
+        ulong old = entries[at];
+        bool wasCode = IsCode(old) && AppleProcessor.SamePage(old, apple.EntryOf(page, 0));
+        bool code = need == PageRights.Execute || (wasCode && (rights & PageRights.Execute) != 0);
+        ulong entry = EntryFor(page, rights, code);
+        if (entry == old) return Filled.Same;
+        // Code that this address space runs here for the first time (since a flush): the instruction cache may still
+        // have what the page was before
+        if (code && !wasCode) { sys_icache_invalidate(page, 4096); _unchangedCode++; }
+        Put(s, leaf, at, vpage, old, entry);
+        _tlbFills++;
+        if (need == PageRights.Execute) return Filled.Yes;
+        // What is used next is mostly near: its pages with it, of the same table, as far as there is nothing of them yet
+        for (ulong near = vpage & ~(AroundPages - 1UL), end = near + AroundPages; near < end; near++)
+        {
+            int n = (int)(near & 511);
+            if (entries[n] != 0) continue;
+            byte* other = _pages.Resolve(near, out PageRights may);
+            if (other == null || (may & PageRights.Read) == 0) continue;
+            entries[n] = EntryFor(other, may, code: false);
+            _leafHas[leaf * 8 + (n >> 6)] |= 1UL << n;
+            _unchangedAround++;
+        }
+        return Filled.Yes;
+    }
+
+    /// <summary>The table of pages for a page's 2 MiB, by its number; -1: there is none.</summary>
+    private int LeafOf(Shadow s, ulong vpage, bool make)
+    {
+        AppleProcessor apple = _apple!;
+        int table = s.Root;
+        for (int level = 3; level > 0; level--)
+        {
+            ref ulong entry = ref apple.Table(table)[(vpage >> (9 * level)) & 511];
+            if (entry == 0)
+            {
+                if (!make) return -1;
+                table = apple.NewTable();
+                s.Tables.Add(table);
+                if (level == 1)
+                {
+                    s.Leaves.Add(table);
+                    _leafRegion[table] = vpage >> 9;
+                    Array.Clear(_leafHas, table * 8, 8);
+                }
+                entry = apple.EntryOf(table);
+            }
+            else table = apple.TableOf(entry);
+        }
+        return table;
+    }
+
+    /// <summary>An entry in place of another (0: none), and the processor forgets the one that was there.</summary>
+    private void Put(Shadow s, int leaf, int at, ulong vpage, ulong old, ulong entry)
+    {
+        _apple!.Table(leaf)[at] = entry;
+        ref ulong has = ref _leafHas[leaf * 8 + (at >> 6)];
+        if (entry != 0) has |= 1UL << at; else has &= ~(1UL << at);
+        if (old != 0) _apple.FlushPage(s.Asid, vpage);
+    }
+
+    // ---- address spaces ----
+
+    private Shadow NewShadow(ulong key)
+    {
+        int asid = BitOperations.TrailingZeroCount(_asidsFree);
+        _asidsFree &= _asidsFree - 1;
+        return _shadows[key] = new Shadow { Key = key, Asid = asid, Root = _apple!.NewTable(), Used = ++_shadowClock };
+    }
+
+    /// <summary>An address space is forgotten: its tables and its ASID are another's to have.</summary>
+    private void DropShadow(Shadow s)
+    {
+        ClearShadow(s);
+        _apple!.FlushSpace(s.Asid);
+        foreach (int table in s.Tables) _apple.FreeTable(table);
+        _apple.FreeTable(s.Root);
+        _asidsFree |= 1UL << s.Asid;
+        _shadows.Remove(s.Key);
+    }
+
+    private void DropShadows()
+    {
+        _unchangedDropped++;
+        ulong key = _shadow.Key;
+        foreach (Shadow s in _shadows.Values.ToArray()) DropShadow(s);
+        _shadow = NewShadow(key);
+    }
+
+    /// <summary>No page is the address space's any more. (Its tables stay: it is mostly about to fill them again.)</summary>
+    private void ClearShadow(Shadow s)
+    {
+        AppleProcessor apple = _apple!;
+        bool any = false;
+        foreach (int leaf in s.Leaves)
+        {
+            ulong* entries = apple.Table(leaf);
+            for (int word = 0; word < 8; word++)
+            {
+                ref ulong has = ref _leafHas[leaf * 8 + word];
+                if (has == 0) continue;
+                for (ulong left = has; left != 0; left &= left - 1) entries[word << 6 | BitOperations.TrailingZeroCount(left)] = 0;
+                has = 0;
+                any = true;
+            }
+        }
+        if (any) apple.FlushSpace(s.Asid);
+    }
+
+    /// <summary>
+    /// Another address space is the CPU's. Its tables are as they were when it was the CPU's last, and the kernel has
+    /// not said what it changed in the guest's since (<see cref="SwitchSpace"/>): each entry is looked up again, and the
+    /// processor forgets those that are other than they were. The rest it may still have in its TLB.
+    /// </summary>
+    private void SwitchUnchanged(ulong key)
+    {
+        _faultedAt = ulong.MaxValue;
+        _apple!.FlushCode();
+        if (_shadow.Key == key && Opt.Spaces > 0) { RecheckShadow(_shadow); return; }
+        if (Opt.Spaces <= 0)
+        {
+            ClearShadow(_shadow);
+            _shadows.Remove(_shadow.Key);
+            _shadow.Key = key;
+            _shadows[key] = _shadow;
+            return;
+        }
+        if (_shadows.TryGetValue(key, out Shadow? known))
+        {
+            _shadow = known;
+            known.Used = ++_shadowClock;
+            RecheckShadow(known);
+            return;
+        }
+        if (_shadows.Count >= _shadowsMost)
+        {
+            // (room: the one that was the CPU's longest ago goes)
+            Shadow oldest = _shadow;
+            foreach (Shadow s in _shadows.Values) if (s.Used < oldest.Used) oldest = s;
+            DropShadow(oldest);
+        }
+        _shadow = NewShadow(key);
+    }
+
+    private void RecheckShadow(Shadow s)
+    {
+        AppleProcessor apple = _apple!;
+        foreach (int leaf in s.Leaves)
+        {
+            ulong* entries = apple.Table(leaf);
+            ulong first = _leafRegion[leaf] << 9;
+            for (int word = 0; word < 8; word++)
+            {
+                for (ulong left = _leafHas[leaf * 8 + word]; left != 0; left &= left - 1)
+                {
+                    int at = word << 6 | BitOperations.TrailingZeroCount(left);
+                    ulong vpage = first + (ulong)at, old = entries[at];
+                    byte* page = _pages.Resolve(vpage, out PageRights rights);
+                    // (another page than it was is not run before its code is asked for)
+                    ulong entry = page == null ? 0
+                        : EntryFor(page, rights, IsCode(old) && (rights & PageRights.Execute) != 0 && AppleProcessor.SamePage(old, apple.EntryOf(page, 0)));
+                    if (entry == old) { _unchangedRechecked++; continue; }
+                    Put(s, leaf, at, vpage, old, entry);
+                    _unchangedGone++;
+                }
+            }
+        }
+    }
+
+    /// <summary>Any mapping may have changed: those of the address space that is the CPU's go; the others are looked up when they are the CPU's again.</summary>
+    private void FlushUnchanged()
+    {
+        ClearShadow(_shadow);
+        _apple!.FlushCode();
+    }
+
+    /// <summary>
+    /// The mappings of some pages may have changed, or the kernel has written there. (The second it may say of another
+    /// address space's page, a debugger's, which is why the instruction cache goes whole. With several CPUs it goes on
+    /// all of them: the processor's operation is for every one.)
+    /// </summary>
+    private void FlushUnchanged(ulong first, ulong last)
+    {
+        AppleProcessor apple = _apple!;
+        apple.FlushCode();
+        int leaf = -1, cleared = 0;
+        for (ulong vpage = first; vpage <= last; vpage++)
+        {
+            if (vpage == first || (vpage & 511) == 0) leaf = LeafOf(_shadow, vpage, make: false);
+            int at = (int)(vpage & 511);
+            if (leaf >= 0 && apple.Table(leaf)[at] is not 0 and var old)
+            {
+                // (many pages: the processor forgets the address space sooner than them)
+                if (++cleared == 33) apple.FlushSpace(_shadow.Asid);
+                Put(_shadow, leaf, at, vpage, old, 0);
+            }
+        }
+    }
+
+    private string UnchangedReport => $"[host] cpu: the guest's code ran unchanged in a virtual machine of Hypervisor.framework ({(Opt.HypervisorEfficiency ? "efficiency" : "latency")}): "
+        + $"{_apple!.Entries:N0} entries for {_unchangedSystemCalls:N0} system calls, {_unchangedFaults:N0} faults ({_faults:N0} the guest's) and {_apple.Interrupts:N0} interrupts; {_unchangedSingle:N0} instructions by the interpreter; "
+        + $"{_tlbFills:N0} pages mapped for an access, {_unchangedAround:N0} around them and {_unchangedAhead:N0} before the guest asked again, {_unchangedCode:N0} with code new to the instruction cache; "
+        + $"{_unchangedRechecked:N0} looked up again with their address space and {_unchangedGone:N0} found changed, the tables dropped {_unchangedDropped:N0} times; "
+        + $"the engine slept {_apple.EngineSleeps:N0} times and the processor {_apple.ProcessorSleeps:N0}, {_apple.Stops:N0} stops of the timer, {_apple.Kicks:N0} kicks";
+}
