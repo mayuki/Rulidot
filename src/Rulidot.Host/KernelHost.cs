@@ -209,6 +209,8 @@ public sealed class KernelHost : IDisposable
     // file's assemblies go back for the next machine of the process
     private CompiledModule? _compiled;
     private string? _kernelAssemblyPath;
+    // The kernel is the one linked into the application (LinkedKernel), which the next machine takes after this one
+    private bool _linked;
     private readonly KernelThreads _threads = new();
     private readonly Lock _teardownLock = new();
     private Task<bool>? _teardown;
@@ -482,7 +484,19 @@ public sealed class KernelHost : IDisposable
         var parse = sw.Elapsed;
         StartTrace.Mark("kernel: memory allocated");
         CompiledModule? compiled = null;
-        if (precompiledKernelPath is not null)
+        if (LinkedKernel.IsTheOnlyWay)
+        {
+            // Nothing can be loaded or compiled in this process: the kernel is the one linked into the application
+            if (Cpus > 1) throw new NotSupportedException("an application with its kernel linked in (Native AOT) has one instance of it, and every CPU of an SMP kernel is one: it runs machines of one CPU");
+            compiled = LinkedKernel.Take(_module);
+            _linked = true;
+            if (compiled.GuardedMemory && !_memory.IsGuarded)
+            {
+                LinkedKernel.Return(compiled);
+                throw new PlatformNotSupportedException("the linked kernel needs a guarded memory, which this process cannot reserve the address space for");
+            }
+        }
+        else if (precompiledKernelPath is not null)
         {
             try
             {
@@ -510,7 +524,8 @@ public sealed class KernelHost : IDisposable
         // The generated code keeps its state in static fields, so every CPU needs its own copy: another load of the
         // image, or another compile. The other CPUs' copies are made while CPU 0 boots
         Func<CompiledModule> another;
-        if (compiled is not null)
+        if (_linked) another = () => throw new NotSupportedException("a linked kernel has one instance");
+        else if (compiled is not null)
         {
             _kernelAssemblyPath = precompiledKernelPath;
             another = () => KernelLoadContext.Load(_module, precompiledKernelPath!);
@@ -1259,7 +1274,8 @@ public sealed class KernelHost : IDisposable
         foreach (var kernel in kernels.Distinct())
         {
             ReleaseState(kernel);
-            if (_kernelAssemblyPath is { } path) KernelLoadContext.Return(kernel, path);
+            if (_linked) LinkedKernel.Return(kernel);
+            else if (_kernelAssemblyPath is { } path) KernelLoadContext.Return(kernel, path);
         }
         if (Gpu is null && !_shm.Enabled)
         {

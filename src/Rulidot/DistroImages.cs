@@ -19,6 +19,10 @@ public sealed record DistroIndex(
     [property: JsonPropertyName("base")] string? Base,
     [property: JsonPropertyName("distros")] IReadOnlyList<DistroIndexEntry> Distros);
 
+/// <summary>distros.json read by generated code, not by reflection (an application that is trimmed or compiled ahead has none for it).</summary>
+[JsonSerializable(typeof(DistroIndex))]
+internal sealed partial class DistroJson : JsonSerializerContext;
+
 /// <summary>What <see cref="DistroImages.FetchAsync"/> is doing.</summary>
 public sealed record DistroFetchProgress(string Stage, string Name, long Loaded = 0, long? Total = null);
 
@@ -187,7 +191,7 @@ public static class DistroImages
     }
 
     private static DistroIndex Parse(byte[] json)
-        => JsonSerializer.Deserialize<DistroIndex>(json) ?? throw new InvalidDataException("distros.json is empty");
+        => JsonSerializer.Deserialize(json, DistroJson.Default.DistroIndex) ?? throw new InvalidDataException("distros.json is empty");
 
     private static async Task WriteAtomicallyAsync(string path, byte[] data, CancellationToken cancellationToken)
     {

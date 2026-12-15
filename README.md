@@ -477,7 +477,7 @@ var ping = await redis.ExecAsync(["redis-cli", "ping"]);
 | `tests/guest` | .NET programs for the guest (runtime checks, an ASP.NET Core app), built into `artifacts/guest` |
 | `kernel/` | The kernel (`unkernel.wasm`: upstream's, built with the patches in `patches/`) and its CIL (`unkernel.cil.dll`, and `unkernel.smp.cil.dll` for several CPUs), GPL-2.0, with where their source is (`SOURCE.md`) |
 | `upstream/manifest.json` | The upstream commit and release the kernel is built from, and hashes |
-| `eng/` | The CLIs' .NET tool and single-file settings (`RulidotTool.targets`), the packages' README (`package/`), `pack.sh` and `publish-binary.sh` for releases; scripts that build and update the kernel, build the Native AOT guest program and Rulidot's `docker` (`build-docker-cli.sh`), fetch the guest SDK and fetch virglrenderer; spikes (`host-commands-spike.cs`, the checks behind docs/host-commands.md); `start-bench.cs`, what a machine's and a container's start takes (docs/architecture.md, Start-up) |
+| `eng/` | The CLIs' .NET tool and single-file settings (`RulidotTool.targets`), the packages' README (`package/`), `pack.sh` and `publish-binary.sh` for releases; scripts that build and update the kernel, build the Native AOT guest program and Rulidot's `docker` (`build-docker-cli.sh`), fetch the guest SDK and fetch virglrenderer; spikes (`host-commands-spike.cs`, the checks behind docs/host-commands.md); `start-bench.cs`, what a machine's and a container's start takes, and `aot/`, a spike of `rulidot` as a Native AOT executable with the kernel linked in (docs/architecture.md, Start-up) |
 
 ## Packages
 

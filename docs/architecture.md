@@ -1289,7 +1289,65 @@ repository and the tools as .NET tools are CIL for every platform and have none 
 - The processes' own start: a runtime that starts in 50 ms and a kernel image that is loaded and bound in 150
   are the floor of a command that runs one machine and ends, whatever the machine's start takes. Below that is
   only a process that is there already (the daemon and its helpers kept ready) or code that is linked ahead of
-  time with nothing to bind, which the kernel as a loaded assembly is not.
+  time with nothing to bind, which the kernel as a loaded assembly is not: the spike below.
+
+**The kernel linked ahead of time** (a spike: `eng/aot`, `dotnet publish eng/aot -c Release -r linux-x64`).
+`rulidot` as a Native AOT executable that references the kernel's saved assembly (`kernel/unkernel.cil.dll`, the
+CPU engine in it) and keeps all of it, so that the compiler that makes the program's machine code makes the
+kernel's with it. Nothing is loaded, compiled or bound to its callers when a machine starts, and the runtime is
+up in a few milliseconds. The guest's code is translated as it runs, as in every other build: the CPU engine
+writes machine code itself and calls it through function pointers, which asks nothing of a runtime's JIT. A
+process that can load no assembly (`RuntimeFeature.IsDynamicCodeSupported` is false) runs the kernel that its
+application names in its assembly metadata (`Rulidot.LinkedKernel`; `LinkedKernel` in Rulidot.Host), and
+nothing else of the host had to change but the distro index, which was read with reflection (it has a
+source-generated reader now).
+
+`--distro none --no-net --exec 'uname -r'`, process start to exit, 15 runs of each in turns on the machine of the
+numbers above (median, and the range):
+
+| | Boot | `--restore` of the booted shell |
+|---|---|---|
+| The repository's build, `--precompile` | 526 ms (477–683) | 410 ms (381–521) |
+| The single file (ReadyToRun), `--precompile` | 400 ms (357–482) | 287 ms (250–351) |
+| Native AOT, the kernel linked in | 133 ms (124–184) | 88 ms (78–109) |
+
+With the network (the default) the boot is 158 ms. Of a boot's 135 ms, 17 are the way to the machine's start
+(the runtime, the kernel file read and parsed), 23 the linked kernel bound to the module, 5 the imports and the
+instance, 81 the guest up to the kwtty server's answer, and 9 the program and the exit. A restore has the
+reading of its file (11 MiB into arrays: some 20 ms in a process that has allocated nothing yet), 4 ms of copy
+and 16 to 19 ms from the resume to the answer in place of the 81. The 23 ms of binding are the host's own doing
+and need not be: 13 are the SHA-256 that tells that the assembly was saved from this kernel file (with the load
+of the system's crypto library, which nothing else of the run needs), which an executable that carries its
+kernel file, or a cheaper identity of it, would not compute; 10 are the kernel's 14,000 methods looked up by
+name (`WasmCompiler.Load`), of which the host asks for the few exports it calls. Without them a boot would be at
+110 ms and a restore at 65.
+
+The guest runs no slower. Six runs of each build in turns (rounds two and three of a run, median): the shell
+loop 0.54 s (0.55 for the single file with the runtime's JIT compiling the kernel, 0.55 for the repository's
+build with `--precompile`), 20,000 reads of `/proc/uptime` 0.27 s (0.33, 0.34), `sort` 0.30 s (0.31, 0.30),
+`sha256sum` 0.15 s (0.15, 0.16), 300 runs of `/bin/true` 0.10 s (0.11, 0.10); and of work that is the kernel's,
+four runs: 500 MB through two pipes 3.25 s (3.33, 3.39), 96 MB written to tmpfs and read back 0.74 s (0.77,
+0.77), 200 pipelines of two processes 0.13 s (0.14, 0.14). The reads of `/proc/uptime`, a few system calls
+each, are the one workload that differs by more than its runs do among themselves; why was not looked into.
+
+What such an executable does not do, and what the spike leaves open:
+
+- One machine at a time, of one CPU. The kernel's code keeps its instance in static fields, a loaded assembly is
+  loaded again for another instance (Several CPUs), and what is linked is there once. `--cpus 2` is refused, and
+  so is a second machine of the process until the first is taken apart.
+- The kernel that is linked, and no other: no compiling at start-up, no `--precompile`, no `--kernel` of
+  another build (the check says so). The kernel file is still read, for the module's imports, data and initramfs.
+- Machine code or the interpreter for the guest: the engine's blocks as CIL (`--cpu-engine il`) need the runtime's
+  JIT. The engine's x64 back end asks for AVX2, LZCNT and BMI1, which code compiled ahead of time for the least
+  x64 CPU answers with no, so the executable is built for x86-64-v3 (`IlcInstructionSet`) and does not start on
+  an older CPU.
+- Tried on Linux x64 only: the base shell and Alpine with the network, a host directory, the data disk, a host
+  command, stdin and exit status, a snapshot saved and resumed. Not tried: arm64, Windows and macOS, the
+  graphics card and the desktop, .NET in the guest, and the test suites, which run the other builds.
+- `rulic` was not tried. It is the larger gain (a container's start is two such processes, the command and its
+  helper, and a helper per container suits one machine per process as it is), with more code to prove under a
+  compiler that trims what it does not see used.
+- Its size is 25 MB (the single file is 56 MB), with the kernel file beside it (12 MB).
 
 ## Performance
 
@@ -1528,7 +1586,8 @@ Performance:
 
 - Start-up: what a start still costs and what would take it away is in Start-up, What is left (the code a start
   runs once, the CPU engine's tables, a restore's copy, a boot kept for machines that are no containers', the
-  processes' own start).
+  processes' own start), and what a Native AOT executable with the kernel linked in gains is measured there
+  (`eng/aot`, a spike: the CLIs are not built that way).
 - The guest CPU engine (`kernel/cpu`; `--cpu-native` then, the only CPU now): AArch64 translated straight to the host's machine
   code, in place of kwemu's Wasm modules and of nearly all its interpreter runs. It is there for x64 Linux (and for
   x64 Windows, run under Wine and not yet on a Windows machine; for arm64 hosts a first stage of a back end that

@@ -463,6 +463,8 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// </summary>
     private static async Task<string?> ChooseKernelAssemblyAsync(WasmModule module, string kernelPath, bool patched, LinuxMachineOptions options, bool build, CancellationToken cancellationToken)
     {
+        // (a process that can load no assembly runs the kernel that is linked into it, which the host finds itself)
+        if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported) return null;
         string assemblyPath = patched ? KernelAssembly.GetSmpPath(kernelPath) : KernelAssembly.GetPath(kernelPath);
         var assemblyStatus = options.UseKernelAssembly ? KernelAssembly.Check(module, assemblyPath, options.GuardedMemory) : KernelAssemblyStatus.Missing;
         string? saved = assemblyStatus == KernelAssemblyStatus.Current ? assemblyPath : null;
