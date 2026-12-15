@@ -77,7 +77,7 @@ Milestones M0–M7 of the design document work, and the precompiled kernel of M8
   memory device). On Windows, the desktop app (`Rulidot.Desktop.Windows`, WPF) shows each app window as a window of
   its own, with menus and popups, the keyboard and mouse, high DPI and window controls. foot, GTK 3 and weston's
   clients run, and with the graphics card's 3D, GL apps render on the host's GPU (linux-dmabuf): Chromium composites
-  and rasterizes there.
+  and rasterizes there. The same desktop on Avalonia (`Rulidot.Desktop.Avalonia`) runs on Windows, Linux and macOS.
 - **Free page reporting**: memory the guest frees goes back to the host's operating system. The kernel's stock
   `virtio_balloon` driver reports the blocks of pages its allocator holds free to a balloon of the host's (over
   kwvirtio), which gives their memory back (`madvise`, `DiscardVirtualMemory`), so the process's working set
@@ -217,10 +217,15 @@ dotnet run --project src/Rulidot.Cli -c Release -- --distro debian --mem 1024 --
 (clang, lld and a Debian arm64 sysroot it assembles), and `eng/fetch-guest-sdk.sh` fetches the linux-arm64 SDK for
 `--mount artifacts/guest-sdk:/sdk:ro`. See [docs/architecture.md](docs/architecture.md) for what was tested.
 
-### Linux GUI apps (Windows)
+### Linux GUI apps
 
 ```powershell
 dotnet run --project src/Rulidot.Desktop.Windows -c Release -- --run-root "apt-get update && apt-get install -y foot gtk-3-examples" --run foot
+```
+
+```sh
+# Windows, Linux or macOS
+dotnet run --project src/Rulidot.Desktop.Avalonia -c Release -- --run-root "apt-get update && apt-get install -y foot gtk-3-examples" --run foot
 ```
 
 The desktop app for Windows boots Debian with the Wayland relay (`kw.wayland=1`), kwshm and the network, and opens a window with
@@ -237,6 +242,14 @@ Mesa's virgl driver in the guest (Debian's `libgl1-mesa-dri`, which GL apps depe
 says `GL apps render on` and the host's OpenGL renderer, and Chromium's `chrome://gpu` shows hardware compositing and
 rasterization on `virgl`. Without the library, or with `--no-gl`, apps render in software as before.
 
+`Rulidot.Desktop.Avalonia` is the same desktop on [Avalonia](https://avaloniaui.net/), for Windows, Linux (X11, or
+XWayland on a Wayland desktop) and macOS: the same launcher, options (and `--keymap us|jp`, the keyboard layout apps get:
+by default Windows' keyboard language, elsewhere `XKB_DEFAULT_LAYOUT` or the UI language) and `--control` commands.
+Its data disk is in the local application data folder: `%LOCALAPPDATA%\Rulidot\desktop` on Windows (the WPF app's:
+one of the two at a time), `~/.local/share/Rulidot/desktop` on Linux and `~/Library/Application Support/Rulidot/desktop`
+on macOS. Apps that draw their own frame (GTK) get a window without one that they move and resize; the others get the
+system's. Off Windows the guest has no graphics card with 3D, so GL apps render in software there.
+
 | Option | Description |
 |---|---|
 | `--run "COMMAND"` | Run a command once the guest is up (repeatable: each waits for the one before to end) |
@@ -249,7 +262,8 @@ rasterization on `virgl`. Without the library, or with `--no-gl`, apps render in
 | `--no-gl` | No graphics card for the guest: GL apps render in software (by default they render on the host's GPU when virglrenderer is there) |
 | `--tz NAME\|none` | The time zone of the commands run in the guest, an IANA name such as `UTC` or `America/New_York` (default: the host's); `none` leaves them the guest's own (UTC) |
 | `--verbose` | Log the compositor's protocol traces (window, pointer and state changes) |
-| `--control` | Listen on the named pipe `rulidot-desktop` for commands from scripts: `run`, `exec CMD`, `windows`, `screenshot DIR`, `stats`, `counters`, `type TEXT`, `key NAME`, `click X Y`, `wheel X Y VALUE120 [COUNT [INTERVAL]]` |
+| `--keymap us\|jp` | The keyboard layout of the apps (`Rulidot.Desktop.Avalonia`; default: the host's) |
+| `--control` | Listen on the named pipe `rulidot-desktop` (off Windows, the Unix socket `CoreFxPipe_rulidot-desktop` in the temporary directory) for commands from scripts: `run`, `exec CMD`, `windows`, `screenshot DIR`, `stats`, `counters`, `type TEXT`, `key NAME`, `click X Y`, `wheel X Y VALUE120 [COUNT [INTERVAL]]` |
 
 ### As a library
 
@@ -458,6 +472,7 @@ var ping = await redis.ExecAsync(["redis-cli", "ping"]);
 | `src/Rulidot.Testcontainers` | The Testcontainers integration: the engine and the Engine API in the test process, started by a module initializer the package compiles into test projects (`buildTransitive`) |
 | `src/Rulidot.Wayland` | A Wayland compositor for the apps behind the guest's relay: the relay's link protocol, the Wayland protocols, buffers, input; platform-independent, no UI |
 | `src/Rulidot.Desktop.Windows` | The desktop app for Windows (WPF): boots the guest, serves its Wayland relay, a window per app window |
+| `src/Rulidot.Desktop.Avalonia` | The same desktop app on Avalonia, for Windows, Linux and macOS |
 | `src/Rulidot.Tools.Inspect` | Prints the imports, exports and instruction statistics of a Wasm module as JSON |
 | `tests/Rulidot.Runtime.Test` | Compiler unit tests (Wasm modules built in C#) |
 | `tests/Rulidot.Host.Test` | Task switcher, block device, vsock, 9p server and back ends, managed file system helpers, network stack, virtio transport, graphics card and snapshot format unit tests |
@@ -469,6 +484,7 @@ var ping = await redis.ExecAsync(["redis-cli", "ping"]);
 | `samples/Rulidot.Aspire.Sample` | An Aspire AppHost whose containers run on Rulidot in its own process (`UseRulidotContainers()`; not in the solution: it needs the Aspire CLI) |
 | `samples/Rulidot.Samples.FileSystems` | Managed file systems in the shapes of issue #14: a tree in memory with an exchange and a live log, a cache listed as directories, a wormhole between two machines |
 | `tests/Rulidot.Wayland.Test` | Compositor unit tests against a scripted relay (no guest) |
+| `tests/Rulidot.Desktop.Avalonia.Test` | The Avalonia desktop's windows, popups and input on Avalonia's headless platform, against the same scripted relay |
 | `tests/guest` | .NET programs for the guest (runtime checks, an ASP.NET Core app), built into `artifacts/guest` |
 | `kernel/` | The kernel (`unkernel.wasm`: upstream's, built with the patches in `patches/`) and its CIL (`unkernel.cil.dll`, and `unkernel.smp.cil.dll` for several CPUs), GPL-2.0, with where their source is (`SOURCE.md`) |
 | `upstream/manifest.json` | The upstream commit and release the kernel is built from, and hashes |
@@ -508,7 +524,7 @@ assemblies as files, so the executable extracts its content the first time it st
 | `Rulidot.Testcontainers` | `src/Rulidot.Testcontainers`, with a module initializer compiled into test projects (`buildTransitive`; `RulidotTestcontainersAutoStart=false` leaves it out); depends on Testcontainers 4.14.0 or later | MIT |
 
 `Rulidot` depends on `Rulidot.Kernel`, so an application that references it finds the kernel beside itself
-(`LinuxMachine.FindKernel`). `Rulidot.Wayland`, `Rulidot.Desktop.Windows` and `Rulidot.Tools.Inspect` are not packed.
+(`LinuxMachine.FindKernel`). `Rulidot.Wayland`, `Rulidot.Desktop.Windows`, `Rulidot.Desktop.Avalonia` and `Rulidot.Tools.Inspect` are not packed.
 The version is `VersionPrefix` in `Directory.Build.props` (`-p:VersionSuffix=preview.1`, or `-p:Version=...`).
 
 The tools are framework-dependent, one package for every machine.

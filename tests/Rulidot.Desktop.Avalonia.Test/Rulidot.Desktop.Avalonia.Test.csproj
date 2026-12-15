@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Avalonia.Headless" />
+    <PackageReference Include="Avalonia.Skia" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rulidot.Desktop.Avalonia\Rulidot.Desktop.Avalonia.csproj" />
+    <ProjectReference Include="..\..\src\Rulidot.Wayland\Rulidot.Wayland.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The relay the Wayland tests play, against the app's compositor -->
+    <Compile Include="..\Rulidot.Wayland.Test\FakeRelay.cs" Link="FakeRelay.cs" />
+  </ItemGroup>
+
+</Project>
