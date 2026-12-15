@@ -2718,6 +2718,44 @@ once on two CPUs) and `dd`, with what it prints the same as without a machine. T
 and say nothing of KVM's (a run of the virtual processor, nested in it, took a fifth of a millisecond and more):
 what the machine costs and brings on a host's own KVM is not measured yet.
 
+**Measured on Azure**, in a virtual machine of Azure's (Ubuntu's Linux 7.0 for Azure: KVM nested in Hyper-V),
+`dotnet build` of a new console project in the Debian guest (`--mem 1024`), once each, as the build says its time:
+
+| | build |
+|---|---|
+| no machine | 6.2 s |
+| `RULIDOT_CPU_KVM=spin` | 7.8 s (8.2 s in another run) |
+| `=spin`, `RULIDOT_CPU_KVM_SPIN_US=1000` | 7.2 s |
+| `=1` | 20.7 s |
+
+- An exit costs 23 to 28 µs there, eight or nine times a hardware's: with exits each of the 1.4 M ways out of
+  generated code is one (39 s in KVM_RUN). With exits the machine is of no use nested.
+- Without exits what is left of them is the host's sleeps (39,412 at the default 50 µs of spinning, 895 at
+  1000 µs), the machine's thread's, and the interrupts of the host's own (12,936 `irq_exits`, its timer's on the
+  processor that runs the machine), about 0.45 s at 1000 µs; less only by the host's settings (`nohz_full`).
+- KVM's own paging costs nothing there (about 600 `pf_taken` a build, the machine's memory in 2 MiB pages where
+  the host's is), nor does the change of thread (Linux 7.0: 322 in 11 ms).
+- What is left is the machine's own, and would be on a hardware's KVM too: 1.2 M calls handed between two
+  threads, which without a machine are returns within one; the address space brought back into the machine's
+  page tables at each change (506 ms against 290); 237,000 page faults by the mailbox (468 ms of the host's).
+  A build leaves generated code every 5 µs or so, which a machine cannot gain from; work that computes long
+  between ways out is what it is for.
+- `RULIDOT_CPU_KVM_SPIN_US=-1` (never sleep) slept at once for every call (21 s), its deadline past the end of
+  time: fixed.
+
+**Still to do**, so long as a machine is not the default:
+
+- Measure an exit once, when the machine is made: with exits, say in the log where it is dear (nested) that the
+  machine is slower than none; without, spin as long as an exit and a wakeup cost before the host sleeps.
+- Measure what a call costs handed between the two threads, as the host's time with page faults is.
+- The machine's page tables for each address space, as the engine's TLB has its entries, and a change of the
+  address space a change of CR3: no emptying, no bringing back, and none of the page faults after it.
+- Fewer ways out with a machine: a linked jump into another page leaves again whenever its page's slot is empty
+  after a change of the address space, and an indirect jump that the jump cache misses; both could be looked up
+  in the machine.
+- The measurements again, several runs each, and on a hardware's KVM, which has not been at hand; WHP has not
+  run since these changes.
+
 **What it is not, yet.** A sandbox: a guest address of 2^47 plus one of the engine's pages is that page, without
 a fault, and the engine's state and stack are writable there; without exits the code runs at CPL 0. A bound on
 the guest's addresses (two instructions an access) and the engine's state out of the machine's reach would close
