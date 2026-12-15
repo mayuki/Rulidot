@@ -33,6 +33,9 @@ namespace Rulidot.GuestCpu;
 /// <item>A VM has no limit of one for a process: every machine of a process has its own.</item>
 /// <item>A virtual processor cannot be taken out of a VM: one that an engine leaves stays, and the next engine of
 /// the machine takes it over (its registers set again).</item>
+/// <item>With exits the threads that run an engine are the kernel's tasks', which change with the guest's, and KVM
+/// before Linux 6.13 waits for a grace period of RCU whenever a virtual processor is run by another thread than the
+/// last: there each thread has a virtual processor of its own, its lane (<see cref="PerThread"/>).</item>
 /// </list>
 /// </remarks>
 internal sealed unsafe partial class KvmHypervisor : Hypervisor
@@ -55,12 +58,52 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
     private static byte[]? s_cpuid;   // KVM_GET_SUPPORTED_CPUID's answer: struct kvm_cpuid2 with its entries
     private static bool s_xcrs, s_immediateExit;
 
-    // This engine's virtual processor: its descriptor, and its struct kvm_run
+    // This engine's virtual processor: its descriptor, and its struct kvm_run (the lane's that runs now)
     private int _vcpu = -1;
     private byte* _run;
     private bool _reused;
-    private int _ranOn;
-    public long Interrupted, ThreadChanges;
+    public long Interrupted, ThreadChanges, ThreadChangeTicks;
+
+    /// <summary>
+    /// A virtual processor of the engine's: the one it was given (the first), or, with exits where a change of the
+    /// thread that runs one is costly (<see cref="PerThread"/>), one for each thread that runs the engine.
+    /// </summary>
+    private sealed class Lane
+    {
+        public int Vcpu;
+        public nint Run;
+        /// <summary>The thread that it is the lane of (0: none yet).</summary>
+        public int Thread;
+        /// <summary>The thread that ran it last: KVM's vcpu->pid.</summary>
+        public int RanOn;
+        /// <summary>How many flushes had been asked for (<see cref="Hypervisor._flushesAsked"/>) when it last flushed its TLB.</summary>
+        public long Flushed = -1;
+        public long Used;
+    }
+
+    private Lane _lane = new();
+    private readonly Dictionary<int, Lane> _lanes = [];
+    private readonly List<Lane> _allLanes = [];
+    private long _laneClock;
+    private bool _noMoreVcpus;
+    public int Lanes, LaneTakeovers;
+    // (lanes beyond these: the one used longest ago goes to the next thread, at the cost of one grace period)
+    private const int MaxLanes = 32;
+
+    /// <summary>
+    /// With exits, a virtual processor for each thread that runs the engine (its lane), and so each run always by the
+    /// same thread: KVM before Linux 6.13 waits for a grace period of RCU (synchronize_rcu: milliseconds, and more in a
+    /// virtual machine of a cloud's) whenever a virtual processor is run by another thread than the last, and the
+    /// threads that run the engine are the kernel's tasks', which change with the guest's tasks. A thread's lane
+    /// flushes its TLB before it runs if a flush was asked for since it last did. RULIDOT_CPU_KVM_LANES=1 or 0 says
+    /// so either way.
+    /// </summary>
+    internal static bool PerThread { get; } = Setting("_LANES") switch
+    {
+        "1" => true,
+        "0" => false,
+        _ => KernelBefore(6, 13),
+    };
 
     // What KVM keeps of a machine besides (Hypervisor.PlatformShare, made with the VM; of the runtime's own types): the
     // virtual processors' descriptors (-1: not made yet) and their struct kvm_run; the next memory slot, and slots
@@ -70,9 +113,27 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
     private nint[] RunsOf => (nint[])Kvm[1];
     private StrongBox<int> NextSlot => (StrongBox<int>)Kvm[2];
     private Stack<int> FreeSlots => (Stack<int>)Kvm[3];
+    // (and the virtual processors beyond the CPUs' own: those of lanes that engines left, and the next one's number)
+    private Stack<(int Vcpu, nint Run)> SpareVcpus => (Stack<(int, nint)>)Kvm[4];
+    private StrongBox<int> NextVcpu => (StrongBox<int>)Kvm[5];
 
     /// <summary>With exits, the mailbox serves calls and page faults just the same (the exceptions are the machine's own).</summary>
     public override bool Mailbox => true;
+
+    /// <summary>Whether the running kernel's version is before major.minor (/proc/sys/kernel/osrelease, as "6.8.0-90-generic"); not known: false.</summary>
+    private static bool KernelBefore(int major, int minor)
+    {
+        try
+        {
+            string[] parts = File.ReadAllText("/proc/sys/kernel/osrelease").Trim().Split('.', '-');
+            return parts.Length >= 2 && int.TryParse(parts[0], CultureInfo.InvariantCulture, out int a) && int.TryParse(parts[1], CultureInfo.InvariantCulture, out int b)
+                && (a < major || a == major && b < minor);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// Whether this process can have such a machine: Linux on x64 with /dev/kvm there and usable. Null if so, else
@@ -165,8 +226,15 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
 
     protected override nint CreateMachine(int processors)
     {
-        int vm = ioctl(s_kvm, KvmCreateVm, 0);
-        if (vm < 0) throw new InvalidOperationException($"KVM: KVM_CREATE_VM failed (errno {Marshal.GetLastPInvokeError()})");
+        // (KVM_CREATE_VM may be cut short by a signal, as the runtime's to suspend a thread: made again then)
+        int vm, errno;
+        do
+        {
+            vm = ioctl(s_kvm, KvmCreateVm, 0);
+            errno = vm < 0 ? Marshal.GetLastPInvokeError() : 0;
+        }
+        while (errno == Eintr);
+        if (vm < 0) throw new InvalidOperationException($"KVM: KVM_CREATE_VM failed (errno {errno})");
         if (vm == 0)
         {
             // (a descriptor of 0 would read as no machine in the share)
@@ -178,7 +246,11 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
         // (Intel's processors want three pages of guest-physical space for a TSS of real mode, which this machine
         // never has; below 4 GiB, where none of its memory is)
         ioctl(vm, KvmSetTssAddr, unchecked((nint)0xFFFB_D000));
-        PlatformShare.Value = new object[] { Enumerable.Repeat(-1, processors).ToArray(), new nint[processors], new StrongBox<int>(), new Stack<int>() };
+        PlatformShare.Value = new object[]
+        {
+            Enumerable.Repeat(-1, processors).ToArray(), new nint[processors], new StrongBox<int>(), new Stack<int>(),
+            new Stack<(int, nint)>(), new StrongBox<int>(processors),
+        };
         return vm;
     }
 
@@ -187,36 +259,57 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
         int[] vcpus = Vcpus;
         if (vcpus[index] < 0)
         {
-            int fd = ioctl((int)_partition, KvmCreateVcpu, (nint)index);
-            if (fd < 0) throw new InvalidOperationException($"KVM: KVM_CREATE_VCPU failed (errno {Marshal.GetLastPInvokeError()})");
-            nint run = mmap(0, (nuint)s_runBytes, ProtRead | ProtWrite, MapShared, fd, 0);
-            if (run == -1)
-            {
-                close(fd);
-                throw new InvalidOperationException($"KVM: the virtual processor's struct kvm_run (errno {Marshal.GetLastPInvokeError()})");
-            }
-            fixed (byte* cpuid = s_cpuid) Check(ioctl(fd, KvmSetCpuid2, (nint)cpuid), "KVM_SET_CPUID2");
+            if (MakeVcpu(index, out int fd, out nint run) is { } why) throw new InvalidOperationException($"KVM: {why}");
             vcpus[index] = fd;
             RunsOf[index] = run;
         }
         else _reused = true;
         _vcpu = vcpus[index];
         _run = (byte*)RunsOf[index];
+        _lane = new Lane { Vcpu = _vcpu, Run = (nint)_run };
+        _allLanes.Add(_lane);
+        Lanes = 1;
+    }
+
+    /// <summary>A virtual processor of the VM (under the share's lock), with its struct kvm_run and the host's CPUID; null if made, else why not.</summary>
+    private string? MakeVcpu(uint id, out int fd, out nint run)
+    {
+        run = 0;
+        fd = ioctl((int)_partition, KvmCreateVcpu, (nint)id);
+        if (fd < 0) return $"KVM_CREATE_VCPU failed (errno {Marshal.GetLastPInvokeError()})";
+        run = mmap(0, (nuint)s_runBytes, ProtRead | ProtWrite, MapShared, fd, 0);
+        string? why = run == -1 ? $"the virtual processor's struct kvm_run (errno {Marshal.GetLastPInvokeError()})" : null;
+        fixed (byte* cpuid = s_cpuid)
+            if (why is null && ioctl(fd, KvmSetCpuid2, (nint)cpuid) < 0) why = $"KVM_SET_CPUID2 failed (errno {Marshal.GetLastPInvokeError()})";
+        if (why is null) return null;
+        if (run != -1 && run != 0) munmap(run, (nuint)s_runBytes);
+        close(fd);
+        return why;
     }
 
     protected override void StartProcessor()
     {
-        if (_reused && s_immediateExit)
+        Start(_vcpu, _run, _reused);
+        // With exits the machine always wakes the host (an exit) when a call is done or faults: the host waits
+        // in KVM_RUN then. And whatever the processor knew of another engine's tables goes before the first call.
+        *(int*)(_box + BoxHostSleeps) = Spinning ? 0 : 1;
+        FlushLater();
+    }
+
+    /// <summary>A virtual processor's registers: at the loop in this engine's own page, with its tables.</summary>
+    private void Start(int vcpu, byte* run, bool reused)
+    {
+        if (reused && s_immediateExit)
         {
             // (a processor that another engine ran: the I/O it left the host at is completed before its registers change)
-            _run[RunImmediateExit] = 1;
-            ioctl(_vcpu, KvmRun, 0);
-            _run[RunImmediateExit] = 0;
+            run[RunImmediateExit] = 1;
+            ioctl(vcpu, KvmRun, 0);
+            run[RunImmediateExit] = 0;
         }
 
         // 64-bit mode at CPL 0, with no interrupts: the GDT's segments, the IDT of the machine's own page, the page tables
         byte* s = stackalloc byte[SregsSize];
-        Check(ioctl(_vcpu, KvmGetSregs, (nint)s), "KVM_GET_SREGS");
+        Check(ioctl(vcpu, KvmGetSregs, (nint)s), "KVM_GET_SREGS");
         Segment(s + 0, SelectorCode, type: 11, db: 0, l: 1);           // CS: 64-bit code
         foreach (int at in (ReadOnlySpan<int>)[24, 48, 72, 96, 120])     // DS, ES, FS, GS, SS
             Segment(s + at, SelectorData, type: 3, db: 1, l: 0);
@@ -232,7 +325,7 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
         *(ulong*)(s + 256) = 0;                                         // CR8
         *(ulong*)(s + 264) = 1UL << 8 | 1UL << 10 | 1UL << 11;          // EFER: LME, LMA, NXE
         new Span<byte>(s + 280, 32).Clear();                            // no interrupt pending
-        Check(ioctl(_vcpu, KvmSetSregs, (nint)s), "KVM_SET_SREGS");
+        Check(ioctl(vcpu, KvmSetSregs, (nint)s), "KVM_SET_SREGS");
 
         // At the loop, with RBX at the mailbox (the loop takes its stack from a call)
         byte* r = stackalloc byte[RegsSize];
@@ -241,7 +334,7 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
         *(ulong*)(r + 48) = (ulong)_box + 4096;                         // RSP
         *(ulong*)(r + 128) = _loop;                                     // RIP
         *(ulong*)(r + 136) = 0x2;                                       // RFLAGS: no interrupts
-        Check(ioctl(_vcpu, KvmSetRegs, (nint)r), "KVM_SET_REGS");
+        Check(ioctl(vcpu, KvmSetRegs, (nint)r), "KVM_SET_REGS");
 
         if (s_xcrs)
         {
@@ -250,13 +343,8 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
             new Span<byte>(x, XcrsSize).Clear();
             *(uint*)x = 1;
             *(ulong*)(x + 16) = 7;
-            Check(ioctl(_vcpu, KvmSetXcrs, (nint)x), "KVM_SET_XCRS");
+            Check(ioctl(vcpu, KvmSetXcrs, (nint)x), "KVM_SET_XCRS");
         }
-
-        // With exits the machine always wakes the host (an exit) when a call is done or faults: the host waits
-        // in KVM_RUN then. And whatever the processor knew of another engine's tables goes before the first call.
-        *(int*)(_box + BoxHostSleeps) = Spinning ? 0 : 1;
-        _flushPending = true;
     }
 
     /// <summary>A segment of struct kvm_segment: flat, present, DPL 0.</summary>
@@ -324,9 +412,13 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
         return ioctl((int)_partition, KvmSetUserMemoryRegion, (nint)region);
     }
 
-    // (KVM has no way to take a virtual processor out of a VM: it stays for the next engine of the machine)
+    // (KVM has no way to take a virtual processor out of a VM: it stays for the next engine of the machine, and
+    // those of lanes beyond the first for the next engines' lanes)
     protected override void LeaveProcessor()
     {
+        foreach (Lane lane in _allLanes.Skip(1)) SpareVcpus.Push((lane.Vcpu, lane.Run));
+        _allLanes.Clear();
+        _lanes.Clear();
         _vcpu = -1;
         _run = null;
     }
@@ -341,12 +433,98 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
             munmap(runs[i], (nuint)s_runBytes);
             close(vcpus[i]);
         }
+        foreach ((int vcpu, nint run) in SpareVcpus)
+        {
+            munmap(run, (nuint)s_runBytes);
+            close(vcpu);
+        }
         close((int)_partition);
     }
 
     // ---- the virtual processor ----
 
-    public override void Call(ulong function, ulong rsp, ulong a0, ulong a1, ulong a2, ulong a3) => Post(function, rsp, a0, a1, a2, a3);
+    public override void Call(ulong function, ulong rsp, ulong a0, ulong a1, ulong a2, ulong a3)
+    {
+        if (!PerThread || Spinning)
+        {
+            Post(function, rsp, a0, a1, a2, a3);
+            return;
+        }
+        // (the calling thread's lane makes the call, and its page faults: a flush asked for since it last flushed is its)
+        TakeLane();
+        _flushPending = _lane.Flushed != _flushesAsked;
+        Post(function, rsp, a0, a1, a2, a3);
+        _lane.Flushed = _flushesAsked;
+    }
+
+    /// <summary>The calling thread's lane becomes the virtual processor that runs (<see cref="PerThread"/>): its own, a new one, or the one used longest ago.</summary>
+    private void TakeLane()
+    {
+        int thread = Environment.CurrentManagedThreadId;
+        Lane lane = _lane;
+        if (lane.Thread != thread)
+        {
+            if (!_lanes.TryGetValue(thread, out lane!))
+            {
+                lane = _lane.Thread == 0 ? _lane : NewLane() ?? Oldest();
+                if (lane.Thread != 0)
+                {
+                    _lanes.Remove(lane.Thread);
+                    LaneTakeovers++;
+                }
+                lane.Thread = thread;
+                _lanes[thread] = lane;
+            }
+            _lane = lane;
+            _vcpu = lane.Vcpu;
+            _run = (byte*)lane.Run;
+        }
+        lane.Used = ++_laneClock;
+    }
+
+    /// <summary>
+    /// A lane for the calling thread: a virtual processor that an engine of the machine left, or a new one, at the
+    /// loop of this engine's page; null: as many lanes as there may be, or KVM would make no more.
+    /// </summary>
+    private Lane? NewLane()
+    {
+        if (_allLanes.Count >= MaxLanes || _noMoreVcpus) return null;
+        int vcpu;
+        nint run;
+        bool reused;
+        lock (ShareLock)
+        {
+            if (SpareVcpus.TryPop(out (int Vcpu, nint Run) spare))
+            {
+                (vcpu, run) = spare;
+                reused = true;
+            }
+            else
+            {
+                if (MakeVcpu((uint)NextVcpu.Value, out vcpu, out run) is not null)
+                {
+                    _noMoreVcpus = true;
+                    return null;
+                }
+                NextVcpu.Value++;
+                reused = false;
+            }
+        }
+        var lane = new Lane { Vcpu = vcpu, Run = run };
+        _allLanes.Add(lane);
+        Lanes++;
+        Start(vcpu, (byte*)run, reused);
+        return lane;
+    }
+
+    /// <summary>The lane used longest ago, which the calling thread takes over (KVM_RUN by another thread than the last: a grace period, once).</summary>
+    private Lane Oldest()
+    {
+        Lane oldest = _lane;
+        foreach (Lane lane in _lanes.Values)
+            if (lane.Used < oldest.Used) oldest = lane;
+        return oldest;
+    }
 
     public override bool Await(out ulong rax, out Fault fault)
     {
@@ -368,23 +546,42 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
         }
     }
 
-    public override void Resume() => ResumeByMailbox();
+    public override void Resume()
+    {
+        LaneFlush();
+        ResumeByMailbox();
+        _lane.Flushed = _flushesAsked;
+    }
 
-    public override void Redirect(ulong rip) => RedirectByMailbox(rip);
+    public override void Redirect(ulong rip)
+    {
+        LaneFlush();
+        RedirectByMailbox(rip);
+        _lane.Flushed = _flushesAsked;
+    }
+
+    // (the lane that faulted goes on, on its thread: with lanes, whether it flushes is by what it has seen)
+    private void LaneFlush()
+    {
+        if (PerThread && !Spinning) _flushPending = _lane.Flushed != _flushesAsked;
+    }
 
     protected override Stop RunProcessor()
     {
-        // (KVM_RUN from another thread than the last costs more, on older kernels a grace period of RCU: counted)
+        // (KVM_RUN by another thread than the last costs more, before Linux 6.13 a grace period of RCU: counted)
         int thread = Environment.CurrentManagedThreadId;
-        if (thread != _ranOn)
-        {
-            if (_ranOn != 0) ThreadChanges++;
-            _ranOn = thread;
-        }
+        bool changed = thread != _lane.RanOn && _lane.RanOn != 0;
+        _lane.RanOn = thread;
         long t = Stopwatch.GetTimestamp();
         int result = ioctl(_vcpu, KvmRun, 0);
         int errno = result < 0 ? Marshal.GetLastPInvokeError() : 0;
-        Ticks += Stopwatch.GetTimestamp() - t;
+        long spent = Stopwatch.GetTimestamp() - t;
+        Ticks += spent;
+        if (changed)
+        {
+            ThreadChanges++;
+            ThreadChangeTicks += spent;
+        }
         Runs++;
         if (result < 0)
         {
@@ -487,7 +684,9 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
     {
         int slots;
         lock (ShareLock) slots = Ranges.Count;
-        return $"; {Interrupted:N0} runs cut short (signals), the processor run from another thread than the time before {ThreadChanges:N0} times, {slots} memory slots in the machine";
+        return $"; {Interrupted:N0} runs cut short (signals), a processor run by another thread than the time before {ThreadChanges:N0} times (those runs: {Stopwatch.GetElapsedTime(0, ThreadChangeTicks).TotalMilliseconds:F0} ms)"
+            + (PerThread && !Spinning ? $", {Lanes} virtual processors, one for each thread that ran the engine ({LaneTakeovers:N0} times one taken over by another thread)" : "")
+            + $", {slots} memory slots in the machine";
     }
 
     private static void Check(int result, string what)

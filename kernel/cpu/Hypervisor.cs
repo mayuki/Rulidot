@@ -62,6 +62,9 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     /// </summary>
     public static string Variable => OperatingSystem.IsWindows() ? "RULIDOT_CPU_WHP" : "RULIDOT_CPU_KVM";
 
+    /// <summary>With exits, a virtual processor for each thread that runs an engine (KVM before Linux 6.13: <see cref="KvmHypervisor.PerThread"/>).</summary>
+    public static bool ProcessorPerThread => OperatingSystem.IsLinux() && KvmHypervisor.PerThread;
+
     /// <summary>A setting of the machine's: the variable (<see cref="Variable"/>) with the suffix, as RULIDOT_CPU_KVM_AROUND.</summary>
     public static string? Setting(string suffix = "") => Environment.GetEnvironmentVariable(Variable + suffix);
 
@@ -106,6 +109,19 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     private bool _guestMapped;
     /// <summary>A mapping was changed or taken away: the processor may know the old one until its TLB is flushed.</summary>
     protected bool _flushPending;
+
+    /// <summary>
+    /// How many times a flush was asked for (<see cref="FlushLater"/>): where an engine has several virtual
+    /// processors (KVM's, one for each thread that runs it), each flushes before it runs if it has not since the last.
+    /// </summary>
+    protected long _flushesAsked;
+
+    /// <summary>The processor's TLB is to be flushed before it runs generated code again (<see cref="_flushPending"/>).</summary>
+    protected void FlushLater()
+    {
+        _flushPending = true;
+        _flushesAsked++;
+    }
 
     // What the CPUs of one machine share of it (NewShare): of the runtime's own types, since each CPU's engine is of
     // a load of the kernel's assembly of its own (CpuEnginePeers.Machine). A lock; the partition; the host's
@@ -375,7 +391,7 @@ internal abstract unsafe partial class Hypervisor : IDisposable
         ulong gpa = GpaOf(host);
         bool same = (was & PteP) != 0 && (was & PteAddress) == gpa;
         if (same && ((was & PteW) != 0 || !write)) return true;
-        if ((was & PteP) != 0 && !same) _flushPending = true; // (another page there: the processor may know the old one)
+        if ((was & PteP) != 0 && !same) FlushLater(); // (another page there: the processor may know the old one)
         if (write || (same && (was & PteW) != 0))
         {
             if (!_writable.TryGetValue((nint)host, out List<ulong>? at)) _writable[(nint)host] = at = [];
@@ -401,7 +417,7 @@ internal abstract unsafe partial class Hypervisor : IDisposable
         ulong* leaf = Leaf(GuestBase + (vpage << 12), make: false);
         if (leaf == null || (*leaf & PteP) == 0 || (*leaf & PteOwn) != 0) return;
         *leaf = 0;
-        _flushPending = true;
+        FlushLater();
         Unmapped++;
     }
 
@@ -425,7 +441,7 @@ internal abstract unsafe partial class Hypervisor : IDisposable
         _sharedGuest.Clear();
         _writable.Clear();
         _guestMapped = false;
-        _flushPending = true;
+        FlushLater();
         Clears++;
 
         void Free(ulong table, int level)
@@ -449,7 +465,7 @@ internal abstract unsafe partial class Hypervisor : IDisposable
             ulong* leaf = Leaf(linear, make: false);
             if (leaf == null || (*leaf & (PteP | PteW)) != (PteP | PteW) || (*leaf & PteAddress) != gpa) continue;
             *leaf &= ~PteW;
-            _flushPending = true;
+            FlushLater();
         }
     }
 

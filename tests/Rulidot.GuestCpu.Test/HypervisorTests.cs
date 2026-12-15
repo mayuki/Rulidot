@@ -267,6 +267,81 @@ public unsafe class HypervisorTests
         Assert.Equal(sum, a.X(0));
     }
 
+    /// <summary>
+    /// Two threads take turns with one engine, as the kernel's tasks do with a CPU, while a page of data is mapped
+    /// elsewhere and back: each reads what is mapped now. (With exits, KVM before Linux 6.13: a virtual processor
+    /// for each thread, KvmHypervisor.PerThread, whose TLB knows the page as it was when it last ran.)
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ThreadsThatTakeTurnsWithAnEngineReadWhatIsMappedNow(bool spin)
+    {
+        SkipUnlessSupported();
+        using var m = new TestMachine(InVm(spin));
+        AssertInVm(m.Engine);
+        *(ulong*)m.Page(TestMachine.DataPage) = 0xA;
+        *(ulong*)m.Page(TestMachine.SparePage) = 0xB;
+
+        // (the second thread runs what it is given, while the test's waits)
+        using var turns = new System.Collections.Concurrent.BlockingCollection<Action>();
+        using var done = new AutoResetEvent(false);
+        Exception? failed = null;
+        var second = new Thread(() =>
+        {
+            foreach (Action turn in turns.GetConsumingEnumerable())
+            {
+                try { turn(); } catch (Exception e) { failed = e; }
+                done.Set();
+            }
+        });
+        second.Start();
+
+        ulong Load(bool onSecond)
+        {
+            ulong read = 0;
+            void Turn()
+            {
+                m.X(1) = Data;
+                m.RunToEnd(Programs.Load);
+                read = m.X(2);
+            }
+            if (!onSecond) Turn();
+            else
+            {
+                turns.Add(Turn);
+                done.WaitOne();
+                if (failed is not null) throw new Exception("on the second thread", failed);
+            }
+            return read;
+        }
+
+        void MapData(int page)
+        {
+            m.Map(Data, page, write: true);
+            m.Engine.FlushRange(Data, Data + 4096);
+        }
+
+        try
+        {
+            for (int round = 0; round < 3; round++)
+            {
+                Assert.Equal(0xAUL, Load(onSecond: false));
+                MapData(TestMachine.SparePage);
+                Assert.Equal(0xBUL, Load(onSecond: true));
+                Assert.Equal(0xBUL, Load(onSecond: false));
+                MapData(TestMachine.DataPage);
+                Assert.Equal(0xAUL, Load(onSecond: false));
+                Assert.Equal(0xAUL, Load(onSecond: true));
+            }
+        }
+        finally
+        {
+            turns.CompleteAdding();
+            second.Join();
+        }
+    }
+
     /// <summary>Machines one after another in a process, each with its own memory: nothing of one is left for the next.</summary>
     [Theory]
     [InlineData(false)]

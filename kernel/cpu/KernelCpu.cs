@@ -214,7 +214,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
 
     /// <summary>How generated code goes in and out of the virtual machine, as RULIDOT_CPU_WHP or RULIDOT_CPU_KVM asks for it.</summary>
     private static string HypervisorMode => Environment.GetEnvironmentVariable(GuestCpu.Hypervisor.Variable) == "spin"
-        ? $"{GuestCpu.Hypervisor.Variable}=spin: without exits" : $"{GuestCpu.Hypervisor.Variable}=1: with exits";
+        ? $"{GuestCpu.Hypervisor.Variable}=spin: without exits"
+        : $"{GuestCpu.Hypervisor.Variable}=1: with exits{(GuestCpu.Hypervisor.ProcessorPerThread ? ", a virtual processor for each thread" : "")}";
 
     /// <summary>
     /// Whether the host checks returns against a shadow stack (Windows, on CPUs that have one): the engine then

@@ -2667,6 +2667,27 @@ the same, its page tables, calls and page faults too; where KVM meets the host d
   EFER.NXE), XCR0 of x87, SSE and AVX, and the segments of 64-bit mode at CPL 0 (the GDT and IDT on the machine's
   page, a busy TSS that is never read). Without exits the machine's threads keep to the first logical processor of
   each core (`sched_setaffinity`, from `/sys`'s `thread_siblings_list`), as with WHP.
+- *A virtual processor for each thread* (with exits, before Linux 6.13). With exits a virtual processor runs on
+  the thread that calls the engine, which is the kernel's task's (`TaskSwitcher`: a thread for each task), and so
+  another whenever the guest goes to another task. KVM notes which thread runs a processor, and before 6.13 (Sean
+  Christopherson's "KVM: Protect vCPU's "last run PID" with rwlock, not RCU") a change of it waits for a grace
+  period of RCU, `synchronize_rcu`: milliseconds, as many times as the guest changes tasks (a shell that runs a
+  command, a pipe). So there the engine has a virtual processor of its own for each thread that runs it, its lane,
+  made when the thread first does (one that an engine of the machine left, or a new one), which only that thread
+  runs; and a lane flushes its TLB before it runs if a flush was asked for since it last did (the host counts the
+  flushes asked for, a lane the count when it flushed). Up to 32 lanes an engine; past them, or where KVM makes
+  no more processors, the lane used longest ago goes to the next thread, at one grace period. The lanes of an
+  engine that goes are left to the machine's next engines (KVM takes none out). `RULIDOT_CPU_KVM_LANES=1` or `0`
+  has it either way; the host's log says how many lanes there were and how often a processor was run by another
+  thread than the time before, and how long those runs took.
+
+  Measured in the emulator below (Linux 6.8, with exits): a hundred runs of `/bin/true` and `seq 1 20000 | md5sum`
+  took 9.9 and 11.3 s without lanes, where about 590 runs of the processor that followed a change of thread took
+  4.0 s of the 13 to 14 s in KVM_RUN (7 ms each), and 6.8 and 6.4 s with ten lanes, with no change of thread
+  (2.2 s without a machine; the emulator's exits are a hundred times a hardware's). Before the lanes, the virtual
+  processor on a thread of the machine's own that every call was handed to and back (as without exits, but the
+  thread sleeping) took 102 s for the whole run against 74: two wakeups of a thread a call cost more than the
+  grace periods.
 - *Where there is no machine to have*, the engine's code runs as ever and the host's log says why, after
   `RULIDOT_CPU_KVM: generated code cannot run in a virtual machine here:`. As `/dev/kvm cannot be opened:
   Permission denied`, where the user is not in the group of `/dev/kvm` (`kvm` as a rule: `sudo usermod -aG kvm
@@ -2680,11 +2701,13 @@ nested paging) running Ubuntu's Linux 6.8 with `kvm_amd`, the host's files share
 one against the engine outside a machine (20,000 of each set: integer, FP and SIMD, and a CPU among several), each
 test program the same way (and as the kernel runs it, with `CpuEngineOptions.Complete`), two CPUs of one machine
 counting together, code announced on one CPU reaching another that runs it, engines that come to a machine's
-processors after others, and machines one after another. (They are skipped where the process has no hypervisor
+processors after others, machines one after another, and two threads that take turns with one engine (lanes,
+above) while a page of data is mapped elsewhere and back. (They are skipped where the process has no hypervisor
 to use; `RULIDOT_TEST_VM_TESTS` makes the random tests fewer than their 100,000 each, where the machine is slow.)
 The random tests are what found that a general protection fault is the guest's too, and that a page fault's CR2
 is not the address of an access in two pages (above); WHP's machine takes both the same way now (not run on
-Windows since). And a machine of the base shell,
+Windows since). KVM_CREATE_VM was once cut short there by a signal (EINTR), and is made again then, as QEMU
+does. And a machine of the base shell,
 of one CPU and of two, boots with `RULIDOT_CPU_KVM=1` and `=spin` and runs a shell loop, `seq | md5sum` (two at
 once on two CPUs) and `dd`, with what it prints the same as without a machine. The times there are an emulator's
 and say nothing of KVM's (a run of the virtual processor, nested in it, took a fifth of a millisecond and more):
