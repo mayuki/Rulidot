@@ -1,0 +1,26 @@
+<Project>
+  <!--
+    On macOS a process can have a virtual machine (kernel/cpu/AppleHypervisor.cs) only where its executable is signed
+    with the entitlement for it. The SDK signs the executables that it makes ad hoc and with none: here they are signed
+    again, ad hoc too, with eng/hypervisor.entitlements. It needs no certificate, and changes nothing for a process that
+    asks for no virtual machine. Off with -p:RulidotHypervisorEntitlement=false.
+  -->
+  <PropertyGroup>
+    <RulidotHypervisorEntitlement Condition="'$(RulidotHypervisorEntitlement)' == '' and '$(OutputType)' == 'Exe' and $([MSBuild]::IsOSPlatform('OSX'))">true</RulidotHypervisorEntitlement>
+    <RulidotHypervisorEntitlements>$(MSBuildThisFileDirectory)eng/hypervisor.entitlements</RulidotHypervisorEntitlements>
+  </PropertyGroup>
+
+  <!-- The executable of a build, where the SDK made it: what is copied to the output, and published, is this one -->
+  <Target Name="RulidotSignAppHost" AfterTargets="_CreateAppHost"
+          Condition="'$(RulidotHypervisorEntitlement)' == 'true' and '$(UseAppHost)' == 'true' and '$(AppHostIntermediatePath)' != '' and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('osx')))"
+          Inputs="@(IntermediateAssembly);$(AppHostSourcePath);$(RulidotHypervisorEntitlements)" Outputs="$(IntermediateOutputPath)apphost.signed">
+    <Exec Command="codesign --force --sign - --entitlements &quot;$(RulidotHypervisorEntitlements)&quot; &quot;$(AppHostIntermediatePath)&quot;" StandardErrorImportance="low" />
+    <Touch Files="$(IntermediateOutputPath)apphost.signed" AlwaysCreate="true" />
+  </Target>
+
+  <!-- A single file is another executable, made and signed when it is published -->
+  <Target Name="RulidotSignSingleFile" AfterTargets="GenerateSingleFileBundle"
+          Condition="'$(RulidotHypervisorEntitlement)' == 'true' and '$(PublishSingleFile)' == 'true' and $(RuntimeIdentifier.StartsWith('osx'))">
+    <Exec Command="codesign --force --sign - --entitlements &quot;$(RulidotHypervisorEntitlements)&quot; &quot;$(PublishedSingleFilePath)&quot;" StandardErrorImportance="low" />
+  </Target>
+</Project>

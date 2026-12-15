@@ -146,6 +146,7 @@ public sealed unsafe partial class CpuEngine
         {
             int pages = Opt.DecodedPages;
             if (pages < 0) pages = _alone ? 2048 : 512;
+            if (Unchanged) pages = 0; // (the guest's stores do not come by the engine: every instruction from its word)
             _fromWords = pages == 0;
             _opsMost = pages;
             _ops = new nint[pages];

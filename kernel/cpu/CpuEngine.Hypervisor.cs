@@ -228,7 +228,7 @@ public sealed unsafe partial class CpuEngine
     private ulong _vmLastFault = ulong.MaxValue;
     private bool _vmLastFaultWrite;
 
-    public string? HypervisorReport => _vm is null
+    public string? HypervisorReport => Unchanged ? UnchangedReport : _vm is null
         ? _vmRefused is null ? null : $"[host] cpu: no virtual machine for generated code, which runs as ever: {_vmRefused}"
         : _vm.Report() + $"; {_vmGuestFaults:N0} guest faults, {_vmPrefilled:N0} of their pages mapped before the guest ran again, {_vmAround:N0} pages mapped around page faults";
 }

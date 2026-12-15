@@ -34,9 +34,9 @@ public sealed record ContainerEngineOptions
     /// <summary>
     /// Whether containers' machines run the guest's code in a virtual machine of the host's hypervisor (see
     /// <see cref="LinuxMachineOptions.Hypervisor"/>; their helper processes are told so). Default: what the
-    /// environment variable RULIDOT_HYPERVISOR says where the machine runs, else off. The platform gives the memory
-    /// of a process to one virtual machine at a time: of the containers that run at once in one process (without
-    /// <see cref="SandboxHelper"/>), the first has it.
+    /// environment variable RULIDOT_HYPERVISOR says where the machine runs, else off. On Windows the platform gives the
+    /// memory of a process to one virtual machine at a time: of the containers that run at once in one process (without
+    /// <see cref="SandboxHelper"/>), the first has it. On macOS they share one, with 64 processors for all of them.
     /// </summary>
     public GuestCpuHypervisor Hypervisor { get; init; }
 
