@@ -1,5 +1,9 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -78,7 +82,8 @@ public static class KernelPrecompiler
     // Bump when the way images are built changes
     // 2: the helpers of Rulidot.Runtime are inlined (--opt-cross-module)
     // 3: the compilation ID names the compiler's source, not its build: the build's MVID is in the key
-    private const int Format = 3;
+    // 4: the functions that a saved assembly has the JIT optimize at once are in the image too
+    private const int Format = 4;
     private const string DefaultPackageSource = "https://api.nuget.org/v3-flatcontainer/";
 
     private static readonly SemaphoreSlim s_lock = new(1, 1);
@@ -161,6 +166,7 @@ public static class KernelPrecompiler
                 {
                     // The kernel is already compiled to CIL: its functions whole, or its CPU for guest code in it
                     File.Copy(saved, il);
+                    ClearAggressiveOptimization(il);
                 }
                 else
                 {
@@ -220,6 +226,42 @@ public static class KernelPrecompiler
         {
             s_lock.Release();
         }
+    }
+
+    /// <summary>
+    /// Clears <see cref="MethodImplAttributes.AggressiveOptimization"/> on every method of the
+    /// assembly file that crossgen2 is about to compile. A saved assembly asks for it on the kernel's functions that
+    /// are split for the JIT and on their parts (process creation, the kernel's entry, the device ioctls, the zstd
+    /// decoder), and so does the CPU engine's loop that runs without blocks: the JIT then compiles them once, with
+    /// every optimization, in place of going through its tiers. crossgen2 compiles no method that asks for it, so
+    /// the image had none of these, and every process compiled them when they were first called, each of 20 KB of
+    /// machine code: a tenth of a second of a machine's start, most of it before the first program ran. Without
+    /// the flag they are in the image like every other function, and tiered up like them when they are hot (the
+    /// parts are within what the JIT optimizes).
+    /// </summary>
+    internal static int ClearAggressiveOptimization(string assemblyPath)
+    {
+        byte[] bytes = File.ReadAllBytes(assemblyPath);
+        int cleared = 0;
+        using (var pe = new PEReader(new MemoryStream(bytes, writable: false)))
+        {
+            var md = pe.GetMetadataReader();
+            // A row of the method table: the body's address (4 bytes), then these flags (2 bytes)
+            int table = pe.PEHeaders.MetadataStartOffset + md.GetTableMetadataOffset(TableIndex.MethodDef);
+            int rowSize = md.GetTableRowSize(TableIndex.MethodDef);
+            foreach (var handle in md.MethodDefinitions)
+            {
+                var flags = md.GetMethodDefinition(handle).ImplAttributes;
+                if ((flags & MethodImplAttributes.AggressiveOptimization) == 0) continue;
+                var row = bytes.AsSpan(table + (MetadataTokens.GetRowNumber(handle) - 1) * rowSize + 4, 2);
+                if (System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(row) != (ushort)flags)
+                    throw new InvalidDataException($"{assemblyPath}: the method table is not where its metadata says");
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(row, (ushort)(flags & ~MethodImplAttributes.AggressiveOptimization));
+                cleared++;
+            }
+        }
+        if (cleared > 0) File.WriteAllBytes(assemblyPath, bytes);
+        return cleared;
     }
 
     /// <summary>

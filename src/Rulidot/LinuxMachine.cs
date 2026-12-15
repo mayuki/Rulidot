@@ -646,7 +646,7 @@ public sealed class LinuxMachine : IAsyncDisposable
 
         private static ParsedKernel Parse(string path, bool smp)
         {
-            byte[] kernel = File.ReadAllBytes(path);
+            byte[] kernel = ReadWhole(path);
             bool patched = false;
             List<string> traces = [], logs = [];
             if (smp)
@@ -660,6 +660,30 @@ public sealed class LinuxMachine : IAsyncDisposable
                 else traces.Add($"[host] {path} carries no SMP kernel");
             }
             return new ParsedKernel(WasmModule.Parse(kernel), patched, [.. traces], [.. logs]);
+        }
+
+        // The file into a new array, a share of it on each of a few threads: most of reading 12 MB that the system
+        // has in its cache is the array's memory being given its pages, which threads are given side by side
+        // (6 ms on one thread, 2 on four; every process that runs a machine reads its kernel once)
+        private static byte[] ReadWhole(string path)
+        {
+            using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            long length = RandomAccess.GetLength(file);
+            byte[] bytes = GC.AllocateUninitializedArray<byte>(checked((int)length));
+            const int Least = 2 << 20;
+            int shares = (int)Math.Clamp(length / Least, 1, Math.Min(Environment.ProcessorCount, 4));
+            int each = (int)((length + shares - 1) / shares);
+            Shares.Run(shares, share =>
+            {
+                int from = share * each, to = (int)Math.Min(length, from + (long)each);
+                while (from < to)
+                {
+                    int read = RandomAccess.Read(file, bytes.AsSpan(from, to - from), from);
+                    if (read == 0) throw new EndOfStreamException($"{path} is shorter than it was");
+                    from += read;
+                }
+            });
+            return bytes;
         }
     }
 
