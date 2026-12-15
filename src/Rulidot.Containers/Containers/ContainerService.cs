@@ -497,6 +497,8 @@ public sealed partial class ContainerService
                 KernelPath = _options.KernelPath,
                 MemoryMiB = 256,
                 Precompile = _options.Precompile,
+                Hypervisor = _options.Hypervisor,
+                HypervisorMode = _options.HypervisorMode,
                 PrecompileProgress = progress,
                 Log = _options.Log,
             }, cancellationToken);
@@ -574,6 +576,8 @@ public sealed partial class ContainerService
                 MemoryMiB = record.Host.MemoryMiB,
                 Cpus = record.Host.Cpus,
                 Precompile = _options.Precompile,
+                Hypervisor = _options.Hypervisor,
+                HypervisorMode = _options.HypervisorMode,
                 PrecompileProgress = _options.PrecompileProgress,
                 Log = _options.Log,
                 NetworkBackend = new ContainerNetworkBackend(this, _networks, id, noNetwork: record.Host.NetworkMode == "none"),
@@ -812,6 +816,8 @@ public sealed partial class ContainerService
                 KernelPath = _options.KernelPath,
                 MemoryMiB = 256,
                 Precompile = _options.Precompile,
+                Hypervisor = _options.Hypervisor,
+                HypervisorMode = _options.HypervisorMode,
                 PrecompileProgress = _options.PrecompileProgress,
                 Log = _options.Log,
             }, cancellationToken);

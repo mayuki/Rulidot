@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Mayuki Sawatari
-using System.Numerics;
-using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
 
 namespace Rulidot.GuestCpu;
@@ -83,7 +81,7 @@ internal sealed unsafe partial class Hypervisor
         gate[1] = h >> 32;
         MapOwn(_system, 4096, write: true, execute: true);
         MapOwn(_box, 4096, write: true, execute: false);
-        Private(_system);
+        Cpu.Private(_system);
         _loop = (ulong)loop;
 
         Segment(0x13, 0x08, 0xA09B);                                    // CS: 64-bit code, DPL 0
@@ -99,52 +97,22 @@ internal sealed unsafe partial class Hypervisor
     }
 
     /// <summary>
-    /// The first logical processor of each of the host's cores (of the first processor group), as an affinity mask;
-    /// 0: not known. The machine's threads keep to them: the virtual processor runs on the thread that runs it, and
-    /// two of them on the two logical processors of one core computed a third slower each (two guest CPUs, each
-    /// with a computation: 390 to 590 ms where one alone took 290; 270 for 260 kept apart). RULIDOT_CPU_WHP_CORES=0:
-    /// anywhere.
+    /// The first logical processor of each of the host's cores (<see cref="WhpProcessor.FirstOfEachCore"/>); 0: not
+    /// known. The machine's threads keep to them: the virtual processor runs on the thread that runs it, and two of
+    /// them on the two logical processors of one core computed a third slower each (two guest CPUs, each with a
+    /// computation: 390 to 590 ms where one alone took 290; 270 for 260 kept apart). RULIDOT_CPU_WHP_CORES=0: anywhere.
     /// </summary>
-    private static readonly nuint s_firstOfEachCore = Environment.GetEnvironmentVariable("RULIDOT_CPU_WHP_CORES") == "0" ? 0 : FirstOfEachCore();
-
-    private static nuint FirstOfEachCore()
-    {
-        uint length = 0;
-        GetLogicalProcessorInformationEx(0, null, &length); // RelationProcessorCore
-        if (length == 0) return 0;
-        byte* buffer = (byte*)NativeMemory.Alloc(length);
-        try
-        {
-            if (GetLogicalProcessorInformationEx(0, buffer, &length) == 0) return 0;
-            nuint mask = 0;
-            // SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX: Relationship, Size; PROCESSOR_RELATIONSHIP: Flags,
-            // EfficiencyClass, Reserved[20], GroupCount, then GROUP_AFFINITY (Mask, Group) at 32 from it
-            for (uint at = 0; at < length;)
-            {
-                byte* entry = buffer + at;
-                uint size = *(uint*)(entry + 4);
-                nuint cores = *(nuint*)(entry + 8 + 24);
-                ushort group = *(ushort*)(entry + 8 + 24 + 8);
-                if (group == 0 && cores != 0) mask |= cores & (nuint)(-(nint)cores); // (the lowest of the core's)
-                at += size;
-            }
-            return BitOperations.PopCount(mask) >= 2 ? mask : 0;
-        }
-        finally
-        {
-            NativeMemory.Free(buffer);
-        }
-    }
+    private static readonly nuint s_firstOfEachCore = Environment.GetEnvironmentVariable("RULIDOT_CPU_WHP_CORES") == "0" ? 0 : WhpProcessor.FirstOfEachCore();
 
     /// <summary>The machine's thread: runs the virtual processor, and sleeps when the loop in the machine has waited too long.</summary>
     private void Machine()
     {
-        if (s_firstOfEachCore != 0) SetThreadAffinityMask(GetCurrentThread(), s_firstOfEachCore);
+        if (s_firstOfEachCore != 0) WhpProcessor.KeepThreadTo(s_firstOfEachCore);
         int* parked = (int*)(_box + BoxParked), state = (int*)(_box + BoxState);
         while (!_quit)
         {
             Exit e = Run();
-            if (e.Reason == ExitIoPort && *(ushort*)(_exit + 72) == PortPark)
+            if (e.Reason == ExitIoPort && e.Port == PortPark)
             {
                 Parks++;
                 Volatile.Write(ref *parked, 1);
@@ -155,12 +123,12 @@ internal sealed unsafe partial class Hypervisor
                 Jump(_loop);
                 continue;
             }
-            if (e.Reason == ExitIoPort && *(ushort*)(_exit + 72) == PortWake)
+            if (e.Reason == ExitIoPort && e.Port == PortWake)
             {
                 // The host sleeps, and what it waits for is in the mailbox: it is woken, and the machine goes on behind the OUT
                 Wakes++;
                 _hostWake.Set();
-                Jump(e.Rip + (ulong)(_exit[10] & 0xF));
+                Jump(e.Rip + e.InstructionLength);
                 continue;
             }
             if (e.Reason == ExitCanceled && _quit) return;
@@ -255,7 +223,7 @@ internal sealed unsafe partial class Hypervisor
         if (_thread is null) return;
         _quit = true;
         _wake.Set();
-        WHvCancelRunVirtualProcessor(_partition, _vp, 0);
+        Cpu.Cancel();
         _thread.Join();
         _thread = null;
     }
@@ -309,8 +277,4 @@ internal sealed unsafe partial class Hypervisor
         0x83, 0x7B, BoxFaultFlush, 0x00, 0x74, 0x0D, 0xC7, 0x43, BoxFaultFlush, 0, 0, 0, 0, 0x0F, 0x20, 0xD8, 0x0F, 0x22, 0xD8,
         0xC7, 0x03, StateRunning, 0, 0, 0, 0x5B, 0x58, 0x48, 0x83, 0xC4, 0x08, 0x48, 0xCF,
     ];
-
-    [LibraryImport("kernel32", SetLastError = true)] private static partial int GetLogicalProcessorInformationEx(int relationship, void* buffer, uint* length);
-    [LibraryImport("kernel32")] private static partial nuint SetThreadAffinityMask(nint thread, nuint mask);
-    [LibraryImport("kernel32")] private static partial nint GetCurrentThread();
 }

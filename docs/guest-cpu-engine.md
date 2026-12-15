@@ -76,11 +76,11 @@ host's side kwemu's JIT, which the comparisons are with.
   kwemu's interpreter as it was built, and at about that interpreter's speed since it goes by a decoded form
   (The interpreter on a decoded form, below). What is left of kwemu is its code in the kernel's file, of which
   the flushes of its own TLBs still run.
-- **In a virtual machine of the Windows Hypervisor Platform on x64** (a prototype, `RULIDOT_CPU_WHP`: Generated
-  code in a virtual machine on x64, below) the engine's code reaches guest memory by the processor's own paging,
-  with no TLB in generated code: a quarter to a half less time where the guest computes, but an exit costs three
-  microseconds, twelve system calls' worth, unless the machine's processor never leaves the machine and a second
-  core waits for it.
+- **In a virtual machine of the Windows Hypervisor Platform on x64** (a prototype, off unless `--hypervisor` asks:
+  Generated code in a virtual machine on x64, below) the engine's code reaches guest memory by the processor's own
+  paging, with no TLB in generated code: a quarter to a half less time where the guest computes, but an exit costs
+  three microseconds, twelve system calls' worth, unless the machine's processor never leaves the machine and a
+  second core waits for it (the latency mode).
 
 ## The engine as built
 
@@ -1834,7 +1834,8 @@ GuestCpuIsOfTheKernelsAssembly`).
   as upstream's does, and the engine is a part of the kernel: so what the two have to say goes by exports of
   the kernel, which `kernel/cpu/kw_emu.c` has beside the contract's functions, as text in a page of the kernel's
   memory (`kw_emu_words`). `kw_emu_option`: "name=value", something the machine was asked for ("engine" from
-  `--cpu-engine`; "instances", how many instances of the kernel there may come to be), before the kernel runs;
+  `--cpu-engine`; "instances", how many instances of the kernel there may come to be; "hypervisor" and
+  "hypervisor_mode" from `--hypervisor` and `--hypervisor-mode`), before the kernel runs;
   a value that is none of the name's is refused with why. `kw_emu_text(kind, index)`: a line of a kind, what
   the engine is, what the log should say when it starts, what it did, what it counts ("name=number").
   `kw_emu_close`: the instance runs no more, and the engine lets go of its code. Each is in the kernel a call of
@@ -2477,7 +2478,7 @@ Arm, one virtual processor:
   about 11 µs of it is the call that steps the PC past the HVC or the store, which the platform leaves at the
   instruction. HVC #0 is the hypervisor's (PSCI, SMCCC, Hyper-V's hypercalls) and costs 0.3 µs: what is slow is the
   way out to the process. 200,000 system calls would take 5 s by exits, and 19 ms by the mailbox besides the
-  kernel's own work. Only the form without exits can pay (x64's `spin`, below): the guest's memory mapped at stage 2
+  kernel's own work. Only the form without exits can pay (x64's latency mode, below): the guest's memory mapped at stage 2
   once (one reservation of the host's, one WHvMapGpaRange), stage-1 tables in the machine that the shim keeps, and
   faults and system calls handed to the kernel through the mailbox, for a second core while the guest runs. The
   host cannot invalidate the machine's TLB; the processor that made a system call can, on its way back, and
@@ -2495,7 +2496,8 @@ What decides it is not measured yet: how much slower the translator's code is on
 on Linux x64 only; the same workloads in Rulidot and in WSL 2 (arm64 Linux in Hyper-V's virtual machine, a ceiling
 of this approach where the guest computes) would say it. Not measured either: WHvRequestInterrupt as a cheaper way
 than a cancel to call a running processor back, TLBI ...IS between two virtual processors, and large pages for the
-host's memory behind stage 2.
+host's memory behind stage 2. The platform's calls for such a machine are those the x64 prototype uses
+(`WhpProcessor`, below).
 
 ### The engine on macOS
 
@@ -2544,11 +2546,40 @@ in the base shell, by the guest's clock, the same output from each:
 
 On an x64 host the Windows Hypervisor Platform cannot run the guest's AArch64 code (that is for an arm64 host,
 above), but it can run the engine's own code, and what that brings is the processor's own paging in place of the
-TLB. A prototype does that: `RULIDOT_CPU_WHP=1` or `RULIDOT_CPU_WHP=spin` (Windows on x64 with the platform's
-feature on, machine code, one CPU or several; `kernel/cpu/Hypervisor.cs`, `Hypervisor.Spin.cs`,
-`CpuEngine.Hypervisor.cs`; the desktop app takes `--whp spin|exits`).
-Generated code reaches guest memory at `[R15 + address]`, as with a fixed offset (the harness's `--fixed-offset`),
-and the machine's page tables are what the TLB is otherwise.
+TLB. A prototype does that (Windows on x64 with the platform's feature on, machine code, one CPU or several;
+`kernel/cpu/Hypervisor.cs`, `Hypervisor.Spin.cs`, `CpuEngine.Hypervisor.cs`, on `WhpProcessor.cs`), off unless it
+is asked for (Asking for it, below). Generated code reaches guest memory at `[R15 + address]`, as with a fixed
+offset (the harness's `--fixed-offset`), and the machine's page tables are what the TLB is otherwise.
+
+**Asking for it.** Two choices, the same from every way in, and meant for every hypervisor that comes to run the
+guest's code (KVM, the Windows Hypervisor Platform on Arm64, Hypervisor.framework), which is the host's to pick:
+
+- *Whether*: `off`, the default for now; `auto`, a virtual machine where the process can have one and the engine
+  as ever where not, with the reason in the log; `required`, and the machine does not start where the process can
+  have none (or its CPU stops where its virtual machine cannot be made: another machine of the process has the
+  partition). Only with machine code: `--cpu-engine il` or `interpreter` is no virtual machine, and with `required`
+  no machine.
+- *How*: `latency`, the default, the machine's processor stays in it and takes a core of the host's beside the
+  kernel's while the guest runs (no exits); `efficiency`, every way out of generated code and every page fault is
+  an exit, and no core waits.
+
+`LinuxMachineOptions.Hypervisor` and `HypervisorMode` (and `KernelOptions`'s, `ContainerEngineOptions`'s, which a
+container's helper process is told with `--hypervisor` and `--hypervisor-mode`); `--hypervisor off|auto|required`
+and `--hypervisor-mode latency|efficiency` for the CLI, the desktop app and `rulic` (before its command, as
+Docker's global options go: `rulic --hypervisor auto run ...`). What none of them names is what the environment
+says, `RULIDOT_HYPERVISOR` and `RULIDOT_HYPERVISOR_MODE`, which a container's helper process has from the process
+that starts it. The kernel's CPU is told them as "hypervisor" and "hypervisor_mode" (One file with the kernel,
+above), and a value it does not know is refused with why. The finer knobs of the prototype stay in the environment:
+`RULIDOT_CPU_WHP_SPIN_US` (how long the host spins before it sleeps), `RULIDOT_CPU_WHP_AROUND` (the pages mapped
+after a page fault's), `RULIDOT_CPU_WHP_CORES` and `RULIDOT_CPU_WHP_PAUSE`.
+
+The platform's calls are `WhpProcessor`'s, which knows nothing of x64 or of the engine: the partition that a
+machine's CPUs share (made by the first, with the properties its caller sets), the host's reservations mapped into
+it, and a virtual processor's registers, runs and cancel. What is of x64 is `Hypervisor`'s: the processor's mode,
+the page tables, the exits' contexts and the code of the machine's own. The guest's own code in a machine on Arm64
+(Or nothing translated, above) would take `WhpProcessor` as it is, with its partition's GICv3 among the
+properties: it hands back an exit's context as the platform writes it, of either instruction set's size, and
+leaves reading it to its caller.
 
 **How it is made.**
 
@@ -2568,8 +2599,8 @@ and the machine's page tables are what the TLB is otherwise.
   the guest may not access so is the guest's fault: the translator notes, for each guest instruction's code, its
   pc, the instructions of its stretch to give back and whether NZCV is in the host's flags alone there, and the
   block leaves by its register map's way out, as a miss would have.
-- Two ways back from the machine. *Exits* (`=1`): generated code runs at CPL 3; a way out of it returns to a
-  trampoline whose `out` is an exit, and a page fault is an exception exit. *No exits* (`=spin`): the virtual
+- Two ways back from the machine. *Exits* (`efficiency`): generated code runs at CPL 3; a way out of it returns to a
+  trampoline whose `out` is an exit, and a page fault is an exception exit. *No exits* (`latency`): the virtual
   processor stays in the machine, at CPL 0, on a thread of its own. A loop there waits for a call in a page that
   the host and the machine share (the mailbox), makes it and writes back what it returned; a page fault is taken
   by a handler in the machine's IDT, which writes the fault to the mailbox and waits for the host's answer (go on,
@@ -2593,7 +2624,7 @@ of WHvRunVirtualProcessor to its return), a page fault's exit with its page mapp
 The third of three rounds, ms, in two sessions (the base shell's workloads above, and in Debian Perl, gzip and
 sort on 6.9 MB of text):
 
-| | Software TLB | Exits | No exits |
+| | Software TLB | Exits (efficiency) | No exits (latency) |
 |---|---|---|---|
 | 200,000 system calls (`dd bs=512` from /dev/zero to /dev/null) | 40–50 | 700–740 | 80–90 |
 | A pipe of 20,000 blocks of 512 bytes | 30–40 | 310–380 | 40–60 |
@@ -2621,7 +2652,7 @@ times).
 On several CPUs (Debian; Perl's hash and strings of a million keys, one, two and four at once, and two
 `seq | awk` pipes at once; the third of three rounds, ms, a session each):
 
-| | Software TLB | Exits | No exits |
+| | Software TLB | Exits (efficiency) | No exits (latency) |
 |---|---|---|---|
 | Two CPUs: one | 650 | 470 | 310 |
 | two at once | 660 | 460 | 320–340 |

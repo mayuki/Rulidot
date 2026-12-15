@@ -56,12 +56,16 @@ public sealed unsafe partial class CpuEngine
             throw new ArgumentException("generated code in a virtual machine: x64 code, on the TLB's pages");
         try
         {
-            // (RULIDOT_CPU_WHP=spin: without exits, the machine's processor on a thread of its own, Hypervisor.Spin.cs)
-            _vm = new Hypervisor(spin: Environment.GetEnvironmentVariable("RULIDOT_CPU_WHP") == "spin", Opt.Peers?.Machine, Opt.HypervisorProcessors);
+            // (the latency mode: without exits, the machine's processor on a thread of its own, Hypervisor.Spin.cs)
+            _vm = new Hypervisor(spin: !Opt.HypervisorEfficiency, Opt.Peers?.Machine, Opt.HypervisorProcessors);
+        }
+        catch (InvalidOperationException e) when (!Opt.HypervisorRequired)
+        {
+            _vmRefused = e.Message;
         }
         catch (InvalidOperationException e)
         {
-            _vmRefused = e.Message;
+            throw new InvalidOperationException($"the guest CPU engine's code cannot run in a virtual machine of the host's hypervisor, which was required: {e.Message}", e);
         }
     }
 

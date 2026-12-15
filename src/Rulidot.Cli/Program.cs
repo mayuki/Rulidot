@@ -219,6 +219,8 @@ await using var machine = LinuxMachine.Create(new LinuxMachineOptions
     FreePageReporting = !opts.NoFreePageReporting,
     Gpu = opts.Gl ? new VirtioGpuOptions { Virgl = VirglMode.Preferred } : opts.Gpu ? new VirtioGpuOptions() : null,
     CpuEngine = opts.CpuEngine,
+    Hypervisor = opts.Hypervisor,
+    HypervisorMode = opts.HypervisorMode,
     Cpus = opts.Cpus,
     SplitKernelFunctions = !opts.NoKernelSplit,
     Precompile = opts.Precompile,
@@ -446,6 +448,8 @@ internal sealed record CliOptions
     public bool NoNet { get; init; }
     public bool NoFreePageReporting { get; init; }
     public GuestCpuEngine CpuEngine { get; init; }
+    public GuestCpuHypervisor Hypervisor { get; init; }
+    public GuestCpuHypervisorMode HypervisorMode { get; init; }
     public int Cpus { get; init; } = 1;
     public bool NoKernelSplit { get; init; }
     public bool Precompile { get; init; }
@@ -489,6 +493,16 @@ internal sealed record CliOptions
                              the engine writes itself, x64 or arm64, and the interpreter for the rest). Default: the
                              best this process can have, which is jit on x64 (Linux and Windows) and arm64 (Linux,
                              Windows and macOS)
+          --hypervisor off|auto|required
+                             whether the kernel's CPU runs the guest's code in a virtual machine of the host's
+                             hypervisor: auto where this process can have one (the log says why not where it
+                             cannot), required or the machine does not start. A prototype: Windows on x64 with
+                             the Windows Hypervisor Platform turned on, with jit. Default: RULIDOT_HYPERVISOR,
+                             else off
+          --hypervisor-mode latency|efficiency
+                             with a hypervisor: latency (no exits; a core beside the kernel's while the guest
+                             runs) or efficiency (an exit for each system call and fault; no core waits).
+                             Default: RULIDOT_HYPERVISOR_MODE, else latency
           --cpus N           the guest's CPUs (default 1; at most 16). More than one run the bundle's SMP kernel, a
                              CPU on threads of its own each: guest programs run at the same time
           --no-kernel-split  compile every function of the kernel in one method: the JIT then leaves the largest
@@ -579,6 +593,25 @@ internal sealed record CliOptions
                             "il" => GuestCpuEngine.IL,
                             "jit" => GuestCpuEngine.Jit,
                             var other => throw new ArgumentException($"--cpu-engine {other}: interpreter, il or jit"),
+                        },
+                    },
+                    "--hypervisor" => o with
+                    {
+                        Hypervisor = Next() switch
+                        {
+                            "off" => GuestCpuHypervisor.Off,
+                            "auto" => GuestCpuHypervisor.Auto,
+                            "required" => GuestCpuHypervisor.Required,
+                            var other => throw new ArgumentException($"--hypervisor {other}: off, auto or required"),
+                        },
+                    },
+                    "--hypervisor-mode" => o with
+                    {
+                        HypervisorMode = Next() switch
+                        {
+                            "latency" => GuestCpuHypervisorMode.Latency,
+                            "efficiency" => GuestCpuHypervisorMode.Efficiency,
+                            var other => throw new ArgumentException($"--hypervisor-mode {other}: latency or efficiency"),
                         },
                     },
                     "--cpus" => o with { Cpus = int.Parse(Next()), CpusGiven = true },

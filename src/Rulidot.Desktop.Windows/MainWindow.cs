@@ -131,8 +131,9 @@ internal sealed class MainWindow : Window
 
     /// <summary>
     /// --distro NAME, --mem MIB, --cpus N, --data FILE, --no-precompile, --no-gl (GL apps render in software), --cpu-engine interpreter|il|jit
-    /// (how the kernel's CPU engine runs guest code, as the CLI's option), --whp spin|exits|off (a prototype: the
-    /// engine's code in a virtual machine of the Windows Hypervisor Platform, as RULIDOT_CPU_WHP says it), --tz NAME|none (the time zone of the commands
+    /// (how the kernel's CPU engine runs guest code, as the CLI's option), --hypervisor off|auto|required and
+    /// --hypervisor-mode latency|efficiency (a prototype: the engine's code in a virtual machine of the Windows
+    /// Hypervisor Platform, as the CLI's options), --tz NAME|none (the time zone of the commands
     /// run in the guest: by default the host's, none for the guest's own); --run CMD and --run-root CMD run commands once
     /// the guest is up (in order, each after the last one ended; a Wayland app's command ends when the app does, so put
     /// it last).
@@ -160,14 +161,10 @@ internal sealed class MainWindow : Window
                 }
                 case "--run" when i + 1 < args.Length: _startup.Add((args[++i], false)); break;
                 case "--run-root" when i + 1 < args.Length: _startup.Add((args[++i], true)); break;
-                case "--whp" when i + 1 < args.Length:
-                {
-                    // (a prototype: the kernel's CPU engine runs its code in a virtual machine of the Windows
-                    // Hypervisor Platform, docs/guest-cpu-engine.md; the engine reads RULIDOT_CPU_WHP when it is made)
-                    string mode = args[++i];
-                    Environment.SetEnvironmentVariable("RULIDOT_CPU_WHP", mode switch { "spin" => "spin", "exits" or "1" => "1", _ => null });
-                    break;
-                }
+                case "--hypervisor" when i + 1 < args.Length && Enum.TryParse(args[i + 1], ignoreCase: true, out Rulidot.Host.GuestCpuHypervisor hypervisor) && hypervisor != Rulidot.Host.GuestCpuHypervisor.Default:
+                    o = o with { Hypervisor = hypervisor }; i++; break;
+                case "--hypervisor-mode" when i + 1 < args.Length && Enum.TryParse(args[i + 1], ignoreCase: true, out Rulidot.Host.GuestCpuHypervisorMode mode) && mode != Rulidot.Host.GuestCpuHypervisorMode.Default:
+                    o = o with { HypervisorMode = mode }; i++; break;
                 case "--verbose": _host.Compositor.Verbose = true; break;
                 case "--control": _control = true; break;
             }
