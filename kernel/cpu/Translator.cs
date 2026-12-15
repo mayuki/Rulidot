@@ -63,7 +63,7 @@ internal unsafe sealed partial class Translator : ITranslator
     /// </param>
     public Translator(CpuEngine e, bool everything = false)
     {
-        _e = e; a = e.A; _opt = e.Opt; _soft = !e.Opt.FixedOffset; _shared = e.Opt.Peers is not null; _rb = e.BudgetReg;
+        _e = e; a = e.A; _opt = e.Opt; _soft = !e.Direct; _shared = e.Opt.Peers is not null; _rb = e.BudgetReg;
         _fma = everything || System.Runtime.Intrinsics.X86.Fma.IsSupported;
         _avx2 = everything || System.Runtime.Intrinsics.X86.Avx2.IsSupported;
         _bmi2 = everything || (System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported && Environment.GetEnvironmentVariable("RULIDOT_CPU_BMI2") != "0");
@@ -445,6 +445,8 @@ internal unsafe sealed partial class Translator : ITranslator
             }
             _index = i;
             _insnStart = a.P;
+            // (in a virtual machine: where a guest page fault in this instruction's code leaves for, and what it gives back)
+            if (_e.InVm) _e.NoteInstruction(a.P, pc + (ulong)i * 4, _segmentEnd + 1 - i, _hostFlags && !a.FlagsDirty && !_memFlags, _m.Id);
             // (what the instruction before left in RCX, if it was an access of a group: the next one may want the same)
             _rcxWas = _rcxGroup; _rcxGroup = -1;
             int made = Emit(_insn[i], pc + (ulong)i * 4, i);

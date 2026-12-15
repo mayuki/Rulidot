@@ -88,7 +88,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
     /// For one more CPU of a machine: what the machine's first has to share (<see cref="Shared"/>). Each CPU of a
     /// machine is an instance of the kernel, with the kernel's assembly loaded for itself and this type in it.
     /// </param>
-    public KernelCpu(bool severalCpus = false, string? engine = null, object? shared = null)
+    /// <param name="cpus">How many CPUs the machine may come to have (RULIDOT_CPU_WHP: the virtual processors of its partition).</param>
+    public KernelCpu(bool severalCpus = false, string? engine = null, object? shared = null, int cpus = 1)
     {
         // (RULIDOT_CPU_CACHE_MB: the size of a CPU's code cache; RULIDOT_CPU_MAP, _TLB, _GROUPS: the guest
         // registers held in host registers, as 31,8,9,...; the TLB's entries; 0 for no access groups: to try others)
@@ -133,7 +134,14 @@ public sealed unsafe partial class KernelCpu : IDisposable
             IlHot = Env("RULIDOT_CPU_IL_HOT") is { } hot ? int.Parse(hot) : DefaultIlHot,
             // The engine runs every instruction itself, behind its blocks by its interpreter
             Complete = true,
+            // (a prototype, RULIDOT_CPU_WHP=1: generated code in a virtual machine of the Windows Hypervisor Platform,
+            // with the guest's memory by the machine's page tables; one CPU, machine code)
+            Hypervisor = Env("RULIDOT_CPU_WHP") is "1" or "spin" && backend == CpuBackend.Native && CpuEngine.HypervisorSupported,
+            // (one virtual processor for each CPU the machine may have, in the one partition they share)
+            HypervisorProcessors = cpus,
         };
+        if (Env("RULIDOT_CPU_WHP") is "1" or "spin" && !_options.Hypervisor)
+            _gaveWay = "RULIDOT_CPU_WHP: generated code cannot run in a virtual machine here (Windows on x64 with the Windows Hypervisor Platform, machine code)";
     }
 
     /// <summary>
@@ -167,7 +175,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
             if (_gaveWay is not null) notes.Add(_gaveWay);
             if (MakesCil) notes.Add("the guest CPU engine makes its blocks as CIL for the runtime's JIT");
             if (Interprets) notes.Add("the guest CPU engine makes no blocks: it interprets the guest's code");
-            if (ReturnsAreChecked) notes.Add("this process has a shadow stack: the guest CPU engine makes the guest's calls and returns jumps");
+            if (ReturnsAreChecked && !_options.Hypervisor) notes.Add("this process has a shadow stack: the guest CPU engine makes the guest's calls and returns jumps");
+            if (_options.Hypervisor) notes.Add($"the guest CPU engine runs its code in a virtual machine of the Windows Hypervisor Platform (a prototype, {HypervisorMode})");
             return [.. notes];
         }
     }
@@ -195,8 +204,13 @@ public sealed unsafe partial class KernelCpu : IDisposable
         CpuBackend.None => "the guest CPU engine, its interpreter alone",
         CpuBackend.Il => "the guest CPU engine, blocks as CIL for the runtime's JIT",
         _ => $"the guest CPU engine, {(CpuEngine.DefaultHost == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64")} code"
-            + (CpuEngine.DefaultHostIsEmulated ? " on an emulated CPU (RULIDOT_CPU_HOST)" : ""),
+            + (CpuEngine.DefaultHostIsEmulated ? " on an emulated CPU (RULIDOT_CPU_HOST)" : "")
+            + (_options.Hypervisor ? $" in a virtual machine of the Windows Hypervisor Platform ({HypervisorMode})" : ""),
     };
+
+    /// <summary>How generated code goes in and out of the virtual machine, as RULIDOT_CPU_WHP asks for it.</summary>
+    private static string HypervisorMode => Environment.GetEnvironmentVariable("RULIDOT_CPU_WHP") == "spin"
+        ? "RULIDOT_CPU_WHP=spin: without exits" : "RULIDOT_CPU_WHP=1: with exits";
 
     /// <summary>
     /// Whether the host checks returns against a shadow stack (Windows, on CPUs that have one): the engine then
@@ -280,6 +294,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
             lines.Add($"[host] cpu: {e.UnalignedLooks:N0} accesses that were not at a multiple of their size, each six instructions that are not counted above");
         if (e.CodeFlushes != 0)
             lines.Add($"[host] cpu: the instruction cache told of new code {e.CodeFlushes:N0} times, in {e.CodeFlushTime.TotalMilliseconds:F0} ms");
+        foreach (Core core in _cores)
+            if (core.Engine.HypervisorReport is { } vm) lines.Add(vm);
         return [.. lines];
     }
 
@@ -331,7 +347,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             {
                 // (what is shared, and how many CPUs have it)
                 object[]? known = all.GetData(key) as object[];
-                host = new KernelCpu(true, engine, known?[0]);
+                host = new KernelCpu(true, engine, known?[0], int.Parse(count, CultureInfo.InvariantCulture));
                 if (known is null) all.SetData(key, known = [host.Shared!, new StrongBox<int>()]);
                 ((StrongBox<int>)known[1]).Value++;
                 _peersKey = key;
