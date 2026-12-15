@@ -259,7 +259,7 @@ public sealed class CpuEnginePeers
         {
             _told = new();
             _pairs = new();
-            _machine = Hypervisor.NewShare();
+            _machine = WhpProcessor.NewShare();
         }
     }
 

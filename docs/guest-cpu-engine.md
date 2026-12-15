@@ -2494,7 +2494,8 @@ What decides it is not measured yet: how much slower the translator's code is on
 on Linux x64 only; the same workloads in Rulidot and in WSL 2 (arm64 Linux in Hyper-V's virtual machine, a ceiling
 of this approach where the guest computes) would say it. Not measured either: WHvRequestInterrupt as a cheaper way
 than a cancel to call a running processor back, TLBI ...IS between two virtual processors, and large pages for the
-host's memory behind stage 2.
+host's memory behind stage 2. The platform's calls for such a machine are those the x64 prototype uses
+(`WhpProcessor`, below).
 
 ## Generated code in a virtual machine on x64: a prototype
 
@@ -2502,9 +2503,17 @@ On an x64 host the Windows Hypervisor Platform cannot run the guest's AArch64 co
 above), but it can run the engine's own code, and what that brings is the processor's own paging in place of the
 TLB. A prototype does that: `RULIDOT_CPU_WHP=1` or `RULIDOT_CPU_WHP=spin` (Windows on x64 with the platform's
 feature on, machine code, one CPU or several; `kernel/cpu/Hypervisor.cs`, `Hypervisor.Spin.cs`,
-`CpuEngine.Hypervisor.cs`; the desktop app takes `--whp spin|exits`).
+`CpuEngine.Hypervisor.cs`, on `WhpProcessor.cs`; the desktop app takes `--whp spin|exits`).
 Generated code reaches guest memory at `[R15 + address]`, as with a fixed offset (the harness's `--fixed-offset`),
 and the machine's page tables are what the TLB is otherwise.
+
+The platform's calls are `WhpProcessor`'s, which knows nothing of x64 or of the engine: the partition that a
+machine's CPUs share (made by the first, with the properties its caller sets), the host's reservations mapped into
+it, and a virtual processor's registers, runs and cancel. What is of x64 is `Hypervisor`'s: the processor's mode,
+the page tables, the exits' contexts and the code of the machine's own. The guest's own code in a machine on Arm64
+(Or nothing translated, above) would take `WhpProcessor` as it is, with its partition's GICv3 among the
+properties: it hands back an exit's context as the platform writes it, of either instruction set's size, and
+leaves reading it to its caller.
 
 **How it is made.**
 

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Mayuki Sawatari
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Rulidot.GuestCpu;
@@ -17,6 +16,11 @@ namespace Rulidot.GuestCpu;
 /// that, and a page that is not there yet is a page fault that comes back here (<see cref="Run"/>).
 /// </summary>
 /// <remarks>
+/// <para>
+/// The platform's calls are <see cref="WhpProcessor"/>'s (the partition that the machine's CPUs share, the host's
+/// memory in it, the virtual processor's registers and runs); what is of x64 is here: the processor's mode and
+/// page tables, the exits, and the code of the machine's own (Hypervisor.Spin.cs).
+/// </para>
 /// <para>
 /// The guest's addresses are of 48 bits. 4-level paging has 48 bits of canonical addresses, in two halves; the base
 /// puts a guest address below 2^47 into the upper half and one above it into the lower half, where the host's own
@@ -39,21 +43,15 @@ internal sealed unsafe partial class Hypervisor : IDisposable
     // Page table entries: the bits used, and one of the bits the processor leaves to software, which marks the
     // engine's own pages (mapped at their host addresses)
     private const ulong PteP = 1, PteW = 2, PteU = 4, PteA = 0x20, PteD = 0x40, PteOwn = 0x200, PteNx = 1UL << 63, PteAddress = 0x000F_FFFF_FFFF_F000;
-    private const uint MapRead = 1, MapWrite = 2, MapExecute = 4;
     private const int PortExit = 0x10;
 
     // Exit reasons (WHV_RUN_VP_EXIT_REASON) and exceptions (WHV_EXCEPTION_TYPE)
     public const uint ExitIoPort = 2, ExitException = 0x1002, ExitCanceled = 0x2001;
     public const int ExceptionPageFault = 14;
 
-    // The machine's partition, shared by the engines of its CPUs, and this engine's virtual processor in it
-    private nint _partition;
-    private uint _vp = uint.MaxValue;
-    private bool _joined;
-    private readonly byte* _exit;
-    private readonly uint* _names;
-    private readonly ulong* _values; // 16 bytes a register
-    private int _count;
+    // This engine's virtual processor, in the partition that the machine's CPUs share
+    private WhpProcessor? _cpu;
+    private WhpProcessor Cpu => _cpu!;
 
     // The page tables: pages of a reservation that is the machine's from the start, committed as they are taken
     private byte* _tables;
@@ -71,68 +69,35 @@ internal sealed unsafe partial class Hypervisor : IDisposable
     private readonly Dictionary<nint, List<ulong>> _writable = [];
     private bool _guestMapped, _flushPending;
 
-    // What the CPUs of one machine share of it (NewShare): of the runtime's own types, since each CPU's engine is of
-    // a load of the kernel's assembly of its own (CpuEnginePeers.Machine). A lock; the partition; the host's
-    // reservations that are the machine's memory and where in guest-physical space each is; the next guest-physical
-    // address; which virtual processors are taken (one for each CPU, made with the partition); how many engines
-    // have one.
-    private readonly object[] _share;
-    private object ShareLock => _share[0];
-    private StrongBox<nint> SharedPartition => (StrongBox<nint>)_share[1];
-    private List<(nint Start, nint End, ulong Gpa)> Ranges => (List<(nint Start, nint End, ulong Gpa)>)_share[2];
-    private StrongBox<ulong> NextGpa => (StrongBox<ulong>)_share[3];
-    private StrongBox<bool[]?> Processors => (StrongBox<bool[]?>)_share[4];
-    private StrongBox<int> Engines => (StrongBox<int>)_share[5];
-    // The reservations this engine looked up (a copy, read without the lock), and those that are its own, which go
-    // out of the machine with it while the others' engines go on
-    private readonly List<(nint Start, nint End, ulong Gpa)> _known = [];
-    private readonly List<nint> _private = [];
-
-    /// <summary>What the engines of a machine's CPUs share of their virtual machine: the first CPU's makes it, the others are given it.</summary>
-    public static object[] NewShare() => [new object(), new StrongBox<nint>(), new List<(nint Start, nint End, ulong Gpa)>(), new StrongBox<ulong>(1UL << 32), new StrongBox<bool[]?>(), new StrongBox<int>()];
-
-    /// <summary>This engine's virtual processor: its index in the partition.</summary>
-    public uint Processor => _vp;
-
-    public long Runs, IoExits, PageFaults, Mapped, Unmapped, Clears, Flushes, Ticks;
+    public long IoExits, PageFaults, Mapped, Unmapped, Clears, Flushes;
 
     /// <summary>Whether this process can have such a machine: Windows on x64 with the platform's feature on.</summary>
-    public static bool IsAvailable { get; } = Probe();
-
-    private static bool Probe()
-    {
-        if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64) return false;
-        try
-        {
-            uint present = 0, written;
-            return WHvGetCapability(0, &present, 4, &written) >= 0 && present != 0;
-        }
-        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
-        {
-            return false;
-        }
-    }
+    public static bool IsAvailable { get; } = RuntimeInformation.ProcessArchitecture == Architecture.X64 && WhpProcessor.IsAvailable;
 
     /// <param name="spin">
     /// The virtual processor never leaves the machine to say what generated code did (<see cref="Spinning"/>);
     /// otherwise every way out of generated code and every page fault is an exit, of microseconds each.
     /// </param>
     /// <param name="share">
-    /// What the engines of the machine's other CPUs share of it (<see cref="NewShare"/>): the partition, made by the
-    /// first of them, in which this engine takes a virtual processor of its own; null: a machine of one CPU.
+    /// What the engines of the machine's other CPUs share of it (<see cref="WhpProcessor.NewShare"/>): the partition,
+    /// made by the first of them, in which this engine takes a virtual processor of its own; null: a machine of one CPU.
     /// </param>
     /// <param name="processors">The partition's virtual processors, where this engine makes it: one for each CPU the machine may have.</param>
     public Hypervisor(bool spin = false, object[]? share = null, int processors = 1)
     {
         if (!IsAvailable) throw new PlatformNotSupportedException("the Windows Hypervisor Platform is not available (Windows on x64, with the feature turned on)");
         Spinning = spin;
-        _share = share ?? NewShare();
-        _exit = (byte*)NativeMemory.AlignedAlloc(256, 64);
-        _names = (uint*)NativeMemory.Alloc(64 * sizeof(uint));
-        _values = (ulong*)NativeMemory.AlignedAlloc(64 * 16, 16);
         try
         {
-            Join(spin, Math.Max(processors, 1));
+            _cpu = new WhpProcessor(share, processors, partition =>
+            {
+                ulong exits = 1UL << 2; // exceptions come back as exits
+                WhpProcessor.SetProperty(partition, 0x1, &exits, 8, "the extended exits");
+                // #DE, #BP, #UD, #DF, #GP, #PF, #AC, #XM: none of them is the machine's to handle, and only #PF is
+                // expected (spinning: a page fault is the machine's own, its handler asks the host by the mailbox)
+                ulong exceptions = 1UL << 0 | 1UL << 3 | 1UL << 6 | 1UL << 8 | 1UL << 13 | (spin ? 0 : 1UL << 14) | 1UL << 17 | 1UL << 19;
+                WhpProcessor.SetProperty(partition, 0x2, &exceptions, 8, "the exception exits");
+            });
             Start(spin);
         }
         catch
@@ -142,53 +107,12 @@ internal sealed unsafe partial class Hypervisor : IDisposable
         }
     }
 
-    /// <summary>The machine's partition, made if this is the first of its CPUs' engines, and a virtual processor in it.</summary>
-    private void Join(bool spin, int processors)
-    {
-        lock (ShareLock)
-        {
-            if (SharedPartition.Value == 0)
-            {
-                nint partition;
-                Check(WHvCreatePartition(&partition), "WHvCreatePartition");
-                try
-                {
-                    uint count = (uint)processors;
-                    Check(WHvSetPartitionProperty(partition, 0x1fff, &count, 4), "the processor count");
-                    ulong exits = 1UL << 2; // exceptions come back as exits
-                    Check(WHvSetPartitionProperty(partition, 0x1, &exits, 8), "the extended exits");
-                    // #DE, #BP, #UD, #DF, #GP, #PF, #AC, #XM: none of them is the machine's to handle, and only #PF is
-                    // expected (spinning: a page fault is the machine's own, its handler asks the host by the mailbox)
-                    ulong exceptions = 1UL << 0 | 1UL << 3 | 1UL << 6 | 1UL << 8 | 1UL << 13 | (spin ? 0 : 1UL << 14) | 1UL << 17 | 1UL << 19;
-                    Check(WHvSetPartitionProperty(partition, 0x2, &exceptions, 8), "the exception exits");
-                    Check(WHvSetupPartition(partition), "WHvSetupPartition");
-                }
-                catch
-                {
-                    WHvDeletePartition(partition);
-                    throw;
-                }
-                SharedPartition.Value = partition;
-                Processors.Value = new bool[processors];
-            }
-            _partition = SharedPartition.Value;
-            bool[] taken = Processors.Value!;
-            int vp = Array.IndexOf(taken, false);
-            if (vp < 0) throw new InvalidOperationException($"the machine's {taken.Length} virtual processors are all taken");
-            Check(WHvCreateVirtualProcessor(_partition, (uint)vp, 0), "WHvCreateVirtualProcessor");
-            taken[vp] = true;
-            _vp = (uint)vp;
-            Engines.Value++;
-            _joined = true;
-        }
-    }
-
     private void Start(bool spin)
     {
         _tables = (byte*)VirtualAlloc(0, (nuint)TablesBytes, MemReserve, PageReadWrite);
         if (_tables == null) throw new OutOfMemoryException("the page tables' reservation");
         // (the first memory mapped: where the process's memory is another partition's already, this fails)
-        _tablesGpa = GpaOf(_tables);
+        _tablesGpa = Cpu.GpaOf(_tables);
         Private(_tables);
         _root = NewTable();
 
@@ -212,51 +136,11 @@ internal sealed unsafe partial class Hypervisor : IDisposable
         StartSpinning();
     }
 
-    // ---- guest-physical memory ----
-
-    /// <summary>
-    /// The guest-physical address of a byte of the host's: its reservation (VirtualAlloc's) is mapped whole the first
-    /// time one of its bytes is asked for, committed or not; what is committed later is there as it is.
-    /// </summary>
-    public ulong GpaOf(void* host)
-    {
-        nint p = (nint)host;
-        foreach (var (start, end, gpa) in _known)
-            if (p >= start && p < end) return gpa + (ulong)(p - start);
-        lock (ShareLock)
-        {
-            // (another CPU's engine may have mapped it: the kernel's memory, which they all use)
-            foreach (var range in Ranges)
-            {
-                if (p < range.Start || p >= range.End) continue;
-                _known.Add(range);
-                return range.Gpa + (ulong)(p - range.Start);
-            }
-            MemoryInformation info;
-            if (VirtualQuery(p, &info, (nuint)sizeof(MemoryInformation)) == 0 || info.State == MemFree)
-                throw new InvalidOperationException($"no reservation of the host's at {p:x} for the machine's memory");
-            nint at = info.AllocationBase, reservation = info.AllocationBase;
-            while (VirtualQuery(at, &info, (nuint)sizeof(MemoryInformation)) != 0 && info.AllocationBase == reservation && info.State != MemFree)
-                at += (nint)info.RegionSize;
-            ulong size = (ulong)(at - reservation), gpaStart = NextGpa.Value;
-            Check(WHvMapGpaRange(_partition, reservation, gpaStart, size, MapRead | MapWrite | MapExecute), $"WHvMapGpaRange of {size:N0} bytes at {reservation:x}");
-            NextGpa.Value = (gpaStart + size + (2UL << 20) - 1) & ~((2UL << 20) - 1);
-            Ranges.Add((reservation, at, gpaStart));
-            _known.Add((reservation, at, gpaStart));
-            return gpaStart + (ulong)(p - reservation);
-        }
-    }
-
     /// <summary>
     /// A reservation of this engine's own (its code, its state, its stack): taken out of the machine when the engine
-    /// goes, while the machine's other CPUs go on in it (and the host may use the address for something else).
+    /// goes, while the machine's other CPUs go on in it (<see cref="WhpProcessor.Private"/>).
     /// </summary>
-    public void Private(void* host)
-    {
-        GpaOf(host);
-        foreach (var (start, end, _) in _known)
-            if ((nint)host >= start && (nint)host < end) { _private.Add(start); return; }
-    }
+    public void Private(void* host) => Cpu.Private(host);
 
     // ---- page tables ----
 
@@ -310,7 +194,7 @@ internal sealed unsafe partial class Hypervisor : IDisposable
             if (_guestTop[top]) throw new InvalidOperationException($"the engine's memory at {page:x} lies where guest pages are mapped");
             _ownTop[top] = true;
             ulong* leaf = Leaf(page, make: true);
-            *leaf = GpaOf((void*)page) | PteP | PteU | PteA | PteD | PteOwn | (write ? PteW : 0) | (execute ? 0 : PteNx);
+            *leaf = Cpu.GpaOf((void*)page) | PteP | PteU | PteA | PteD | PteOwn | (write ? PteW : 0) | (execute ? 0 : PteNx);
         }
     }
 
@@ -333,7 +217,7 @@ internal sealed unsafe partial class Hypervisor : IDisposable
         ulong* leaf = Leaf(linear, make: true);
         ulong was = *leaf;
         if ((was & PteOwn) != 0) return false;
-        ulong gpa = GpaOf(host);
+        ulong gpa = Cpu.GpaOf(host);
         bool same = (was & PteP) != 0 && (was & PteAddress) == gpa;
         if (same && ((was & PteW) != 0 || !write)) return true;
         if ((was & PteP) != 0 && !same) _flushPending = true; // (another page there: the processor may know the old one)
@@ -404,7 +288,7 @@ internal sealed unsafe partial class Hypervisor : IDisposable
     public void WriteProtect(byte* host)
     {
         if (!_writable.Remove((nint)host, out List<ulong>? at)) return;
-        ulong gpa = GpaOf(host);
+        ulong gpa = Cpu.GpaOf(host);
         foreach (ulong linear in at)
         {
             ulong* leaf = Leaf(linear, make: false);
@@ -421,7 +305,10 @@ internal sealed unsafe partial class Hypervisor : IDisposable
     {
         public uint Reason;
         public ulong Rip, Rflags;
-        /// <summary>An I/O port exit: RAX.</summary>
+        /// <summary>The bytes of the instruction that exited, where the platform says (an I/O port's).</summary>
+        public uint InstructionLength;
+        /// <summary>An I/O port exit: the port, and RAX.</summary>
+        public ushort Port;
         public ulong Rax;
         /// <summary>An exception: which, its error code, and its parameter (CR2 of a page fault).</summary>
         public int Exception;
@@ -429,13 +316,7 @@ internal sealed unsafe partial class Hypervisor : IDisposable
         public ulong Address;
     }
 
-    private void Set(uint name, ulong low, ulong high = 0)
-    {
-        _names[_count] = name;
-        _values[2 * _count] = low;
-        _values[2 * _count + 1] = high;
-        _count++;
-    }
+    private void Set(uint name, ulong low, ulong high = 0) => Cpu.Set(name, low, high);
 
     private void Segment(uint name, ushort selector, ushort attributes) => Set(name, 0, 0xFFFF_FFFFUL | (ulong)selector << 32 | (ulong)attributes << 48);
 
@@ -448,9 +329,7 @@ internal sealed unsafe partial class Hypervisor : IDisposable
             _flushPending = false;
             Flushes++;
         }
-        if (_count == 0) return;
-        Check(WHvSetVirtualProcessorRegisters(_partition, _vp, _names, (uint)_count, _values), "WHvSetVirtualProcessorRegisters");
-        _count = 0;
+        Cpu.Commit();
     }
 
     /// <summary>
@@ -475,21 +354,22 @@ internal sealed unsafe partial class Hypervisor : IDisposable
     public Exit Run()
     {
         Commit();
-        long t = Stopwatch.GetTimestamp();
-        Check(WHvRunVirtualProcessor(_partition, _vp, _exit, 224), "WHvRunVirtualProcessor");
-        Ticks += Stopwatch.GetTimestamp() - t;
-        Runs++;
-        var e = new Exit { Reason = *(uint*)_exit, Rip = *(ulong*)(_exit + 32), Rflags = *(ulong*)(_exit + 40) };
+        // WHV_RUN_VP_EXIT_CONTEXT of x64: the reason; WHV_VP_EXIT_CONTEXT at 8 (the instruction's length in the low
+        // bits of the byte at 10, RIP at 32, RFLAGS at 40); then, at 48, an I/O port access (its port at 72, RAX at
+        // 80) or an exception (its type at 72, error code at 76, parameter at 80)
+        byte* exit = Cpu.Run();
+        var e = new Exit { Reason = *(uint*)exit, Rip = *(ulong*)(exit + 32), Rflags = *(ulong*)(exit + 40), InstructionLength = exit[10] & 0xFu };
         if (e.Reason == ExitIoPort)
         {
             IoExits++;
-            e.Rax = *(ulong*)(_exit + 80);
+            e.Port = *(ushort*)(exit + 72);
+            e.Rax = *(ulong*)(exit + 80);
         }
         else if (e.Reason == ExitException)
         {
-            e.Exception = _exit[72];
-            e.ErrorCode = *(uint*)(_exit + 76);
-            e.Address = *(ulong*)(_exit + 80);
+            e.Exception = exit[72];
+            e.ErrorCode = *(uint*)(exit + 76);
+            e.Address = *(ulong*)(exit + 80);
             if (e.Exception == ExceptionPageFault) PageFaults++;
         }
         return e;
@@ -500,10 +380,10 @@ internal sealed unsafe partial class Hypervisor : IDisposable
 
     /// <summary>What the machine did, for a log.</summary>
     public string Report() =>
-        $"[host] cpu: the Windows Hypervisor Platform{(Spinning ? $" without exits: {Calls:N0} calls and {SpunFaults:N0} page faults by the mailbox, {Parks:N0} times the machine's thread slept, {HostSleeps:N0} times the host's ({Wakes:N0} woken by the machine);" : ":")} {Runs:N0} runs of the virtual processor in {Stopwatch.GetElapsedTime(0, Ticks).TotalMilliseconds:F0} ms "
-        + $"({Stopwatch.GetElapsedTime(0, Ticks).TotalNanoseconds / Math.Max(1, Runs):F0} ns each), {IoExits:N0} ways out of generated code, {PageFaults:N0} page faults; "
+        $"[host] cpu: the Windows Hypervisor Platform{(Spinning ? $" without exits: {Calls:N0} calls and {SpunFaults:N0} page faults by the mailbox, {Parks:N0} times the machine's thread slept, {HostSleeps:N0} times the host's ({Wakes:N0} woken by the machine);" : ":")} {Cpu.Runs:N0} runs of the virtual processor in {Stopwatch.GetElapsedTime(0, Cpu.Ticks).TotalMilliseconds:F0} ms "
+        + $"({Stopwatch.GetElapsedTime(0, Cpu.Ticks).TotalNanoseconds / Math.Max(1, Cpu.Runs):F0} ns each), {IoExits:N0} ways out of generated code, {PageFaults:N0} page faults; "
         + $"{Mapped:N0} guest pages mapped, {Unmapped:N0} unmapped, {Clears:N0} times all, {Flushes:N0} flushes of the processor's TLB; "
-        + $"{_tablesUsed / 4096:N0} pages of page tables ({_freeTables.Count:N0} free), virtual processor {_vp} of the machine, {_known.Count} reservations of the host's in use";
+        + $"{_tablesUsed / 4096:N0} pages of page tables ({_freeTables.Count:N0} free), virtual processor {Cpu.Index} of the machine, {Cpu.Reservations} reservations of the host's in use";
 
     /// <summary>
     /// The engine's virtual processor goes, and its own memory out of the machine; the machine goes with the last
@@ -512,75 +392,16 @@ internal sealed unsafe partial class Hypervisor : IDisposable
     public void Dispose()
     {
         StopSpinning();
-        if (_joined)
-        {
-            lock (ShareLock)
-            {
-                WHvDeleteVirtualProcessor(_partition, _vp);
-                Processors.Value![_vp] = false;
-                if (--Engines.Value == 0)
-                {
-                    WHvDeletePartition(_partition);
-                    SharedPartition.Value = 0;
-                    Ranges.Clear();
-                    NextGpa.Value = 1UL << 32;
-                    Processors.Value = null;
-                }
-                else
-                {
-                    foreach (nint start in _private)
-                    {
-                        int i = Ranges.FindIndex(r => r.Start == start);
-                        if (i < 0) continue;
-                        WHvUnmapGpaRange(_partition, Ranges[i].Gpa, (ulong)(Ranges[i].End - Ranges[i].Start));
-                        Ranges.RemoveAt(i);
-                    }
-                }
-            }
-            _joined = false;
-            _partition = 0;
-        }
+        _cpu?.Dispose();
         if (_tables != null) VirtualFree((nint)_tables, 0, MemRelease);
         if (_system != null) VirtualFree((nint)_system, 0, MemRelease);
         _tables = _system = null;
-        NativeMemory.AlignedFree(_exit);
-        NativeMemory.Free(_names);
-        NativeMemory.AlignedFree(_values);
     }
 
-    private static void Check(int hr, string what)
-    {
-        if (hr < 0) throw new InvalidOperationException($"the Windows Hypervisor Platform: {what} failed (0x{hr:x8})");
-    }
+    // ---- the host's memory ----
 
-    // ---- the platform's API and the host's memory ----
+    private const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000, PageReadWrite = 0x04;
 
-    private const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000, MemFree = 0x10000, PageReadWrite = 0x04;
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MemoryInformation
-    {
-        public nint BaseAddress, AllocationBase;
-        public uint AllocationProtect;
-        public ushort PartitionId;
-        public nuint RegionSize;
-        public uint State, Protect, Type;
-    }
-
-    private const string Platform = "WinHvPlatform.dll";
-    [LibraryImport(Platform)] private static partial int WHvGetCapability(uint code, void* buffer, uint size, uint* written);
-    [LibraryImport(Platform)] private static partial int WHvCreatePartition(nint* partition);
-    [LibraryImport(Platform)] private static partial int WHvSetupPartition(nint partition);
-    [LibraryImport(Platform)] private static partial int WHvDeletePartition(nint partition);
-    [LibraryImport(Platform)] private static partial int WHvSetPartitionProperty(nint partition, uint code, void* buffer, uint size);
-    [LibraryImport(Platform)] private static partial int WHvMapGpaRange(nint partition, nint source, ulong gpa, ulong size, uint flags);
-    [LibraryImport(Platform)] private static partial int WHvUnmapGpaRange(nint partition, ulong gpa, ulong size);
-    [LibraryImport(Platform)] private static partial int WHvCreateVirtualProcessor(nint partition, uint index, uint flags);
-    [LibraryImport(Platform)] private static partial int WHvDeleteVirtualProcessor(nint partition, uint index);
-    [LibraryImport(Platform)] private static partial int WHvRunVirtualProcessor(nint partition, uint index, void* exit, uint size);
-    [LibraryImport(Platform)] private static partial int WHvCancelRunVirtualProcessor(nint partition, uint index, uint flags);
-    [LibraryImport(Platform)] private static partial int WHvSetVirtualProcessorRegisters(nint partition, uint index, uint* names, uint count, void* values);
     [LibraryImport("kernel32", SetLastError = true)] private static partial nint VirtualAlloc(nint address, nuint size, uint type, uint protect);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int VirtualFree(nint address, nuint size, uint type);
-    [LibraryImport("kernel32")] private static partial nuint VirtualQuery(nint address, MemoryInformation* info, nuint length);
 }
