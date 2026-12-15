@@ -25,7 +25,7 @@ var root = new RootCommand("Run OCI (Docker) images on Rulidot: linux/arm64 cont
 root.Options.Add(new Option<string>("--hypervisor")
 {
     Description = "Whether containers' machines run the guest's code in a virtual machine of the host's hypervisor: auto where "
-        + "they can (a prototype: Windows on x64 with the Windows Hypervisor Platform, macOS on Apple silicon), required, or off. Default: RULIDOT_HYPERVISOR, else off",
+        + "they can (Windows on x64 with the Windows Hypervisor Platform, macOS on Apple silicon), required, or off. Default: RULIDOT_HYPERVISOR, else off",
     HelpName = "off|auto|required",
 });
 root.Options.Add(new Option<string>("--hypervisor-mode")

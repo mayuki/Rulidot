@@ -92,8 +92,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
     /// <param name="hypervisor">
     /// Whether the engine's code runs in a virtual machine of the host's hypervisor (<see cref="Hypervisors"/>):
     /// "off"; "auto", where this process can have one, and as ever where not (<see cref="Notes"/> says why);
-    /// "required", and the CPU is not made where it cannot (a prototype: Windows on x64 with the Windows Hypervisor
-    /// Platform, machine code; on macOS on Apple silicon it is the guest's own code that runs there, by
+    /// "required", and the CPU is not made where it cannot (it is for Windows on x64 with the Windows Hypervisor
+    /// Platform, machine code, and for macOS on Apple silicon, where it is the guest's own code that runs there, by
     /// Hypervisor.framework, where the process has the entitlement for it). Null: what RULIDOT_HYPERVISOR says, or "off".
     /// </param>
     /// <param name="hypervisorMode">
@@ -167,7 +167,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             IlHot = Env("RULIDOT_CPU_IL_HOT") is { } hot ? int.Parse(hot) : DefaultIlHot,
             // The engine runs every instruction itself, behind its blocks by its interpreter
             Complete = true,
-            // (a prototype: generated code in a virtual machine of the Windows Hypervisor Platform, with the guest's
+            // (generated code in a virtual machine of the Windows Hypervisor Platform, with the guest's
             // memory by the machine's page tables; machine code)
             Hypervisor = use != "off" && cannot is null,
             HypervisorRequired = use == "required",
@@ -221,8 +221,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
             if (MakesCil) notes.Add("the guest CPU engine makes its blocks as CIL for the runtime's JIT");
             if (Interprets) notes.Add("the guest CPU engine makes no blocks: it interprets the guest's code");
             if (ReturnsAreChecked && !_options.Hypervisor) notes.Add("this process has a shadow stack: the guest CPU engine makes the guest's calls and returns jumps");
-            if (RunsUnchanged) notes.Add($"the guest's code runs unchanged in a virtual machine of Hypervisor.framework (a prototype, {HypervisorMode})");
-            else if (_options.Hypervisor) notes.Add($"the guest CPU engine runs its code in a virtual machine of the Windows Hypervisor Platform (a prototype, {HypervisorMode})");
+            if (RunsUnchanged) notes.Add($"the guest's code runs unchanged in a virtual machine of Hypervisor.framework ({HypervisorMode})");
+            else if (_options.Hypervisor) notes.Add($"the guest CPU engine runs its code in a virtual machine of the Windows Hypervisor Platform ({HypervisorMode})");
             return [.. notes];
         }
     }

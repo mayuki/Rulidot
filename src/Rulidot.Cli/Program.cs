@@ -496,8 +496,8 @@ internal sealed record CliOptions
           --hypervisor off|auto|required
                              whether the kernel's CPU runs the guest's code in a virtual machine of the host's
                              hypervisor: auto where this process can have one (the log says why not where it
-                             cannot), required or the machine does not start. A prototype: Windows on x64 with
-                             the Windows Hypervisor Platform turned on, and macOS on Apple silicon
+                             cannot), required or the machine does not start. On Windows on x64 with
+                             the Windows Hypervisor Platform turned on, and on macOS on Apple silicon
                              (Hypervisor.framework; an executable signed for it), with jit or no --cpu-engine.
                              Default: RULIDOT_HYPERVISOR, else off
           --hypervisor-mode latency|efficiency

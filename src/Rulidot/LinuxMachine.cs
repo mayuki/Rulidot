@@ -108,8 +108,8 @@ public sealed record LinuxMachineOptions
     /// <summary>
     /// Whether the kernel's CPU runs the guest's code in a virtual machine of the host's hypervisor: off, auto (where
     /// this process can have one, and the log says why not where it cannot), or required (the machine does not start
-    /// without one). A prototype so far, on Windows on x64 with the Windows Hypervisor Platform turned on, with machine
-    /// code (<see cref="CpuEngine"/>), and on macOS on Apple silicon (Hypervisor.framework), where the process's
+    /// without one). It is for Windows on x64 with the Windows Hypervisor Platform turned on, with machine
+    /// code (<see cref="CpuEngine"/>), and for macOS on Apple silicon (Hypervisor.framework), where the process's
     /// executable is signed with the entitlement <c>com.apple.security.hypervisor</c>. Default: what the environment
     /// variable RULIDOT_HYPERVISOR says, else off.
     /// </summary>

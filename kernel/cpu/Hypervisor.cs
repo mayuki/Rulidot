@@ -7,7 +7,7 @@ namespace Rulidot.GuestCpu;
 
 /// <summary>
 /// A virtual machine of the Windows Hypervisor Platform for the engine's generated code to run in
-/// (<see cref="CpuEngineOptions.Hypervisor"/>, a prototype): one virtual processor in 64-bit mode at CPL 3, whose
+/// (<see cref="CpuEngineOptions.Hypervisor"/>): one virtual processor in 64-bit mode at CPL 3, whose
 /// page tables are the engine's to fill. The host's own memory is the machine's (each reservation that the
 /// machine needs is mapped whole, at a guest-physical address of its own, and nothing is copied); the engine's code,
 /// its state, a stack and the register files are at their host addresses (identity), and a guest page at

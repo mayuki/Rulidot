@@ -132,7 +132,7 @@ internal sealed class MainWindow : Window
     /// <summary>
     /// --distro NAME, --mem MIB, --cpus N, --data FILE, --no-precompile, --no-gl (GL apps render in software), --cpu-engine interpreter|il|jit
     /// (how the kernel's CPU engine runs guest code, as the CLI's option), --hypervisor off|auto|required and
-    /// --hypervisor-mode latency|efficiency (a prototype: the engine's code in a virtual machine of the Windows
+    /// --hypervisor-mode latency|efficiency (the engine's code in a virtual machine of the Windows
     /// Hypervisor Platform, as the CLI's options), --tz NAME|none (the time zone of the commands
     /// run in the guest: by default the host's, none for the guest's own); --run CMD and --run-root CMD run commands once
     /// the guest is up (in order, each after the last one ended; a Wayland app's command ends when the app does, so put

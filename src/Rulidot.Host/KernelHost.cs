@@ -33,7 +33,7 @@ public enum GuestCpuEngine
 
 /// <summary>
 /// Whether the kernel's CPU runs the guest's code in a virtual machine of the host's hypervisor
-/// (docs/guest-cpu-engine.md). A prototype so far: on Windows on x64 the engine's machine code in a virtual machine of
+/// (docs/guest-cpu-engine.md). On Windows on x64 it is the engine's machine code in a virtual machine of
 /// the Windows Hypervisor Platform, where the processor's own paging takes the place of the engine's TLB; on macOS on
 /// Apple silicon the guest's own code, unchanged, in one of Hypervisor.framework, where the process's executable is
 /// signed with the entitlement <c>com.apple.security.hypervisor</c>.

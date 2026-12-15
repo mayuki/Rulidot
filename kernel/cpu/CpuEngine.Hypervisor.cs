@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 
 namespace Rulidot.GuestCpu;
 
-// Generated code in a virtual machine of the Windows Hypervisor Platform (CpuEngineOptions.Hypervisor; a prototype,
+// Generated code in a virtual machine of the Windows Hypervisor Platform (CpuEngineOptions.Hypervisor;
 // Hypervisor.cs): blocks reach guest memory at [R15 + address], as with a fixed offset, and the machine's page
 // tables, which the engine fills from the guest's, are what the TLB is otherwise. A page that is not in them is a
 // page fault of the machine's, which comes back here: the engine looks the page up as a miss of the TLB would

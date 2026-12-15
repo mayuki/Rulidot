@@ -100,7 +100,7 @@ public sealed class CpuEngineOptions
     public nint FixedOffsetBase { get; init; }
     public bool FixedOffset { get; init; }
     /// <summary>
-    /// A prototype: generated code runs in a virtual machine of the Windows Hypervisor Platform (Hypervisor.cs), and
+    /// Generated code runs in a virtual machine of the Windows Hypervisor Platform (Hypervisor.cs), and
     /// reaches guest memory at [R15 + address] through the machine's page tables, which the engine fills from the
     /// guest's as it fills the TLB: no look into a TLB in generated code (CpuEngine.Hypervisor.cs). Windows on x64,
     /// machine code (KernelCpu's hypervisor). Several CPUs (<see cref="Peers"/>) share the machine: a virtual
