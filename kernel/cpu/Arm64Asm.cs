@@ -19,6 +19,12 @@ internal unsafe sealed class Arm64Asm
     public const int Eq = 0, Ne = 1, Hi = 8;
 
     public byte* P;
+    /// <summary>
+    /// What to add to an address in the code to write there. 0 where the memory that code runs from is written in
+    /// place; on macOS it is not, and the same memory is at a second address for that (CpuEngine.MacOS.cs). Every
+    /// address the assembler takes and gives is one that code runs at, and is read as it is.
+    /// </summary>
+    public nint ToWritable;
     /// <summary>How many instructions were written, wherever (for <see cref="CpuEngineOptions.CountHostInstructions"/>).</summary>
     public long Written;
     /// <summary>How many BL and RET were written: the calls and returns of the host's own.</summary>
@@ -27,9 +33,12 @@ internal unsafe sealed class Arm64Asm
     public int Kind;
     public readonly long[] WrittenOf = new long[8];
 
+    /// <summary>Writes a word of the code, wherever.</summary>
+    public void Write(byte* at, uint w) => *(uint*)(at + ToWritable) = w;
+
     public void Emit(uint w)
     {
-        *(uint*)P = w;
+        Write(P, w);
         P += 4;
         Written++;
         WrittenOf[Kind]++;
@@ -38,7 +47,7 @@ internal unsafe sealed class Arm64Asm
     /// <summary>A word that is not an instruction: a block's own data.</summary>
     public void Data(uint w)
     {
-        *(uint*)P = w;
+        Write(P, w);
         P += 4;
     }
 
@@ -223,11 +232,11 @@ internal unsafe sealed class Arm64Asm
         return at;
     }
 
-    public static void PatchAdr(byte* at, byte* target)
+    public void PatchAdr(byte* at, byte* target)
     {
         long delta = target - at;
         if (delta is < -(1L << 20) or >= 1L << 20) throw new InvalidOperationException($"an ADR of {delta} bytes");
-        *(uint*)at = *(uint*)at & 0x9F00001F | ((uint)delta & 3) << 29 | ((uint)(delta >> 2) & 0x7FFFF) << 5;
+        Write(at, *(uint*)at & 0x9F00001F | ((uint)delta & 3) << 29 | ((uint)(delta >> 2) & 0x7FFFF) << 5);
     }
     public void Brk(int number) => Emit(0xD4200000 | (uint)number << 5);
 
@@ -266,18 +275,18 @@ internal unsafe sealed class Arm64Asm
     }
 
     /// <summary>Gives the branch (or the load of a literal) at an address its target.</summary>
-    public static void Patch(byte* at, byte* target)
+    public void Patch(byte* at, byte* target)
     {
         if (!Reaches(at, target)) throw new InvalidOperationException($"a branch of {target - at} bytes from {(nint)at:x} ({*(uint*)at:x8})");
         uint w = *(uint*)at, delta = (uint)((target - at) >> 2);
         if ((w & 0x7C000000) == 0x14000000) w = w & 0xFC000000 | delta & 0x3FFFFFF;          // B, BL
         else if ((w & 0x7E000000) == 0x36000000) w = w & 0xFFF8001F | (delta & 0x3FFF) << 5; // TBZ, TBNZ
         else w = w & 0xFF00001F | (delta & 0x7FFFF) << 5;                                    // B.cond, CBZ, CBNZ, LDR of a literal
-        *(uint*)at = w;
+        Write(at, w);
     }
 
     /// <summary>Writes a B to the target over whatever is at an address.</summary>
-    public static void WriteB(byte* at, byte* target) => *(uint*)at = 0x14000000 | Imm26(at, target);
+    public void WriteB(byte* at, byte* target) => Write(at, 0x14000000 | Imm26(at, target));
 
     /// <summary>Where the B or BL at an address goes.</summary>
     public static byte* Target(byte* at) => at + ((long)(*(uint*)at & 0x3FFFFFF) << 38 >> 36);

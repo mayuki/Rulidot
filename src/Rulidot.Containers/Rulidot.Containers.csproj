@@ -17,6 +17,9 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Rulidot.Containers.Test" />
+    <!-- Their tests boot the image of Rulidot.Containers.Test (TestImage) -->
+    <InternalsVisibleTo Include="Rulidot.Aspire.Hosting.Test" />
+    <InternalsVisibleTo Include="Rulidot.Testcontainers.Test" />
   </ItemGroup>
 
 </Project>

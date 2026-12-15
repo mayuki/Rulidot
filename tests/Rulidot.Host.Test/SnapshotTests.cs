@@ -104,10 +104,18 @@ public class SnapshotTests
                             MessageSize = 131072,
                             Fids =
                             [
-                                new P9FidSnapshot(0, "/", P9FileType.Directory) { Listing = [(".", P9FileType.Directory), ("a", P9FileType.Symlink)] },
-                                new P9FidSnapshot(4, "/held.txt", P9FileType.File) { Open = true, Read = true },
-                                new P9FidSnapshot(5, "/gone.txt", P9FileType.File) { Open = true, Write = true, Orphan = true, Gone = true },
+                                new P9FidSnapshot(0, "/", ManagedFileType.Directory) { Listing = [(".", ManagedFileType.Directory), ("a", ManagedFileType.SymbolicLink)] },
+                                new P9FidSnapshot(4, "/held.txt", ManagedFileType.File) { Open = true, Read = true },
+                                new P9FidSnapshot(5, "/gone.txt", ManagedFileType.File) { Open = true, Write = true, Orphan = true, Gone = true },
                             ],
+                        },
+                        // A managed file system's: no host directory; a fid of root's, open for appending
+                        new MountSnapshot("/srv/tree", "", ReadOnly: false)
+                        {
+                            Export = "fs3",
+                            Connection = new VsockConnectionSnapshot(564, 1725261453, 10, 10, 0, 262144, 5, 7),
+                            MessageSize = 131072,
+                            Fids = [new P9FidSnapshot(1, "/log", ManagedFileType.File) { UserId = 0, Open = true, Write = true, Append = true, Direct = true }],
                         },
                     ],
                     Commands =
@@ -140,14 +148,19 @@ public class SnapshotTests
         Assert.Equal(snapshot.Disks, read.Disks);
         Assert.Equal("/x/alpine.erofs", read.DistroDisk?.Name);
         Assert.Equal((true, 3u, 65536u), (read.Devices.Vsock!.Started, read.Devices.Vsock.GuestCid, read.Devices.Vsock.RxMax));
-        var mount = Assert.Single(read.Devices.Vsock.Mounts);
+        Assert.Equal(2, read.Devices.Vsock.Mounts.Count);
+        var mount = read.Devices.Vsock.Mounts[0];
         var savedMount = snapshot.Devices.Vsock!.Mounts[0];
         Assert.Equal(("/mnt/share", "/home/me/share", true, "fs2", 131072), (mount.GuestPath, mount.HostDirectory, mount.ReadOnly, mount.Export, mount.MessageSize));
+        Assert.False(mount.IsManaged);
+        var managed = read.Devices.Vsock.Mounts[1];
+        Assert.Equal(("/srv/tree", "", true), (managed.GuestPath, managed.HostDirectory, managed.IsManaged));
+        Assert.Equal(snapshot.Devices.Vsock.Mounts[1].Fids[0], Assert.Single(managed.Fids)); // its user and O_APPEND
         Assert.Equal(savedMount.Connection, mount.Connection);
         Assert.Equal(3, mount.Fids.Count);
-        Assert.Equal([(".", P9FileType.Directory), ("a", P9FileType.Symlink)], mount.Fids[0].Listing!);
+        Assert.Equal([(".", ManagedFileType.Directory), ("a", ManagedFileType.SymbolicLink)], mount.Fids[0].Listing!);
         Assert.Equal(savedMount.Fids[1], mount.Fids[1]);
-        Assert.Equal(savedMount.Fids[2] with { Write = false }, mount.Fids[2] with { Listing = null }); // an orphan is not opened again
+        Assert.Equal(savedMount.Fids[2], mount.Fids[2]); // an orphan keeps how it was opened (its writes answer ESTALE, not EBADF)
         Assert.Equal(["myapp", "plain"], read.Devices.Vsock.Commands.Select(c => c.Name));
         Assert.Equal([new("/usr/local/bin/myapp", CommandPathKind.Boot), new CommandPathSnapshot("/opt/x/myapp", CommandPathKind.Bind)], read.Devices.Vsock.Commands[0].Paths);
         Assert.Empty(read.Devices.Vsock.Commands[1].Paths);

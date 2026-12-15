@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The Aspire integration: builder.UseRulidotContainers() in an AppHost runs its containers on Rulidot, in the
+    AppHost's process, with no Docker. The package carries Rulidot's `docker` for DCP (src/Rulidot.Containers.DockerCli)
+    under tools/docker/: the framework-dependent build in any/, and the Native AOT builds of the runtime identifiers
+    found in RulidotDockerCliNativeDirectory (<rid>/docker or <rid>/docker.exe, as eng/build-docker-cli.sh lays them;
+    CI builds each on its own platform). buildTransitive/Rulidot.Aspire.Hosting.targets lays the one for the machine
+    beside the AppHost.
+  -->
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <Description>Run an Aspire AppHost's containers on Rulidot, with no Docker: builder.UseRulidotContainers() starts Rulidot's container engine and Docker Engine API in the AppHost's process and gives Aspire's orchestrator (DCP) a docker command of Rulidot's own. Containers run linux/arm64 images, each in a Linux micro-VM on .NET.</Description>
+    <PackageTags>$(PackageTags);aspire;docker;containers;oci</PackageTags>
+    <RulidotDockerCliNativeDirectory Condition="'$(RulidotDockerCliNativeDirectory)' == ''">$(MSBuildThisFileDirectory)../../artifacts/docker-cli/</RulidotDockerCliNativeDirectory>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);AddRulidotDockerCliToPackage</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rulidot.Containers.DockerApi\Rulidot.Containers.DockerApi.csproj" />
+    <!-- Built with this project and packed as files; not a reference nor a dependency of the package -->
+    <ProjectReference Include="..\Rulidot.Containers.DockerCli\Rulidot.Containers.DockerCli.csproj"
+                      ReferenceOutputAssembly="false" Private="false" PrivateAssets="all" OutputItemType="RulidotDockerCliAssembly" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="buildTransitive/Rulidot.Aspire.Hosting.targets" Pack="true" PackagePath="buildTransitive/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rulidot.Aspire.Hosting.Test" />
+  </ItemGroup>
+
+  <Target Name="AddRulidotDockerCliToPackage" DependsOnTargets="ResolveProjectReferences">
+    <ItemGroup>
+      <_RulidotDockerCliDirectory Include="@(RulidotDockerCliAssembly->'%(RootDir)%(Directory)')" />
+      <TfmSpecificPackageFile Include="%(_RulidotDockerCliDirectory.Identity)docker.dll;%(_RulidotDockerCliDirectory.Identity)docker.runtimeconfig.json;%(_RulidotDockerCliDirectory.Identity)docker.deps.json"
+                              PackagePath="tools/docker/any/" />
+      <_RulidotDockerCliNative Include="$(RulidotDockerCliNativeDirectory)**/docker;$(RulidotDockerCliNativeDirectory)**/docker.exe" />
+      <!-- NuGet appends the file's RecursiveDir (<rid>/) to a PackagePath that ends with a slash -->
+      <TfmSpecificPackageFile Include="@(_RulidotDockerCliNative)" PackagePath="tools/docker/" />
+    </ItemGroup>
+    <Message Importance="high" Text="Rulidot.Aspire.Hosting: native docker for @(_RulidotDockerCliNative->'%(RecursiveDir)'->Replace('/', '')->Replace('\', ''), ', ')" Condition="'@(_RulidotDockerCliNative)' != ''" />
+    <Message Importance="high" Text="Rulidot.Aspire.Hosting: no native docker in $(RulidotDockerCliNativeDirectory) (eng/build-docker-cli.sh); the package has the framework-dependent one only" Condition="'@(_RulidotDockerCliNative)' == ''" />
+  </Target>
+
+</Project>

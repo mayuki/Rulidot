@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    A docker command for Aspire's orchestrator (DCP), which runs `docker` from PATH and reads its output: a thin
+    client of the Docker Engine API (rulic daemon, or a DockerApiServer in the AppHost) that answers the commands
+    DCP's DockerCliOrchestrator runs with the Docker CLI's output, so that Aspire needs no Docker installed.
+    Only the base class library, so that it can be published with Native AOT (one small native file per platform,
+    which starts in milliseconds: DCP runs it every few seconds).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>docker</AssemblyName>
+    <RootNamespace>Rulidot.Containers.DockerCli</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <IsAotCompatible>true</IsAotCompatible>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <TieredPGO>false</TieredPGO>
+    <Description>A Docker CLI look-alike for Aspire's orchestrator (DCP) over the Docker Engine API of Rulidot's daemon.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rulidot.Containers.Test" />
+  </ItemGroup>
+
+</Project>
