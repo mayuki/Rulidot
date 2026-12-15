@@ -60,6 +60,8 @@ internal sealed class KernelPart
             }
         }
         // Already in the process (a program that brought it), or beside the application
+        // (a process that can load no assembly has what is linked into it: its kernel's own part, LinkedKernel)
+        if (LinkedKernel.IsTheOnlyWay) return found;
         foreach (Assembly loaded in AssemblyLoadContext.Default.Assemblies)
             if (!loaded.IsDynamic) Look(loaded);
         foreach (string path in Directory.EnumerateFiles(AppContext.BaseDirectory, BesidePattern))

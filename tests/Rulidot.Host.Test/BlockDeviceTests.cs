@@ -152,4 +152,49 @@ public class BlockDeviceTests
             Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task AnInMemoryDisksContentBecomesAnImage()
+    {
+        // What a guest made of a disk that was loaded from an image: the image of more such disks
+        var block1 = Pattern(4096, 5);
+        using var disk = KwsparseImage.Parse(Kwsparse(1 << 20, (1, block1))).ToMemoryDevice();
+        var written = Pattern(6000, 9);
+        await disk.WriteAsync(40_000, written, TestContext.Current.CancellationToken);
+        await disk.WriteAsync(8 * 4096, new byte[4096], TestContext.Current.CancellationToken); // zeros: not kept
+        await disk.WriteZeroesAsync(100 * 4096, 4096, TestContext.Current.CancellationToken);
+
+        var image = disk.ToImage();
+        Assert.Equal(1 << 20, image.Size);
+        Assert.Equal([1L, 9L, 10L, 11L], image.Indices);
+
+        // As a file, and read again
+        var stream = new MemoryStream();
+        image.WriteTo(stream);
+        var again = KwsparseImage.Parse(stream.ToArray());
+        Assert.Equal(image.Indices, again.Indices);
+        using var copy = again.ToMemoryDevice();
+        Assert.Equal(block1, Read(copy, 4096, 4096));
+        Assert.Equal(written, Read(copy, 40_000, 6000));
+        Assert.Equal(new byte[4096], Read(copy, 8 * 4096, 4096));
+
+        // Runs of blocks are written to a disk image file as they lie
+        string dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string path = Path.Combine(dir, "data.img");
+            again.WriteImageFile(path);
+            using var file = new FileBlockDevice(path, readOnly: true);
+            Assert.Equal(Read(copy, 0, 1 << 20), Read(file, 0, 1 << 20));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+
+        // An overlay holds only what was written to it
+        using var overlay = new MemoryBlockDevice(disk);
+        Assert.Throws<InvalidOperationException>(() => overlay.ToImage());
+        Assert.Throws<ArgumentException>(() => KwsparseImage.Create(4096, [new(1, block1)])); // past the end
+    }
 }

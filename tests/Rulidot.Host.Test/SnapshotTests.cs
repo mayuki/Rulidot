@@ -337,4 +337,56 @@ public class SnapshotTests
         Assert.Contains("no shm device", devices.Mismatch(vsock: true, network: true, mac, shm: true));
         Assert.Contains("another MAC", devices.Mismatch(vsock: true, network: true, [0x52, 0x54, 0, 0x12, 0x34, 0x57], shm: false));
     }
+
+    [Fact]
+    public async Task APlaceholderIsKnownByItsShapeAndAnyDiskOfThatShapeTakesItsPlace()
+    {
+        string path = TempFile();
+        try
+        {
+            using var placeholder = new PlaceholderBlockDevice(1 << 20, readOnly: false, BlockDeviceFeatures.Flush);
+            var state = placeholder.Seal();
+            Assert.Equal("placeholder size=1048576 block=512 rw features=2", state.Identity);
+            Assert.Equal(state, placeholder.GetSnapshotState());
+
+            // Zeros, and nothing to write
+            var read = new byte[4096];
+            Array.Fill(read, (byte)0xFF);
+            await placeholder.ReadAsync(512, read, Token);
+            Assert.Equal(new byte[4096], read);
+            await Assert.ThrowsAsync<InvalidOperationException>(async () => await placeholder.WriteAsync(0, new byte[512], Token));
+
+            // A file of its size takes its place, written or not, in a snapshot before or not
+            using (var disk = new FileBlockDevice(path))
+            {
+                Assert.Equal(state.Identity, PlaceholderBlockDevice.For(disk).Seal().Identity);
+                Assert.Null(DiskSnapshots.Mismatch([state], [disk]));
+                await disk.WriteAsync(0, new byte[512], Token);
+                disk.Seal();
+                Assert.Null(DiskSnapshots.Mismatch([state], [disk]));
+            }
+            // And a disk that could not be in a snapshot itself: nothing of it is checked but its shape
+            using (var memory = new MemoryBlockDevice(1 << 20))
+            {
+                await memory.WriteAsync(0, new byte[512], Token);
+                var asMemory = PlaceholderBlockDevice.For(memory).Seal();
+                Assert.Null(DiskSnapshots.Mismatch([asMemory], [memory]));
+                // (it can do more than the file: the guest's driver was told so when it started)
+                Assert.Contains("not of the shape of the snapshot's placeholder", DiskSnapshots.Mismatch([state], [memory]));
+            }
+
+            // Another size, or read-only where the placeholder was not
+            using (var readOnly = new FileBlockDevice(path, readOnly: true))
+                Assert.Contains("not of the shape of the snapshot's placeholder", DiskSnapshots.Mismatch([state], [readOnly]));
+            using (var larger = new PlaceholderBlockDevice(2 << 20, readOnly: false, BlockDeviceFeatures.Flush))
+                Assert.Contains("size=2097152", DiskSnapshots.Mismatch([state], [larger]));
+            // A disk in a placeholder's place only where the snapshot has one
+            using (var disk = new FileBlockDevice(path))
+                Assert.Contains("is not the disk of the snapshot", DiskSnapshots.Mismatch([disk.Seal()], [placeholder]));
+        }
+        finally
+        {
+            Delete(path);
+        }
+    }
 }

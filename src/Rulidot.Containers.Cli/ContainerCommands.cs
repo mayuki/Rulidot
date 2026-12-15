@@ -315,7 +315,7 @@ internal static class ContainerCommands
             await StartAsync(container, cancellationToken);
             Console.WriteLine(container.Id);
             return 0;
-        }, cancellationToken));
+        }, cancellationToken, startsContainer: true));
         return command;
     }
 
@@ -353,7 +353,7 @@ internal static class ContainerCommands
             bool stdin = parse.GetValue(interactive) && target.Info.OpenStdin;
             if (stdin && target.Info.Tty && !ConsoleTerminal.InputIsTerminal) throw new ContainerException("the input device is not a TTY");
             return await RunAttachedAsync(target, stdin, DetachKeys.Parse(parse.GetValue(detachKeys)), cancellationToken);
-        }, cancellationToken));
+        }, cancellationToken, startsContainer: true));
         return command;
     }
 

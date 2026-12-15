@@ -88,7 +88,11 @@ Milestones M0–M7 of the design document work, and the precompiled kernel of M8
 - **Snapshots**: a running machine is saved (its memory without the pages the kernel reports free: 23 MiB of a
   256 MiB base shell, in 25 ms) and resumed in another machine or process, its programs where they were, host
   directories still mounted with the files the guest has open. Disks are not copied but checked: a restore refuses a
-  disk written since the snapshot.
+  disk written since the snapshot. A machine can be saved with a placeholder for a disk
+  (`PlaceholderBlockDevice`) and resumed many times, each time with another disk in its place: the containers'
+  machines start so, resumed from a booted machine that the first of them saved, in a third of a boot's time.
+  A restore has its first program's result after 25 to 34 ms in a process that has run machines, a boot after
+  105 to 136 ms ([docs/architecture.md](docs/architecture.md), Start-up).
 - A public API, `LinuxMachine`.
 
 Not supported yet: pty sessions over vsock, signals and raw terminals for host commands, sound and the other devices,
@@ -379,7 +383,8 @@ images are pulled (their linux/arm64 variants, from Docker Hub, ghcr.io, mcr.mic
 with the credentials of `docker login`) and kept in a store (`RULIDOT_CONTAINERS_DIR`, default
 `~/.local/share/rulidot/containers`), each layer made an erofs image that every container's root shares (under
 an overlay), and containers run, each in a helper process of its own (so they outlive the command that starts
-them), with volumes, bind mounts and tmpfs, files copied in and out, published TCP and UDP ports, networks on which
+them) and in a machine that is resumed from a saved one of its shape instead of booted (a template in the store,
+made by the first container; `RULIDOT_CONTAINERS_TEMPLATES=0` boots every machine), with volumes, bind mounts and tmpfs, files copied in and out, published TCP and UDP ports, networks on which
 containers reach each other by name, alias and address (TCP and UDP), terminals (`-it`), health checks and restart policies; the daemon serves the Docker Engine API to the `docker` CLI,
 to Testcontainers and to Aspire:
 
@@ -492,7 +497,7 @@ var ping = await redis.ExecAsync(["redis-cli", "ping"]);
 | `tests/guest` | .NET programs for the guest (runtime checks, an ASP.NET Core app), built into `artifacts/guest` |
 | `kernel/` | The kernel (`unkernel.wasm`: upstream's, built with the patches in `patches/`) and its CIL (`unkernel.cil.dll`, and `unkernel.smp.cil.dll` for several CPUs), GPL-2.0, with where their source is (`SOURCE.md`) |
 | `upstream/manifest.json` | The upstream commit and release the kernel is built from, and hashes |
-| `eng/` | The CLIs' .NET tool and single-file settings (`RulidotTool.targets`), the packages' README (`package/`), `pack.sh` and `publish-binary.sh` for releases; scripts that build and update the kernel, build the Native AOT guest program and Rulidot's `docker` (`build-docker-cli.sh`), fetch the guest SDK and fetch virglrenderer; spikes (`host-commands-spike.cs`, the checks behind docs/host-commands.md) |
+| `eng/` | The CLIs' .NET tool and single-file settings (`RulidotTool.targets`), the packages' README (`package/`), `pack.sh` and `publish-binary.sh` for releases; scripts that build and update the kernel, build the Native AOT guest program and Rulidot's `docker` (`build-docker-cli.sh`), fetch the guest SDK and fetch virglrenderer; spikes (`host-commands-spike.cs`, the checks behind docs/host-commands.md); `start-bench.cs`, what a machine's and a container's start takes, and `aot/`, a spike of `rulidot` as a Native AOT executable with the kernel linked in (docs/architecture.md, Start-up) |
 
 ## Packages
 
@@ -517,7 +522,9 @@ eng/publish-binary.sh rulidot linux-x64 0.1.0 artifacts/binaries
 The kernel is in the file. The host reads the kernel, its CPU and (for the precompiled kernel) the runtime's
 assemblies as files, so the executable extracts its content the first time it starts (about 100 MB, under `~/.net`,
 `%TEMP%\.net` on Windows, or `DOTNET_BUNDLE_EXTRACT_BASE_DIR`) and runs from there
-(`IncludeAllContentForSelfExtract`, `eng/RulidotTool.targets`).
+(`IncludeAllContentForSelfExtract`, `eng/RulidotTool.targets`). The tools' own code is precompiled in it
+(ReadyToRun), which is most of what a short command's start takes otherwise: `rulic run` of a small container is
+0.5 s as such a file and 0.9 s as a build of the repository (`-p:PublishReadyToRun=false` leaves it out).
 
 | Package | Project | License |
 |---|---|---|

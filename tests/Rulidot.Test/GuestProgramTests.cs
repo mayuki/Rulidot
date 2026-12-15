@@ -16,6 +16,19 @@ public class GuestProgramTests(BootedMachine booted) : IClassFixture<BootedMachi
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    /// <summary>
+    /// The guest's server is not up when a machine starts, and the host asks until it is: every few milliseconds
+    /// while a boot would have it up any moment (what the host waits on top comes after the boot), seldom later.
+    /// </summary>
+    [Fact]
+    public void TheServerIsAskedOftenWhileTheGuestBootsAndSeldomLater()
+    {
+        Assert.Equal(TimeSpan.FromMilliseconds(2), Kwtty.RetryDelay(TimeSpan.Zero));
+        Assert.Equal(TimeSpan.FromMilliseconds(2), Kwtty.RetryDelay(TimeSpan.FromMilliseconds(999)));
+        Assert.Equal(TimeSpan.FromMilliseconds(20), Kwtty.RetryDelay(TimeSpan.FromSeconds(1)));
+        Assert.Equal(TimeSpan.FromMilliseconds(100), Kwtty.RetryDelay(TimeSpan.FromSeconds(10)));
+    }
+
     [Fact]
     public async Task OutputAndExitCode()
     {

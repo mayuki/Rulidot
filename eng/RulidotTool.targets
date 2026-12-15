@@ -19,6 +19,11 @@
     with the kernel in it. The host reads the kernel, the kernel's CPU and, for the precompiled kernel, the runtime's
     assemblies as files, so the file extracts all of its content when it first starts (IncludeAllContentForSelfExtract:
     under ~/.net, %TEMP%\.net on Windows, or DOTNET_BUNDLE_EXTRACT_BASE_DIR) and runs from there.
+
+    The tools' own assemblies are in it with their code precompiled (ReadyToRun; -p:PublishReadyToRun=false leaves
+    that out): a command is a new process each time, and what the runtime's JIT would compile as the command gets
+    going is most of what a short command takes. rulic run of a small container took 0.82 s without it and 0.50 s
+    with it, rulic ps 0.14 s and 0.09 s, for 6 MB more of file (docs/architecture.md, Start-up).
   -->
   <PropertyGroup Condition="'$(RulidotSingleFile)' == 'true'">
     <PublishSingleFile>true</PublishSingleFile>
@@ -26,6 +31,7 @@
     <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <RulidotKernelExcludeFromSingleFile>false</RulidotKernelExcludeFromSingleFile>
+    <PublishReadyToRun Condition="'$(PublishReadyToRun)' == ''">true</PublishReadyToRun>
   </PropertyGroup>
 
   <PropertyGroup>

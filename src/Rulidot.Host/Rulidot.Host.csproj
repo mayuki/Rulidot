@@ -30,6 +30,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Rulidot" />
+    <!-- (the start trace: StartTrace) -->
+    <InternalsVisibleTo Include="Rulidot.Containers" />
     <InternalsVisibleTo Include="Rulidot.Host.Test" />
     <InternalsVisibleTo Include="Rulidot.Test" />
   </ItemGroup>
