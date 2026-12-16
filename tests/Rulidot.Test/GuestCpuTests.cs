@@ -78,6 +78,7 @@ public class GuestCpuTests
                 Assert.True(cpu["instructionsInterpreted"] > cpu["instructionsNotInBlocks"], "nothing was interpreted before its block was made");
                 break;
             default:
+                if (BootedMachine.RunsUnchanged(runner)) break;
                 Assert.SkipUnless(runner.Contains("x64 code") || runner.Contains("arm64 code"), $"this process has no engine that makes machine code: {runner}");
                 Assert.True(cpu["blocks"] > 0, "no block was made");
                 Assert.True(cpu["instructionsInBlocks"] > 100_000_000, $"only {cpu["instructionsInBlocks"]:N0} instructions ran as machine code");
@@ -88,13 +89,16 @@ public class GuestCpuTests
     [Fact]
     public async Task MachineCodeComputesWhatTheInterpreterComputes()
     {
-        var translated = await RunAsync(engine: true);
+        var translated = await RunAsync(GuestCpuEngine.Default);
         Assert.SkipWhen(translated.Cpu is null, "no guest CPU engine on this host");
         var cpu = translated.Cpu!;
-        Assert.True(cpu["blocks"] > 0, "no block was translated");
-        Assert.True(cpu["instructionsInBlocks"] > 100_000_000, $"only {cpu["instructionsInBlocks"]:N0} instructions ran as machine code");
-        // What the engine has no translation for is rare in such programs: the interpreter's share stays small
-        Assert.True(NotInBlocks(cpu) * 100 < cpu["instructionsInBlocks"], $"{NotInBlocks(cpu):N0} instructions ran outside the blocks, of {cpu["instructionsInBlocks"]:N0}");
+        if (!BootedMachine.RunsUnchanged(translated.Runner))
+        {
+            Assert.True(cpu["blocks"] > 0, "no block was translated");
+            Assert.True(cpu["instructionsInBlocks"] > 100_000_000, $"only {cpu["instructionsInBlocks"]:N0} instructions ran as machine code");
+            // What the engine has no translation for is rare in such programs: the interpreter's share stays small
+            Assert.True(NotInBlocks(cpu) * 100 < cpu["instructionsInBlocks"], $"{NotInBlocks(cpu):N0} instructions ran outside the blocks, of {cpu["instructionsInBlocks"]:N0}");
+        }
         Assert.StartsWith("421.208834342082 1.782438e+05\n", translated.Output);
 
         // The engine's interpreter alone: it makes no blocks then
@@ -120,14 +124,14 @@ public class GuestCpuTests
     [Fact]
     public async Task SeveralCpusRunMachineCodeAndComputeWhatOneComputes()
     {
-        async Task<(string Output, IReadOnlyDictionary<string, long>? Cpu, int Cpus)> RunAsync(int cpus)
+        async Task<(string Output, IReadOnlyDictionary<string, long>? Cpu, int Cpus, string Runner)> RunAsync(int cpus)
         {
             await using var m = BootedMachine.CreateOrSkip(o => o with { Cpus = cpus });
             await m.StartAsync(Token);
             var options = new GuestProcessOptions { Timeout = Minutes(3), ConnectTimeout = Minutes(3) };
             var r = await m.ExecuteAsync("sh", ["-c", Together], options, Token);
             Assert.Equal(0, r.ExitCode);
-            return (r.StandardOutput, m.GuestCpuCounters, m.CpusStarted);
+            return (r.StandardOutput, m.GuestCpuCounters, m.CpusStarted, m.GuestCodeRunner);
         }
 
         var two = await RunAsync(2);
@@ -135,8 +139,11 @@ public class GuestCpuTests
         Assert.SkipWhen(two.Cpus == 1, "the kernel file carries no SMP kernel");
         Assert.StartsWith("2\n", two.Output);
         var cpu = two.Cpu!;
-        Assert.True(cpu["instructionsInBlocks"] > 100_000_000, $"only {cpu["instructionsInBlocks"]:N0} instructions ran as machine code");
-        Assert.True(NotInBlocks(cpu) * 100 < cpu["instructionsInBlocks"], $"{NotInBlocks(cpu):N0} instructions ran outside the blocks, of {cpu["instructionsInBlocks"]:N0}");
+        if (!BootedMachine.RunsUnchanged(two.Runner))
+        {
+            Assert.True(cpu["instructionsInBlocks"] > 100_000_000, $"only {cpu["instructionsInBlocks"]:N0} instructions ran as machine code");
+            Assert.True(NotInBlocks(cpu) * 100 < cpu["instructionsInBlocks"], $"{NotInBlocks(cpu):N0} instructions ran outside the blocks, of {cpu["instructionsInBlocks"]:N0}");
+        }
 
         var one = await RunAsync(1);
         Assert.StartsWith("1\n", one.Output);
@@ -182,6 +189,7 @@ public class GuestCpuTests
             Assert.Contains($"ok   {check} ", r.StandardOutput);
         Assert.EndsWith("0 failure(s)\n", r.StandardOutput);
         var cpu = machine.GuestCpuCounters!;
+        if (BootedMachine.RunsUnchanged(machine)) return;
         Assert.True(NotInBlocks(cpu) * 20 < cpu["instructionsInBlocks"], $"{NotInBlocks(cpu):N0} instructions ran outside the blocks, of {cpu["instructionsInBlocks"]:N0}");
     }
 }

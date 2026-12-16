@@ -6,8 +6,8 @@ in the machine. It takes the guest's SVCs and aborts, and passes the system call
 timer or the host ends the slices. Whether that pays depends on numbers that had not been measured on Arm. This
 program measures them ([Measured](#measured), below). It is not part of the solution.
 
-It makes a partition with one virtual processor and the GICv3 that WHP needs on Arm, in this process and without
-administrator rights. Its memory holds the code of [guest.asm](guest.asm), stage-1 tables and a mailbox page.
+It makes a partition with two virtual processors (most measurements use the first alone) and the GICv3 that WHP needs on Arm, in this process and without
+administrator rights. Its memory holds the code of [guest.asm](guest.asm), stage-1 tables and a mailbox page for each processor.
 Every address there is both the virtual and the guest physical one. The code runs at EL1 with the MMU on: vectors,
 calls into EL0, and handlers for SVC, data aborts and the virtual timer's interrupt.
 
@@ -19,13 +19,18 @@ calls into EL0, and handlers for SVC, data aborts and the virtual timer's interr
 | `mmio` | A write to a page the partition does not have: an exit, the PC stepped, and a run again (what an emulated device costs) |
 | `regs` | WHvSet/GetVirtualProcessorRegisters: the PC alone, and X0-X17 at once |
 | `s2` | A read of a page the partition does not have yet. The host maps that one page and runs again. |
+| `touch` | The first access to a page of the partition's memory, which no exit tells of; and WHvAdviseGpaRange, which gives the hypervisor pages beforehand |
+| `sysreg` | The privileged instructions of a way into EL0 and back, one by one: which of them the hypervisor takes shows in the time |
 | `svc` | SVC from EL0 to the shim and ERET back, inside the machine (the null system call) |
 | `fault` | A data abort from EL0 that the shim answers by writing a descriptor, inside the machine |
 | `spin` | A word through the mailbox from a host thread to EL1 spinning in the machine, and back: no exits |
-| `syscall` | SVC from EL0 passed by the shim through the mailbox to a host thread and answered: a system call without an exit |
+| `syscall` | SVC from EL0 passed by the shim through the mailbox to a host thread and answered: a system call without an exit; then on both processors at once, with a host thread each |
 | `cancel` | How soon WHvCancelRunVirtualProcessor stops a running processor, and how soon WHvRunVirtualProcessor has it running again |
-| `timer` | The virtual timer's interrupt (PPI 27 through the GICv3) taken from EL0 every 1 ms and every 100 µs. It reports how late each one comes and what EL0 loses to it. |
-| `compute` | The same functions in this process and at EL0 in the machine: a dependent multiply, random reads in 1 MiB and in 64 MiB (TLB misses through both stages), sequential reads. It reports both times and checks that the results are the same. |
+| `kick` | WHvRequestInterrupt to a processor that runs EL0: an SGI, and an SPI that the guest has routed to itself; and the SPI to a processor that sleeps in WFI |
+| `timer` | The virtual timer's interrupt (PPI 27 through the GICv3) taken from EL0 every 1 ms and every 100 µs: how late each one comes, and what EL0 loses to it, by runs of the same work with and without interrupts by turns |
+| `broadcast` | One broadcast TLB invalidation (TLBI ...IS, DSB ISH) by what the other processor does meanwhile, in a partition of its own each time: whether it ends, and when |
+| `tlbi` | TLB invalidations of a page and of everything, local and broadcast, many times; and a page taken from a processor that reads it all the time, until that one has faulted and mapped it again |
+| `compute` | The same functions in this process and at EL0 in the machine, by turns on one logical processor after another: a dependent multiply, random reads in 1 MiB and in 64 MiB (with pages and with 2 MiB blocks in stage 1, and on the host's large pages where the process may have them), sequential reads. It checks that the results are the same, and says how much of either's time something else took. |
 
 The guest's own times come from CNTVCT_EL0, which keeps counting while the processor is out. A time per exit
 therefore includes the exit. The host's times come from Stopwatch. Each measurement is the best of several rounds.
@@ -54,11 +59,18 @@ On the device:
 ```powershell
 .\whp-arm64.exe | Tee-Object whp-arm64.txt
 .\whp-arm64.exe --only spin,syscall --pin 2,4     # the processor's thread on logical processor 2, the host's on 4
+.\whp-arm64.exe --pin 1,2,5,6                    # and the second processor's on 5 and 6
+.\whp-arm64.exe --only compute --on 5,9          # compute on these logical processors (default: one in four)
 .\whp-arm64.exe --quick                          # a tenth of the counts
 ```
 
+The program asks Windows for the high quality of service (`--qos high`, the default). Without it Windows may run a
+process at a lower clock to save power, and it does that to one side of a comparison only (`--qos eco` has it do so
+always: 2.9 times as long for the dependent multiply). The host's large pages need the right to lock pages in memory
+(SeLockMemoryPrivilege), which nobody has by default; without it those rows are left out.
+
 It prints the host, what WHP offers, each measurement, and at the end a table to paste back. When a measurement
-fails, the program goes on with the next one. An exception the guest did not expect is reported with its vector, ESR,
+fails, the program goes on with the next one, in a new partition. An exception the guest did not expect is reported with its vector, ESR,
 and the label in guest.asm where it happened. A run that hangs is stopped after a timeout and reported with the
 label where the processor was.
 
@@ -75,50 +87,64 @@ The mailbox's offsets are in `guest.asm` (MB_*) and in `Machine.cs` (`Mb`). The 
 
 ## Measured
 
-On a Snapdragon X (Qualcomm Oryon) under Windows 11 on Arm, with no options:
+On a Snapdragon X Elite (X1E80100, 12 Oryon cores in three clusters) under Windows 11 (26300), `--pin 1,2,5,6`, high
+quality of service. Where two whole runs differ by more than a tenth both are given. The rows of `kick`, `timer` and
+`tlbi` are from a third run on quieter processors (`--pin 9,10,5,6`).
 
 | measurement | result | details |
 |---|---|---|
-| guest | EL1 | CNTFRQ 19200000 Hz, MIDR 0x511f0011, CTR 0xb444c004 |
-| probe: HVC #0 PSCI_VERSION | hypervisor | handled by the hypervisor: X0 = 0x10001 |
-| probe: HVC #0 SMCCC_VERSION | hypervisor | handled by the hypervisor: X0 = 0x10004 |
-| probe: HVC #0 Hyper-V hypercall 0 | hypervisor | handled by the hypervisor: X0 = 0xffffffffffffffff |
-| probe: HVC #0 vendor function 0x86000000 | hypervisor | handled by the hypervisor: X0 = 0xffffffff |
-| probe: HVC #1 | exit | exit to this process: immediate 1, X0 0x0; the exit's PC at the HVC/SMC, the register at the HVC/SMC; the guest then saw X0 0x5a5a |
-| probe: SMC #0 PSCI_VERSION | hypervisor | handled by the hypervisor: X0 = 0x10001 |
-| HVC answered by the hypervisor (PSCI_VERSION) | 302 ns | 200000 calls; host's clock 302 ns |
-| HVC #1: exit to this process and back | 25.1 μs | 20000 calls, the PC stepped by this process; host's clock 25.1 μs |
-| write to an unmapped page: exit to this process and back | 24.7 μs | 20000 writes, the PC stepped by this process (the exit's PC at the store, syndrome 0x93df8046); host's clock 24.7 μs |
-| set PC | 11.0 μs | 20000 times, the processor stopped |
-| get PC | 11.3 μs |  |
-| get X0-X17 at once | 20.2 μs |  |
-| set X0-X17 at once | 16.5 μs |  |
-| stage 2 fault: exit, map a page, run again | 37.3 μs | 256 pages; the map alone 10.3 μs, an unmap 15.0 μs |
-| SVC from EL0 to EL1 and back in the VM | 19.6 ns | 5000000 calls; host's clock 19.6 ns |
-| data abort from EL0 mapped by EL1, in the VM | 128 ns | 256 pages a round, best of 20; the read alone 2.4 ns |
-| mailbox round trip, host thread to EL1 spinning in the VM | 89.7 ns | 200000 round trips, best of 3: 116 ns, 89.7 ns, 90.3 ns |
-| SVC from EL0 answered by a host thread through the mailbox | 93.5 ns | 200000 calls, best of 3; host's clock 94.1 ns |
-| WHvCancelRunVirtualProcessor until WHvRunVirtualProcessor returns | 8000 ns | 300 times: 10% 7700 ns, 90% 11.5 μs, max 1485.4 μs |
-| WHvRunVirtualProcessor again until the guest runs | 18.0 μs | 10% 17.7 μs, 90% 25.0 μs, max 367.9 μs |
-| virtual timer every 1000 μs: deadline to handler | 36.0 μs | 200 interrupts in 207194.7 μs; latest 4168.3 μs; EL0 lost -25643.4 ns an interrupt |
-| virtual timer every 100 μs: deadline to handler | 15.4 μs | 1000 interrupts in 115393.6 μs; latest 2597.0 μs; EL0 lost 5750 ns an interrupt |
-| compute: dependent multiply (no memory) | 1.088x | in the VM 409.3 ms, in this process 376.3 ms; same result |
-| compute: random reads in 1 MiB | 1.084x | in the VM 195.1 ms, in this process 179.9 ms; same result |
-| compute: random reads in 64 MiB | 1.251x | in the VM 1528.7 ms, in this process 1222.2 ms; same result |
-| compute: sequential reads of 64 MiB | 1.080x | in the VM 92.3 ms, in this process 85.4 ms; same result |
+| HVC #0: PSCI_VERSION, SMCCC_VERSION, Hyper-V's hypercall, a vendor function; SMC #0 | the hypervisor answers | 284–327 ns for PSCI_VERSION |
+| HVC #1: exit to this process and back | 22–25 µs | the exit's PC is at the HVC; stepped by this process |
+| write to an unmapped page: exit to this process and back | 26 µs | the same |
+| set PC; get PC; get X0-X17 at once; set X0-X17 at once | 12, 12, 21 and 18 µs | the processor stopped |
+| stage 2 fault: exit, map a page, run again | 38–44 µs | the map alone 10–12 µs, an unmap 13–17 µs |
+| first read of a page in the VM | 17–18 µs | whether the host has written it before or not |
+| WHvAdviseGpaRange (populate), and the first read then | 15 µs for 16 pages, 4.6 µs for one; 60 ns | 0.8–1.2 µs a page for 16 pages and more |
+| MRS CNTVCT_EL0; MSR CNTV_CVAL_EL0; MSR CNTV_CTL_EL0, at EL1 in the VM | 0.32, 0.35 and 0.37 µs | the hypervisor takes them |
+| ISB; MSR FPCR; MSR TPIDR_EL0; MRS ICC_IAR1_EL1; DMB ISH | 8, 3, 2, 3 and 2 ns | it does not take these |
+| SVC from EL0 to EL1 and back in the VM | 22 ns | |
+| data abort from EL0 mapped by EL1, in the VM | 127 ns | |
+| mailbox round trip, host thread to EL1 spinning in the VM | 77 ns | |
+| SVC from EL0 answered by a host thread through the mailbox | 77 ns | median 83–94 ns |
+| the same on two processors at once, a host thread each | 92–102 ns | the slower of the two; median 134–148 ns |
+| WHvCancelRunVirtualProcessor until WHvRunVirtualProcessor returns | 10 µs | 90% 12 µs, max 0.5 ms |
+| WHvRunVirtualProcessor again until the guest runs | 19 µs | 90% 20–23 µs |
+| WHvRequestInterrupt, SGI 1 | no interrupt | accepted; nothing came in 1 s, with DestinationAddress the processor's MPIDR affinity |
+| WHvRequestInterrupt, SPI 32 to a processor at EL0, until its handler has run | 4.0 µs | 90% 4.1 µs, max 55 µs; the call alone 3.1 µs |
+| the same to a processor in WFI | 270 µs | 90% 310 µs, max 7.9 ms; on the busier processors a median of 320–440 µs and 90% at 3.8–4.9 ms |
+| virtual timer every 1 ms: deadline to handler | 0.57 µs | 90% 0.63 µs, 99% 10 µs, max 8.3 ms |
+| virtual timer every 100 µs: deadline to handler | 0.52 µs | 99% 0.63 µs, max 80 µs |
+| what EL0 loses to one timer interrupt | 1.4 µs | 15 runs, 1.2 to 1.6 µs (every 100 µs; every 1 ms is too few to say) |
+| one TLBI VAE1IS or VMALLE1IS with DSB ISH, the other processor never run, computing or in WFI | 1–9 µs | the first of its kind in a partition, by a counter of 52 ns |
+| the same, the other processor stopped by an exit or by a cancel | **never ends** | not in the 2 s it was given; when the other one is run again, after 200 ms, it ends then |
+| TLBI VAE1, DSB NSH, ISB | 55–92 ns | |
+| TLBI VAE1IS, DSB ISH, ISB | 0.2–0.6 µs | while the other processor computes 0.3–0.7 µs |
+| TLBI VMALLE1, DSB NSH, ISB | 1.4 µs | while the other processor computes 1.4–4.4 µs |
+| TLBI VMALLE1IS, DSB ISH, ISB | 1.6–1.7 µs | while the other processor computes 1.7–5.1 µs |
+| IC IVAU, DSB ISH, ISB | 12 ns | it does not wait for a processor that is stopped; the first one takes 60–190 µs |
+| a page taken from a processor that reads it, until it has faulted and mapped the page again | 1.0–1.6 µs | 100,000 times, as many faults: the broadcast arrives |
+| compute on processors 5 and 9: dependent multiply | 1.007x | in the VM for in this process, medians of 7 by turns; 1.006–1.011 in the four |
+| random reads in 1 MiB | 1.006x | 1.003–1.007 |
+| random reads in 64 MiB | 1.008x | 0.93–1.011 |
+| random reads in 64 MiB, 2 MiB blocks in stage 1 | 1.011x | 0.986–1.020 |
+| sequential reads of 64 MiB | 1.008x | 1.007–1.016 |
+| time taken away by something else | 0.9–1.1% in the VM, 0.1–1.0% in this process | 600 gaps of more than 1 µs a second in either |
 
 What it means for the engine is in [docs/guest-cpu-engine.md](../../docs/guest-cpu-engine.md) ("Or nothing
-translated"): only a design without exits can pay. How to read some of the rows:
+translated", and "The guest's code unchanged on Windows on Arm", which is made by these numbers): only a design without
+exits can pay, and it pays. How to read some of the rows:
 
-- An exit and back costs 25 µs. About 11 µs of that is the call that steps the PC, which the exit leaves at the HVC
-  or the store. HVC #0 never leaves the hypervisor and costs 0.3 µs.
-- The timer's rows are means, and one late interrupt in each run pulls them up. Without it they are 15.2 µs and
-  12.8 µs.
-- "EL0 lost" compares the run with a run without interrupts, which was not steady. The negative value at 1 ms shows
-  that it cannot be trusted.
-- `compute` runs the host's side on the main thread, on no processor in particular. The machine's side runs on a
-  thread of its own (on `--pin`'s first processor, if given). The 8 % with no memory at all may come from the two
-  sides running on clusters with different clocks.
+- An exit and back costs 22 to 26 µs. About 12 µs of that is the call that steps the PC, which the exit leaves at the
+  HVC or the store. HVC #0 never leaves the hypervisor and costs 0.3 µs.
+- **The machine does not slow a computation.** An earlier version of this program, without pinning, had 1.08 times
+  for everything and 1.25 times for random reads in 64 MiB. By turns on one processor that is gone, and the machine
+  takes 1% more; the same multiply takes 355 ms at one time and 730 ms at another, in the machine and in the process
+  alike, so what the earlier version compared was most likely two clocks. Something else takes about as much from the
+  machine (the gaps) as it is behind. Blocks in stage 1 change nothing at 64 MiB. Processor 1, where this machine's other programs run, has the same ratios with more noise (0.95–1.09).
+- **A broadcast TLBI waits for every processor that has run and is not running.** Its DSB ends only when that one runs
+  again. A processor that has never run, runs, or sleeps in WFI does not hold it up.
+- The timer is as good as the processor it is on: the late ones are the host's own work in between. The earlier
+  version reported means (36 and 15 µs), which a few of these pulled up.
 
 ## What came from headers and QEMU
 
@@ -131,6 +157,10 @@ context, WHV_ARM64_IC_PARAMETERS and the register names. The partition is set up
 - GicrBaseGpa set on the processor
 - the PC stepped by the host after an MMIO exit
 
-All of it worked as written on the Snapdragon X, and the GICv3 delivered the timer's PPI 27. `probe` found what HVC
+WHV_INTERRUPT_CONTROL for Arm (32 bytes; Asserted is bit 34 of the second word) is from WHvRequestInterrupt's page in
+Microsoft's documentation, and QEMU and OpenVMM fill it in so for SPIs. None of them says how an SGI names its
+processor, and it did not work with the affinity in DestinationAddress.
+
+All of it but the SGI worked as written on the Snapdragon X, and the GICv3 delivered the timer's PPI 27. `probe` found what HVC
 does there. HVC #0 and SMC #0 are answered by the hypervisor (PSCI, SMCCC, Hyper-V's hypercalls). HVC #1 exits to
 this process with the PC still at the HVC, so the host steps it, as after an MMIO exit.

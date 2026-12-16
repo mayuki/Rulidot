@@ -5,9 +5,11 @@ namespace Rulidot.Test;
 
 /// <summary>
 /// The guest's code unchanged in a virtual machine of the host's hypervisor (<see cref="LinuxMachineOptions.Hypervisor"/>
-/// on macOS on Apple silicon; docs/guest-cpu-engine.md, The guest's code unchanged on macOS). The kernel and its
+/// on macOS on Apple silicon and on Windows on Arm; docs/guest-cpu-engine.md, The guest's code unchanged on macOS, and
+/// on Windows on Arm). The kernel and its
 /// programs are what they are on the engine's own ways of running them, whose output this is held against. Skipped
-/// where the process can have no virtual machine: this test's executable is signed for one by the build.
+/// where the process can have no virtual machine: on macOS this test's executable is signed for one by the build; on
+/// Windows another test's machine may have the one that a process can have at a time.
 /// </summary>
 public class UnchangedCodeTests
 {
@@ -42,16 +44,17 @@ public class UnchangedCodeTests
     [InlineData(GuestCpuHypervisorMode.Efficiency, 4)]
     public async Task ProgramsComputeWhatTheyDoWithoutAVirtualMachine(GuestCpuHypervisorMode mode, int cpus)
     {
-        Assert.SkipUnless(OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64, "the guest's code runs unchanged on macOS on Apple silicon");
+        Assert.SkipUnless((OperatingSystem.IsMacOS() || OperatingSystem.IsWindows()) && RuntimeInformation.ProcessArchitecture == Architecture.Arm64, "the guest's code runs unchanged on macOS on Apple silicon and on Windows on Arm");
         var unchanged = await RunAsync(o => o with { Hypervisor = GuestCpuHypervisor.Auto, HypervisorMode = mode, Cpus = cpus });
-        Assert.SkipUnless(unchanged.Runner.Contains("Hypervisor.framework"), $"this process can have no virtual machine: {unchanged.Runner}");
+        Assert.SkipUnless(unchanged.Runner.Contains("unchanged in a virtual machine"), $"this process can have no virtual machine: {unchanged.Runner}");
+        Assert.SkipWhen(OperatingSystem.IsWindows() && unchanged.Cpu["blocks"] != 0, "another machine of this process had the virtual machine");
         // Nothing is made of the guest's code, and next to nothing is interpreted
         Assert.Equal(0, unchanged.Cpu["blocks"]);
         Assert.True(unchanged.Cpu["instructionsInBlocks"] > 50_000_000, $"only {unchanged.Cpu["instructionsInBlocks"]:N0} ns of the guest's code");
         Assert.True(unchanged.Cpu["instructionsInterpreted"] * 10 < unchanged.Cpu["instructionsInBlocks"], $"{unchanged.Cpu["instructionsInterpreted"]:N0} instructions were interpreted");
 
         var asEver = await RunAsync(o => o with { Hypervisor = GuestCpuHypervisor.Off });
-        Assert.DoesNotContain("Hypervisor.framework", asEver.Runner);
+        Assert.DoesNotContain("virtual machine", asEver.Runner);
         Assert.Equal(asEver.Output, unchanged.Output);
         Assert.Contains("caught\n3\n139\n", unchanged.Output);
     }
