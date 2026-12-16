@@ -157,8 +157,11 @@ public sealed unsafe partial class CpuEngine
         // (and in the other pages of a region across pages)
         if (region.Others is { } others)
             foreach (var (page, at, count) in others)
-                for (int d = 0; d < count; d++)
-                    if (*(uint*)(page.Source + _arena[at + 2 * d]) != _arena[at + 2 * d + 1]) return;
+            {
+                ReadOnlySpan<uint> deps = Arena(at, 2 * count);
+                for (int d = 0; d < deps.Length; d += 2)
+                    if (*(uint*)(page.Source + deps[d]) != deps[d + 1]) return;
+            }
         nint old = b.Entry;
         b.Entry = entry;
         if (b.Incoming is { } cells)

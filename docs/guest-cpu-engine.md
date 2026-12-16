@@ -682,6 +682,85 @@ So a second pass over a hot block or loop has little to take away here. What cos
 every pointer followed and one block's worth of bookkeeping for every 20 instructions, and neither depends on
 how well a block is translated.
 
+### Machine code of hot code only
+
+A block was made the first time its code was reached. While the .NET SDK builds a project in the guest (Debian,
+2 GiB; `dotnet new console`, `build`, `build --no-incremental`, `run`: 46 s, 27.7 G guest instructions) that was
+1.2 M blocks of 10 M instructions, 327 MiB of code and 168 MiB of stubs, and the host process peaked at
+1,670 MiB where the guest's own memory was 340 MiB of it. The rest, at the peak:
+
+- **The code cache, 510 MiB.** Not dead code, for the most part: of what had been made, the pages whose slots
+  were filled in the last second held 60 to 130 MiB, in the last ten seconds half. So a smaller cache
+  (`RULIDOT_CPU_CACHE_MB=128`: 1,020 MiB at the peak) makes the same code again and again, 6.2 s of translating
+  for 4.1.
+- **The runtime's heap, 660 MiB**, 380 MiB of it in use after a collection: a record a block (150 bytes, 1.2 M
+  of them), a page's blocks by their pc, the words every block was made from (one array of 64 MiB that had
+  doubled as it grew) and the sites of the jumps that leave (another). The rest was what a collection would have
+  freed, had one come: the heap had seven in the run, for 700 MiB allocated, half of it arrays of bytes, one
+  for every vsock packet of a file read over 9P and one more for the write that the packets were cut from.
+
+Most of what a guest runs, it runs a few times: a runtime starting in one process after another, a method
+before the runtime compiles it again. With `CpuEngineOptions.NativeHot` (`RULIDOT_CPU_HOT`; the kernel's host
+has 8, 0 is a block the first time) code is counted where the engine reaches it and run by the engine's own
+interpreter till it has been reached so often, as for blocks made as CIL (Hot code only, compiled in the
+background, below), and with the same counts of a page. The same script, three runs each in turns:
+
+| `RULIDOT_CPU_HOT` | Blocks | Translating | Interpreted | A run | Host's peak RSS |
+|---|---|---|---|---|---|
+| 0 | 1.24 M | 4.4 s | 0.01% of the instructions | 46.2, 46.6, 42.3 s | 1,669–1,691 MiB |
+| 4 | 0.53 M | 2.3 s | 0.06% | 47.1, 40.9, 41.5 s | 1,234–1,282 MiB |
+| 8 | 0.42 M | 1.9 s | 0.11% | 47.9, 46.0, 41.7 s | 1,125–1,158 MiB |
+| 16 | 0.35 M | 1.6 s | 0.19% | 43.9, 44.4, 45.3 s | 1,081–1,111 MiB |
+
+Two thirds of the blocks were of code reached fewer than eight times. An instruction interpreted so costs some
+40 ns with the way round the run loop and one translated 0.4 µs, so the time is the same within what the runs
+differ by, up to 16; 64 (in a first form, which counted a jump's target twice) was 50 s. A loop of 400 `fork`s
+with `ls`, and `md5sum`, `awk`, `sort` and `gzip` in a row, take 3.0 to 3.4 s with 0, 8 or 16 alike. Not for arm64
+code so far (what the interpreter is given of a stretch comes from the x64 translator's tables) nor in a virtual
+machine. A page's counts are 2 KiB (47 MiB of the heap in this run), which is what the tier costs.
+
+With it, and beside it:
+
+- **The words blocks are made from, and the sites, in chunks** (`CpuEngine.ArenaAdd`, `Chunked`): nothing is
+  copied when they grow, and the large object heap keeps no holes of the arrays before.
+- **A block's record without what only blocks made as CIL have** (their method, the cells linked to them, a
+  region's blocks): beside the block where there is any, 60 bytes less where there is not.
+- **A write to a vsock connection goes out from the caller's memory** as far as the guest's credit allows, and
+  a packet of data is written into an array of the pool's that comes back when the guest has taken it
+  (`VsockHost.SendPooled`): 715 MiB allocated in the run became 230.
+
+Together, against the engine as it was (main, 9e4af00), each workload three times in turns on four cores of a
+Xeon, one guest CPU, `-v`; a run's time with the boot, and the host process's peak RSS:
+
+| | As it was | Now | Now, with `RULIDOT_CPU_HOT=0` |
+|---|---|---|---|
+| The base shell's loop, awk, sort, md5sum and gzip, twice (`os/shell-work.sh`) | 8.9–10.5 s, 190–194 MiB | 9.2–10.2 s, 186–187 MiB | 9.5–10.4 s, 187–190 MiB |
+| Four loops of 1,500 process starts (`os/shell-loops.sh`) | 2.2–2.8 s, 177–179 MiB | 2.2–2.9 s, 173–177 MiB | 2.5–3.8 s, 174–177 MiB |
+| The .NET SDK (`sdk-bench.sh`) | 46.2–50.7 s, 1,782–1,837 MiB | 42.8–47.4 s, 959–987 MiB | 43.5–48.9 s, 1,453–1,491 MiB |
+| Node.js 26 (`node/node-bench.sh`) | 11.2–12.3 s, 706–713 MiB | 11.0–12.2 s, 579 MiB | 11.0–11.7 s, 628–631 MiB |
+| Six pages in headless Chromium 156 (`browser/browser-bench.sh`) | 29.3–32.2 s, 1,353–1,385 MiB | 28.5–31.8 s, 1,092–1,116 MiB | 31.1–33.3 s, 1,220–1,233 MiB |
+| Speedometer 3.1, one iteration (`eng/browser-bench`) | 1.021 (1.016–1.030), 56 s, 2,250 MiB | 1.039 (0.986–1.083), 53 s, 1,639 MiB | 0.990 (two runs), 56 s, 1,980 MiB |
+
+The SDK's blocks are 0.43 M for 1.36 M (210 MiB of code and stubs for 553), the pages' 0.32 M for 0.48 M,
+Node.js's 0.17 M for 0.26 M. The steps take the same within what the runs differ by; the one that came out
+slower three times of three is the first page of plain JavaScript (`js.html`: 3.1 to 3.5 s for 2.5 to 2.9, and
+as much with `RULIDOT_CPU_HOT=0`), and four more runs of each in turns, with the first commit's build among
+them, did not show it again (3.0 to 4.1 s for 2.7 to 3.5; the pages together 29.3 to 35.0 s for 28.2 to 34.7).
+
+The other engines have what is beside the tier only, once or twice each: blocks made as CIL (`--cpu-engine il`)
+take 158 and 176 s for the SDK where they took 151 and 165, 2.5 GiB at the peak as before, 36 s for Node.js's
+34 (1,244 MiB for 1,276), 152 s for the pages' 165 (2,088 MiB for 2,231), and score 0.177 in Speedometer (290 s,
+5.6 GiB); the interpreter alone (`--cpu-engine interpreter`) 152 s for the SDK's 160, with 629 MiB for 687, 93 s
+for the shell's 86, and, measured now only, 48 s and 465 MiB for Node.js and 205 s and 882 MiB for the pages.
+Not run: an arm64 host, Windows and macOS, a virtual machine, several CPUs, Speedometer on the interpreter.
+
+What is left at the SDK's peak: the guest's memory 340–360 MiB (24 MiB of it large pages' rounding:
+`RULIDOT_HUGEPAGES=0`), the heap some 250 MiB with 180 MiB in use (it has one or two collections in the run now,
+so nearly all that was allocated is there), the code cache 210 MiB, and the runtime with the kernel's own code
+150 MiB. `DOTNET_GCgen0size=0x1000000` took 120 MiB off the heap before these changes, at no cost in time; it is
+not among the settings the runtime documents, and `System.GC.ConserveMemory=7`, which is, changed nothing that
+the runs could tell.
+
 ### Tested
 
 - **Against Unicorn, instruction by instruction** (`eng/a64x --fuzz`): tests of one to eight instructions, random
@@ -805,9 +884,9 @@ The desktop app logs the same line, and `LinuxMachine.GuestCodeRunner` is where 
 prints the engine's counters at the end. `RULIDOT_CPU_UNTRANSLATED=file` writes every instruction word the
 interpreter was called for and how often (and `file.handback`: the translated instructions handed back);
 `RULIDOT_CPU_DUMP=prefix` the generated code and its blocks, for a profiler's samples;
-`RULIDOT_CPU_MAP`, `RULIDOT_CPU_TLB`, `RULIDOT_CPU_GROUPS=0`, `RULIDOT_CPU_CACHE_MB` and
-`RULIDOT_CPU_HUGEPAGES=0` try other register maps, TLB sizes, no access groups, another code cache and small
-pages; `RULIDOT_CPU_COUNT=1` has generated code count its host instructions (Counting host instructions,
+`RULIDOT_CPU_MAP`, `RULIDOT_CPU_TLB`, `RULIDOT_CPU_GROUPS=0`, `RULIDOT_CPU_CACHE_MB`, `RULIDOT_CPU_HOT` and
+`RULIDOT_CPU_HUGEPAGES=0` try other register maps, TLB sizes, no access groups, another code cache, another count
+before x64 code is made (0: the first time) and small pages; `RULIDOT_CPU_COUNT=1` has generated code count its host instructions (Counting host instructions,
 above) and `RULIDOT_CPU_COUNT=kinds`, on the arm64 back end, also by what they are for, with the accesses that
 were not at a multiple of their size (`RULIDOT_CPU_ALIGNED=0`: no look assumes that they are),
 `RULIDOT_CPU_ADAPT=0` leaves every address space the first register map, and `RULIDOT_CPU_ADAPT_AFTER`

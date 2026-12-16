@@ -17,7 +17,8 @@ internal sealed class VsockDevice
     private readonly Func<LinearMemory> _memory;
     private readonly Action<int> _raiseIrq;
     private readonly Lock _lock = new();
-    private readonly Queue<byte[]> _toGuest = new();
+    // (Pooled: the array is ArrayPool's, longer than the packet, and goes back there once the guest has the packet)
+    private readonly Queue<(byte[] Packet, int Length, bool Pooled)> _toGuest = new();
     private bool _closed;
     // The connections (guest port, host port) a restored kernel keeps
     private HashSet<(uint Guest, uint Host)> _keep = [];
@@ -46,7 +47,22 @@ internal sealed class VsockDevice
         lock (_lock)
         {
             if (!_enabled || _closed) return;
-            _toGuest.Enqueue(packet);
+            _toGuest.Enqueue((packet, packet.Length, false));
+        }
+        _raiseIrq(Irq);
+    }
+
+    /// <summary><see cref="Deliver"/> for a packet in an array of ArrayPool's, which is given back here.</summary>
+    public void DeliverPooled(byte[] buffer, int length)
+    {
+        lock (_lock)
+        {
+            if (!_enabled || _closed)
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+                return;
+            }
+            _toGuest.Enqueue((buffer, length, true));
         }
         _raiseIrq(Irq);
     }
@@ -57,7 +73,8 @@ internal sealed class VsockDevice
         lock (_lock)
         {
             _closed = true;
-            _toGuest.Clear();
+            while (_toGuest.TryDequeue(out var p))
+                if (p.Pooled) System.Buffers.ArrayPool<byte>.Shared.Return(p.Packet);
         }
     }
 
@@ -119,16 +136,17 @@ internal sealed class VsockDevice
 
     public int Receive(long buffer, int max)
     {
-        byte[]? packet;
+        (byte[] Packet, int Length, bool Pooled) p;
         lock (_lock)
         {
-            if (!_toGuest.TryDequeue(out packet)) return 0;
+            if (!_toGuest.TryDequeue(out p)) return 0;
         }
         if (buffer != 0)
         {
-            _memory().Write((ulong)buffer, packet.AsSpan(0, Math.Min(packet.Length, (int)(uint)max)));
+            _memory().Write((ulong)buffer, p.Packet.AsSpan(0, Math.Min(p.Length, (int)(uint)max)));
             Interlocked.Increment(ref PacketsToGuest);
         }
-        return packet.Length;
+        if (p.Pooled) System.Buffers.ArrayPool<byte>.Shared.Return(p.Packet);
+        return p.Length;
     }
 }

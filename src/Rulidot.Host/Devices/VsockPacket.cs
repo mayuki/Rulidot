@@ -42,7 +42,13 @@ internal readonly record struct VsockHeader(
     public byte[] Encode(ReadOnlySpan<byte> payload = default)
     {
         var pkt = new byte[Size + payload.Length];
-        var p = pkt.AsSpan();
+        EncodeTo(pkt, payload);
+        return pkt;
+    }
+
+    /// <summary>The same packet written to <paramref name="p"/>, which has room for it: its length.</summary>
+    public int EncodeTo(Span<byte> p, ReadOnlySpan<byte> payload)
+    {
         BinaryPrimitives.WriteUInt64LittleEndian(p, SrcCid);
         BinaryPrimitives.WriteUInt64LittleEndian(p[8..], DstCid);
         BinaryPrimitives.WriteUInt32LittleEndian(p[16..], SrcPort);
@@ -54,7 +60,7 @@ internal readonly record struct VsockHeader(
         BinaryPrimitives.WriteUInt32LittleEndian(p[36..], BufAlloc);
         BinaryPrimitives.WriteUInt32LittleEndian(p[40..], FwdCnt);
         payload.CopyTo(p[Size..]);
-        return pkt;
+        return Size + payload.Length;
     }
 }
 
