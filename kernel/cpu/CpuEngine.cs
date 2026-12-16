@@ -42,6 +42,13 @@ public unsafe interface IGuestPages
     /// ahead) changes nothing.
     /// </summary>
     bool Accessing { set { } }
+
+    /// <summary>
+    /// The guest's page tables themselves, where they are in <see cref="Memory"/> in the form of the kernel's contract with
+    /// its CPU (include/kw_emu.h, Sv48): the physical address of the first, and where in the memory physical address 0
+    /// is. For a virtual machine that walks them itself (<see cref="CpuEngineOptions.Hypervisor"/> on Windows on Arm).
+    /// </summary>
+    (ulong Root, ulong PhysicalBase)? Tables => null;
 }
 
 /// <summary>What the guest may do with a page of its memory without a fault.</summary>
@@ -116,9 +123,9 @@ public sealed class CpuEngineOptions
     /// (CpuEngine.Hypervisor.cs). x64, machine code (KernelCpu's hypervisor). Several CPUs (<see cref="Peers"/>)
     /// share the machine: a virtual processor each in one partition (one VM). Where the machine cannot be had, the
     /// engine runs its code as ever.
-    /// On macOS on Apple silicon it is the guest's own code that runs in a virtual machine (Hypervisor.framework),
-    /// unchanged, and the engine makes no blocks (CpuEngine.Unchanged.cs): with <see cref="Complete"/>, and with
-    /// <see cref="IGuestPages.Memory"/>.
+    /// On macOS on Apple silicon (Hypervisor.framework) and on Windows on Arm it is the guest's own code that runs in a
+    /// virtual machine, unchanged, and the engine makes no blocks (CpuEngine.Unchanged.cs): with
+    /// <see cref="Complete"/>, and with <see cref="IGuestPages.Memory"/> (and <see cref="IGuestPages.Tables"/> on Windows).
     /// </summary>
     public bool Hypervisor { get; init; }
     /// <summary>With <see cref="Hypervisor"/>: a machine that cannot be had is an error, not the engine's code as ever.</summary>
@@ -315,7 +322,7 @@ public sealed class CpuEnginePeers
         {
             _told = new();
             _pairs = new();
-            _machine = GuestCpu.Hypervisor.NewShare();
+            _machine = [.. GuestCpu.Hypervisor.NewShare(), null!]; // (and at its end, whether the CPUs run the guest's code unchanged)
         }
     }
 
@@ -334,7 +341,7 @@ public sealed class CpuEnginePeers
     // place, of the hypervisor that this host has. The first CPU decides, by whether it can; a string is why it cannot
     internal bool AllUnchanged(out string? not)
     {
-        lock (_machine) not = _machine[0] as string;
+        lock (_machine) not = _machine[^1] as string;
         return not is null;
     }
 
@@ -343,15 +350,15 @@ public sealed class CpuEnginePeers
     {
         lock (_machine)
         {
-            if (_machine[0] is true) return false;
-            _machine[0] = why;
+            if (_machine[^1] is true) return false;
+            _machine[^1] = why;
             return true;
         }
     }
 
     internal void SomeUnchanged()
     {
-        lock (_machine) _machine[0] = true;
+        lock (_machine) _machine[^1] = true;
     }
 
     /// <summary>
@@ -719,7 +726,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         Opt = options;
         _pages = pages;
         // (the guest's code as it is, in a virtual machine: then what is made here is an engine that makes no blocks)
-        if (options.Hypervisor && AppleHypervisor.IsHost) StartUnchanged();
+        if (options.Hypervisor && UnchangedHost) StartUnchanged();
         bool il = options.Backend == CpuBackend.Il && !RunsUnchanged;
         _alone = options.Backend == CpuBackend.None || RunsUnchanged;
         _managed = il || _alone;
@@ -744,7 +751,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         else
         {
             // (generated code in a virtual machine: the machine first, since what is made, the ways in and out too, is made for it)
-            if (options.Hypervisor && !AppleHypervisor.IsHost) MakeHypervisor();
+            if (options.Hypervisor && !UnchangedHost) MakeHypervisor();
             _state = (byte*)MapMemory(StateSize, exec: false, commit: true, own: _vm is not null);
             _codeBytes = options.CodeCacheBytes;
             _code = OperatingSystem.IsMacOS() ? MapCodeMacOS((nuint)_codeBytes, out _toWritable) : (byte*)MapMemory((nuint)_codeBytes, exec: true, commit: !OperatingSystem.IsWindows(), own: _vm is not null);
@@ -1194,7 +1201,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         long before = _runBudget = budget;
         CpuExit exit;
-        if (RunsUnchanged) exit = RunUnchanged(regs, ref budget);
+        if (_machine is not null) exit = RunInMachine(regs, ref budget);
+        else if (_apple is not null) exit = RunUnchanged(regs, ref budget);
         else if (_alone) exit = RunAlone(regs, ref budget);
         else if (_il is not null) exit = RunBlocksIl(regs, ref budget);
         else
@@ -2246,6 +2254,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         _vm?.ClearGuest();
         if (RunsUnchanged) FlushUnchanged();
+        ForgetMappings();
+    }
+
+    private void ForgetMappings()
+    {
         _flushes++;
         // (what the address spaces that are away had in use is forgotten by this count: SwitchSpace)
         _flushedAllAt = NextFlush();
@@ -2530,7 +2543,12 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         ulong first = start >> 12, last = (end - 1) >> 12;
         if (end <= start) return;
-        if (last - first >= 1024) { FlushAll(); return; }
+        if (last - first >= 1024)
+        {
+            // (the machine's tables have what there is of a range, however large it is: the rest of them stays)
+            if (_machine is null) FlushAll(); else { _machine.Flush(start & ~0xFFFUL, end); ForgetMappings(); }
+            return;
+        }
         // The kernel flushes on the CPU at hand also for a write of its own into another address space's pages (a
         // debugger's): no remembered page of code in the range is brought back without being compared (Return goes
         // by this count), and none has its slot filled without
@@ -2563,7 +2581,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (page != null)
         {
             Revalidate(page);
-            if (RunsUnchanged) sys_icache_invalidate(page, 4096); // (a single step's: the page's code runs unchanged next)
+            if (_apple is not null) sys_icache_invalidate(page, 4096); // (a single step's: the page's code runs unchanged next)
             Opt.Peers?.Announce(this, (nint)page);
         }
         int index = (int)(vpage & (SlotCount - 1));
@@ -2581,7 +2599,13 @@ public sealed unsafe partial class CpuEngine : IDisposable
     public void ContentsChanged(byte* page)
     {
         _contentsChanged++;
-        if (RunsUnchanged) { _apple!.FlushCode(); return; }
+        if (RunsUnchanged)
+        {
+            // (the guest's code as it is, in a virtual machine: what the processor has of the page's code goes. On
+            // Windows on Arm the machine walks the guest's tables itself, and all it holds goes: not run yet there)
+            if (_machine is not null) _machine.Clear(); else _apple!.FlushCode();
+            return;
+        }
         if (_bySource.TryGetValue((nint)page, out SourcePage? of))
         {
             of.Compared = false;
@@ -2612,6 +2636,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         DisposeIl();
         Emulated?.Dispose();
         _apple?.Dispose();
+        _machine?.Dispose();
         if (_vm is not null)
         {
             _vm.Dispose();

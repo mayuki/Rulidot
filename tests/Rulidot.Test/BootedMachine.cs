@@ -22,6 +22,14 @@ public sealed class BootedMachine : IAsyncLifetime
         return LinuxMachine.Create(configure?.Invoke(options) ?? options);
     }
 
+    /// <summary>
+    /// Whether the guest's code runs unchanged, in a virtual machine of the host's hypervisor (RULIDOT_HYPERVISOR on macOS
+    /// and on Windows on Arm), and not code that the kernel's CPU engine makes of it: there are no blocks then.
+    /// </summary>
+    public static bool RunsUnchanged(LinuxMachine machine) => RunsUnchanged(machine.GuestCodeRunner);
+
+    public static bool RunsUnchanged(string runner) => runner.StartsWith("the guest's code unchanged", StringComparison.Ordinal);
+
     public static async Task WaitForShellAsync(LinuxMachine machine)
         => await machine.WaitForConsoleOutputAsync(Prompt, BootTimeout, TestContext.Current.CancellationToken);
 

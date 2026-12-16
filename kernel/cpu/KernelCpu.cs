@@ -92,10 +92,10 @@ public sealed unsafe partial class KernelCpu : IDisposable
     /// <param name="hypervisor">
     /// Whether the engine's code runs in a virtual machine of the host's hypervisor (<see cref="Hypervisors"/>):
     /// "off"; "auto", where this process can have one, and as ever where not (<see cref="Notes"/> says why);
-    /// "required", and the CPU is not made where it cannot (it is for Windows on x64 with the Windows Hypervisor
-    /// Platform and Linux on x64 with KVM, machine code, and for macOS on Apple silicon, where it is the guest's own
-    /// code that runs there, by Hypervisor.framework, where the process has the entitlement for it). Null: what
-    /// RULIDOT_HYPERVISOR says, or "off".
+    /// "required", and the CPU is not made where it cannot (it is the engine's machine code that runs there on x64, on
+    /// Windows with the Windows Hypervisor Platform and on Linux with KVM; and the guest's own code on arm64, on Windows
+    /// with the Windows Hypervisor Platform, and on macOS on Apple silicon by Hypervisor.framework, where the process
+    /// has the entitlement for it). Null: what RULIDOT_HYPERVISOR says, or "off".
     /// </param>
     /// <param name="hypervisorMode">
     /// With a hypervisor, how the engine and the machine hand work to each other (<see cref="HypervisorModes"/>):
@@ -139,7 +139,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         string? cannot = use == "off" ? null
             // (the guest's code as it is, which needs no code of the engine's, whether the process can have any or not; an
             // engine asked for by name is another wish)
-            : AppleHypervisor.IsHost && asked == CpuBackend.Native ? CpuEngine.WhyNoHypervisor()
+            : CpuEngine.UnchangedHost && asked == CpuBackend.Native ? CpuEngine.WhyNoHypervisor()
             : backend != CpuBackend.Native ? $"the guest CPU engine makes no machine code here (it is \"{NameOf(backend)}\")"
             : CpuEngine.WhyNoHypervisor();
         if (use == "required" && cannot is not null)
@@ -212,8 +212,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
     /// <summary>Whether the engine makes no blocks here and interprets everything (<see cref="CpuBackend.None"/>).</summary>
     public bool Interprets => _options.Backend == CpuBackend.None && !RunsUnchanged;
 
-    /// <summary>Whether the guest's code runs as it is, in a virtual machine of the host's hypervisor (macOS on Apple silicon: CpuEngine.Unchanged.cs), and the engine makes nothing of it.</summary>
-    public bool RunsUnchanged => _options.Hypervisor && AppleHypervisor.IsHost;
+    /// <summary>Whether the guest's code runs as it is, in a virtual machine of the host's hypervisor (macOS on Apple silicon, and Windows on Arm: CpuEngine.Unchanged.cs), and the engine makes nothing of it.</summary>
+    public bool RunsUnchanged => _options.Hypervisor && CpuEngine.UnchangedHost;
 
     /// <summary>What a host's log should say of this CPU when it starts, a line each.</summary>
     public string[] Notes
@@ -226,7 +226,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             if (MakesCil) notes.Add("the guest CPU engine makes its blocks as CIL for the runtime's JIT");
             if (Interprets) notes.Add("the guest CPU engine makes no blocks: it interprets the guest's code");
             if (ReturnsAreChecked && !_options.Hypervisor) notes.Add("this process has a shadow stack: the guest CPU engine makes the guest's calls and returns jumps");
-            if (RunsUnchanged) notes.Add($"the guest's code runs unchanged in a virtual machine of Hypervisor.framework ({HypervisorMode})");
+            if (RunsUnchanged) notes.Add($"the guest's code runs unchanged in a virtual machine of {CpuEngine.UnchangedPlatform} ({HypervisorMode})");
             else if (_options.Hypervisor) notes.Add($"the guest CPU engine runs its code in a virtual machine of {GuestCpu.Hypervisor.PlatformName} ({HypervisorMode})");
             return [.. notes];
         }
@@ -250,7 +250,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
     /// The engine in a few words, for a log: what it makes of the guest's code (the instruction set of its machine
     /// code, CIL, or nothing), and whether an emulated CPU runs its code (RULIDOT_CPU_HOST, for testing).
     /// </summary>
-    public string Description => RunsUnchanged ? $"the guest's code unchanged in a virtual machine of Hypervisor.framework ({HypervisorMode})" : _options.Backend switch
+    public string Description => RunsUnchanged ? $"the guest's code unchanged in a virtual machine of {CpuEngine.UnchangedPlatform} ({HypervisorMode})" : _options.Backend switch
     {
         CpuBackend.None => "the guest CPU engine, its interpreter alone",
         CpuBackend.Il => "the guest CPU engine, blocks as CIL for the runtime's JIT",
@@ -260,7 +260,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
     };
 
     /// <summary>How the engine and the virtual machine hand work to each other (the constructor's hypervisorMode).</summary>
-    private string HypervisorMode => RunsUnchanged ? (_options.HypervisorEfficiency ? "efficiency: each side sleeps while the other works" : "latency: without exits")
+    private string HypervisorMode => RunsUnchanged && AppleHypervisor.IsHost ? (_options.HypervisorEfficiency ? "efficiency: each side sleeps while the other works" : "latency: without exits")
         : _options.HypervisorEfficiency ? $"efficiency: with exits{(GuestCpu.Hypervisor.ProcessorPerThread ? ", a virtual processor for each thread" : "")}"
         : "latency: without exits";
 
@@ -835,6 +835,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
         private void ForgetWalks() => _walkNow++;
 
         public (nint Address, ulong Bytes) Memory => ((nint)_mem, _memSize);
+
+        public (ulong Root, ulong PhysicalBase)? Tables => _pgd == ulong.MaxValue ? null : (_pgd, _physBase);
 
         /// <summary>All that a page's entry allows, by one walk: the access and the dirty bit are the kernel's to set, at a fault.</summary>
         public byte* Resolve(ulong vpage, out PageRights rights)
