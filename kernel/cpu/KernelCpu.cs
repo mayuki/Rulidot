@@ -211,7 +211,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
     public const string ImportModule = "kw_emu";
 
     /// <summary>The version of the contract that this CPU answers (KW_ABI_VERSION of include/kw_emu.h).</summary>
-    public const int AbiVersion = 6;
+    public const int AbiVersion = 7;
 
     /// <summary>
     /// The clock of the kernel's host, where the host has told it (<see cref="Seat.Option"/>, "clock"): the guest's
@@ -536,8 +536,11 @@ public sealed unsafe partial class KernelCpu : IDisposable
                 {
                     0 => [cpu.Description],
                     1 => cpu.Notes,
-                    2 => cpu.Report(),
-                    _ => [.. cpu.Counters.Select(c => string.Create(CultureInfo.InvariantCulture, $"{c.Key}={c.Value}"))],
+                    // (and what this instance of the kernel had its CPU compute for itself: kw_crc32c)
+                    2 => Crc32cCalls == 0 ? cpu.Report()
+                        : [.. cpu.Report(), $"[host] cpu: CRC-32C for the kernel: {Crc32cCalls:N0} times, {Crc32cBytes / 1048576.0:N1} MiB"],
+                    _ => [.. cpu.Counters.Select(c => string.Create(CultureInfo.InvariantCulture, $"{c.Key}={c.Value}")),
+                        string.Create(CultureInfo.InvariantCulture, $"kernelCrc32cCalls={Crc32cCalls}"), string.Create(CultureInfo.InvariantCulture, $"kernelCrc32cBytes={Crc32cBytes}")],
                 };
             }
             if (_lines[kind] is not { } lines || index >= lines.Length) return -1;
@@ -587,6 +590,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             ["kw_set_isa"] = new Func<long, long, long>(SetIsa),
             ["kw_host_reset"] = new Action<long>(Reset),
             ["kw_counter_is_clock"] = new Func<long, int>(CounterIsClock),
+            ["kw_crc32c"] = new Func<int, long, long, int>(Crc32c),
             ["kw_option"] = new Func<long, long, int>(Option),
             ["kw_text"] = new Func<int, int, long, long, int>(Text),
             ["kw_close"] = new Action(Close),
@@ -618,6 +622,24 @@ public sealed unsafe partial class KernelCpu : IDisposable
         /// new instance of a snapshot.
         /// </summary>
         internal int CounterIsClock(long cpu) => Cpu().Clock is not null ? 1 : 0;
+
+        /// <summary>
+        /// kw_crc32c: the CRC-32C of bytes of the kernel's memory, continued from a value, for the kernel's own
+        /// checksums (the contract's version 7; <see cref="GuestCpu.Crc32c"/>). It asks nothing of the CPU's state and
+        /// may be called before the CPU is made, by any of the kernel's threads.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int Crc32c(int crc, long p, long length)
+        {
+            if (Mem is null) Memory();
+            if ((ulong)p > MemSize || (ulong)length > MemSize - (ulong)p) throw new InvalidOperationException($"kw_crc32c: {length} bytes at {p:x}");
+            Crc32cCalls++;
+            Crc32cBytes += length;
+            return (int)GuestCpu.Crc32c.Update((uint)crc, Mem + p, (ulong)length);
+        }
+
+        // (how often the kernel asked, and for how many bytes: for the log)
+        internal long Crc32cCalls, Crc32cBytes;
 
         /// <summary>
         /// kw_cpu_init: the CPU's block is cleared and the CPU is as new, with every optional part of the

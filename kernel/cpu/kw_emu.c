@@ -28,6 +28,7 @@ KW_EMU(kw_isa_supported) uint64_t kw_emu_isa_supported(void);
 KW_EMU(kw_set_isa) uint64_t kw_emu_set_isa(struct kw_cpu *cpu, uint64_t isa);
 KW_EMU(kw_host_reset) void kw_emu_host_reset(struct kw_cpu *cpu);
 KW_EMU(kw_counter_is_clock) uint32_t kw_emu_counter_is_clock(struct kw_cpu *cpu);
+KW_EMU(kw_crc32c) uint32_t kw_emu_crc32c(uint32_t crc, const void *p, uint64_t len);
 
 void kw_cpu_init(struct kw_cpu *cpu)
 {
@@ -87,6 +88,11 @@ void kw_host_reset(struct kw_cpu *cpu)
 uint32_t kw_counter_is_clock(struct kw_cpu *cpu)
 {
 	return kw_emu_counter_is_clock(cpu);
+}
+
+uint32_t kw_crc32c(uint32_t crc, const void *p, uint64_t len)
+{
+	return kw_emu_crc32c(crc, p, len);
 }
 
 /*

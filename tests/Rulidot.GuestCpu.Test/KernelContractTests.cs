@@ -103,6 +103,13 @@ public unsafe class KernelContractTests
         /// <summary>kw_counter_is_clock.</summary>
         public int CounterIsClock => ((Func<long, int>)_imports["kw_counter_is_clock"])(Cpu);
 
+        /// <summary>kw_crc32c: of bytes of the kernel's memory.</summary>
+        public uint Crc32c(uint crc, ulong at, ulong length) => (uint)((Func<int, long, long, int>)_imports["kw_crc32c"])((int)crc, (long)at, (long)length);
+
+        public Span<byte> Bytes(ulong at, int length) => new(_memory + at, length);
+
+        public const ulong MemorySize = Size;
+
         public ulong Page()
         {
             ulong page = _next;
@@ -476,6 +483,52 @@ public unsafe class KernelContractTests
         m.Pc = CodeAt;
         Assert.Equal(Syscall, m.RunOn());
         Assert.InRange((long)m.X[5], 9_005_000_000_000, 9_006_000_000_000);
+    }
+
+    /// <summary>CRC-32C a bit at a time: the polynomial 0x1EDC6F41 reflected, no inversion, as the CPU's CRC32C instructions continue a value.</summary>
+    private static uint Crc32cBitwise(uint crc, ReadOnlySpan<byte> bytes)
+    {
+        foreach (byte b in bytes)
+        {
+            crc ^= b;
+            for (int i = 0; i < 8; i++) crc = (crc >> 1) ^ (0x82F63B78 & (uint)-(int)(crc & 1));
+        }
+        return crc;
+    }
+
+    [Fact]
+    public void TheCpuComputesCrc32cForTheKernel()
+    {
+        using var m = new Machine("engine");
+        // The check value of CRC-32C (iSCSI's): of "123456789", from all ones and inverted
+        const ulong at = 0x20_0000;
+        "123456789"u8.CopyTo(m.Bytes(at, 9));
+        Assert.Equal(0xE3069283u, ~m.Crc32c(0xFFFFFFFF, at, 9));
+        Assert.Equal(0x12345678u, m.Crc32c(0x12345678, at, 0));
+
+        // Every length that has another tail, at every place in a word, against the checksum a bit at a time;
+        // and a block's worth and more, as a file system's metadata is
+        var random = new Random(32);
+        Span<byte> data = m.Bytes(at, 3 * 4096 + 64);
+        random.NextBytes(data);
+        foreach (int offset in (int[])[0, 1, 2, 3, 4, 5, 6, 7, 13])
+        {
+            for (int length = 0; length <= 300; length++)
+            {
+                uint from = (uint)random.Next();
+                Assert.Equal(Crc32cBitwise(from, data.Slice(offset, length)), m.Crc32c(from, at + (ulong)offset, (ulong)length));
+            }
+            foreach (int length in (int[])[1023, 1024, 4092, 4096, 4097, 8192, 3 * 4096 + 51])
+                Assert.Equal(Crc32cBitwise(~0u, data.Slice(offset, length)), m.Crc32c(~0u, at + (ulong)offset, (ulong)length));
+        }
+        // Continued from a value: two parts are the whole
+        uint whole = m.Crc32c(7, at, 5000), first = m.Crc32c(7, at, 1234);
+        Assert.Equal(whole, m.Crc32c(first, at + 1234, 5000 - 1234));
+        // The last bytes of the kernel's memory, and nothing outside it
+        Assert.Equal(Crc32cBitwise(1, m.Bytes(Machine.MemorySize - 100, 100)), m.Crc32c(1, Machine.MemorySize - 100, 100));
+        Assert.Throws<InvalidOperationException>(() => m.Crc32c(1, Machine.MemorySize - 100, 101));
+        Assert.Throws<InvalidOperationException>(() => m.Crc32c(1, Machine.MemorySize + 1, 0));
+        Assert.Throws<InvalidOperationException>(() => m.Crc32c(1, 0, ulong.MaxValue));
     }
 
     [Fact]

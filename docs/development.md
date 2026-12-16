@@ -68,6 +68,7 @@ Notes on test coverage and environment-dependent tests:
 - The Aspire DCP integration test runs when the Aspire CLI's DCP is on `PATH` (or `RULIDOT_DCP_PATH`), and is skipped otherwise.
 - Guest .NET Native AOT tests require `eng/build-guest-aot.sh` first; the long-running guest SDK test requires `eng/fetch-guest-sdk.sh` and `dotnet test -- --explicit on`.
 - The vDSO tests that run a program in the guest (`VdsoTests`) require `eng/build-guest-vdsotest.sh` first (clang with lld, or `aarch64-linux-gnu-gcc`), and are skipped otherwise.
+- The data disk's checksum test (`DeviceTests.TheKernelsChecksumsOnTheDataDiskAreE2fsprogss`) also checks the image with the host's `e2fsck` where e2fsprogs is installed; without it the kernel's own checks are the test.
 - 3D GPU tests run only when `virglrenderer` has been fetched and host OpenGL is available.
 
 ## Updating or Rebuilding the Kernel

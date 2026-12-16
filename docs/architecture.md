@@ -720,6 +720,10 @@ application that names the module it answers, whose functions the host then bind
 by its interpreter alone, with hot code as CIL, or with machine code of its own; by default the best the process
 can have.
 
+The CPU also computes one thing for the kernel itself: CRC-32C, which ext4 and its journal compute over every
+block of metadata and which the kernel, being Wasm, has no instruction for (`kw_crc32c`; the host's processor's
+instruction through `BitOperations.Crc32C`; [guest-cpu-engine.md](guest-cpu-engine.md), The kernel's CRC-32C).
+
 Until the kernel was built without kwemu, the host served kwemu's JIT here (M6: `JitHost`, which compiled the Wasm
 modules that kwemu made of hot guest code to CIL and installed them in the kernel's function table, with chaining
 by tail calls, SIMD, the guest's registers kept in kwemu's register file, and a spike of a compiler straight to

@@ -824,7 +824,9 @@ being asked for, at first and at most, and `RULIDOT_CPU_SPACE_ENTRIES` how many 
 counters have `systemCalls` and a `systemCall<number>` each); `RULIDOT_CPU_CLOCK=0` leaves the guest's counter a
 count of instructions whatever the host tells, so that the kernel's vDSO makes system calls for the time, and
 `RULIDOT_CPU_COUNTER_CALL=0` has x64 blocks leave for the engine at a read of the counter where they would call
-(The guest's clocks without a system call, below).
+(The guest's clocks without a system call, below). `-v` also says how often the kernel had its CPU compute a
+CRC-32C and over how much (`CRC-32C for the kernel`; the counters `kernelCrc32cCalls` and `kernelCrc32cBytes`;
+The kernel's CRC-32C, below).
 
 ## Where the time went under kwemu, and why
 
@@ -2203,6 +2205,115 @@ from generated code is made on Linux on x64 alone, the one place it could be run
 written and run there. The vDSO has no `getrandom` (which newer C libraries look for as `__kernel_getrandom`), and
 the signal trampoline stays the page of its own.
 
+## The kernel's CRC-32C
+
+The kernel is Wasm compiled to CIL. unkernel builds it without Wasm's SIMD, and Wasm has no instruction for a
+checksum or a cipher, so where another architecture gives Linux its processor's instructions (the CRC32C and AES
+instructions, a carry-less multiply, vectors for a checksum or for decompression), this kernel runs Linux's generic
+C. Whether that costs anything was the first thing to measure, on the workloads at hand, by sampling the host
+(`perf record -e cpu-clock` with `DOTNET_PerfMapEnabled=1`, where the kernel's functions have their own names;
+`eng/a64x/bench/os/kernel-samples.py` sorts the samples). Shares of all samples of a run:
+
+| | The kernel's functions | zstd | CRC | The network's checksums | Ciphers, random numbers |
+|---|---|---|---|---|---|
+| The .NET SDK script | 3.3% | 0.09% | 0 | 0 | 0 |
+| Node.js's script | 4.2% | 0.30% | 0 | 0 | 0.02% |
+| Debian booted to its shell | 9.6% | 4.67% | 0 | 0 | 0.04% |
+| Every file of the Debian image read, then 200 MiB of `/dev/urandom` | 33.1% | 9.70% | 0 | 0 | 13.27% |
+| 1.2 GB over TCP between the guest and the host | 12.2% | 0 | 0 | 0.53% | 0.03% |
+| Small files on the data disk (`ext4-work.sh`, below) | 46.3% | 2.92% | 30.30% | 0 | 0.09% |
+
+**What that says of each.**
+
+- *The network's checksums* are not computed: kwnet tells Linux that its device computes them
+  (`NETIF_F_HW_CSUM`, with segmentation, and received packets come marked as checked), and the host's network is
+  C# that has no wire to protect. What is left is the IPv4 header's (`ip_fast_csum`, 0.37%).
+- *Ciphers.* The kernel is configured with next to none (no IPsec, no WireGuard, no dm-crypt, no fscrypt, no kTLS);
+  TLS is the guest's user code, which the engine runs. The one cipher that runs is ChaCha20 for `/dev/urandom`
+  and `getrandom()`, at 354 MB/s: a program that reads random numbers in bulk would see it, and none of the
+  workloads does.
+- *Decompression.* The distro images are erofs compressed with zstd, and the kernel decompresses what it reads
+  from them, once for each page it keeps: 221 MB of files in 1.79 s, of which the decompressor's functions are a
+  fifth, some 570 MB/s in the kernel's code; 0.13 s of Debian's start; nothing a program that is running sees. A
+  decompressor on the host's side would be another design (the image's blocks decompressed by the host before the
+  kernel reads them, or an image converted when it is fetched), not a function replaced, and at most that 0.13 s.
+- *CRC-32C* is the one that costs: ext4 with metadata checksums (the data disk, a container's writable layer and
+  its volumes are that) computes it over every block of metadata it reads or changes, and its journal over every
+  block it logs. Linux's generic `crc32c()` is a table and a byte at a time, some 3 ns a byte as CIL, and where a
+  program makes, renames or removes many files it was two thirds of the kernel's time and three tenths of the
+  process's. (A first run, which had the shell make 5,000 files and rename each with an `mv` of its own beside a
+  tree copied in, had it at a fifth of the kernel's time and 7% of the process's: the figure in the patch's
+  message.)
+
+So the one thing done is CRC-32C, and by the processor's instruction for it, not by SIMD: x64 has had the `CRC32`
+instruction since SSE4.2, arm64 `CRC32CX`, and both compute this polynomial.
+
+**The contract's version 7** has the kernel ask its CPU: `kw_crc32c(crc, p, len)` is the CRC-32C of `len` bytes at
+`p` in the kernel's memory, continued from `crc`, with no inversion before or after, which is Linux's `crc32c()`.
+The kernel takes it by the hook every architecture with such an instruction uses (`CONFIG_CRC32_ARCH` and
+`lib/crc/wasm/crc32.h`, `kernel/patches` 0011; [../kernel/SOURCE.md](../kernel/SOURCE.md)), as arm64's kernel uses
+the CRC32C instructions of its CPU; a `crc32c()` of fewer than 16 bytes stays the table's (ext4 computes an inode's
+checksum in six calls, four of them of two bytes), and `crc32_le()` and `crc32_be()` stay generic, since nothing
+above computes them. It is a function of the kernel's CPU and not of the kernel's host because it is what a CPU
+has: the engine already computes the guest's own CRC32C instructions so, the contract has the version that a
+kernel and its CPU must agree on before anything runs, and the function needs nothing of a CPU's state, so every
+CPU of an SMP machine answers it, before its `kw_cpu_init()` too.
+
+The CPU's side is `Crc32c.Update` in `kernel/cpu`: `BitOperations.Crc32C` over eight bytes at a time, which the
+runtime's JIT makes the processor's instruction (on x64 SSE4.2's, which .NET 11 requires of a processor; on arm64
+where the processor has it) and the runtime computes itself where there is none. It was written from the
+definition of the checksum; Linux's own code for it is not in it. One stream: three streams joined by a carry-less
+multiply would be two or three times as fast on a long block, and what is left to gain is below.
+
+**Measured** (4 cores of a Xeon at 2.3 GHz, family 6 model 173, in a virtual machine; Ubuntu 24.04, .NET 11.0.1;
+`eng/a64x/bench/os/ext4-work.sh` on Debian's data disk, as root: 20,000 files of 100 bytes made in 200
+directories, all renamed, `/usr/share` and `/usr/lib` copied in, everything read again after the caches are
+dropped, everything removed, each step ended by `sync`; `ab.py`, nine rounds in turns with the build before,
+medians):
+
+| | Before | Now | | With the runtime's tiers off: before | now | |
+|---|---|---|---|---|---|---|
+| 20,000 files made | 1391 ms | 769 ms | 0.55 | 1233 ms | 565 ms | 0.46 |
+| renamed | 644 ms | 242 ms | 0.38 | 631 ms | 154 ms | 0.24 |
+| a tree of larger files copied in | 667 ms | 686 ms | 1.03 | 614 ms | 508 ms | 0.83 |
+| read again from the disk | 199 ms | 223 ms | 1.12 | 173 ms | 160 ms | 0.92 |
+| removed | 898 ms | 217 ms | 0.24 | 865 ms | 159 ms | 0.18 |
+
+The run asks for the CRC-32C of 720 MiB in 1.4 million calls, an average of 530 bytes: 2.1 s of the table before
+(2,065 of 6,825 samples at 999 a second) and 0.11 s of the instruction now (111 of 4,083), a twentieth. `crc32c`
+went from 30.3% of all samples to 2.7%, and the kernel's functions from 46% to 37%.
+
+The two steps that seem slower are the runtime's tiers, not the checksum. The kernel's functions are CIL that
+RyuJIT compiles twice, quickly at first and again when a function has run often, and in a run this short much of
+that falls into the steps themselves (the JIT is near a third of the samples). The steps before now end a second
+sooner, so the later ones run that much earlier in the process's life, on more code of the first tier. With
+tiered compilation off for both builds (`DOTNET_TieredCompilation=0`, seven rounds; the right half of the table)
+every step is faster than before, and the tree read again five times in one boot goes from 1.15 of the time
+before at the first reading to 1.00 at the fourth and 0.94 at the fifth.
+
+**What it gives a program** is what it does with files on ext4. Making, renaming and removing many files take a
+quarter to somewhat over a half of the time they took; reading and writing the contents of files gain nothing,
+since ext4 has no checksum of data; the SDK's and Node.js's scripts, which work in memory and over 9p, compute no
+CRC at all and take what they took.
+
+**Tested.** `KernelContractTests` in `tests/Rulidot.GuestCpu.Test` has the CPU's function against the definition
+bit by bit: the check value, every length to 300 at every alignment, blocks, a checksum continued, the last bytes
+of the kernel's memory, and a range outside it refused. `DeviceTests` in `tests/Rulidot.Test` has the kernel work
+on the data disk (whose file system e2fsprogs made, so the kernel checks e2fsprogs' checksums when it mounts it),
+then `e2fsck -fn` on the host check every checksum the kernel wrote (where e2fsprogs is installed), and another
+boot read it all again; with the CPU's function made wrong for long blocks alone, that test fails. By hand, with
+`e2fsck -fn` after each: the workload on four CPUs (each CPU's instance answers for what it runs), with blocks as
+CIL, by the interpreter alone, and on the arm64 back end on an emulated CPU. Not run here, for want of the hosts:
+Windows, an arm64 machine, macOS; the function is the same C# on all of them.
+
+**What is left of it, and of the rest.** The checksum is 2.7% of that workload now: three streams would halve
+it. The rest of the kernel's time there is ext4's own work on directories and inodes. Of what was measured and not
+done, decompression is the largest (a fifth of a cold read of an image, a twentieth of Debian's start), then
+`__multi3`, the 128-bit multiply of the compiler's library that the kernel's arithmetic calls (0.1 to 0.5%; the
+compiler from Wasm to CIL could make it `Math.BigMul`). And the runtime's JIT is a fifth to a half of every short run
+above, the kernel's functions compiled again in each process: what would take that away is the kernel's assembly
+compiled ahead of time, which is not a matter of the kernel's CPU.
+
 ## What is left
 
 Candidates for later work. By what the profiles above say, in the order of what each could give (for a browser
@@ -3257,6 +3368,12 @@ and `CORES`.
   of the engine; `eng/a64x/bench/os/ab.py` with `'/b/osb.a64 clock 2000000'` for two builds in turns;
   `RULIDOT_CPU_SYSCALLS=1` with `-v` for how often a workload makes each system call; and
   `eng/build-guest-vdsotest.sh` for the program of `VdsoTests`.
+- The kernel's CRC-32C: `eng/a64x/bench/os/build.sh`, then `sudo -n bash /b/ext4-work.sh /data/w` in the guest
+  (`--distro debian --mem 1024 --no-net --data FILE --mount eng/a64x/bench/os/out:/b:ro`; `-v` says how much was
+  checksummed), and `eng/a64x/bench/os/ab.py` with the same command for two builds in turns
+  (`DOTNET_TieredCompilation=0` in the environment for the runs without the runtime's tiers). Where a run's time
+  goes: `perf record -e cpu-clock` of the CLI with `DOTNET_PerfMapEnabled=1 DOTNET_EnableWriteXorExecute=0`, then
+  `eng/a64x/bench/os/kernel-samples.py perf.data`.
 - `eng/a64x` (README.md there): `--fuzz N` against Unicorn (`libunicorn.so.2` on `LD_LIBRARY_PATH`; `pip install
   unicorn` brings one), `--lockstep`, `--translate-all FILE` for the translator's speed, and the study's
   benchmarks (`bench/build.sh`, needs `gcc-aarch64-linux-gnu`).

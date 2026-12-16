@@ -38,7 +38,7 @@ assembly to be in.
 
 ## What is changed of upstream (`patches/`)
 
-Five things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
+Six things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
 memory for each CPU) one page where upstream has 9 MiB. kwemu keeps its TLBs, its decoded blocks and its JIT's
 tables there; this kernel's CPU keeps its own outside the kernel's memory and uses 144 bytes of the block (the
 public fields of `struct kw_cpu`, and the optional parts of the instruction set that the kernel left on, for a
@@ -85,7 +85,18 @@ its 32-bit vDSO with a second compiler, from the kernel's own headers, and the i
 copied into pages at boot. `kw.vdso=0` on the kernel's command line leaves it out, to compare
 ([../docs/guest-cpu-engine.md](../docs/guest-cpu-engine.md), The guest's clocks without a system call).
 
-kwemu answers neither of these versions; Rulidot's CPU answers no other than the last. Linux but those four, the
+And `0011` is version 7 of the contract, with the kernel's CRC-32C computed by its CPU, in the header and in a
+patch added to unkernel's Linux series. The kernel is Wasm without SIMD and without an instruction for a CRC, so
+Linux's `crc32c()` was the generic one there, a table and a byte at a time, and ext4 and its journal compute it over
+every block of metadata they read or write: from a fifth to two thirds of the kernel's time where a file system
+is busy with files. Every architecture that has such an instruction gives it to Linux by the same hook (`CONFIG_CRC32_ARCH` and
+`lib/crc/<arch>/crc32.h`; arm64's uses the CRC32C instructions of its CPU), and `arch/wasm` now does too: `crc32c()`
+of 16 bytes or more is `kw_crc32c(crc, p, len)`, which the CPU answers with the CRC32C instructions of the host's
+processor. Shorter ones are the table's, where the way out of the kernel's code would cost more than the bytes, and
+the other two CRC-32s (`crc32_le()`, `crc32_be()`) stay the generic ones, since nothing that was measured computes
+them much ([../docs/guest-cpu-engine.md](../docs/guest-cpu-engine.md), The kernel's CRC-32C).
+
+kwemu answers none of these versions; Rulidot's CPU answers no other than the last. Linux but those five, the
 base initramfs and everything else are as upstream has them.
 
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
