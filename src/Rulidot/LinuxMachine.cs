@@ -483,6 +483,9 @@ public sealed class LinuxMachine : IAsyncDisposable
         // (a process that can load no assembly runs the kernel that is linked into it, which the host finds itself)
         if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported) return null;
         string assemblyPath = patched ? KernelAssembly.GetSmpPath(kernelPath) : KernelAssembly.GetPath(kernelPath);
+        // (with the precompiled kernel the saved assembly is asked about but not loaded: what it says is noted where the images are)
+        if (options.Precompile && options.UseKernelAssembly)
+            KernelAssembly.Prime(assemblyPath, Path.Combine(KernelPrecompiler.CacheRoot(options.PrecompilerOptions), "kernels"));
         var assemblyStatus = options.UseKernelAssembly ? KernelAssembly.Check(module, assemblyPath, options.GuardedMemory) : KernelAssemblyStatus.Missing;
         string? saved = assemblyStatus == KernelAssemblyStatus.Current ? assemblyPath : null;
         // It runs as it was saved: with the kernel's huge functions split, normally (SplitKernelFunctions)

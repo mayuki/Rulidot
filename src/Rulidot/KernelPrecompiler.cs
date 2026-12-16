@@ -381,7 +381,7 @@ public static class KernelPrecompiler
     /// <summary>An image for a guarded memory is of no use where the process cannot have one.</summary>
     private static bool Guarded(KernelPrecompilerOptions? options) => (options?.GuardedMemory ?? true) && LinearMemory.IsGuardSupported;
 
-    private static string CacheRoot(KernelPrecompilerOptions? options) => options?.CacheDirectory ?? DistroImages.DefaultCacheDirectory;
+    internal static string CacheRoot(KernelPrecompilerOptions? options) => options?.CacheDirectory ?? DistroImages.DefaultCacheDirectory;
 
     private static string? GetRuntimeIdentifier()
     {

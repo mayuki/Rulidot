@@ -1352,6 +1352,27 @@ and by timing each step of a start (`RULIDOT_TRACE_START`), in the single file w
   asked the release for its `distros.json` before it looked for the image in the cache. An image that is there
   and verified is taken by the index as it was read less than a day ago
   (`DistroFetchOptions.IndexMaxAge`), and the run waits for no network.
+- 25 to 40 ms were what the saved assembly's metadata says (its ID, its memory, whether it is split, the CPU's
+  sources), which names the precompiled image: the first use of the metadata reader in the process, for four
+  values of a 12 MB file. A process that runs the precompiled kernel leaves them in a note beside the images
+  (`kernels/saved-KEY.txt`, by the file's path, length and time: `KernelAssembly.Prime`), and the next takes
+  the note. An image found by a note that is wrong is still not loaded for another kernel: it carries its ID.
+- 15 ms of JIT were lists, dictionaries and sets of tuples and integers in the kernel's CPU: the framework's
+  code, instantiated over types that are no image's, so the runtime compiled 190 of their methods while each
+  process's guest booted. The CPU's own assembly (`Rulidot.Kernel.Cpu.dll`) is a file beside the application
+  and not a reference, so the single file's composite image had nothing of it. It is among the assemblies the
+  single file precompiles now (`eng/RulidotTool.targets`), the composite has those instantiations, and the copy
+  of the CPU that is in the kernel's image finds them there: 368 methods compiled at run time became 202.
+
+Those two took the single file's `uname -r` on the base shell from 237 to 223 ms and the default machine's
+command from 298 to 281 ms (21 and 15 runs of each in turns), and `rulic run` from 410 to 402 ms, which is
+within what its runs differ by.
+
+Tried, and of no use. `DOTNET_EnableDiagnostics=0`: the first thread that a start creates after the hashing's
+threads have ended takes 10 to 30 ms to run with the runtime's debugger and diagnostics server on and 2 ms with
+them off, but the start as a whole takes as long (222 ms against 222): what is waited for there is waited for
+elsewhere otherwise. For the same reason hashing the kernel on one thread, or on the thread pool's, changes
+where a start's time shows and not how much there is. `EventSourceSupport=false` changes nothing either.
 
 The same commands, the working tree against main before it, 15 runs of each in turns (medians):
 
@@ -1392,16 +1413,17 @@ executable.
   next run. (With a data disk it cannot be: a snapshot is bound to its disks as they were.) What it would give
   is what `--restore` gives by hand: 21 to 27 ms in one process where a boot is 83 to 99, and 56 ms from process
   start to exit in the Native AOT executable where a boot is 89.
-- What a new process's runtime still compiles: 340 methods in the single file, nearly all of them generic
-  instantiations over value types (lists and dictionaries of tuples in the CPU engine and in the host, the
-  boxes of async methods), 40 ms of a start. crossgen2 compiles few of them into the kernel's image even when
-  it may take code from every module (`--opt-cross-module:*` was tried: 374 methods became 316, and the start
-  no shorter). And a container's start is two such processes (the command and its helper), of whose 430 ms the
-  machine's own start is 25: what the Native AOT spike does for `rulidot` would do most for `rulic`.
-- The processes' own start: a runtime that starts in 50 ms and a kernel image that is loaded and bound in 150
-  are the floor of a command that runs one machine and ends, whatever the machine's start takes. Below that is
-  only a process that is there already (the daemon and its helpers kept ready) or code that is linked ahead of
-  time with nothing to bind, which the kernel as a loaded assembly is not: the spike below.
+- What a new process's runtime still compiles: 200 methods in the single file (the lists of the CPU's own
+  structures, which are the kernel image's types and no composite's; the boxes of async methods; the
+  framework's vectorized searches), 25 ms of a start. crossgen2 compiles few of them into the kernel's image
+  even when it may take code from every module (`--opt-cross-module:*` was tried: 374 methods became 316, and
+  the start no shorter).
+- The processes themselves. `rulic ps` takes 85 ms and `rulic create` 125 to 145 ms, with no machine in either:
+  the runtime is up 40 to 60 ms after the process starts, and the command's own work compiles 156 methods. A
+  container's start is two such processes (the command and its helper), of whose 400 ms the machine's own
+  start is 25. Below that is only a process that is there already (the daemon and its helpers kept ready) or
+  code that is linked ahead of time with nothing to bind, which the kernel as a loaded assembly is not: the
+  spike below, which would do most for `rulic`.
 
 **The kernel linked ahead of time** (a spike: `eng/aot`, `dotnet publish eng/aot -c Release -r linux-x64`).
 `rulidot` as a Native AOT executable that references the kernel's saved assembly (`kernel/unkernel.cil.dll`, the

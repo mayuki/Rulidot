@@ -221,6 +221,73 @@ public class KernelAssemblyTests
     }
 
     /// <summary>
+    /// What a saved assembly's metadata says is noted beside the precompiled images for the next process
+    /// (<see cref="KernelAssembly.Prime"/>): a note is written where the file had to be read, taken in place of
+    /// reading the file where it is of the file as it is, and passed over where it is of another file or time.
+    /// </summary>
+    [Fact]
+    public void WhatASavedAssemblySaysIsNotedForTheNextProcess()
+    {
+        string kernelPath = RepositoryKernelOrSkip();
+        string saved = KernelAssembly.GetPath(kernelPath);
+        Assert.SkipWhen(!File.Exists(saved), $"{saved} is missing");
+        var kernel = WasmModule.Parse(File.ReadAllBytes(kernelPath));
+        var expected = KernelAssembly.Check(kernel, saved);
+        var directory = Directory.CreateTempSubdirectory("rulidot-notes-");
+        try
+        {
+            // (copies: a file this process has not asked about yet)
+            string Copy(string name)
+            {
+                string copy = Path.Combine(directory.FullName, name);
+                File.Copy(saved, copy);
+                return copy;
+            }
+            string notes = Path.Combine(directory.FullName, "kernels");
+
+            // Read, and noted
+            string first = Copy("first.cil.dll");
+            KernelAssembly.Prime(first, notes);
+            string note = Assert.Single(Directory.GetFiles(notes, "saved-*.txt"));
+            string[] lines = File.ReadAllLines(note);
+            Assert.Equal(6, lines.Length);
+            Assert.StartsWith(first + "|", lines[1]);
+            Assert.Equal(expected, KernelAssembly.Check(kernel, first));
+            Assert.Equal(KernelAssembly.CpuSources(saved) ?? "", lines[5]);
+
+            // A note of the file as it is stands for the file: here one that says another kernel's ID
+            string second = Copy("second.cil.dll");
+            var file = new FileInfo(second);
+            string key = $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}";
+            string noteOfSecond = Path.Combine(notes, $"saved-{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..32]}.txt");
+            File.WriteAllLines(noteOfSecond, [lines[0], key, new string('0', 64), lines[3], lines[4], lines[5]]);
+            KernelAssembly.Prime(second, notes);
+            Assert.Equal(KernelAssemblyStatus.Stale, KernelAssembly.Check(kernel, second));
+
+            // A note that is of the file at another time is passed over, and written anew
+            string third = Copy("third.cil.dll");
+            file = new FileInfo(third);
+            key = $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}";
+            string noteOfThird = Path.Combine(notes, $"saved-{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..32]}.txt");
+            File.WriteAllLines(noteOfThird, [lines[0], $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks - 1}", new string('0', 64), lines[3], lines[4], lines[5]]);
+            KernelAssembly.Prime(third, notes);
+            Assert.Equal(expected, KernelAssembly.Check(kernel, third));
+            Assert.Equal(key, File.ReadAllLines(noteOfThird)[1]);
+
+            // No file, no note; and a directory that cannot be made is no error
+            KernelAssembly.Prime(Path.Combine(directory.FullName, "none.cil.dll"), notes);
+            Assert.Equal(3, Directory.GetFiles(notes, "saved-*.txt").Length);
+            string blocked = Path.Combine(directory.FullName, "blocked");
+            File.WriteAllText(blocked, "a file where the directory would be");
+            KernelAssembly.Prime(Copy("fourth.cil.dll"), Path.Combine(blocked, "kernels"));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>
     /// The kernel's CPU for guest code (kernel/cpu) is one with the kernel: the repository's saved assemblies hold
     /// its type, built from the sources this checkout has (eng/update-kernel puts it there), and a machine on the
     /// saved assembly runs guest code by that one.
