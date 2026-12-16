@@ -51,7 +51,8 @@ internal static class DataDisk
         {
             if (!Templates.TryGetValue(kernelPath, out template!))
             {
-                var module = WasmModule.Parse(File.ReadAllBytes(kernelPath));
+                // (the template is one small section of the kernel file: the rest is not read)
+                var module = WasmModule.OpenFile(kernelPath);
                 template = KernelHost.GetBundledDataDiskTemplate(module)
                     ?? throw new InvalidOperationException($"{kernelPath} has no data disk template to make a disk from");
                 Templates[kernelPath] = template;

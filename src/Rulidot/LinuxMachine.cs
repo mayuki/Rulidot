@@ -634,35 +634,61 @@ public sealed class LinuxMachine : IAsyncDisposable
 
         public static ParsedKernel For(string path, LinuxMachineOptions options)
         {
-            var file = new FileInfo(path);
             bool smp = (options.Restore?.Cpus ?? options.Cpus) > 1;
-            string key = $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}|smp={smp}";
+            // What identifies the file's kernel is noted where the precompiled kernels are, for a process that was
+            // asked for one of those or that runs the kernel linked into it: the others compile or load for longer
+            // than hashing the file takes, and keep nothing where nobody asked them to
+            string? notes = options.Precompile || !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported
+                ? Path.Combine(KernelPrecompiler.CacheRoot(options.PrecompilerOptions), "kernels") : null;
             lock (s_lock)
             {
-                if (s_parsed.FindIndex(p => p.Key == key) is var found and >= 0) return s_parsed[found].Kernel;
-                var kernel = Parse(path, smp);
-                if (s_parsed.Count == Kept) s_parsed.RemoveAt(0);
-                s_parsed.Add((key, kernel));
-                return kernel;
+                for (bool again = false; ; again = true)
+                {
+                    var file = new FileInfo(path);
+                    string key = $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}|smp={smp}";
+                    if (s_parsed.FindIndex(p => p.Key == key) is var found and >= 0) return s_parsed[found].Kernel;
+                    ParsedKernel kernel;
+                    try
+                    {
+                        kernel = Parse(file, smp, key, notes);
+                    }
+                    catch (IOException) when (!again && new FileInfo(path) is { Exists: true } now && (now.Length != file.Length || now.LastWriteTimeUtc != file.LastWriteTimeUtc))
+                    {
+                        // (the file was replaced between its being found and its being read: the one that is there now)
+                        continue;
+                    }
+                    if (s_parsed.Count == Kept) s_parsed.RemoveAt(0);
+                    s_parsed.Add((key, kernel));
+                    return kernel;
+                }
             }
         }
 
-        private static ParsedKernel Parse(string path, bool smp)
+        // The file's own kernel is opened: what a start takes of it is read and parsed (the sections that say what
+        // the module is, its data, the initramfs when the host asks for it), and its code and its names stay in the
+        // file until a compiler or a trace asks for them, which a process that has the kernel compiled never does
+        // (WasmModule.OpenFile; 12 MB read and 14,000 functions parsed took 9 ms of every process's first start).
+        // The SMP kernel is the file's kernel patched, which takes all of the file.
+        private static ParsedKernel Parse(FileInfo file, bool smp, string key, string? notes)
         {
-            byte[] kernel = ReadWhole(path);
             bool patched = false;
-            List<string> traces = [], logs = [];
+            List<string> traces = [];
+            WasmModule module;
             if (smp)
             {
                 // The SMP kernel of the bundle: its kernel patched, with the bundle's initramfs, command line and data disk
+                byte[] kernel = ReadWhole(file.FullName);
                 if (KernelPatch.SmpKernelFromBundle(kernel) is { } patchedKernel)
                 {
                     kernel = patchedKernel;
                     patched = true;
                 }
-                else traces.Add($"[host] {path} carries no SMP kernel");
+                else traces.Add($"[host] {file.FullName} carries no SMP kernel");
+                module = WasmModule.Open(kernel);
             }
-            return new ParsedKernel(WasmModule.Parse(kernel), patched, [.. traces], [.. logs]);
+            else module = WasmModule.OpenFile(file.FullName, file.Length, file.LastWriteTimeUtc);
+            if (notes is not null) KernelFile.Identify(module, key, notes);
+            return new ParsedKernel(module, patched, [.. traces], []);
         }
 
         // The file into a new array, a share of it on each of a few threads: most of reading 12 MB that the system

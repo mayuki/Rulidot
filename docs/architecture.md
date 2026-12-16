@@ -1392,6 +1392,62 @@ restore 21–27 ms either way. The guest runs as it did: the shell loop, the rea
 turns, rounds two and three, medians), and 0.52, 0.25, 0.29, 0.15, 0.08, 1.53 and 0.44 s in the Native AOT
 executable.
 
+**The kernel file, as far as a start takes it.** A process that has the kernel compiled (the precompiled image,
+the saved assembly, or the kernel linked into a Native AOT executable) still read all of the kernel file and
+parsed it, and then hashed all of it: 12 MB into an array, 14,000 function bodies and as many names made into
+objects, and the SHA-256 of every mebibyte for the compilation ID, which says that the compiled kernel is this
+file's. A start takes of the file the sections that say what the module is, its data (1.5 MB) and the initramfs
+(1.5 MB); the code (6 MB) is for a compiler, the names for a trace, and the SMP kernel's patch (2 MB) for a
+machine of several CPUs.
+
+- The file is opened, not read (`WasmModule.OpenFile`): a module reads its bytes in blocks of 64 KiB as its
+  parts are asked for, parses what running compiled code takes, and leaves its code (`Bodies`) and its names
+  until somebody asks, which reads them then. A custom section's contents are read when the section is asked for
+  by its name. A start reads 3.4 MB in 10 reads; `Bytes`, which a compiler's ID and the SMP patch take, reads
+  the rest. The file is not kept open: each read opens it, and reads nothing of a file that has another length
+  or time than the one that was opened (a kernel file that is replaced is another file, and a machine made
+  after that opens it anew).
+- What identifies the bytes is noted beside the images (`kernels/file-KEY.txt`, by the file's path, length and
+  time: `KernelFile.Identify`): the digests of the mebibytes, and the ID that this build of the compiler makes of
+  them. A process that runs the precompiled kernel or the linked one takes the note (`WasmCompiler.Recall`) and
+  hashes nothing; the one that finds no note hashes the file once and leaves one, and a note by another build of
+  the compiler holds for the bytes, of which the ID is made anew. Nothing else says what the bytes are once they
+  are not read: a kernel file that is changed and given the length and the time it had is taken for the file it
+  was, as it always was by the machines of one process.
+- The table of the functions' method names (`FunctionNames`: the name section's names, with a function's index
+  after a name that an earlier function has) was made of all 14,000 names to find the dozen methods that a host
+  calls, 2 ms. The first few names that are asked for are found in the name section's bytes, by the table's rules
+  where they are simple (a plain name is another function's only as that function's own name); anything else,
+  and a compiler, which asks for every name, has the table.
+
+By the marks of a start (`RULIDOT_TRACE_START`), set against the command's own start, in the Native AOT
+executable on the base shell (21 runs of each in turns, medians):
+
+| ms after the command's start | Before | Now |
+|---|---|---|
+| The kernel file is opened and the machine starts | 12.6 | 7.3 |
+| The linked kernel is bound to the module | 21.7 | 10.7 |
+| The instance is made | 26.5 | 15.7 |
+| The kernel is entered | 27.4 | 16.7 |
+| The process ends | 102.4 | 93.4 |
+
+The guest boots as it did: by the kernel's own log, init starts 15.4 ms after the kernel's clock before and 14.3
+now, and the first program runs at 59.5 and 57.5. (Of the 11 ms that the kernel is entered sooner, 2 come back
+before the kernel's clock starts: the hashing was the process's first use of the system's cryptography, whose
+library is loaded then, and the kernel's first request for random bytes is that now.) Process start to exit,
+15 runs of each in turns:
+
+| Process start to exit | Before | Now |
+|---|---|---|
+| Native AOT, base shell | 109 ms | 98 ms |
+| Native AOT, the default machine | 142 ms | 125 ms |
+| Single file, base shell | 245 ms | 230 ms |
+| Single file, the default machine | 319 ms | 295 ms |
+| `rulic run --rm alpine cat /etc/alpine-release`, single file | 403 ms | 391 ms |
+
+In one process (`eng/start-bench.cs machines --precompile`, four runs of each in turns) the first machine took
+357, 320, 348 and 292 ms before and 327, 280, 282 and 288 ms now, and a machine after it as long as before.
+
 **What is left**, by what it would gain:
 
 - The code that a start runs once. A third of a boot's time in user space is translating blocks that run a few
@@ -1399,12 +1455,21 @@ executable.
   of a process (the base's BusyBox is the same pages in each) or with a snapshot would take most of that; the
   engine's code is made for one engine's tables and addresses today (guest-cpu-engine.md).
 - The CPU engine's tables: its jump cache and data TLBs are 10 MiB that every engine fills with ones when it
-  starts (an entry that is all ones matches no address), which with the memory's first touch was 2 to 7 ms of
-  every boot and restore. Zero would do as well for every entry but the first of each table (no address that
-  selects another entry is zero), and would leave the memory untouched until an entry is filled; the places
-  that tell an empty entry by its ones (the lists of filled entries that a flush walks) would have to learn it.
-  Not tried, and likely worth less than it looks: the memory asks for huge pages, so the first entry that is
-  filled brings 2 MiB with it, and what is spared is the fill itself, a millisecond or two.
+  starts (an entry that is all ones matches no address), and its table of slots 4 MiB that it clears. By the
+  kernel's own log the CPU is ready 8 to 10 ms after the root file system is mounted, in the Native AOT
+  executable: the engine is made, which fills the tables, and then reset as `kw_cpu_init` asks, which empties
+  its code and fills them again (`FlushCode`; samples of a start at that moment are in the engine's making or
+  in that reset, in a fill). Filling once is the first thing to try. Zero would do as well as ones
+  for every entry but the first of each table (no address that selects another entry is zero), and would leave
+  the memory untouched until an entry is filled; the places that tell an empty entry by its ones (the lists of
+  filled entries that a flush walks) would have to learn it. The memory asks for huge pages, so the first entry
+  that is filled brings 2 MiB with it either way (without them the same start has its CPU ready 2 to 4 ms later).
+- What a Native AOT process does before the kernel runs, 17 ms now: 5 are the runtime's start and the command
+  line; 3 the instance (the data copied, the function table filled); 2 the imports, where the stubs of the
+  imports nobody answers are expression trees, which such a process interprets; and the first call of a
+  function of the C library looks the library up by several names. In the boot, 2 ms are the system's
+  cryptography library, loaded for the kernel's first random bytes. At the other end, 8 ms pass between the
+  first program's answer and the process's end.
 - A restore's copy: mapping a snapshot's memory from its file, copy on write, would take the remaining 5 ms and
   share the pages of machines resumed from one snapshot, for a file format that keeps the chunks page-aligned.
 - A boot that is not run at all: the containers' machines resume a saved one (containers.md, Templates). The

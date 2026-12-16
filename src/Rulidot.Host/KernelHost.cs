@@ -444,7 +444,7 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>Loads a kernel Wasm (unkernel.wasm or vmlinux32.wasm).</summary>
     public static KernelHost Load(string path, KernelOptions options)
-        => new(WasmModule.Parse(File.ReadAllBytes(path)), options);
+        => new(WasmModule.OpenFile(path), options);
 
     public LinearMemory Memory => _memory ?? throw new InvalidOperationException("the kernel has not been instantiated");
     /// <summary>Whether the started kernel runs on a guarded memory, without bounds checks (<see cref="KernelOptions.GuardedMemory"/>).</summary>
