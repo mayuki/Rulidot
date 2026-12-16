@@ -4,9 +4,10 @@ namespace Rulidot.GuestCpu.Test;
 
 /// <summary>
 /// The guest's code unchanged in a virtual machine of the host's (<see cref="CpuEngineOptions.Hypervisor"/> on macOS on
-/// Apple silicon, CpuEngine.Unchanged.cs): the page tables that the engine makes of the guest's, what an exception of
-/// the guest's code becomes, and the slices of time. Skipped where this process can have no virtual machine.
+/// Apple silicon and on Windows on Arm, CpuEngine.Unchanged.cs): the page tables that are made of the guest's, what an
+/// exception of the guest's code becomes, and the slices of time. Skipped where this process can have no virtual machine.
 /// </summary>
+[Collection(nameof(OneVirtualMachine))]
 public unsafe class UnchangedTests
 {
     private const ulong At = 0x50_0000, Data = TestMachine.DataAt;
@@ -15,12 +16,12 @@ public unsafe class UnchangedTests
     private static CpuEngineOptions Options(bool efficiency = false, int spaces = 16, CpuEnginePeers? peers = null) => new()
     {
         Hypervisor = true, HypervisorRequired = true, HypervisorEfficiency = efficiency, Complete = true, SvcExits = true, Spaces = spaces,
-        Peers = peers, PollInterrupts = peers is not null,
+        Peers = peers, PollInterrupts = peers is not null, HypervisorProcessors = peers is null ? 1 : 2,
     };
 
     private static TestMachine NewMachine(CpuEngineOptions options, params uint[] words)
     {
-        Assert.SkipUnless(RuntimeInformation.ProcessArchitecture == Architecture.Arm64 && OperatingSystem.IsMacOS(), "the guest's code runs unchanged on macOS on Apple silicon");
+        Assert.SkipUnless(CpuEngine.UnchangedHost, "the guest's code runs unchanged on macOS on Apple silicon and on Windows on Arm");
         Assert.SkipWhen(CpuEngine.WhyNoHypervisor() is not null, CpuEngine.WhyNoHypervisor() ?? "");
         var m = new TestMachine(options);
         Assert.True(m.Engine.RunsUnchanged);
@@ -87,10 +88,13 @@ public unsafe class UnchangedTests
     [InlineData(0xFFFF_FFFF_FFFF_FFF8UL)]
     public void AnAddressThatIsNoneOfTheGuestsIsAFault(ulong address)
     {
-        using var m = NewMachine(Options(), 0xF9400020, Svc);
-        m.X(1) = address;
-        Assert.Equal(CpuExit.Fault, m.Run(out _));
-        Assert.Equal((At, address), (m.Pc, m.Engine.FaultAddress));
+        // (one machine after the other: Windows has one at a time for a process)
+        using (var m = NewMachine(Options(), 0xF9400020, Svc))
+        {
+            m.X(1) = address;
+            Assert.Equal(CpuExit.Fault, m.Run(out _));
+            Assert.Equal((At, address), (m.Pc, m.Engine.FaultAddress));
+        }
         using var jumps = NewMachine(Options(), 0xD61F0020); // BR X1
         jumps.X(1) = address;
         Assert.Equal(CpuExit.Fault, jumps.Run(out _));
@@ -315,6 +319,7 @@ public unsafe class UnchangedTests
     [Fact]
     public void MachinesOfOneProcessRunAtTheSameTime()
     {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows gives a process's memory to one virtual machine at a time");
         NewMachine(Options(), Nop).Dispose(); // (skips)
         Parallel.For(0, 12, new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = TestContext.Current.CancellationToken }, n =>
         {
@@ -333,6 +338,7 @@ public unsafe class UnchangedTests
     [Fact]
     public void AProcessorMoreThanAProcessHasIsRefusedAndTheEngineRunsAsEver()
     {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows gives a process's memory to one virtual machine at a time (AnotherMachineOfAProcessIsRefused)");
         // (macOS gives a process 64)
         List<TestMachine> all = [];
         try
@@ -363,6 +369,31 @@ public unsafe class UnchangedTests
         {
             foreach (TestMachine m in all) m.Dispose();
         }
+        using var again = NewMachine(Options(), Nop, Svc);
+        Assert.Equal(CpuExit.Syscall, again.Run(out _));
+    }
+
+    [Fact]
+    public void AnotherMachineOfAProcessIsRefusedAndTheEngineRunsAsEver()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows gives a process's memory to one virtual machine at a time");
+        using (var first = NewMachine(Options(), Nop, Svc))
+        {
+            Assert.Throws<InvalidOperationException>(() => new TestMachine(Options()));
+            using (var other = new TestMachine(new CpuEngineOptions { Hypervisor = true }))
+            {
+                Assert.False(other.Engine.RunsUnchanged);
+                Assert.Contains("no virtual machine", other.Engine.HypervisorReport);
+            }
+            // And a machine whose first CPU has none has none
+            var none = new CpuEnginePeers();
+            using var one = new TestMachine(new CpuEngineOptions { Hypervisor = true, Peers = none, HypervisorProcessors = 2 });
+            using var two = new TestMachine(one, new CpuEngineOptions { Hypervisor = true, Peers = none, HypervisorProcessors = 2 });
+            Assert.False(one.Engine.RunsUnchanged);
+            Assert.False(two.Engine.RunsUnchanged);
+            Assert.Equal(CpuExit.Syscall, first.Run(out _));
+        }
+        // (the first is gone: the next has it)
         using var again = NewMachine(Options(), Nop, Svc);
         Assert.Equal(CpuExit.Syscall, again.Run(out _));
     }

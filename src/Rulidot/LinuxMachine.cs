@@ -109,9 +109,11 @@ public sealed record LinuxMachineOptions
     /// Whether the kernel's CPU runs the guest's code in a virtual machine of the host's hypervisor: off, auto (where
     /// this process can have one, and the log says why not where it cannot), or required (the machine does not start
     /// without one). It is for Windows on x64 with the Windows Hypervisor Platform turned on and Linux on x64 with
-    /// KVM (/dev/kvm that the user may open), with machine code (<see cref="CpuEngine"/>), and for macOS on Apple
-    /// silicon (Hypervisor.framework), where the process's executable is signed with the entitlement
-    /// <c>com.apple.security.hypervisor</c>. Default: what the environment variable RULIDOT_HYPERVISOR says, else off.
+    /// KVM (/dev/kvm that the user may open), with machine code (<see cref="CpuEngine"/>); and, with the guest's code
+    /// unchanged, for Windows on arm64 with the same platform (from Windows 11 24H2 on; one machine of a process at a
+    /// time) and for macOS on Apple silicon (Hypervisor.framework), where the process's executable is signed with the
+    /// entitlement <c>com.apple.security.hypervisor</c>. Default: what the environment variable RULIDOT_HYPERVISOR
+    /// says, else off.
     /// </summary>
     public GuestCpuHypervisor Hypervisor { get; init; }
     /// <summary>

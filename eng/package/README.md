@@ -7,7 +7,7 @@ Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/p
 
 ## Highlights
 
-- **Pure managed .NET** — No Node.js, no Wasmtime, no Docker daemon, and no hypervisor required (optional host hypervisor supported on Windows x64 WHP, Linux x64 KVM, and macOS Apple silicon).
+- **Pure managed .NET** — No Node.js, no Wasmtime, no Docker daemon, and no hypervisor required (optional host hypervisor supported on Windows WHP, Linux x64 KVM, and macOS Apple silicon).
 - **Fast execution & sub-second boot** — Custom AArch64-to-x64/ARM64 JIT (3–4× faster than upstream `kwemu` on .NET SDK / Node.js workloads); in-process micro-VMs boot in ~105–136 ms and restore from snapshot templates in ~25–34 ms.
 - **Dockerless Aspire & Testcontainers** — Run `linux/arm64` OCI containers in-process, each in its own micro-VM, with shared `erofs` layers and a built-in Docker Engine API 1.48 server.
 - **Programmable Linux from C#** — Mount host directories or Plan 9-style C# file systems, expose C# methods as guest executables, serve custom `/dev/*` character devices, forward TCP/UDP ports, and return freed guest memory to the host OS via free page reporting.

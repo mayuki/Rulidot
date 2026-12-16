@@ -60,8 +60,9 @@ host's side kwemu's JIT, which the comparisons are with.
   a host instruction, so what works on registers is copied, what names memory or the pc is rewritten, and NZCV,
   floating point and vectors are the host's own. It was run on an emulated arm64 CPU and as an arm64 process
   under QEMU's user mode, where it computes what the x64 back end computes, in 2 to 4 host instructions a guest
-  instruction for x64's 3 to 5 on the harness's kernels and 3.7 for 5.2 on a run of Node.js. On an arm64
-  machine it has run on Windows on Arm, where nothing was timed, and on macOS (The engine on macOS).
+  instruction for x64's 3 to 5 on the harness's kernels and 3.7 for 5.2 on a run of Node.js. On Windows on Arm
+  programs that compute take 2.6 to 5 times their native time on it; on macOS it was timed against the engine's
+  other kinds (The engine on macOS).
 - **The same engine with its blocks made as CIL for RyuJIT** (`RULIDOT_CPU_BACKEND=il`, and wherever the engine
   makes no machine code of its own: Blocks made as CIL, below) runs hot loops within a tenth or two of the machine
   code, regions of a loop's blocks faster, but a block costs 0.4 ms to make, a hundred times as much: so kwemu
@@ -85,6 +86,10 @@ host's side kwemu's JIT, which the comparisons are with.
   `--hypervisor` asks: The guest's code unchanged on macOS, below): Hypervisor.framework, with nothing translated.
   Code that computes takes a third to a half of the machine code's time, CoreCLR's checks a third to a half, and a
   system call twice.
+- **On Windows on Arm the guest's code runs unchanged in a virtual machine too** (the same option: The guest's code
+  unchanged on Windows on Arm, below), of the Windows Hypervisor Platform. On a Snapdragon X Elite the shell's
+  programs, Perl, V8 and CoreCLR take the time that they take in WSL 2, which is two thirds to a sixth of the
+  machine code's. What does little but system calls takes three times the machine code's time.
 
 ## The engine as built
 
@@ -2423,7 +2428,7 @@ an Apple M4 about an eighth of a microsecond each time.
 - **On Windows on Arm**: it runs there, which is the back end's first run on an arm64 CPU itself (its
   instruction cache, which an emulator may ignore, among what that takes) and of what only Windows has: the
   cache's memory from `VirtualAlloc`, `FlushInstructionCache` after every block and every link, X18 as the
-  thread's block. Which workloads ran there, and how fast, is not recorded here.
+  thread's block. How fast it is there is in the table of The guest's code unchanged on Windows on Arm, below.
 - **On macOS**: The engine on macOS, below.
 - **Not run**: Linux on an arm64 machine, where it ran only as a process under QEMU's user mode.
 
@@ -2458,60 +2463,63 @@ and stage-1 tables in Arm's format made from kwemu's Sv48 ones, kept right by th
 (`kw_set_pgd` and the flushes). Against it:
 
 - The budget cannot be counted exactly. A timer would end the slices, which loosens kwemu's contract.
-- Every system call and every fault is an exit of microseconds (25 on the Snapdragon X measured below), unless a
+- Every system call and every fault is an exit of microseconds (22 to 26 on the Snapdragon X measured below), unless a
   host thread answers them through memory that both sides share, and the SDK script has 2.0 M TLB fills alone; the
   tables would have to outlive the turns of address spaces.
 - It runs only where it is let: `/dev/kvm` and its permissions, nested virtualization in a cloud's machines,
   macOS's hypervisor entitlement, the Windows feature turned on.
 
 So it would be a tier above the translator where it is available, not one in its place. On macOS it is made (The
-guest's code unchanged on macOS, below), in the form without exits. On Windows on Arm and on Linux it is not.
+guest's code unchanged on macOS, below), and on Windows on Arm (The guest's code unchanged on Windows on Arm, below),
+both with a form without exits. On Linux it is not.
 
 `eng/whp-arm64` measures the pieces on Windows on Arm before any of them goes into the engine
 ([its README](../eng/whp-arm64/README.md)). It times the exits (a write to an unmapped page, HVC), a stage-2 fault
 that the host maps, and reads and writes of the processor's registers. It times an SVC and a data abort that an EL1
 shim takes inside the machine, and a system call passed to a host thread through a mailbox without an exit. It tries
 WHvCancelRunVirtualProcessor and the virtual timer's interrupt as ends of a slice, and runs the same functions at EL0
-in the machine and in the host's process. On a Snapdragon X (Qualcomm Oryon, MIDR 0x511F0011) under Windows 11 on
-Arm, one virtual processor:
+in the machine and in the host's process. On a Snapdragon X Elite (12 Qualcomm Oryon cores) under Windows 11 on Arm:
 
 | | |
 |---|---|
-| HVC #0 that the hypervisor answers (PSCI_VERSION) | 302 ns |
-| An exit to the process and back: HVC #1, or a write to an unmapped page, the PC stepped by the host | 25 µs |
-| A call that reads or writes the processor's registers (the PC alone, or X0–X17 at once) | 11–20 µs |
-| A stage-2 fault: the exit, the page mapped (10 µs of it) and the run again | 37 µs |
-| SVC from EL0 to the shim and back | 20 ns |
-| A data abort from EL0 that the shim maps | 128 ns |
-| A system call that the shim hands to a host thread through the mailbox, answered | 94 ns |
-| WHvCancelRunVirtualProcessor until the run returns, and the run again until the guest runs (medians of 300) | 8 µs and 18 µs; the slowest 1.5 ms |
-| The virtual timer's interrupt, from its deadline to the shim's handler | 13–15 µs; single ones up to 4 ms |
-| The same functions at EL0 in the machine, for the host's process | 1.08 times (a dependent multiply, random reads in 1 MiB, sequential reads); 1.25 times (random reads in 64 MiB) |
+| HVC #0 that the hypervisor answers (PSCI_VERSION) | 0.3 µs |
+| An exit to the process and back: HVC #1, or a write to an unmapped page, the PC stepped by the host | 22–26 µs |
+| A call that reads or writes the processor's registers (the PC alone, or X0–X17 at once) | 12–21 µs |
+| A stage-2 fault: the exit, the page mapped (10–12 µs of it) and the run again | 38–44 µs |
+| SVC from EL0 to the shim and back | 22 ns |
+| A data abort from EL0 that the shim maps | 127 ns |
+| A system call that the shim hands to a host thread through the mailbox, answered; on two processors at once | 77 ns; 92–102 ns |
+| WHvCancelRunVirtualProcessor until the run returns, and the run again until the guest runs | 10 µs and 19 µs |
+| WHvRequestInterrupt (an SPI) until the shim's handler has run: the processor at EL0; in WFI | 4 µs; 270 µs |
+| The virtual timer's interrupt, from its deadline to the shim's handler; what EL0 loses to one | 0.5–0.6 µs; 1.4 µs |
+| TLBI and its barriers: a page here, a page everywhere; everything here, everywhere | 0.06–0.09 µs, 0.2–0.6 µs; 1.4 µs, 1.7 µs |
+| The same functions at EL0 in the machine, for the host's process, by turns on one processor | 1.01 times, random reads in 64 MiB among them |
 
+- **Computing in the machine costs nothing to speak of.** (A first version of the measurement had 8 %, and 25 % for
+  random reads in 64 MiB. Its two sides were not on the same processor, and a cluster's clock is at times half of
+  another's.) Walks through both stages with 4 KiB pages in each are no slower at 64 MiB than the process's own.
 - **Nothing but the slices may leave the machine.** An exit costs eight times x64's (2.9 to 3.0 µs, below), and
-  about 11 µs of it is the call that steps the PC past the HVC or the store, which the platform leaves at the
-  instruction. HVC #0 is the hypervisor's (PSCI, SMCCC, Hyper-V's hypercalls) and costs 0.3 µs: what is slow is the
-  way out to the process. 200,000 system calls would take 5 s by exits, and 19 ms by the mailbox besides the
-  kernel's own work. Only the form without exits can pay (x64's latency mode, below): the guest's memory mapped at stage 2
-  once (one reservation of the host's, one WHvMapGpaRange), stage-1 tables in the machine that the shim keeps, and
-  faults and system calls handed to the kernel through the mailbox, for a second core while the guest runs. The
-  host cannot invalidate the machine's TLB; the processor that made a system call can, on its way back, and
-  TLBI ...IS reaches the partition's other processors without an exit (not measured).
-- **A timer ends the slices, not the host.** The virtual timer's interrupt reaches the shim 13 to 15 µs after its
-  deadline (the means, 36 µs at 1 ms and 15 µs at 100 µs, are pulled up by one late interrupt in each run: 4.2 and
-  2.6 ms). A cancel and the run again cost 26 µs, with a tail of 1.5 ms. What an interrupt costs EL0 is not known:
-  the run without interrupts that it is measured against was not steady (the run at 1 ms came out ahead of it).
-- **Computing in the machine costs 8 %, and 25 % where the TLB misses.** 8 % with no memory at all is not the
-  paging. The run in the process was on whatever processor the scheduler gave it, and the Snapdragon's clusters do
-  not reach the same clocks, so it may be that (not known yet). The 16 % more of random reads in 64 MiB is the walk
-  through both stages, with 4 KiB pages in each.
+  about 12 µs of it is the call that steps the PC past the HVC or the store, which the platform leaves at the
+  instruction. HVC #0 is the hypervisor's (PSCI, SMCCC, Hyper-V's hypercalls): what is slow is the way out to the
+  process. 200,000 system calls would take 5 s by exits, and 15 ms by the mailbox besides the kernel's own work. Only
+  the form without exits can pay (x64's latency mode, below): the guest's memory mapped at stage 2 once (one reservation of
+  the host's, one WHvMapGpaRange), stage-1 tables in the machine that the shim keeps, and faults and system calls
+  handed to the kernel through the mailbox, for a second core while the guest runs.
+- **A timer ends the slices, and an interrupt calls a processor back.** The virtual timer's interrupt reaches the shim
+  half a microsecond after its deadline on a quiet processor, and EL0 loses 1.4 µs to it: 1.4 % at slices of 100 µs.
+  (Single ones are milliseconds late when the host has other work for the processor.) WHvRequestInterrupt with an SPI
+  that the guest has routed to the processor is in the shim's handler after 4 µs, where a cancel and the run again cost
+  29. An SGI asked for so never came.
+- **No broadcast of TLB invalidations.** TLBI ...IS and its DSB wait for every processor of the partition that has run
+  and is stopped, however it was stopped, until that one runs again: for ever, if it waits for the first. While the
+  others compute or sleep in WFI it takes microseconds, but an idle processor should not sleep in WFI either: an
+  interrupt takes 0.3 ms to wake it, and up to milliseconds, where a run again takes 19 µs. So each virtual processor
+  has page tables of its own, as x64's prototype does, and invalidates its own TLB (TLBI ...E1 and DSB NSH) when the
+  kernel has flushed that CPU's, which it does on each CPU for itself.
 
-What decides it is not measured yet: how much slower the translator's code is on the same machine. `eng/a64x` runs
-on Linux x64 only; the same workloads in Rulidot and in WSL 2 (arm64 Linux in Hyper-V's virtual machine, a ceiling
-of this approach where the guest computes) would say it. Not measured either: WHvRequestInterrupt as a cheaper way
-than a cancel to call a running processor back, TLBI ...IS between two virtual processors, and large pages for the
-host's memory behind stage 2. The platform's calls for such a machine are those that the one on x64
-uses (`WhpProcessor`, below).
+Not measured: the host's large pages behind stage 2 (the process needs the right to lock pages in memory). What the
+translator's code takes on that machine, and what came of this, is in The guest's code unchanged on Windows on Arm,
+below.
 
 ### The engine on macOS
 
@@ -2570,8 +2578,8 @@ reaches guest memory at `[R15 + address]`, as with a fixed offset (the harness's
 machine's page tables are what the TLB is otherwise.
 
 **Asking for it.** Two choices, the same from every way in, and meant for every hypervisor that comes to run the
-guest's code (the Windows Hypervisor Platform and KVM do on x64, Hypervisor.framework does on macOS, below; the
-Windows Hypervisor Platform on Arm64 may), which is the host's to pick:
+guest's code (the Windows Hypervisor Platform and KVM do on x64, Hypervisor.framework does on macOS and the
+Windows Hypervisor Platform on Arm64, both below), which is the host's to pick:
 
 - *Whether*: `off`, the default; `auto`, a virtual machine where the process can have one and the engine
   as ever where not, with the reason in the log; `required`, and the machine does not start where the process can
@@ -2597,10 +2605,10 @@ The platform's calls are `WhpProcessor`'s and `KvmProcessor`'s, which know nothi
 partition or VM that a machine's CPUs share (made by the first; with the properties its caller sets, WHP's), the
 host's memory mapped into it, and a virtual processor's registers, runs and cancel (KVM's registers by the
 ioctls of its instruction set, which the caller fills). What is of x64 is `Hypervisor`'s and its two machines':
-the processor's mode, the page tables, the exits' contexts and the code of the machine's own. The guest's own code
-in a machine on Arm64 (Or nothing translated, above) would take `WhpProcessor` as it is, with its partition's
-GICv3 among the properties: it hands back an exit's context as the platform writes it, of either instruction set's
-size, and leaves reading it to its caller.
+the processor's mode, the page tables, the exits' contexts and the code of the machine's own. The guest's code
+unchanged on Windows on Arm (below) takes `WhpProcessor` as it is, with its partition's GICv3 among the
+properties: it hands back an exit's context as the platform writes it, of either instruction set's size, and leaves
+reading it to its caller.
 
 **How it is made.**
 
@@ -2940,16 +2948,153 @@ long), and a program that is new to the engine gains much, since nothing is made
 the engine's 0.1, and 5.7 in the efficiency mode, where two threads are woken for each: that mode is for guests that
 compute, or for hosts with no core to spare.
 
-**What was run**: the unit tests (`UnchangedTests`); the tests under the kernel with `RULIDOT_HYPERVISOR=auto`, of which
-three fail that count the engine's blocks, since there are none; programs on one CPU and on four in both modes against
-the engine's output (`UnchangedCodeTests`); CoreCLR's runtime checks ten times over on one, two and four CPUs in the
-latency mode and on one and four in the other; Alpine and Debian; snapshots taken with a virtual machine and restored
+**What was run**: the unit tests (`UnchangedTests`); the tests under the kernel with `RULIDOT_HYPERVISOR=auto` (three
+failed that count the engine's blocks, of which there are none; those know of it since); programs on one CPU and on
+four in both modes against the engine's output (`UnchangedCodeTests`); CoreCLR's runtime checks ten times over on one,
+two and four CPUs in the latency mode and on one and four in the other; Alpine and Debian; snapshots taken with a virtual machine and restored
 without one, and the other way. Not run: Node.js, a browser and the SDK's script; another processor than an M4; another
 macOS than 27; an application that is notarized; more than four CPUs.
 
 The finer knobs are in the environment: `RULIDOT_CPU_HVF_SPIN_US` (how long each side spins before it sleeps, 50),
 `RULIDOT_CPU_HVF_EARLY_US` (how long before the end of a slice a sleeping engine is woken, 15) and
 `RULIDOT_CPU_HVF_POLL_US` (with several CPUs, how often a slice looks for another CPU's interrupt, 30).
+
+## The guest's code unchanged on Windows on Arm
+
+On Windows on Arm the same two choices (Asking for it, above) have the guest's AArch64 code run as it is, at EL0 of a
+virtual machine of the Windows Hypervisor Platform: "nothing translated" of An arm64 host, above, where the pieces of it
+were measured. To the rest of the engine it is what the one on macOS is (`CpuEngine.Unchanged.cs`: no blocks, the
+interpreter for what the machine does not run, a nanosecond for an instruction, all CPUs of a machine or none), and
+`CpuEngine.UnchangedWindows.cs` is its part of that. The machine is made differently, because its price list is
+another: an exit is 25 µs, not 0.6. It takes Windows 11 24H2 with the platform's feature turned on, and no signature.
+
+**How it is made.**
+
+- One guest CPU is one virtual processor, and the CPUs of a machine share a partition (`WhpProcessor`, above).
+  `kernel/cpu/Arm64Shim.asm` is what runs at EL1, four KiB of code (`eng/gen-arm64-shim.ps1` assembles it into
+  `Arm64Shim.g.cs`, which is checked in). It starts the guest's code from a `struct kw_regs` and stops it at a system
+  call, at a page fault that is the kernel's to answer, and at the end of a slice. `Arm64Machine.cs` is the host's
+  side. The shim is at TTBR1's addresses, with all of guest-physical memory; the guest has TTBR0's, all 48 bits of them.
+- **Page faults stay in the machine.** The kernel's memory is the partition's, whole, so the shim reads the kernel's page
+  tables (the Sv48 layout, `IGuestPages.Tables`) where they are, and writes a descriptor for the page into tables of
+  the processor's own. It maps the other pages of the same 64 KiB that the kernel has mapped and the guest has used
+  with it. Only what the kernel's tables do not answer goes to the kernel: two faults in five of Debian's programs
+  below, whose others bring five pages beside the one asked for.
+- **The kernel's flushes** take descriptors out of those tables, on the host's side, and the processor invalidates its
+  own TLB before it runs the guest again: those pages, or everything. Another address space is empty tables under an
+  ASID that the TLB knows nothing of. No processor's tables are another's, and no invalidation is broadcast.
+- **Stage 2 is given in 64 KiB.** A page that the hypervisor has not seen used costs 17 µs at its first access, and no
+  exit tells of it; asked for with fifteen others beforehand (WHvAdviseGpaRange, populate) it costs 1 µs. The shim
+  has a map of what was asked for, and calls the host for the rest.
+- **Nothing in a call that is not needed there.** A system call is two threads on two cores that hand each other the
+  guest's registers, and what it costs is mostly what goes from one core's caches to the other's and back. Why the
+  guest stopped, after how many ticks, and what is to be flushed are in the one word by which the sides call each
+  other, and what is the same as in the last call is not written again. The hypervisor takes every access to the
+  virtual timer and its counter, a third of a microsecond each, and a look at the host's clock takes 47 ns: so a call
+  touches none of them. The timer ticks every 100 µs whatever the processor does.
+- **A slice is time**: a number of ticks that the guest's code may see, 200 µs for the kernel's slice of 200,000
+  instructions. A slice whose ticks have come before the guest's first instruction (its page was being brought in) goes
+  on until there is one.
+- **What the machine does not run** is the interpreter's, an instruction at a time: the ID registers, which are the guest
+  CPU's and not the host's, the guest's counter, which counts its instructions, BRK, what is undefined, a budget under
+  256 (a debugger's single step), WFE.
+- **Two threads.** In the latency mode the processor stays in the machine on a thread of its own, and the kernel's thread
+  looks at a word until the call is done; it sleeps after 1 ms, the processor leaves the machine after half a
+  millisecond without a call. An interrupt that comes for the guest's CPU calls the processor out of the guest's code
+  by an SPI. In the efficiency mode the processor runs on the kernel's thread and every call is an exit.
+- **Near each other while they talk.** From one cluster of cores to another a call takes two to three times as long as
+  within one, and Windows puts the two threads anywhere and moves them while they run. So while there are more than 30
+  calls between two ticks, a machine of one CPU keeps its processor's thread to one half of a cluster's cores and the
+  kernel's to the other (`Arm64Placement.cs`; `RULIDOT_CPU_WHP_CORES=0`: never), and sets them free when the calls become
+  fewer. Kept there all the time, a Node.js script's start took a quarter longer; moved beside each other once and
+  left alone, they were soon apart again; and with several guest CPUs, whose tasks' threads go from one to another, it
+  made a browser slower by a fourth.
+
+**Measured** on a Snapdragon X Elite (12 Qualcomm Oryon cores) under Windows 11 on Arm: the programs of
+`eng/a64x/bench/programs.sh` (the base shell's workloads and Debian's Perl, gzip and sort, as in x64's table above), V8
+and CoreCLR, in turns. This engine's arm64 machine code; the same with a mirror of the guest's addresses in place of the
+looks into the TLB (a branch of its own, `claude/arm-performance-improvement-e94501`, off an older main); the guest's
+code unchanged, in the latency mode; and the same root in a chroot under WSL 2, whose Linux is arm64 in a virtual machine
+of Hyper-V's. Three rounds, the programs three times in each and the first of the three left out, medians, ms; one
+guest CPU, and WSL kept to one (`taskset`). Where there is a checksum it was the same everywhere:
+
+| | Machine code | With the mirror | Unchanged | WSL 2 |
+|---|---|---|---|---|
+| 200,000 system calls (`dd bs=512`) | 27 | 40 | 84 | 25 |
+| A pipe of 20,000 blocks of 512 bytes | 35 | 44 | 42 | 15 |
+| Shell loop | 88 | 63 | 28 | 27 |
+| awk | 649 | 460 | 181 | 187 |
+| sort | 301 | 247 | 119 | 106 |
+| md5sum of 32 MiB through a pipe | 440 | 466 | 95 | 90 |
+| gzip | 163 | 101 | 47 | 48 |
+| 300 processes of the base shell | 69 | 311 | 46 | 55 |
+| Perl: a hash and strings | 871 | 577 | 329 | 291 |
+| Perl: a sort | 173 | 133 | 54 | 66 |
+| Perl: a regular expression over a file | 1,352 | 858 | 330 | 369 |
+| `gzip -9` of 6.9 MB | 924 | 579 | 294 | 320 |
+| `sort -rn` of it into md5sum | 766 | 540 | 252 | 256 |
+| 300 processes in Debian | 102 | 380 | 47 | 61 |
+| Node.js 24: 3,000 functions compiled | 837 | 485 | 172 | 137 |
+| the script, the first time | 877 | 498 | 143 | 128 |
+| the script, from the fifth time on | 381 | 222 | 100 | 97 |
+| CoreCLR: dynamic methods made | 95 | 60 | 18 | 18 |
+| dynamic methods run again | 160 | 110 | 39 | 41 |
+
+- **It is as fast as the host's Linux**: 0.8 to 1.3 times WSL 2's time but for the first two rows (in WSL 2 the kernel's
+  part is on the same CPU, here it is on another). Where the guest computes the machine code takes 2.5 to 4.6 times as
+  long, the mirror's 1.7 to 4.9; where V8 and CoreCLR make code, 4 to 6 times and 3: here their code runs the moment
+  they have written it.
+- **System calls alone are what it loses by**, and by much: they take three times the machine code's time, 0.2 to 0.3 µs
+  more for each. The hand-over there and back is 150 ns (kw_run with a kernel that does nothing). `RULIDOT_CPU_TIMES=1`
+  is not for such a comparison: it reads the clock four times for each, which doubles the machine code's row.
+- **The whole costs no more CPU time than the machine code**, the waiting included: the medians of the processes' CPU
+  time, boot and all, are 6.6 s for the machine code and 6.3 for this (the base shell's programs), 14.3 and 10.4
+  (Debian's), 7.3 and 5.0 (Node.js), 2.9 and 2.4 (CoreCLR).
+- **Chromium 156** (`eng/a64x/bench/browser`, the six pages one after another) takes 14 to 16 s on one
+  CPU, 10 s on two and 8 to 10 s on four. Days before, the mirror had taken 47 to 60 s on one and 31 to 32 s on four, and
+  the machine code 95 to 120 s on one.
+- **The efficiency mode saves nothing here** (measured before the engine's bookkeeping last changed). An exit and the run again are 30 µs of a system call:
+  200,000 take 6.3 s, the pipe 2.5 s, 300 processes 0.8 to 1.0 s. With slices ten times as long as in the latency mode
+  a computation comes nearer, but the CPU time of the whole is more than the latency mode's.
+- **Windows slows what it may.** With Windows' own choice of the quality of service a process took up to twice as long
+  in one session and not in another, and WSL 2 did not. So the latency mode's threads ask for their full clock
+  (SetThreadInformation, ThreadPowerThrottling; `RULIDOT_CPU_WHP_QOS=0`: they do not), which leaves alone what an
+  application that has the library in it has chosen for itself; in the table every process had asked for it. And
+  with the lid closed (Modern Standby) four of the twelve cores are left, at a third of their clock: everything takes 2.5
+  times as long, WSL 2 too.
+
+**Checked.** The unit tests that every host with such a machine shares (`UnchangedTests`), and `KernelContractTests`, which
+calls the kernel's contract on both, the machine code and the machine in either mode: each kind of fault and permission,
+flushes, address spaces, more tables than there is room for, what is no instruction, single steps, slices and
+interrupts, new code. The tests under the kernel, each in a process of its own, with `RULIDOT_HYPERVISOR=auto`;
+`UnchangedCodeTests` on one CPU and on four in both modes. Memory that free page reporting gave back was written and
+read again, 300 MiB three times. One difference from the engine: a load-exclusive that is not aligned but within 16
+bytes is allowed, as the host's CPU has it.
+
+**What it is not, yet.**
+
+- One machine of a process at a time has a partition, as on x64; the next one has the engine's machine code (`auto`).
+- Giving memory back to the host costs the guest 0.6 ms a MiB at once, where stage 2 had it: 150 ms for the 256 MiB that
+  Linux reports two seconds after they became free.
+- With several CPUs each has two threads of the host's while it runs, wherever Windows puts them, and gives stage 2 its
+  64 KiB for itself.
+- It needs the cores that it asks for. The two threads of a CPU have to run at the same time at every system call and at
+  the end of every slice, so where there are more threads than cores it loses more than the machine code does. On the
+  four slow cores of a closed lid Chromium took 91 s on one CPU and 141 s on two, and had not ended after 270 s on four;
+  `sort -rn` of a run that Windows' maintenance came upon there took 12 and 28 s. How it does on an ordinary host that is
+  busy is not measured.
+- The guest reads the host's CTR_EL0 and DCZID_EL0, where the engine has kwemu's. A snapshot taken in the machine goes on
+  in the engine and the other way round; on another CPU's caches it was not tried.
+- On a CPU without IDC and DIC new code is cleaned and the instruction cache emptied page by page; this one has both, and
+  that path has not run.
+- An address space starts with empty tables at every turn, where the one on macOS keeps 16 spaces' and looks their
+  entries up again. With the flushes that the mirror's kernel says for address spaces that are not loaded (its branch)
+  the tables could stay without that.
+
+The finer knobs are in the environment, all `RULIDOT_CPU_WHP_...`: `SPIN_US` (how long the kernel's thread looks for an
+answer before it sleeps, 1,000), `PARK_US` (how long the processor waits for a call in the machine, 500), `TICK_US` (100;
+1,000 in the efficiency mode), `SLICE_PS` (the time of an instruction of a slice, in picoseconds: 1,000; 10,000), `QOS`
+and `CORES`.
 
 ## What is not known
 
@@ -2960,9 +3105,9 @@ The finer knobs are in the environment: `RULIDOT_CPU_HVF_SPIN_US` (how long each
   script, and each CPU's engine translates for itself (788,000 blocks on two CPUs for 448,000 on one).
 - What a second, optimizing tier would give where guest code does stay in loops (numeric code, a JIT's own
   compiled loops): the SDK's hot code has none to speak of, and nothing else was profiled so.
-- An arm64 host's times on the large workloads: the host instructions of the arm64 back end are counted on
-  emulated CPUs, and on macOS it is timed on small programs only (The engine on macOS). It runs on Windows on Arm,
-  and what it gives there in time is not measured; on Linux on an arm64 machine it has not run.
+- An arm64 host's times on the SDK's script and Speedometer. Small programs were timed on macOS (The engine on macOS),
+  those and Node.js, CoreCLR's checks and a browser on one machine under Windows on Arm (The guest's code unchanged on
+  Windows on Arm); on Linux on an arm64 machine the back end has not run.
 - Windows on x64: the engine's parts for it ran under Wine and on Linux itself, not on Windows, and nothing ran
   under a shadow stack (The engine on Windows).
 - Speedometer as the performance branch ran it (its main at 693a8c6): the scores here are of 3.1 as published,
@@ -2978,6 +3123,9 @@ The finer knobs are in the environment: `RULIDOT_CPU_HVF_SPIN_US` (how long each
 - The engine in the kernel: `dotnet run --project src/Rulidot.Cli -c Release -- -v ...` (`--cpu-engine
   interpreter`, `il` or `jit` for one of its kinds; machine code on x64, Linux or Windows, and on arm64, Linux, Windows or macOS). The SDK workload: `eng/a64x/bench/sdk-bench.sh /sdk /tmp/w` in the
   guest (`--distro debian --mem 2048 --mount <linux-arm64 SDK>:/sdk:ro`).
+- The base shell's programs and Debian's: `sh /b/programs.sh base` (`--distro none`) and `sh /b/programs.sh debian`
+  (`--distro debian --mem 1024`) in the guest, with `--precompile --no-net --mount eng/a64x/bench:/b:ro`. For the
+  native time the same file in a chroot of the same root on arm64 Linux, under `taskset` to one CPU as the guest has.
 - Node.js: `sh /b/node/node-bench.sh /node` in the guest (`--distro debian --mem 2048 --mount <unpacked
   node-v22-linux-arm64>:/node:ro --mount eng/a64x/bench:/b:ro`).
 - The browser: `eng/a64x/bench/browser/fetch.sh INSTALLED OUT` on the host, with the guest's package list (the
@@ -2998,7 +3146,9 @@ The finer knobs are in the environment: `RULIDOT_CPU_HVF_SPIN_US` (how long each
   `qemu-aarch64-static -L <an arm64 sysroot>`, with `DOTNET_TieredCompilation=0` (eng/a64x/README.md).
 - The guest's code unchanged on macOS: `dotnet run --project src/Rulidot.Cli -c Release -- --hypervisor required -v ...`
   (the build signs the executable); the tests, `UnchangedTests` in `tests/Rulidot.GuestCpu.Test` and
-  `UnchangedCodeTests` in `tests/Rulidot.Test`, skip themselves where there can be no virtual machine.
+  `UnchangedCodeTests` in `tests/Rulidot.Test`, skip themselves where there can be no virtual machine. On Windows on
+  Arm the same, with no signature, and `KernelContractTests` beside `UnchangedTests`; `eng/gen-arm64-shim.ps1`
+  assembles the machine's own code again (it needs Visual Studio's armasm64).
 - Blocks made as CIL: `--cpu-engine il` (the kernel), `--il` in `eng/a64x`; the interpreter alone:
   `--cpu-engine interpreter`. On arm64
   under qemu-user: `dotnet publish -r linux-arm64 --self-contained` of `eng/a64x` or `src/Rulidot.Cli`, run by
