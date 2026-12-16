@@ -1,0 +1,362 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 10:52:34 +0000
+Subject: [PATCH] kernel: the CPU is told which pages hold other code (contract
+ version 5)
+
+Rulidot's change to unkernel's contract with the kernel's CPU and to its
+Linux patches, for the kernel Rulidot carries.
+
+A CPU that translates guest code keeps what it made of a page's code and
+must know when the page holds other code by the kernel's doing. The
+contract had one word for that, a flush of the mapping, and the kernel
+flushed every page that a fault mapped, since a page it had freed and
+given other contents arrives so. Rulidot's CPU then compared every page
+of code with what it had made of it in every new process, and all of
+them after every fork: a tenth to a third of the time of a shell that
+starts programs (docs/process-start-performance.md).
+
+Version 5 of the contract: kw_flush_icache(cpu, phys, size) says of
+pages of memory that the kernel has given them other contents; a flush
+speaks of mappings alone; a PTE that gains access needs no call; and the
+CPU may set the accessed and dirty bits of a PTE that allows the access
+it makes, as hardware does, where it raised a fault for the kernel to
+set them. The Linux patch added to the series
+(wasm-tell-the-CPU-which-pages-hold-other-code.patch) keeps a flag for
+the folios the CPU has been told of, as arm64 does for its instruction
+cache (PG_dcache_clean), and tells a folio without it when it is mapped
+for a user to execute.
+
+kwemu does not answer this version: the kernel is for a CPU that does
+(Rulidot's kernel/cpu, through kernel/cpu/kw_emu.c).
+---
+ include/kw_emu.h                              |  34 ++-
+ kernel/patches/linux/series                   |   1 +
+ ...-the-CPU-which-pages-hold-other-code.patch | 243 ++++++++++++++++++
+ 3 files changed, 270 insertions(+), 8 deletions(-)
+ create mode 100644 kernel/patches/linux/wasm-tell-the-CPU-which-pages-hold-other-code.patch
+
+diff --git a/include/kw_emu.h b/include/kw_emu.h
+index 3788cab..273cf65 100644
+--- a/include/kw_emu.h
++++ b/include/kw_emu.h
+@@ -28,8 +28,11 @@
+  *   bits 10..53 PPN (physical address >> 12).
+  * A valid PTE with R=W=X=0 points to the next level. Leaves are only
+  * honoured at the last level (no huge pages). User access needs U=1.
+- * The emulator never writes PTEs: an access with A=0, or a store with
+- * D=0, raises KW_EV_FAULT so the kernel can set the bits.
++ * The emulator may set A in a PTE that allows an access which it makes,
++ * and D in one that allows a store which it makes, as hardware that keeps
++ * those bits does (atomically, where several CPUs share the tables); it
++ * writes nothing else there. One that does not raises KW_EV_FAULT for an
++ * access with A=0, or a store with D=0, and the kernel sets the bits.
+  *
+  * Decoded-code cache: kw_run decodes guest code into blocks of up
+  * to 64 instructions inside one page (src/a64/tier.zig) and keeps them in
+@@ -42,11 +45,12 @@
+  *  - Stores by this CPU's guest code into decoded code are tracked exactly
+  *    and take effect at the next instruction (self-modifying code needs no
+  *    flush), including stores through another virtual alias of the page.
+- *  - Code the kernel writes (or another CPU's guest writes) is seen after
+- *    a flush of a page that maps it on this CPU, or after IC IVAU of the
+- *    line by any guest on any CPU (+ ISB), as on hardware with
+- *    CTR_EL0.DIC = IDC = 0. A kernel that rewrites code in place must
+- *    therefore flush the page (it already must when it changes a mapping).
++ *  - Code the kernel writes is seen after kw_flush_icache() of the page
++ *    it is in (below), and code another CPU's guest writes after IC IVAU
++ *    of the line by any guest on any CPU (+ ISB), as on hardware with
++ *    CTR_EL0.DIC = IDC = 0. A flush of a mapping says nothing of what a
++ *    page holds (version 5; until then it was the kernel's only word for
++ *    it, and a CPU had to check the code of every page a flush named).
+  *  - Several CPUs: IC IVAU on one CPU is seen by every other CPU at its
+  *    next decoded-block boundary (at most 64 instructions later) or kw_run
+  *    entry, through a code epoch in kwemu's static data; no kernel action
+@@ -80,7 +84,7 @@
+ extern "C" {
+ #endif
+ 
+-#define KW_ABI_VERSION 4
++#define KW_ABI_VERSION 5
+ 
+ /*
+  * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
+@@ -185,6 +189,20 @@ void kw_set_pgd(struct kw_cpu *cpu, uint64_t pgd);
+ void kw_flush_tlb_all(struct kw_cpu *cpu);
+ void kw_flush_tlb_range(struct kw_cpu *cpu, uint64_t start, uint64_t end);
+ 
++/*
++ * The kernel has given the pages of memory at physical [phys, phys + size)
++ * other contents by writes of its own, or may have: a page that it freed
++ * and has made another's, a page of a file that it wrote into, user code
++ * that it wrote for a debugger. Whatever any CPU made of code in them is
++ * checked against them before it runs again, wherever they are mapped
++ * (called on one CPU, it reaches all, as IC IVAU does). The kernel calls
++ * it before a user can execute such a page: when it maps a page for
++ * execution whose contents it has made since it last said so
++ * (arch/wasm: PG_dcache_clean, set_ptes()). A PTE that only gains access
++ * needs no call of any kind.
++ */
++void kw_flush_icache(struct kw_cpu *cpu, uint64_t phys, uint64_t size);
++
+ /*
+  * Clear the exclusive monitor (LDXR/STXR; call on every context switch /
+  * trap return, as exception entry and return clear it on hardware).
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+index dc176e0..ac9a109 100644
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -43,3 +43,4 @@ wasm-kwusb-a-USB-host-controller-served-by-the-JavaS.patch
+ wasm-add-kw_defconfig.patch
+ wasm-rlcdev-character-devices-served-by-the-host.patch
+ wasm-free-page-reporting-through-virtio_balloon.patch
++wasm-tell-the-CPU-which-pages-hold-other-code.patch
+diff --git a/kernel/patches/linux/wasm-tell-the-CPU-which-pages-hold-other-code.patch b/kernel/patches/linux/wasm-tell-the-CPU-which-pages-hold-other-code.patch
+new file mode 100644
+index 0000000..46b42a1
+--- /dev/null
++++ b/kernel/patches/linux/wasm-tell-the-CPU-which-pages-hold-other-code.patch
+@@ -0,0 +1,243 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Wed, 16 Dec 2026 10:52:07 +0000
++Subject: [PATCH] wasm: tell the CPU which pages hold other code, not every
++ mapping
++
++The CPU for guest code keeps what it has made of a page's code, and may
++run it only while the page holds that code. Until now the kernel had one
++way to say that it wrote code itself: a flush of the mapping. And since a
++page that the kernel freed and gave other contents arrives in an address
++space as a new mapping, update_mmu_cache_range() flushed every page that
++a fault mapped. A CPU that keeps translations by page then compares the
++code of every page with what it made of it in every new process (each
++library page, 4 KiB against 4 KiB), and all of them again after every
++fork, whose flush_tlb_mm() it cannot tell from a flush for code.
++
++Say it as arm64 keeps its instruction cache right. A folio that the CPU
++has been told of has PG_dcache_clean (PG_arch_1); the page allocator
++clears it with the other flags of a page it frees, and
++flush_dcache_folio() clears it where the kernel writes into a folio that
++users may map. set_ptes() tells the CPU of a folio without the flag that
++is mapped for a user to execute: kw_flush_icache(), by physical address,
++which is the contract's version 5 (include/kw_emu.h). ptrace's writes
++into code (flush_icache_user_page()) tell their page the same way, and
++flush nothing.
++
++With that a flush of a mapping says nothing of what a page holds, and
++update_mmu_cache_range() has nothing to say at all: the CPU caches only
++translations that allowed an access, so a PTE that gains access has no
++stale entry to lose.
++---
++ arch/wasm/include/asm/cacheflush.h | 36 ++++++++++++--
++ arch/wasm/include/asm/pgtable.h    | 14 ++++--
++ arch/wasm/kernel/kwemu_stub.c      |  1 +
++ arch/wasm/mm/tlb.c                 | 76 ++++++++++++++++++++----------
++ 4 files changed, 94 insertions(+), 33 deletions(-)
++
++diff --git a/arch/wasm/include/asm/cacheflush.h b/arch/wasm/include/asm/cacheflush.h
++index 0dbe77729..2e50c1b40 100644
++--- a/arch/wasm/include/asm/cacheflush.h
+++++ b/arch/wasm/include/asm/cacheflush.h
++@@ -3,16 +3,42 @@
++ #ifndef _ASM_WASM_CACHEFLUSH_H
++ #define _ASM_WASM_CACHEFLUSH_H
++ 
+++#include <linux/page-flags.h>
+++
++ struct vm_area_struct;
++ struct page;
+++struct folio;
++ 
++ /*
++- * There are no caches, but kwemu keeps decoded and compiled user code
++- * (kw_emu.h, Decoded-code cache), and sees the kernel's writes into it
++- * only after a flush of a page that maps it (mm/tlb.c). The kernel writes
++- * user code through copy_to_user_page(): ptrace's POKETEXT and
++- * /proc/PID/mem.
+++ * There are no caches, but the CPU keeps code that it has made of user code
+++ * (kw_emu.h), and must hear of a page that holds other code than that was
+++ * made from by the kernel's doing: kw_flush_icache(). (The guest's own
+++ * stores it sees itself.) The kernel says it as arm64's keeps its
+++ * instruction cache right (mm/tlb.c):
+++ *
+++ *  - A folio that the CPU has been told of has PG_dcache_clean. A folio
+++ *    that is allocated has not (the page allocator clears the flags of what
+++ *    it frees), and whoever writes into a page cache folio through the
+++ *    kernel's mapping clears it: flush_dcache_folio().
+++ *  - A folio without the flag that is mapped for a user to execute is told
+++ *    to the CPU, and gets the flag: kw_sync_icache(), from set_ptes().
+++ *  - The kernel writes user code in place through copy_to_user_page()
+++ *    (ptrace's POKETEXT, /proc/PID/mem): flush_icache_user_page() tells the
+++ *    page.
+++ *
+++ * So a flush of a mapping says nothing of what a page holds, and the CPU
+++ * need not compare the code of every page of every new process with what it
+++ * made of it. What a guest writes into its own code by a system call
+++ * (read() into a page that is mapped already) it announces itself, as on
+++ * hardware: IC IVAU.
++  */
+++#define PG_dcache_clean PG_arch_1
+++
+++#define ARCH_IMPLEMENTS_FLUSH_DCACHE_PAGE 1
+++void flush_dcache_page(struct page *page);
+++void flush_dcache_folio(struct folio *folio);
+++#define flush_dcache_folio flush_dcache_folio
+++
++ void flush_icache_user_page(struct vm_area_struct *vma, struct page *page,
++ 			    unsigned long addr, int len);
++ #define flush_icache_user_page flush_icache_user_page
++diff --git a/arch/wasm/include/asm/pgtable.h b/arch/wasm/include/asm/pgtable.h
++index 784603b9e..4936140a2 100644
++--- a/arch/wasm/include/asm/pgtable.h
+++++ b/arch/wasm/include/asm/pgtable.h
++@@ -358,19 +358,27 @@ static inline pte_t pte_modify(pte_t pte, pgprot_t newprot)
++ #define pgprot_writecombine(prot)	(prot)
++ 
++ /*
++- * PTE updates. The emulator caches translations, so every change that may
++- * shrink permissions is followed by a flush_tlb_*() from the generic code;
++- * changes that grow permissions go through update_mmu_cache_range().
+++ * PTE updates. The CPU caches translations, so every change that may
+++ * shrink permissions is followed by a flush_tlb_*() from the generic code.
+++ * A change that grows them needs nothing: the CPU caches only what allowed
+++ * an access (update_mmu_cache_range(), mm/tlb.c).
++  */
++ static inline void set_pte(pte_t *ptep, pte_t pte)
++ {
++ 	WRITE_ONCE(*ptep, pte);
++ }
++ 
+++/* A page that a user may execute: the CPU hears of its contents (mm/tlb.c). */
+++void kw_sync_icache(pte_t pte, unsigned int nr);
+++
++ #define set_ptes set_ptes
++ static inline void set_ptes(struct mm_struct *mm, unsigned long addr,
++ 			    pte_t *ptep, pte_t pte, unsigned int nr)
++ {
+++	if ((pte_val(pte) & (_PAGE_PRESENT | _PAGE_USER | _PAGE_EXEC |
+++			     _PAGE_SPECIAL)) ==
+++	    (_PAGE_PRESENT | _PAGE_USER | _PAGE_EXEC))
+++		kw_sync_icache(pte, nr);
++ 	for (;;) {
++ 		set_pte(ptep, pte);
++ 		if (--nr == 0)
++diff --git a/arch/wasm/kernel/kwemu_stub.c b/arch/wasm/kernel/kwemu_stub.c
++index f47a82dfb..13db83121 100644
++--- a/arch/wasm/kernel/kwemu_stub.c
+++++ b/arch/wasm/kernel/kwemu_stub.c
++@@ -25,6 +25,7 @@ void kw_set_pgd(struct kw_cpu *cpu, uint64_t pgd)
++ 
++ void kw_flush_tlb_all(struct kw_cpu *cpu) { }
++ void kw_flush_tlb_range(struct kw_cpu *cpu, uint64_t start, uint64_t end) { }
+++void kw_flush_icache(struct kw_cpu *cpu, uint64_t phys, uint64_t size) { }
++ void kw_clear_reservation(struct kw_cpu *cpu) { }
++ 
++ uint32_t kw_abi_version(void)
++diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
++index 154fdb121..7df51b3fe 100644
++--- a/arch/wasm/mm/tlb.c
+++++ b/arch/wasm/mm/tlb.c
++@@ -272,20 +272,17 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
++ 
++ /*
++  * A PTE that became present, writable, young or dirty with the same page
++- * (the cases that end here, and the spurious-fault flush) needs no other
++- * CPU's flush: kwemu caches only translations that allowed the access
++- * when they were filled, never a non-present or narrower entry that would
++- * hide the new one (separate read and write TLBs; a miss walks the table),
++- * so another CPU at worst walks again. Every change that removes access or
++- * moves the page flushes first (ptep_clear_flush(), flush_tlb_*()). The
++- * local flush only mirrors riscv's update_mmu_cache_range().
+++ * (the cases that end here, and the spurious-fault flush) needs no CPU's
+++ * flush: the CPU caches only translations that allowed the access when
+++ * they were filled, never a non-present or narrower entry that would hide
+++ * the new one (separate read and write TLBs; a miss walks the table), so a
+++ * CPU at worst walks again. Every change that removes access or moves the
+++ * page flushes first (ptep_clear_flush(), flush_tlb_*()). And what the page
+++ * holds is not a mapping's to say: kw_sync_icache(), below.
++  */
++ void update_mmu_cache_range(struct vm_fault *vmf, struct vm_area_struct *vma,
++ 			    unsigned long addr, pte_t *ptep, unsigned int nr)
++ {
++-	if (vma->vm_mm == kw_loaded_mm)
++-		kw_flush_tlb_range(wasm_kw_cpu, addr,
++-				   addr + (unsigned long)nr * PAGE_SIZE);
++ }
++ 
++ void kw_flush_tlb_fix_spurious_fault(struct vm_area_struct *vma,
++@@ -342,30 +339,59 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
++ void update_mmu_cache_range(struct vm_fault *vmf, struct vm_area_struct *vma,
++ 			    unsigned long addr, pte_t *ptep, unsigned int nr)
++ {
++-	if (vma->vm_mm == kw_loaded_mm)
++-		kw_flush_tlb_range(wasm_kw_cpu, addr,
++-				   addr + (unsigned long)nr * PAGE_SIZE);
++ }
++ #endif
++ 
+++/*
+++ * What the CPU made of a page's code holds while the page holds that code
+++ * (asm/cacheflush.h). set_ptes() comes here with every PTE by which a user
+++ * may execute a page: a folio that the kernel has allocated, or written
+++ * into, since the CPU was last told of it has no PG_dcache_clean, and is
+++ * told now, whole. kw_flush_icache() reaches every CPU by itself (the
+++ * CPUs' own business, as IC IVAU is), so the flag is set after it: a CPU
+++ * that maps the folio meanwhile tells it once more, which costs a
+++ * comparison and no more.
+++ */
+++void kw_sync_icache(pte_t pte, unsigned int nr)
+++{
+++	unsigned long pfn = pte_pfn(pte);
+++	struct folio *folio;
+++
+++	if (!pfn_valid(pfn))
+++		return;
+++	folio = page_folio(pfn_to_page(pfn));
+++	if (test_bit(PG_dcache_clean, &folio->flags.f))
+++		return;
+++	kw_flush_icache(wasm_kw_cpu, PFN_PHYS(folio_pfn(folio)),
+++			folio_size(folio));
+++	set_bit(PG_dcache_clean, &folio->flags.f);
+++}
+++
+++/* The kernel writes, or is about to write, into a folio that users may map. */
+++void flush_dcache_folio(struct folio *folio)
+++{
+++	if (test_bit(PG_dcache_clean, &folio->flags.f))
+++		clear_bit(PG_dcache_clean, &folio->flags.f);
+++}
+++EXPORT_SYMBOL(flush_dcache_folio);
+++
+++void flush_dcache_page(struct page *page)
+++{
+++	flush_dcache_folio(page_folio(page));
+++}
+++EXPORT_SYMBOL(flush_dcache_page);
+++
++ /*
++  * The kernel wrote user code (copy_to_user_page(): ptrace's POKETEXT,
++- * /proc/PID/mem), which kwemu does not track as it tracks its guest's own
++- * stores: a ptrace breakpoint must take effect, and its removal too, even
++- * in a block decoded or compiled before. A flush of the page makes every
++- * CPU check its blocks there against memory before running them again, as
++- * IC IVAU would. A write to a private mapping went to a page of this mm
++- * alone (a forced write broke COW), so flushing this mm's CPUs is enough,
++- * and nothing runs from a page that is not executable. A shared page may
++- * be code at any address of any mm: flush every CPU.
+++ * /proc/PID/mem), which the CPU does not track as it tracks its guest's
+++ * own stores: a ptrace breakpoint must take effect, and its removal too,
+++ * even in code the CPU made before. The page is told to the CPU, on every
+++ * CPU and wherever it is mapped, as IC IVAU would tell it.
++  */
++ void flush_icache_user_page(struct vm_area_struct *vma, struct page *page,
++ 			    unsigned long addr, int len)
++ {
++-	if (vma->vm_flags & VM_SHARED)
++-		flush_tlb_all();
++-	else if (vma->vm_flags & VM_EXEC)
++-		flush_tlb_range(vma, addr & PAGE_MASK, PAGE_ALIGN(addr + len));
+++	kw_flush_icache(wasm_kw_cpu, page_to_phys(page), PAGE_SIZE);
++ }
++ 
++ /* mm teardown: never leave the emulator pointing at a freed page table. */

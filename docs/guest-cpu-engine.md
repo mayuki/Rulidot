@@ -158,6 +158,10 @@ fills a slot and checks every block. The SDK script stores into 104,000 pages of
 any store costs. A JIT in the guest that writes its code through one mapping and runs it through another, as .NET
 does, is covered because both mappings are the same page of memory.
 
+(Since the contract's version 5 the kernel says of a page that it wrote there itself, `kw_flush_icache`, and its
+flushes speak of mappings alone: no flush has a page compared any more. docs/process-start-performance.md, The
+kernel says which pages hold other code.)
+
 **Exactness.** Whatever the engine runs it runs as the architecture says, and what its blocks cannot they leave
 to an interpreter: the engine's own (The engine alone, below), and before that, or with `RULIDOT_CPU_KWEMU=1`,
 kwemu's:

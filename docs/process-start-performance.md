@@ -306,12 +306,8 @@ By what the profiles and experiments above say, largest first for a system call,
    time. What would keep both: leaving through the returns themselves when the calls are few (each return site
    beginning with a jump that is taken only then, by a flag that a guest's return never leaves set), for the ways
    out that go to the kernel. A change to the translator's code for calls, on x64 and arm64; not built.
-2. **A page of code is compared with its snapshot in every process that maps it**: 7% of the Debian loop now,
-   200 ns a page, 300 pages a process, the page and its snapshot both read from memory that is in no cache. The
-   kernel's flush of an address it maps is what says that the page may be another (a page that was freed and
-   given other contents arrives so), and the engine cannot tell that flush from the one after a write. It could
-   with the kernel's help (which page of which file a page of memory is, or a word from the kernel when it frees
-   one), which is a change to the contract with the kernel.
+2. (Done since: The kernel says which pages hold other code, below. It was more than the profile above gave it:
+   the comparisons also took the caches from what ran next.)
 3. **A dead task's stack** is unwound by an exception, which costs 1.3 µs and 0.3 µs a frame on this runtime
    (`eng/a64x/bench/os/unwind.cs`): 5 µs a process. Managed code has no other way to leave ten frames. Since
    tasks stay on a processor, the thread unwinds on the one where it has just woken the next task, and not
@@ -328,6 +324,65 @@ By what the profiles and experiments above say, largest first for a system call,
 6. **Blocks as CIL**: code that runs once in every process is interpreted in every process, and what is hot is
    compiled by the runtime's JIT on other threads. A process start as CIL takes twice the machine code's time.
 7. **Windows and macOS** hand tasks over by a semaphore, with nothing placed: not measured here.
+
+## The kernel says which pages hold other code
+
+A page's code may run while the page holds what the code was made from, and the kernel had one word for "I wrote
+code myself": a flush of the mapping (When is a block's code right?, in guest-cpu-engine.md). It also flushed every
+page that a fault mapped (`update_mmu_cache_range`, 850 calls a process on Debian with the pages mapped around a
+fault), because a page that it freed and gave other contents arrives in an address space so; and a fork flushes
+everything of the parent's. The engine could not tell these apart, so it compared a page of code with its snapshot
+whenever its slot was filled after a flush that named its address: every page of code in every new process, and all
+of a shell's after each of its forks. With counters (`deb-loops.sh`, 4,600 processes): 2.15 M slots filled, 0.74 M
+of them compared, 4 KiB against 4 KiB of memory that is in no cache.
+
+Version 5 of the kernel's contract with its CPU (`kernel/patches/0009`, kernel/SOURCE.md) takes the question from
+the mappings to the pages, as arm64's kernel answers it for its instruction cache:
+
+- The kernel keeps a flag for the folios that the CPU has been told of (`PG_dcache_clean`). A page that is allocated
+  has it clear, and `flush_dcache_folio()` clears it where the kernel writes into a folio that users may map (a
+  `write` into a file's page: the generic code calls it there already, and it was nothing on this architecture).
+- `set_ptes()` tells the CPU of a folio without the flag that is mapped for a user to execute:
+  `kw_flush_icache(cpu, phys, size)`, a new function of the contract. ptrace's writes into code tell their page
+  the same way.
+- A flush speaks of mappings alone (`CpuEngineOptions.FlushesTellContents` is off for the kernel's engine), and
+  `update_mmu_cache_range` calls nothing: the engine caches only what allowed an access, so a PTE that gains
+  access has nothing stale to lose.
+- The engine's end is `CpuEngine.ContentsChanged`: the page's code counts as not compared, its slots are emptied,
+  and the other CPUs' engines are told as for IC IVAU.
+- The CPU may set the accessed and dirty bits of an entry that allows the access the guest makes
+  (`IGuestPages.Accessing`), as hardware that keeps them does. The kernel set them at a fault and sent the guest
+  back: 162,000 of the 761,000 faults of those loops, most in the children of forks, whose entries the kernel
+  makes old.
+
+What is not said, as on hardware: code that a guest has the kernel write into a page that stays mapped (`read`
+into its own code) is the guest's to announce, by IC IVAU.
+
+Checked: a program made anew at the same path forty times (`cp` of another binary of the same layout, whose pages
+are the freed ones had again) runs the new code each time, and so does one written over in place (`dd
+conv=notrunc`), which a prototype that only watched for freed pages got wrong one time in three. Every step of the
+Node.js script prints what it printed. `ContentsTests` has the engine's side.
+
+The Debian loops, the commit before and this one in turns (`ab.py`, 1,500 processes a loop, seven rounds, each
+build with its own kernel and saved assembly; µs a process, the least of the rounds, which the host's noise
+leaves standing):
+
+| | Before | Now | |
+|---|---|---|---|
+| `/bin/true` (twice) | 742, 485 | 539, 364 | 0.73, 0.75 |
+| `( : )` | 276 | 144 | 0.52 |
+| `x=$(echo x)` | 392 | 207 | 0.53 |
+| `ls / >/dev/null` | 997 | 757 | 0.76 |
+| `sh -c :` | 582 | 436 | 0.75 |
+| `bash -c :` | 964 | 793 | 0.82 |
+| `echo x \| cat >/dev/null` | 998 | 647 | 0.65 |
+| `echo hello \| sed s/l/L/` | 1,234 | 1,115 | 0.90 |
+| `perl -e 1` | 295 | 268 | 0.91 |
+
+(By the medians: 0.51 to 0.88. The Node.js script, which starts few programs, takes what it took: 1.00 by the
+median of five rounds and 0.97 by the least, every step printing the same.) Tried on the way and not kept: taking in every page that the kernel maps at once,
+its TLB entries and its slot, which was 3 to 12% slower than leaving them to be asked for (most pages mapped
+around a fault are not used).
 
 ## Reproducing
 
