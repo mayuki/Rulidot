@@ -91,6 +91,7 @@ public static class KwEmu
     public static void kw_set_pgd(long cpu, long pgd) => Here.SetPgd(cpu, pgd);
     public static void kw_flush_tlb_all(long cpu) => Here.FlushAll(cpu);
     public static void kw_flush_tlb_range(long cpu, long start, long end) => Here.FlushRange(cpu, start, end);
+    public static void kw_flush_icache(long cpu, long phys, long size) => Here.FlushIcache(cpu, phys, size);
     public static void kw_clear_reservation(long cpu) => Here.ClearReservation(cpu);
     public static long kw_isa_supported() => KernelCpu.Seat.IsaSupported();
     public static long kw_set_isa(long cpu, long isa) => Here.SetIsa(cpu, isa);
