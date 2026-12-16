@@ -70,6 +70,9 @@ public sealed unsafe partial class KernelCpu : IDisposable
     // (blocks made as CIL: from 128 to 512 Node.js's session takes the same, a stretch being a tenth of a
     // microsecond of the engine's interpreter, and the JIT's threads a sixth less at 256 than at 128, a third at 512)
     private const int DefaultIlHot = 256;
+    // x64 machine code is made of code that has been reached eight times (docs/guest-cpu-engine.md, Machine code of
+    // hot code only): a third less memory for the host while the .NET SDK builds in the guest, in the same time
+    private const int DefaultNativeHot = 8;
     private const ulong PteV = 1, PteR = 2, PteW = 4, PteX = 8, PteU = 16, PteA = 64, PteD = 128, PpnMask = (1UL << 44) - 1;
 
     private readonly CpuEngineOptions _options;
@@ -160,6 +163,9 @@ public sealed unsafe partial class KernelCpu : IDisposable
             AdaptRegisters = Env("RULIDOT_CPU_MAP") is null && Env("RULIDOT_CPU_ADAPT") != "0",
             Peers = severalCpus || shared is not null ? new CpuEnginePeers(shared) : null,
             PollInterrupts = severalCpus,
+            // (the contract's version 5: the kernel says which pages it has given other contents, kw_flush_icache,
+            // and its flushes speak of mappings alone)
+            FlushesTellContents = false,
             // Where the engine makes no machine code of its own, its blocks are CIL for the runtime's JIT; where the
             // runtime compiles no dynamic methods either, it makes no blocks and interprets (RULIDOT_CPU_BACKEND=none too)
             Backend = backend,
@@ -167,6 +173,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
             // it has been reached so often, RULIDOT_CPU_IL_HOT; then its block is compiled in the background.
             // 0: at once, before it runs)
             IlHot = Env("RULIDOT_CPU_IL_HOT") is { } hot ? int.Parse(hot) : DefaultIlHot,
+            // (x64 machine code: the same for it, RULIDOT_CPU_HOT; 0: a block is made the first time)
+            NativeHot = Env("RULIDOT_CPU_HOT") is { } nativeHot ? int.Parse(nativeHot) : DefaultNativeHot,
             // The engine runs every instruction itself, behind its blocks by its interpreter
             Complete = true,
             // (generated code in a virtual machine of the host's hypervisor, the Windows Hypervisor Platform or KVM,
@@ -201,7 +209,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
     public const string ImportModule = "kw_emu";
 
     /// <summary>The version of the contract that this CPU answers (KW_ABI_VERSION of include/kw_emu.h).</summary>
-    public const int AbiVersion = 4;
+    public const int AbiVersion = 5;
 
     /// <summary>Whether the engine's blocks are CIL for the runtime's JIT here (<see cref="CpuBackend.Il"/>), and not machine code of its own.</summary>
     public bool MakesCil => _options.Backend == CpuBackend.Il && !RunsUnchanged;
@@ -512,6 +520,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             ["kw_set_pgd"] = new Action<long, long>(SetPgd),
             ["kw_flush_tlb_all"] = new Action<long>(FlushAll),
             ["kw_flush_tlb_range"] = new Action<long, long, long>(FlushRange),
+            ["kw_flush_icache"] = new Action<long, long, long>(FlushIcache),
             ["kw_clear_reservation"] = new Action<long>(ClearReservation),
             ["kw_isa_supported"] = new Func<long>(IsaSupported),
             ["kw_set_isa"] = new Func<long, long, long>(SetIsa),
@@ -534,6 +543,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             core.FlushFrom = (ulong)start;
             core.FlushRange((ulong)end);
         }
+        internal void FlushIcache(long cpu, long phys, long size) => CoreOf(cpu, make: true)!.FlushIcache((ulong)phys, (ulong)size);
         internal void ClearReservation(long cpu) => CoreOf(cpu, make: false)?.ClearReservation();
         internal static long IsaSupported() => (long)CpuEngine.IsaAll;
         internal long SetIsa(long cpu, long isa) => (long)CoreOf(cpu, make: true)!.SetIsa((ulong)isa);
@@ -685,6 +695,22 @@ public sealed unsafe partial class KernelCpu : IDisposable
             ForgetWalks();
             Engine.FlushRange(FlushFrom, end);
         }
+
+        /// <summary>
+        /// kw_flush_icache: the kernel has given the pages of its memory at [phys, phys + size) other contents by
+        /// writes of its own, or may have. The engine tells the other CPUs' engines (this CPU's is made for it,
+        /// if it has run no guest code yet: theirs may have code of the pages).
+        /// </summary>
+        public void FlushIcache(ulong phys, ulong size)
+        {
+            ulong from = *(ulong*)(_mem + Address + CpuPhysBase) + (phys & ~0xFFFUL), end = *(ulong*)(_mem + Address + CpuPhysBase) + phys + size;
+            for (ulong at = from; at < end && at + 4096 <= _memSize; at += 4096) Engine.ContentsChanged(_mem + at);
+        }
+
+        // The walk that is made next is for an access that the guest makes now (IGuestPages.Accessing)
+        private bool _accessing;
+        public bool Accessing { set => _accessing = value; }
+        public long AccessBitsSet;
 
         /// <summary>Follows the CPU to another address space, if it is in one; false: it is where it was.</summary>
         private bool TakeSpace()
@@ -841,9 +867,11 @@ public sealed unsafe partial class KernelCpu : IDisposable
             pte = 0;
             ulong va = vpage << 12, table = _pgd, region = vpage >> 9;
             int known = (int)(region & (WalkRegions - 1));
+            ulong* where;
             if (_walkRegion[known] == region + 1 && _walkWhen[known] == _walkNow)
             {
-                pte = *(ulong*)(_mem + _physBase + _walkTable[known] + (vpage & 511) * 8);
+                where = (ulong*)(_mem + _physBase + _walkTable[known] + (vpage & 511) * 8);
+                pte = *where;
                 if ((pte & PteV) == 0 || (pte & (PteR | PteW | PteX)) == 0) return null;
             }
             else
@@ -852,7 +880,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
                 {
                     ulong at = _physBase + table + ((va >> (12 + 9 * level)) & 511) * 8;
                     if (at + 8 > _memSize) return null;
-                    pte = *(ulong*)(_mem + at);
+                    where = (ulong*)(_mem + at);
+                    pte = *where;
                     if ((pte & PteV) == 0) return null;
                     if ((pte & (PteR | PteW | PteX)) != 0)
                     {
@@ -869,7 +898,20 @@ public sealed unsafe partial class KernelCpu : IDisposable
                     }
                 }
             }
-            if ((pte & need) != need || (pte & (PteW | PteR)) == PteW) return null;
+            if ((pte & (PteW | PteR)) == PteW) return null;
+            if ((pte & need) != need)
+            {
+                // The entry allows the access and lacks only the accessed bit, or a store's dirty bit, and the
+                // guest makes the access now: the CPU sets the bit, as hardware that keeps them does (the
+                // contract's version 5), where the kernel would set it at a fault and send the guest back.
+                // Atomically: with several CPUs another's kernel may change the entry meanwhile, and then the
+                // fault's way decides.
+                ulong missing = need & ~pte;
+                if (!_accessing || (missing & ~(PteA | PteD)) != 0) return null;
+                if (Interlocked.CompareExchange(ref *where, pte | missing, pte) != pte) return null;
+                pte |= missing;
+                AccessBitsSet++;
+            }
             ulong page = _physBase + (((pte >> 10) & PpnMask) << 12);
             return page + 4096 <= _memSize ? _mem + page : null;
         }

@@ -34,6 +34,16 @@ public unsafe interface IGuestPages
     (nint Address, ulong Bytes) Memory => default;
 
     /// <summary>
+    /// The next <see cref="ResolveData"/> or <see cref="ResolveExec"/> is for an access that the guest makes now
+    /// (set, and cleared again, around that one call). Page tables that keep an accessed and a dirty bit for their
+    /// owner may then give an entry that allows the access the bit it lacks (the accessed bit; for a store, the
+    /// dirty bit), as hardware that keeps those bits does, where they would otherwise say "no page" and have the
+    /// owner set the bit at a fault. A walk made for anything else (what an address space had in use, a look
+    /// ahead) changes nothing.
+    /// </summary>
+    bool Accessing { set { } }
+
+    /// <summary>
     /// The guest's page tables themselves, where they are in <see cref="Memory"/> in the form of the kernel's contract with
     /// its CPU (include/kw_emu.h, Sv48): the physical address of the first, and where in the memory physical address 0
     /// is. For a virtual machine that walks them itself (<see cref="CpuEngineOptions.Hypervisor"/> on Windows on Arm).
@@ -199,6 +209,16 @@ public sealed class CpuEngineOptions
     /// <summary>Read the interrupt word at every block (several CPUs); false: only the budget ends a slice.</summary>
     public bool PollInterrupts { get; init; }
     /// <summary>
+    /// A flush (<see cref="CpuEngine.FlushRange"/>, <see cref="CpuEngine.FlushAll"/>) is also the word of whoever
+    /// owns the guest's memory that it may have written code there itself: a page of code whose address a flush
+    /// has named is compared with what its blocks were made from before they run again. That is the contract of a
+    /// kernel that has no other way to say it, and it costs a comparison of the page for every page of code in
+    /// every new process, and for all of them after every fork. False: a flush speaks of mappings alone, and the
+    /// owner says by <see cref="CpuEngine.ContentsChanged"/> which pages of its memory it has given other contents
+    /// (the kernel's kw_flush_icache); the blocks of the others are what they were.
+    /// </summary>
+    public bool FlushesTellContents { get; init; } = true;
+    /// <summary>
     /// The engines of the other CPUs on this memory, and this one's place among them; null: one CPU. With it an
     /// atomic instruction is one locked instruction of the host, a store-exclusive is a compare-and-swap against
     /// what its load-exclusive read, STLR, DSB and DMB (but for the kinds x64 keeps anyway) are full barriers, and an IC IVAU reaches every engine.
@@ -249,6 +269,15 @@ public sealed class CpuEngineOptions
     /// time, and compiled before it runs. (65,534 at most: the counts are of 16 bits.)
     /// </summary>
     public int IlHot { get; init; }
+    /// <summary>
+    /// Blocks made as x64 machine code, by an engine that runs everything itself (<see cref="Complete"/>): how
+    /// often the code at a pc is reached before its block is made; until then the engine's interpreter runs it
+    /// (CpuEngine.Interpreter.cs). Much of what a guest runs, it runs a few times (a runtime starting, a method
+    /// before it is compiled again), and a block is fifty bytes of code and stubs an instruction, with a block's
+    /// record beside it, where the interpreter needs nothing a page. 0: a block is made the first time.
+    /// (The kernel's host has 8, <c>RULIDOT_CPU_HOT</c>; not for arm64 code or in a virtual machine so far.)
+    /// </summary>
+    public int NativeHot { get; init; }
     /// <summary>
     /// Blocks made as CIL, with <see cref="IlHot"/>: code that has no block's code yet is interpreted by the engine
     /// itself where it is integer code, branches, loads and stores (CpuEngine.Interpreter.cs), and the caller's
@@ -540,16 +569,67 @@ public sealed unsafe partial class CpuEngine : IDisposable
         public int SourceAt, DepsAt, DepsCount; // in the arena: Count words, then DepsCount pairs of (offset in the page, word)
         public ulong Refers;          // how often its code refers to each guest register: two bits each, 3 for three and more
         public Block? Dead;           // a block of this pc before, whose entry jumps to this one's
-        public object? Method;        // made as CIL: its dynamic method (which keeps the code at Entry),
-        public List<nint>? Incoming;  // and the cells that have been linked to it;
-        public bool Pending, Gone;    // compiled in the background yet, and unlinked meanwhile;
-        public int PendingHits;       // while it waits for the JIT: how often it has been reached (and interpreted);
-        public List<nint>? SelfCells; // and its jumps to itself, to link once it is;
-        public bool Promoted;         // its region asked for (made as CIL, entries counted),
-        public Block? Replaces;       // or, a region being made, the block whose code it is to replace;
-        public List<(PageCode Page, int DepsAt, int DepsCount)>? Others; // a region across pages: what it rests on in others,
-        public List<Block>? Shadows;  // and the blocks there that stand for it (no code, its words of that page),
-        public Block? Owner;          // or such a block: the region it stands for
+        public bool Pending, Gone;    // (made as CIL) compiled in the background yet, and unlinked meanwhile
+        // What only blocks made as CIL have, and of those the few that are compiled in the background, are regions
+        // or stand for one: beside the block, where there is any of it. A block of machine code has none, and a
+        // compiler run has a million of them: sixty bytes each.
+        private Rare? _rare;
+        private sealed class Rare
+        {
+            public object? Method;
+            public List<nint>? Incoming, SelfCells;
+            public int PendingHits;
+            public bool Promoted;
+            public Block? Replaces, Owner;
+            public List<(PageCode Page, int DepsAt, int DepsCount)>? Others;
+            public List<Block>? Shadows;
+        }
+        private Rare? RareFor(bool any) => any ? _rare ??= new Rare() : _rare;
+        /// <summary>Made as CIL: its dynamic method (which keeps the code at Entry),</summary>
+        public object? Method { get => _rare?.Method; set { if (RareFor(value is not null) is { } r) r.Method = value; } }
+        /// <summary>and the cells that have been linked to it;</summary>
+        public List<nint>? Incoming { get => _rare?.Incoming; set { if (RareFor(value is not null) is { } r) r.Incoming = value; } }
+        /// <summary>while it waits for the JIT: how often it has been reached (and interpreted);</summary>
+        public int PendingHits { get => _rare?.PendingHits ?? 0; set { if (RareFor(value != 0) is { } r) r.PendingHits = value; } }
+        /// <summary>and its jumps to itself, to link once it is;</summary>
+        public List<nint>? SelfCells { get => _rare?.SelfCells; set { if (RareFor(value is not null) is { } r) r.SelfCells = value; } }
+        /// <summary>its region asked for (made as CIL, entries counted),</summary>
+        public bool Promoted { get => _rare?.Promoted ?? false; set { if (RareFor(value) is { } r) r.Promoted = value; } }
+        /// <summary>or, a region being made, the block whose code it is to replace;</summary>
+        public Block? Replaces { get => _rare?.Replaces; set { if (RareFor(value is not null) is { } r) r.Replaces = value; } }
+        /// <summary>a region across pages: what it rests on in others,</summary>
+        public List<(PageCode Page, int DepsAt, int DepsCount)>? Others { get => _rare?.Others; set { if (RareFor(value is not null) is { } r) r.Others = value; } }
+        /// <summary>and the blocks there that stand for it (no code, its words of that page),</summary>
+        public List<Block>? Shadows { get => _rare?.Shadows; set { if (RareFor(value is not null) is { } r) r.Shadows = value; } }
+        /// <summary>or such a block: the region it stands for.</summary>
+        public Block? Owner { get => _rare?.Owner; set { if (RareFor(value is not null) is { } r) r.Owner = value; } }
+    }
+
+    /// <summary>
+    /// A list that grows by chunks and is never copied: what generated code names by its index (a jump's site) is
+    /// two million entries in a compiler run, and a list's one array was that much again whenever it doubled.
+    /// </summary>
+    internal sealed class Chunked<T> where T : struct
+    {
+        private const int Bits = 11; // (a chunk of sites is 64 KiB: not of the large object heap)
+        private T[][] _chunks = new T[16][];
+        public int Count { get; private set; }
+
+        public T this[int index] => _chunks[index >> Bits][index & ((1 << Bits) - 1)];
+
+        public void Add(T item)
+        {
+            int chunk = Count >> Bits;
+            if (chunk == _chunks.Length) Array.Resize(ref _chunks, chunk * 2);
+            (_chunks[chunk] ??= new T[1 << Bits])[Count++ & ((1 << Bits) - 1)] = item;
+        }
+
+        /// <summary>Empty, and (but for the first) its chunks the collector's.</summary>
+        public void Clear()
+        {
+            Array.Clear(_chunks, 1, _chunks.Length - 1);
+            Count = 0;
+        }
     }
 
     internal struct Site
@@ -592,8 +672,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private long _mapChanges;
     internal readonly Asm A = new();
     internal byte* ColdP;
-    internal readonly List<Site> Sites = [];
-    internal readonly List<PlainSite> PlainSites = [];
+    internal readonly Chunked<Site> Sites = new();
+    internal readonly Chunked<PlainSite> PlainSites = new();
     internal PageCode? Translating;
 
     private readonly IGuestPages _pages;
@@ -610,8 +690,12 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private readonly PageCode?[] _slotPage = new PageCode?[SlotCount];
     private readonly Dictionary<(ulong Vpage, nint Source, int Map), PageCode> _pageCodes = [];
     private readonly Dictionary<nint, SourcePage> _bySource = [];
-    private uint[] _arena = new uint[1 << 16];
-    private int _arenaUsed;
+    // The blocks' source words (ArenaAdd), in chunks: a place in it is its chunk's number and the place in the chunk.
+    // (One array that doubled as it grew was copied whenever it did, 64 MiB of it at the end of a compiler run and as
+    // much again in all the arrays before, and the large object heap kept the holes they left.)
+    private const int ArenaChunkBits = 18;
+    private readonly List<uint[]> _arena = [new uint[1 << ArenaChunkBits]];
+    private int _arenaUsed; // (in the last chunk)
     private uint _nextPageId = 1;
     private long _translatedBlocks, _translatedInsns, _translateTicks, _nativeExits, _linkExits, _indirectMisses, _tlbFills, _handBacks, _invalidated, _refills, _cacheFlushes, _flushes;
 
@@ -821,7 +905,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         File.WriteAllBytes(path + ".hot", new ReadOnlySpan<byte>(_code, (int)(HotP - _code)));
         File.WriteAllBytes(path + ".cold", new ReadOnlySpan<byte>(_hotEnd, (int)(ColdP - _hotEnd)));
         File.WriteAllLines(path + ".blocks", _pageCodes.Values.SelectMany(p => p.Blocks).Where(b => b.Entry != 0).OrderBy(b => b.Entry)
-            .Select(b => $"{b.Entry:x} {b.Pc:x} {b.Count} {string.Join(",", _arena.AsSpan(b.SourceAt, b.Count).ToArray().Select(w => w.ToString("x8")))}"));
+            .Select(b => $"{b.Entry:x} {b.Pc:x} {b.Count} {string.Join(",", Arena(b.SourceAt, b.Count).ToArray().Select(w => w.ToString("x8")))}"));
     }
 
     /// <summary>The host register that counts the instruction budget down.</summary>
@@ -1277,8 +1361,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
             {
                 if (_whole)
                 {
-                    // Instructions without a translation: the interpreter's
-                    if (!Step(x, ref budget, block.InterpCount, out CpuExit way)) return way;
+                    // Instructions without a translation: the interpreter's (and code that is not made yet, counted till it is hot)
+                    if (!(block == _notMade ? Step(x, ref budget, budget, out CpuExit way, heat: true) : Step(x, ref budget, block.InterpCount, out way))) return way;
                     if (Opt.NoChain) return CpuExit.Block;
                     continue;
                 }
@@ -1313,7 +1397,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
                             host = (nint)(Arm ? Arm64Asm.Target((byte*)site.PatchAt) : Asm.Target((byte*)site.PatchAt));
                             goto enter;
                         }
-                        if (LookupOrMake(site.Target) is { Entry: not 0 } target)
+                        // (code counted till it is hot is counted where the loop starts, once)
+                        if ((_tiered ? Lookup(site.Target) : LookupOrMake(site.Target)) is { Entry: not 0 } target)
                         {
                             // (arm64: a jump that cannot be linked now, for want of a veneer, is not said to be)
                             bool linked = !Arm || LinkArm64(site, (byte*)target.Entry);
@@ -1335,7 +1420,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
                             host = *(nint*)(entry + 8);
                             goto enter;
                         }
-                        if (LookupOrMake(pc) is { Entry: not 0 } target)
+                        if ((_tiered ? Lookup(pc) : LookupOrMake(pc)) is { Entry: not 0 } target)
                         {
                             *(ulong*)entry = pc;
                             *(nint*)(entry + 8) = target.Entry;
@@ -1499,8 +1584,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         ulong low = address - BounceBefore, boundary = (address | 0xFFF) + 1;
         if (address + (ulong)size <= boundary || low >> 12 != address >> 12) return 0;
+        _pages.Accessing = true;
         byte* first = address >> 48 == 0 ? _pages.ResolveData(address >> 12, write) : null;
+        _pages.Accessing = true;
         byte* second = boundary >> 48 == 0 ? _pages.ResolveData(boundary >> 12, write) : null;
+        _pages.Accessing = false;
         if (first == null || second == null) return 0;
         PageCode? page = PageAt(pc >> 12);
         if (page is null) return 0;
@@ -1568,7 +1656,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (page is null) return null;
         if (page.ByPc.TryGetValue(Key(pc), out Block? block)) return block;
         if (CacheFull) return null;
-        return _il is not null && Opt.IlHot > 0 ? Heat(pc, page) : Make(pc, page, Form.Grouped);
+        return _tiered ? Heat(pc, page) : Make(pc, page, Form.Grouped);
     }
 
     /// <summary>The page in the slot of vpage now, if one is (no slot filled to find it).</summary>
@@ -1597,7 +1685,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         _refills++;
         Slot(index) = 0;
+        _pages.Accessing = true;
         byte* source = vpage >> 36 == 0 ? _pages.ResolveExec(vpage) : null;
+        _pages.Accessing = false;
         if (source == null) return null;
         // (the slot's own page of before, nearly every time: an address space that had its turn again)
         PageCode? page = _slotPage[index];
@@ -1619,11 +1709,12 @@ public sealed unsafe partial class CpuEngine : IDisposable
         else
         {
             // The page's blocks may run again. They were compared with the page, and no store has come to it by
-            // the engine since (it is in no write TLB), nor a flush of the kernel's to this address, which is how
-            // the kernel says that it wrote there itself: then they are what they were. Else they are compared
-            // now, and stores into the page come by the engine again.
+            // the engine since (it is in no write TLB), nor the kernel's word that it wrote there itself: then
+            // they are what they were. Else they are compared now, and stores into the page come by the engine
+            // again. The kernel's word is ContentsChanged, which ends "compared"; or, of a kernel that has no
+            // such word (CpuEngineOptions.FlushesTellContents), any flush that named this address.
             SourcePage of = page.Of;
-            if (!of.Compared || of.ComparedAt < _flushedAllAt || of.ComparedAt < _flushedAt[vpage & 0xFFFF])
+            if (!of.Compared || (Opt.FlushesTellContents && (of.ComparedAt < _flushedAllAt || of.ComparedAt < _flushedAt[vpage & 0xFFFF])))
             {
                 Validate(of, source);
                 if ((page.Blocks.Count != 0 || of.Ops != 0) && AddCodeSource(page)) Protect(source);
@@ -1694,9 +1785,10 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private bool Same(Block b, byte* from)
     {
         int words = b.Entry != 0 || b.Pending ? b.Count : b.InterpCount;
-        if (!new ReadOnlySpan<uint>(from + (b.Pc & 0xFFF), words).SequenceEqual(_arena.AsSpan(b.SourceAt, words))) return false;
-        for (int d = 0; d < b.DepsCount; d++)
-            if (*(uint*)(from + _arena[b.DepsAt + 2 * d]) != _arena[b.DepsAt + 2 * d + 1]) return false;
+        if (!new ReadOnlySpan<uint>(from + (b.Pc & 0xFFF), words).SequenceEqual(Arena(b.SourceAt, words))) return false;
+        ReadOnlySpan<uint> deps = Arena(b.DepsAt, 2 * b.DepsCount);
+        for (int d = 0; d < deps.Length; d += 2)
+            if (*(uint*)(from + deps[d]) != deps[d + 1]) return false;
         return true;
     }
 
@@ -1833,7 +1925,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             page = PageAt(pc >> 12);
             if (page is null) return TranslateResult.NotExecutable;
         }
-        block = _il is not null && Opt.IlHot > 0 ? Heat(pc, page) : Make(pc, page, Form.Grouped);
+        block = _tiered ? Heat(pc, page) : Make(pc, page, Form.Grouped);
         if (block.Entry == 0)
         {
             ExitCount = CountOf(block); ExitWord = block.FirstWord;
@@ -2101,11 +2193,20 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// <summary>A place for a block's source words and what it read beside them, for <see cref="Check"/>.</summary>
     internal int ArenaAdd(ReadOnlySpan<uint> words)
     {
-        if (_arenaUsed + words.Length > _arena.Length) Array.Resize(ref _arena, Math.Max(_arena.Length * 2, _arenaUsed + words.Length));
-        words.CopyTo(_arena.AsSpan(_arenaUsed));
+        if (words.IsEmpty) return 0;
+        // (what is added lies in one chunk; more words than a chunk has, which no block comes near, are a chunk of their own)
+        if (_arenaUsed + words.Length > _arena[^1].Length)
+        {
+            _arena.Add(new uint[Math.Max(1 << ArenaChunkBits, words.Length)]);
+            _arenaUsed = 0;
+        }
+        words.CopyTo(_arena[^1].AsSpan(_arenaUsed));
         _arenaUsed += words.Length;
-        return _arenaUsed - words.Length;
+        return (_arena.Count - 1) << ArenaChunkBits | (_arenaUsed - words.Length);
     }
+
+    /// <summary>Words that <see cref="ArenaAdd"/> was given, by the place it gave for them.</summary>
+    private ReadOnlySpan<uint> Arena(int at, int count) => _arena[at >> ArenaChunkBits].AsSpan(at & ((1 << ArenaChunkBits) - 1), count);
 
     /// <summary>The code of a block of the page being translated, if there is one (for a jump within the page).</summary>
     internal nint EntryInPage(PageCode page, ulong pc)
@@ -2146,6 +2247,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         _lives.Made.Clear();
         foreach (Space space in _spaces.Values) space.Lives.Made.Clear();
         Sites.Clear(); PlainSites.Clear();
+        _arena.RemoveRange(1, _arena.Count - 1);
         _arenaUsed = 0;
         Array.Clear(_slotPage);
         new Span<byte>(_state + SSlots, SlotCount * 4).Clear();
@@ -2160,7 +2262,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private bool FillTlb(ulong address, bool write)
     {
         ulong vpage = address >> 12;
+        _pages.Accessing = true;
         byte* page = vpage >> 36 == 0 ? _pages.ResolveData(vpage, write) : null;
+        _pages.Accessing = false;
         if (page == null) { _noPage = true; return false; }
         if (write && IsCodeSource(page)) Unprotect(page);
         byte life = _lives.Ask(vpage);
@@ -2576,6 +2680,40 @@ public sealed unsafe partial class CpuEngine : IDisposable
         int index = (int)(vpage & (SlotCount - 1));
         if (_slotPage[index] is { } p && p.Vpage == vpage && p.Source != page) Slot(index) = 0;
     }
+
+    /// <summary>
+    /// Whoever owns the guest's memory has given this page of it other contents than it had, by writes of its own
+    /// (a page it freed and has made another's; a debugger's write into code), or may have: what was made from the
+    /// page is compared with it before it runs again, on every CPU. (The kernel's kw_flush_icache. A kernel says it
+    /// when it maps a page for execution whose contents it has made since it last said so, as arm64's kernel
+    /// decides what its instruction cache has not seen: PG_dcache_clean.) Code of the page that is running goes on
+    /// until it leaves the page, as after a store of another CPU's: what hardware leaves to IC IVAU.
+    /// </summary>
+    public void ContentsChanged(byte* page)
+    {
+        _contentsChanged++;
+        if (RunsUnchanged)
+        {
+            // (the guest's code as it is, in a virtual machine: what the processor has of the page's code goes. On
+            // Windows on Arm the machine walks the guest's tables itself, and all it holds goes: not run yet there)
+            if (_machine is not null) _machine.Clear(); else _apple!.FlushCode();
+            return;
+        }
+        if (_bySource.TryGetValue((nint)page, out SourcePage? of))
+        {
+            of.Compared = false;
+            foreach (PageCode p in of.Codes)
+            {
+                int index = (int)(p.Vpage & (SlotCount - 1));
+                if (_slotPage[index] == p) Slot(index) = 0;
+            }
+        }
+        Opt.Peers?.Announce(this, (nint)page);
+    }
+
+    private long _contentsChanged;
+    /// <summary>How often <see cref="ContentsChanged"/> was said of a page.</summary>
+    public long ContentsChangedCount => _contentsChanged;
 
     private void FreeSnapshots()
     {

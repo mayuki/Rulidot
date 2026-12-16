@@ -9,6 +9,16 @@ namespace Rulidot.Runtime.Compilation;
 /// <param name="SplitFunctions">Functions of the module are compiled in several methods (<see cref="WasmCompilerOptions.SplitFunctions"/>).</param>
 public sealed record SavedAssemblyInfo(string CompilationId, bool GuardedMemory, bool SplitFunctions = false);
 
+/// <summary>
+/// What identifies a module's bytes, and what the compiler makes of them (<see cref="WasmCompiler.GetIdentity"/>):
+/// for somebody who knows a module's bytes by something else (a note of the file they are of, by its path, length
+/// and time) to keep, and to give back for the same bytes another time (<see cref="WasmCompiler.Recall"/>).
+/// </summary>
+/// <param name="PieceDigests">The SHA-256 of each mebibyte of the module, one after another, in hexadecimal.</param>
+/// <param name="CompilerSourceHash">The <see cref="WasmCompiler.CompilerSourceHash"/> of the compiler that <paramref name="CompilationId"/> is of.</param>
+/// <param name="CompilationId">The <see cref="WasmCompiler.GetCompilationId"/> of the module and that compiler.</param>
+public sealed record ModuleIdentity(string PieceDigests, string CompilerSourceHash, string CompilationId);
+
 public static partial class WasmCompiler
 {
     /// <summary>

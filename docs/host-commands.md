@@ -197,6 +197,10 @@ Rules:
 - Output frames are written in order on one connection, so what the command wrote to stdout and stderr reaches the
   guest in the order it was written. A write completes once vsock has sent it within the guest's credit, so a slow
   reader in the guest slows the command (`VsockConnection`'s flow control).
+- After EXIT the host shuts down its sending side only and takes what the guest still sends (the answer to a STDIN
+  that was on its way) until the guest closes, ten seconds at most; then it closes. Closing both directions at once
+  had kwcmd's write fail before it read the EXIT: on a busy host, a command that ended at once was `lost the
+  connection to the host` once in a few hundred times.
 - EXIT is the last frame. A connection that ends without it (the host reset it, the machine was restored from a
   snapshot) makes kwcmd exit 126 with `lost the connection to the host`.
 - The guest process going away (killed, Ctrl-C, SIGPIPE on its stdout, the kernel exiting) closes or resets the

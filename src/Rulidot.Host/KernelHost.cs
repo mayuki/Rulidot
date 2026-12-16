@@ -265,7 +265,7 @@ public sealed class KernelHost : IDisposable
     {
         _module = module;
         _options = options;
-        _smp = module.Imports.Any(i => i.Module == "unkernel" && i.Name == "wasm_cpu_start");
+        _smp = IsSmpKernel(module);
         Cpus = _smp ? Math.Clamp(options.Cpus, 1, MaxCpus) : 1;
         if (options.ConsoleSize is { } cs) _consoleSize = (cs.Rows << 16) | (cs.Columns & 0xFFFF);
         _block = new BlockHost(options.Disks, () => Memory, RaiseIrq, Log);
@@ -311,7 +311,7 @@ public sealed class KernelHost : IDisposable
         }
         if (options.EnableVsock)
         {
-            Vsock = new VsockHost(_vsockDevice.Deliver, Log);
+            Vsock = new VsockHost(_vsockDevice.Deliver, Log) { SendPooled = _vsockDevice.DeliverPooled };
             _vsockDevice.PacketFromGuest = Vsock.Receive;
             _vsockDevice.Ready = Vsock.DeviceReady;
         }
@@ -333,6 +333,17 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>What runs the guest's code, in a few words: the kernel's CPU engine and the instruction set of its code. Known once the kernel is loaded.</summary>
     public string GuestCodeRunner => _parts.Count > 0 ? string.Join("; ", _parts.Select(p => p.Description)) : "nothing (the kernel has no CPU for guest code)";
+
+    /// <summary>Whether a kernel is an SMP kernel: one that starts other CPUs (it imports unkernel.wasm_cpu_start), each an instance of it on the one memory.</summary>
+    public static bool IsSmpKernel(WasmModule kernel) => kernel.Imports.Any(i => i.Module == "unkernel" && i.Name == "wasm_cpu_start");
+
+    /// <summary>
+    /// Where a kernel's compiled code keeps its instance's state. An SMP kernel is an instance per CPU, so its
+    /// code takes the state as an object (<see cref="WasmStateMode.Argument"/>): every CPU runs the one compiled
+    /// module, which is compiled, loaded and optimized by the JIT once. A kernel of one CPU has one instance and
+    /// keeps the state in static fields, where its code reaches it fastest.
+    /// </summary>
+    public static WasmStateMode StateModeOf(WasmModule kernel) => IsSmpKernel(kernel) ? WasmStateMode.Argument : WasmStateMode.Static;
 
     /// <summary>Whether the kernel's CPU for guest code is the one in the kernel's own assembly, and not of an assembly beside it (once the kernel has started).</summary>
     public bool GuestCpuIsOfTheKernelsAssembly => _parts.Count > 0 && _parts.All(p => p.InTheKernelsAssembly);
@@ -445,7 +456,7 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>Loads a kernel Wasm (unkernel.wasm or vmlinux32.wasm).</summary>
     public static KernelHost Load(string path, KernelOptions options)
-        => new(WasmModule.Parse(File.ReadAllBytes(path)), options);
+        => new(WasmModule.OpenFile(path), options);
 
     public LinearMemory Memory => _memory ?? throw new InvalidOperationException("the kernel has not been instantiated");
     /// <summary>Whether the started kernel runs on a guarded memory, without bounds checks (<see cref="KernelOptions.GuardedMemory"/>).</summary>
@@ -571,20 +582,33 @@ public sealed class KernelHost : IDisposable
             }
         }
         bool precompiled = compiled is not null;
-        // The generated code keeps its state in static fields, so every CPU needs its own copy: another load of the
-        // image, or another compile. The other CPUs' copies are made while CPU 0 boots
+        // The other CPUs' instances. An SMP kernel's code takes its state as an object (StateModeOf), and every
+        // CPU runs CPU 0's compiled module. Code that keeps its state in static fields backs one instance (an
+        // SMP kernel's assembly saved so, by another's hand): every CPU then needs its own copy, another load of
+        // the image, made while CPU 0 boots
         Func<CompiledModule> another;
         if (_linked) another = () => throw new NotSupportedException("a linked kernel has one instance");
         else if (compiled is not null)
         {
             _kernelAssemblyPath = precompiledKernelPath;
             another = () => KernelLoadContext.Load(_module, precompiledKernelPath!);
+            if (compiled.StateMode == WasmStateMode.Argument)
+            {
+                var first = compiled;
+                another = () => first;
+            }
         }
         else
         {
-            var compilerOptions = (_options.CompilerOptions ?? new WasmCompilerOptions()) with { GuardedMemory = _memory.IsGuarded };
+            var compilerOptions = (_options.CompilerOptions ?? new WasmCompilerOptions()) with { GuardedMemory = _memory.IsGuarded, StateMode = StateModeOf(_module) };
             if (_options.SplitKernelFunctions) compilerOptions = compilerOptions with { SplitFunctions = compilerOptions.SplitFunctions ?? FunctionSplitOptions.OutsideLoops };
             another = () => WasmCompiler.Compile(_module, compilerOptions);
+            if (compilerOptions.StateMode == WasmStateMode.Argument)
+            {
+                // (one compile, by whichever CPU asks first)
+                var once = new Lazy<CompiledModule>(another);
+                another = () => once.Value;
+            }
         }
         _kernelCopies = [.. Enumerable.Range(1, Cpus - 1).Select(_ => Task.Run(another))];
         _compiled = compiled ??= another();
@@ -604,6 +628,7 @@ public sealed class KernelHost : IDisposable
         StartTrace.Mark("kernel: imports made");
 
         _instance = WasmInstance.Instantiate(compiled, imports);
+        StartTrace.Mark("kernel: instance made");
         StartParts(_parts, _instance, log: true);
         StartTrace.Mark("kernel: instantiated");
         _irqAddr = (ulong)Convert.ToInt64(_instance.GetGlobal("wasm_host_irqs"));
@@ -1208,8 +1233,8 @@ public sealed class KernelHost : IDisposable
         => _instance is { } instance && instance.HasExport("__wasm_init_memory_flag") ? Convert.ToInt64(instance.GetGlobal("__wasm_init_memory_flag")) : 0;
 
     /// <summary>
-    /// unkernel.wasm_cpu_start(cpu, idle): starts a secondary CPU, which enters the kernel with its idle task once its
-    /// copy of the kernel is compiled. The kernel waits for it to come online.
+    /// unkernel.wasm_cpu_start(cpu, idle): starts a secondary CPU, which enters the kernel with its idle task once
+    /// the kernel's code is there for it (CPU 0's, or for code with static state a copy of its own). The kernel waits for it to come online.
     /// </summary>
     private int StartCpu(int cpu, long idle)
     {

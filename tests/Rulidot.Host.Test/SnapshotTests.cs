@@ -76,6 +76,79 @@ public class SnapshotTests
         Assert.Throws<InvalidOperationException>(() => copy.RestoreInto(other, 0));
     }
 
+    /// <summary>
+    /// A memory of more chunks than an array holds and than one thread copies: kept in several arrays, written and
+    /// read as a file has them, and put back by several threads, every chunk where it was.
+    /// </summary>
+    [Fact]
+    public void AMemoryOfManyChunksIsKeptWrittenReadAndPutBackWhole()
+    {
+        const int Chunks = 600;
+        using var memory = LinearMemory.Allocate(Chunks);
+        var kept = new List<int>();
+        for (int c = 0; c < Chunks; c++)
+        {
+            if (c % 3 == 1) continue; // (a third of the chunks are zero)
+            kept.Add(c);
+            memory.WriteU64((ulong)c * Chunk + (ulong)(c % 7) * 4096 + 24, 0xC0DE000000000000UL | (uint)c);
+        }
+        var snapshot = new KernelSnapshot { Fingerprint = "f", Memory = SnapshotMemory.Copy(memory, default, 0, out _) };
+        Assert.Equal(kept.Count, snapshot.Memory.ChunkCount);
+
+        var stream = new MemoryStream();
+        snapshot.WriteTo(stream);
+        stream.Position = 0;
+        var read = KernelSnapshot.ReadFrom(stream);
+        Assert.Equal(kept.Count, read.Memory.ChunkCount);
+        Span<byte> word = stackalloc byte[8];
+        foreach (var copy in (SnapshotMemory[])[snapshot.Memory, read.Memory])
+        {
+            using var target = LinearMemory.Allocate(Chunks);
+            copy.RestoreInto(target, dirtyEnd: 0);
+            for (int c = 0; c < Chunks; c++)
+            {
+                ulong at = (ulong)c * Chunk + (ulong)(c % 7) * 4096 + 24;
+                ulong expected = c % 3 == 1 ? 0 : 0xC0DE000000000000UL | (uint)c;
+                Assert.Equal(expected, target.ReadU64(at));
+                copy.Read((long)at, word);
+                Assert.Equal(expected, BitConverter.ToUInt64(word));
+            }
+        }
+
+        // A file that is cut short, or whose chunks are not in their order, is no snapshot
+        byte[] bytes = stream.ToArray();
+        Assert.Throws<EndOfStreamException>(() => KernelSnapshot.ReadFrom(new MemoryStream(bytes, 0, bytes.Length - 100)));
+        int firstRecord = bytes.Length - kept.Count * (4 + Chunk);
+        BitConverter.TryWriteBytes(bytes.AsSpan(firstRecord + 4 + Chunk), kept[0]); // the second chunk says it is the first
+        Assert.Throws<InvalidDataException>(() => KernelSnapshot.ReadFrom(new MemoryStream(bytes)));
+    }
+
+    [Fact]
+    public void SharesRunSideBySideAndReportWhatFailed()
+    {
+        var ran = new int[8];
+        var threads = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+        Shares.Run(ran.Length, i =>
+        {
+            Interlocked.Increment(ref ran[i]);
+            threads[Environment.CurrentManagedThreadId] = true;
+        });
+        Assert.All(ran, count => Assert.Equal(1, count));
+        Assert.Equal(ran.Length, threads.Count);
+        Assert.True(threads.ContainsKey(Environment.CurrentManagedThreadId)); // the last share is the caller's
+
+        int calls = 0;
+        Shares.Run(1, i => calls += i + 1);
+        Shares.Run(0, i => calls += i + 1);
+        Assert.Equal(2, calls);
+
+        var failed = Assert.Throws<AggregateException>(() => Shares.Run(4, i =>
+        {
+            if (i % 2 == 0) throw new InvalidOperationException($"share {i}");
+        }));
+        Assert.Equal(["share 0", "share 2"], failed.InnerExceptions.Select(e => e.Message).Order());
+    }
+
     [Fact]
     public void TheFileFormatRoundTrips()
     {

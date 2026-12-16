@@ -68,7 +68,7 @@ public sealed class VsockConnection : IAsyncDisposable
     }
 
     private void Send(ushort op, uint flags = 0, ReadOnlySpan<byte> payload = default)
-        => _host.SendPacket(Header(op, flags).Encode(payload));
+        => _host.SendPacket(Header(op, flags), payload);
 
     // ---- Packets from the guest (under the host's lock) ----
 
@@ -253,7 +253,22 @@ public sealed class VsockConnection : IAsyncDisposable
             if (State == ConnState.Closed || (_shutSent & VsockHeader.ShutdownSend) != 0 || _closeWanted)
                 return Task.FromException(new VsockException("EPIPE", "the connection is closed"));
             if (data.IsEmpty) return Task.CompletedTask;
-            item = new TxItem(data.ToArray());
+            // What the guest's credit allows goes now, from the caller's memory; a copy is made only of what must wait
+            int sent = 0;
+            if (_tx.Count == 0 && State == ConnState.Established)
+            {
+                ReadOnlySpan<byte> bytes = data.Span;
+                while (sent < bytes.Length && Credit() is > 0 and long credit)
+                {
+                    int n = (int)Math.Min(Math.Min(credit, _host.MaxPayload), bytes.Length - sent);
+                    Send(VsockHeader.OpRw, 0, bytes.Slice(sent, n));
+                    _txCnt += (uint)n;
+                    _host.BytesOut += n;
+                    sent += n;
+                }
+                if (sent == bytes.Length) return Task.CompletedTask;
+            }
+            item = new TxItem(data[sent..].ToArray());
             _tx.Enqueue(item);
             Flush();
         }

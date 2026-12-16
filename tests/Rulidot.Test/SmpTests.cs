@@ -33,6 +33,11 @@ public class SmpTests
         Assert.True(module.Imports.Single(i => i.Memory is not null).Memory!.Limits.Shared);
         Assert.DoesNotContain(up.Imports, i => i.Module == "unkernel" && i.Name == "wasm_cpu_start");
         Assert.Contains(module.Exports, e => e.Name == "kw_secondary_entry");
+        // Its CPUs are instances of one compiled module, whose code takes each one's state as an object; the UP
+        // kernel has one instance, and its code keeps the state in static fields
+        Assert.True(KernelHost.IsSmpKernel(module));
+        Assert.Equal(Runtime.Compilation.WasmStateMode.Argument, KernelHost.StateModeOf(module));
+        Assert.Equal(Runtime.Compilation.WasmStateMode.Static, KernelHost.StateModeOf(up));
         // It boots as the bundle does: the initramfs and the command line come with it
         Assert.Equal(KernelHost.GetBundledBoot(up).CommandLine, KernelHost.GetBundledBoot(module).CommandLine);
         Assert.Equal(KernelHost.GetBundledBoot(up).Initrd, KernelHost.GetBundledBoot(module).Initrd);

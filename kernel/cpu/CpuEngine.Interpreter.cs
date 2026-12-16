@@ -54,6 +54,7 @@ public sealed unsafe partial class CpuEngine
     }
 
     private bool _own, _whole;
+    private bool _tiered; // code is counted, and its block made when it is hot (CpuEngineOptions.IlHot, NativeHot)
     private long _tlbIndexMask;
     private Left _left;
     private uint _leftWord; // (the instruction that has not run, where the interpreter stopped at one)
@@ -103,7 +104,10 @@ public sealed unsafe partial class CpuEngine
         _own = _il is not null && Opt.IlInterpret && !Opt.FixedOffset;
         _whole = Opt.Complete && !Opt.FixedOffset;
         _tlbIndexMask = (long)(Opt.TlbEntries - 1) << 4;
-        _hotLess1 = (ushort)(Math.Clamp(Opt.IlHot, 1, BlockThere - 1) - 1);
+        // (machine code: made the first time, or once code has been reached so often, CpuEngineOptions.NativeHot)
+        int nativeHot = !_managed && !Arm && _whole && _vm is null ? Opt.NativeHot : 0;
+        _tiered = _il is not null ? Opt.IlHot > 0 : nativeHot > 0;
+        _hotLess1 = (ushort)(Math.Clamp(_il is not null ? Opt.IlHot : nativeHot, 1, BlockThere - 1) - 1);
     }
 
     /// <summary>
@@ -165,7 +169,7 @@ public sealed unsafe partial class CpuEngine
     /// With <see cref="CpuEngineOptions.Complete"/>: up to count instructions from the pc in x by the interpreter,
     /// whatever they are. True: on at the pc it left. False: the way out is exit.
     /// </summary>
-    private bool Step(ulong* x, ref long budget, long count, out CpuExit exit)
+    private bool Step(ulong* x, ref long budget, long count, out CpuExit exit, bool heat = false)
     {
         exit = CpuExit.Stop;
         ulong pc = x[32];
@@ -187,11 +191,11 @@ public sealed unsafe partial class CpuEngine
             return false;
         }
         _stepBudget = budget;
-        int ran = Interpret(x, page, (int)Math.Min(Math.Min(budget, count), int.MaxValue), null, out Left left);
+        int ran = Interpret(x, page, (int)Math.Min(Math.Min(budget, count), int.MaxValue), heat ? page.Heat : null, out Left left);
         budget -= ran;
         _ownInstructions += ran;
         _ownStepped += ran;
-        _ownStretches++;
+        _ownStretches += 1 + (heat ? _ownMore : 0);
         switch (left)
         {
             case Left.Done:

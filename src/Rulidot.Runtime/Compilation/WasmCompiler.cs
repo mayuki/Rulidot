@@ -8,8 +8,27 @@ using Rulidot.Runtime.Wasm;
 
 namespace Rulidot.Runtime.Compilation;
 
+/// <summary>Where generated code keeps its instance's state: the memory, the table, the globals and the imports.</summary>
+public enum WasmStateMode
+{
+    /// <summary>
+    /// In static fields, which the code reads at fixed addresses: the fastest code, and one generated assembly
+    /// backs one instance at a time.
+    /// </summary>
+    Static,
+    /// <summary>
+    /// In an object that every function takes as its last argument and passes on: any number of instances run the
+    /// one code, each with a state object of its own, for a register and a load per access (a kernel's system
+    /// calls measured 2 to 8% slower). For a module that is instantiated several times on one memory, as an SMP
+    /// kernel is once per CPU: its code is then compiled, loaded and optimized once and not once per instance.
+    /// </summary>
+    Argument,
+}
+
 public sealed record WasmCompilerOptions
 {
+    /// <summary>Where the code keeps its instance's state, and so whether it backs one instance or many.</summary>
+    public WasmStateMode StateMode { get; init; }
     /// <summary>The name of the generated assembly.</summary>
     public string AssemblyName { get; init; } = "Rulidot.Generated";
     /// <summary>The number of functions (methods) per generated class.</summary>
@@ -30,7 +49,11 @@ public sealed record WasmCompilerOptions
     /// Import modules that are not bound when the module is instantiated but when it is compiled: by the module's
     /// name, a type whose public static methods are the module's functions, each of the import's name and of its
     /// signature (i32: int, i64: long, f32: float, f64: double). The compiled code calls them with nothing in
-    /// between, where an import otherwise is a delegate that the instantiation fills in. For a module that is
+    /// between, where an import otherwise is a delegate that the instantiation fills in. With
+    /// <see cref="WasmStateMode.Argument"/> the code's instances each need the imports' state for themselves: the
+    /// type then has a public static method <c>Open</c> without parameters whose return type is a class with the
+    /// functions as public instance methods; each instance of the module gets an object of it from <c>Open</c>
+    /// (<see cref="Execution.WasmInstance.GetStaticImports"/>), and the code calls that object's methods. For a module that is
     /// saved (<see cref="WasmCompiler.Save"/>) the type is meant to be put into the saved assembly afterwards:
     /// <see cref="WasmCompiler.Load"/> takes the assembly only when it holds the type.
     /// </summary>
@@ -45,9 +68,13 @@ public sealed record WasmCompilerOptions
 /// - <c>Wasm.State</c>: static fields for the linear memory, globals, the function table and import delegates,
 ///   plus wrapper methods that call the imports.
 /// - <c>Wasm.F{n}</c>: classes holding the Wasm functions as static methods (FunctionsPerClass each).
-///   Each class's <c>__fill(nint[])</c> stores the function pointers (ldftn) at their function indices.
+///   Each class's <c>__fill(nint[])</c> stores the pointers (ldftn) of its functions that the function table
+///   holds at their function indices.
 ///
-/// Because the state is static, one generated assembly backs exactly one instance.
+/// Because the state is static, one generated assembly backs exactly one instance. With
+/// <see cref="WasmStateMode.Argument"/> the fields are instance fields of <c>Wasm.State</c>, of which every instance
+/// of the module has an object: every function (the import wrappers too) takes it as its last parameter, after the
+/// Wasm parameters, whose indices so stay what they are, and one generated assembly backs any number of instances.
 /// </summary>
 public static partial class WasmCompiler
 {
@@ -62,10 +89,20 @@ public static partial class WasmCompiler
     public const string GuardedMemoryFieldName = "__guardedMemory";
     /// <summary>The literal field of <see cref="StateTypeName"/> in a saved assembly that tells whether functions of the module are split (<see cref="WasmCompilerOptions.SplitFunctions"/>).</summary>
     public const string SplitFunctionsFieldName = "__splitFunctions";
+    /// <summary>The literal field of <see cref="StateTypeName"/> in a saved assembly that holds <see cref="WasmCompilerOptions.FunctionsPerClass"/>: which class a function's method is in.</summary>
+    public const string FunctionsPerClassFieldName = "__functionsPerClass";
     /// <summary>The state class's field with the address of the function table's first entry.</summary>
     public const string TableFieldName = "Table";
     /// <summary>The state class's field with the <see cref="FunctionTable"/> itself.</summary>
     public const string TableOwnerFieldName = "Functions";
+    /// <summary>With <see cref="WasmStateMode.Argument"/>: before an export's name, the state class's instance method that calls the export with the instance's state.</summary>
+    public const string ExportMethodPrefix = "export:";
+    /// <summary>With <see cref="WasmStateMode.Argument"/>: the state class's instance method that calls the module's start function.</summary>
+    public const string StartMethodName = "start:";
+    /// <summary>With <see cref="WasmStateMode.Argument"/>: before an import module's name, the state class's field with the instance's object of the module's functions (<see cref="WasmCompilerOptions.StaticImports"/>).</summary>
+    public const string StaticImportsFieldPrefix = "imports:";
+    /// <summary>The method of a type of <see cref="WasmCompilerOptions.StaticImports"/> that gives an instance's object of the functions (<see cref="WasmStateMode.Argument"/>).</summary>
+    public const string StaticImportsOpenMethodName = "Open";
 
     public static CompiledModule Compile(WasmModule module, WasmCompilerOptions? options = null)
     {
@@ -79,7 +116,7 @@ public static partial class WasmCompiler
         var stateType = emitted.State.CreateType();
         var classTypes = emitted.Classes.Select(c => c.CreateType()).ToArray();
 
-        return new CompiledModule(module, stateType, classTypes, emitted.TypeIds, emitted.ImportDelegateTypes, emitted.Names, emitted.Registry)
+        return new CompiledModule(module, stateType, classTypes, emitted.TypeIds, emitted.ImportDelegateTypes, emitted.Names, emitted.Registry, options.FunctionsPerClass)
         {
             StaticImports = options.StaticImports ?? EmptyStaticImports,
             EmitTime = emitTime,
@@ -112,6 +149,9 @@ public static partial class WasmCompiler
         var split = emitted.State.DefineField(SplitFunctionsFieldName, typeof(bool),
             FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault);
         split.SetConstant(emitted.SplitRegions > 0);
+        var perClass = emitted.State.DefineField(FunctionsPerClassFieldName, typeof(int),
+            FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault);
+        perClass.SetConstant(Math.Max(1, options.FunctionsPerClass));
         if (options.StaticImports is { Count: > 0 } bound)
         {
             // (which modules, and by which types: "module=Namespace.Type;...")
@@ -151,37 +191,93 @@ public static partial class WasmCompiler
         var registry = new WasmTypeRegistry();
         var typeIds = module.Types.Select(registry.GetId).ToArray();
         var importDelegateTypes = module.FunctionImports.Select(imp => CompilationContext.DelegateType(module.Types[imp.TypeIndex])).ToArray();
-        var compiled = new CompiledModule(module, stateType, [.. classes], typeIds, importDelegateTypes, new FunctionNames(module), registry)
+        // (the functions' methods are not looked up here: the ID says the assembly is this module's, and
+        // CompiledModule.GetFunctionMethod finds the few that are asked for)
+        int perClass = stateType.GetField(FunctionsPerClassFieldName)?.GetRawConstantValue() is int recorded ? recorded : new WasmCompilerOptions().FunctionsPerClass;
+        return new CompiledModule(module, stateType, [.. classes], typeIds, importDelegateTypes, FunctionNames.Of(module), registry, perClass)
         {
             StaticImports = staticImports,
             GuardedMemory = stateType.GetField(GuardedMemoryFieldName)?.GetRawConstantValue() is true,
         };
-        for (int i = 0; i < module.TotalFunctionCount; i++)
-        {
-            try { compiled.GetFunctionMethod(i); }
-            catch (MissingMethodException) { throw new InvalidDataException($"{name} lacks function {i}"); }
-        }
-        return compiled;
     }
 
     /// <summary>
-    /// Identifies what this compiler makes of a module: a SHA-256 of the module and of the compiler's source
-    /// (<see cref="CompilerSourceHash"/>). <see cref="Save"/> stores it in the assembly and <see cref="Load"/> checks
+    /// Identifies what this compiler makes of a module: a SHA-256 of the compiler's source
+    /// (<see cref="CompilerSourceHash"/>), the module's length and the SHA-256 of each mebibyte of the module. <see cref="Save"/> stores it in the assembly and <see cref="Load"/> checks
     /// it; it also names caches of saved assemblies. It does not depend on the machine or the build, so an assembly
     /// saved by one build of the compiler loads in any other build of the same source.
     /// </summary>
-    public static string GetCompilationId(WasmModule module) => s_compilationIds.GetValue(module, static module =>
+    public static string GetCompilationId(WasmModule module) => GetIdentity(module).CompilationId;
+
+    /// <summary>
+    /// What identifies a module's bytes and what this compiler makes of them (<see cref="GetCompilationId"/>), for
+    /// somebody to keep and to give back (<see cref="Recall"/>) for the same bytes another time: the module's bytes
+    /// are hashed here once, unless somebody has given this back for it already.
+    /// </summary>
+    public static ModuleIdentity GetIdentity(WasmModule module) => s_identities.GetValue(module, static module =>
+    {
+        // The module's bytes are hashed a piece at a time, the pieces side by side, and the pieces' hashes are
+        // hashed: a kernel is 12 MB, which one thread takes 10 ms over and every process's first machine waits for
+        var bytes = module.Bytes;
+        int pieces = Pieces(bytes.Length);
+        byte[] digests = new byte[pieces * SHA256.HashSizeInBytes];
+        int next = -1;
+        void Work()
+        {
+            for (int i; (i = Interlocked.Increment(ref next)) < pieces;)
+                SHA256.HashData(bytes.Span.Slice(i * IdPiece, Math.Min(IdPiece, bytes.Length - i * IdPiece)), digests.AsSpan(i * SHA256.HashSizeInBytes));
+        }
+        // Threads of its own, for as long as the hashing takes: a process asks before it has done anything else,
+        // and its first use of the thread pool or of Parallel takes longer than hashing the kernel on one thread
+        var others = new Thread[Math.Max(0, Math.Min(Math.Min(Environment.ProcessorCount, 4), pieces) - 1)];
+        for (int t = 0; t < others.Length; t++) (others[t] = new Thread(Work) { IsBackground = true, Name = "compilation id" }).Start();
+        Work();
+        foreach (var other in others) other.Join();
+        return new ModuleIdentity(Convert.ToHexStringLower(digests), CompilerSourceHash, IdOf(bytes.Length, digests));
+    });
+
+    /// <summary>
+    /// Takes what <see cref="GetIdentity"/> said of a module's bytes another time (in another process, by a note
+    /// of the file they are of) as the identity of <paramref name="module"/>, whose bytes are then not hashed, and
+    /// of a module that reads its bytes as they are asked for (<see cref="WasmModule.Open(int, WasmPartReader)"/>)
+    /// not read for it. The caller answers for the bytes being the same: nothing here can tell. An identity that
+    /// another build of the compiler made holds for the bytes, and the ID is made anew of it.
+    /// </summary>
+    /// <returns>False: the identity is not one of a module of this length, or the module has its identity already; nothing is taken.</returns>
+    public static bool Recall(WasmModule module, ModuleIdentity identity)
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        ArgumentNullException.ThrowIfNull(identity);
+        if (identity.PieceDigests is not { } hex || hex.Length != Pieces(module.Length) * SHA256.HashSizeInBytes * 2) return false;
+        if (identity.CompilerSourceHash != CompilerSourceHash || string.IsNullOrEmpty(identity.CompilationId))
+        {
+            byte[] digests;
+            try { digests = Convert.FromHexString(hex); }
+            catch (FormatException) { return false; }
+            identity = new ModuleIdentity(Convert.ToHexStringLower(digests), CompilerSourceHash, IdOf(module.Length, digests));
+        }
+        return s_identities.TryAdd(module, identity);
+    }
+
+    private static int Pieces(int length) => (int)(((long)length + IdPiece - 1) / IdPiece);
+
+    private static string IdOf(int length, ReadOnlySpan<byte> digests)
     {
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         sha.AppendData(Encoding.UTF8.GetBytes(CompilerSourceHash));
-        sha.AppendData(module.Bytes.Span);
+        Span<byte> bytes = stackalloc byte[sizeof(long)];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(bytes, length);
+        sha.AppendData(bytes);
+        sha.AppendData(digests);
         return Convert.ToHexStringLower(sha.GetHashAndReset());
-    });
+    }
+
+    private const int IdPiece = 1 << 20;
 
     // A module's bytes do not change, and hashing a kernel's takes as long as instantiating it: once per module,
     // not once per question (a machine's start asks several times: is the saved assembly current, which image is
     // the precompiled one, is the loaded assembly of this module)
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WasmModule, string> s_compilationIds = [];
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WasmModule, ModuleIdentity> s_identities = [];
 
     /// <summary>
     /// A SHA-256 of the source of this assembly (Rulidot.Runtime: the compiler and the helpers the generated code
@@ -205,10 +301,16 @@ public static partial class WasmCompiler
 
         const TypeAttributes classAttrs = TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed
             | TypeAttributes.Class | TypeAttributes.BeforeFieldInit;
-        const FieldAttributes staticField = FieldAttributes.Public | FieldAttributes.Static;
+        var mode = options.StateMode;
+        // (with a state object, the state's fields are instance fields)
+        FieldAttributes staticField = mode == WasmStateMode.Static ? FieldAttributes.Public | FieldAttributes.Static : FieldAttributes.Public;
         const MethodAttributes staticMethod = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig;
 
-        var state = mb.DefineType(StateTypeName, classAttrs);
+        var state = mb.DefineType(StateTypeName, mode == WasmStateMode.Static ? classAttrs
+            : TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.Class | TypeAttributes.BeforeFieldInit);
+        if (mode != WasmStateMode.Static) state.DefineDefaultConstructor(MethodAttributes.Public);
+        var importObjects = new Dictionary<string, FieldBuilder>(StringComparer.Ordinal);
+        Type[] Signature(FuncType ft) => mode == WasmStateMode.Argument ? [.. CompilationContext.ParamTypes(ft), state] : CompilationContext.ParamTypes(ft);
         var memField = state.DefineField("Mem", typeof(byte*), staticField);
         var memSizeField = state.DefineField("MemSize", typeof(ulong), staticField);
         FieldBuilder[] limits =
@@ -230,7 +332,7 @@ public static partial class WasmCompiler
 
         // Imports: a field holding the delegate and a wrapper method that invokes it
         var functions = new MethodBuilder[module.TotalFunctionCount];
-        var names = new FunctionNames(module);
+        var names = FunctionNames.Of(module);
         var importDelegateTypes = new Type[module.ImportedFunctionCount];
         int fi = 0;
         foreach (var imp in module.FunctionImports)
@@ -239,11 +341,33 @@ public static partial class WasmCompiler
             var delType = CompilationContext.DelegateType(ft);
             importDelegateTypes[fi] = delType;
             var field = state.DefineField($"I{fi}", delType, staticField);
-            var wrapper = state.DefineMethod(names[fi], staticMethod, CompilationContext.ReturnType(ft), CompilationContext.ParamTypes(ft));
+            var wrapper = state.DefineMethod(names[fi], staticMethod, CompilationContext.ReturnType(ft), Signature(ft));
             var il = wrapper.GetILGenerator();
             if (options.StaticImports is { } statics && statics.TryGetValue(imp.Module, out Type? provider))
             {
                 // Bound now: a call of the type's method of that name (the field stays, and stays empty)
+                if (mode == WasmStateMode.Argument)
+                {
+                    // Of the instance's object of the module's functions (the state's field, which instantiation fills in)
+                    if (!importObjects.TryGetValue(imp.Module, out var held))
+                    {
+                        var opened = provider.GetMethod(StaticImportsOpenMethodName, BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly, Type.EmptyTypes)?.ReturnType;
+                        if (opened is null || !opened.IsClass || opened == typeof(object))
+                            throw new InvalidOperationException($"{provider.FullName} has no public static method {StaticImportsOpenMethodName}() that gives a class with the functions of \"{imp.Module}\": code for several instances calls the imports on an object per instance");
+                        importObjects[imp.Module] = held = state.DefineField(StaticImportsFieldPrefix + imp.Module, opened, staticField);
+                    }
+                    var method = held.FieldType.GetMethod(imp.Name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly, CompilationContext.ParamTypes(ft));
+                    if (method is null || method.ReturnType != CompilationContext.ReturnType(ft))
+                        throw new InvalidOperationException($"{held.FieldType.FullName} has no public instance method {imp.Name} of the import {imp.Module}.{imp.Name}'s signature {ft}");
+                    il.Emit(OpCodes.Ldarg, (short)ft.Params.Length);
+                    il.Emit(OpCodes.Ldfld, held);
+                    for (int p = 0; p < ft.Params.Length; p++) il.Emit(OpCodes.Ldarg, (short)p);
+                    il.Emit(method.IsVirtual && !held.FieldType.IsSealed ? OpCodes.Callvirt : OpCodes.Call, method);
+                    il.Emit(OpCodes.Ret);
+                    functions[fi] = wrapper;
+                    fi++;
+                    continue;
+                }
                 var target = provider.GetMethod(imp.Name, BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly, CompilationContext.ParamTypes(ft));
                 if (target is null || target.ReturnType != CompilationContext.ReturnType(ft))
                     throw new InvalidOperationException($"{provider.FullName} has no public static method {imp.Name} of the import {imp.Module}.{imp.Name}'s signature {ft}");
@@ -254,14 +378,29 @@ public static partial class WasmCompiler
                 fi++;
                 continue;
             }
-            il.Emit(OpCodes.Ldsfld, field);
+            if (mode == WasmStateMode.Static)
+            {
+                il.Emit(OpCodes.Ldsfld, field);
+            }
+            else
+            {
+                il.Emit(OpCodes.Ldarg, (short)ft.Params.Length);
+                il.Emit(OpCodes.Ldfld, field);
+            }
             for (int p = 0; p < ft.Params.Length; p++) il.Emit(OpCodes.Ldarg, (short)p);
             il.Emit(OpCodes.Callvirt, delType.GetMethod("Invoke")!);
             il.Emit(OpCodes.Ret);
             functions[fi] = wrapper;
             fi++;
         }
-        EmitFill(state, functions, 0, module.ImportedFunctionCount);
+        // The functions whose addresses the instance needs: those of the element segments, which go into the
+        // function table. (Half of a kernel's. An address taken is a method the runtime has to prepare, and in
+        // precompiled code a fixup to resolve before the fill runs: of all 14,000 it was most of an instantiation.)
+        var inTable = new HashSet<int>();
+        foreach (var segment in module.Elements)
+            foreach (var item in segment.Items)
+                if (item.Kind == ConstExprKind.RefFunc) inTable.Add(item.Index);
+        EmitFill(state, functions, 0, module.ImportedFunctionCount, inTable);
 
         // Function classes
         int defined = module.FunctionTypeIndices.Count;
@@ -276,7 +415,7 @@ public static partial class WasmCompiler
                 int index = module.ImportedFunctionCount + i;
                 var ft = module.Types[module.FunctionTypeIndices[i]];
                 functions[index] = tb.DefineMethod(names[index], staticMethod,
-                    CompilationContext.ReturnType(ft), CompilationContext.ParamTypes(ft));
+                    CompilationContext.ReturnType(ft), Signature(ft));
             }
             classes.Add((tb, module.ImportedFunctionCount + start, module.ImportedFunctionCount + end));
         }
@@ -284,6 +423,8 @@ public static partial class WasmCompiler
         var ctx = new CompilationContext
         {
             Module = module,
+            StateMode = mode,
+            StateType = state,
             MemField = memField,
             MemSizeField = memSizeField,
             MemLimitFields = limits,
@@ -309,17 +450,38 @@ public static partial class WasmCompiler
         }
         options.Progress?.Invoke(defined, defined);
 
-        foreach (var (tb, start, end) in classes) EmitFill(tb, functions, start, end);
+        foreach (var (tb, start, end) in classes) EmitFill(tb, functions, start, end, inTable);
+
+        // For a host, which has the state object and not the functions' signatures with it: instance methods of
+        // the state class that call the exports, and the start function, with the object they are called on
+        if (mode == WasmStateMode.Argument)
+        {
+            void Entry(string name, int funcIndex)
+            {
+                var ft = module.GetFunctionType(funcIndex);
+                var entry = state.DefineMethod(name, MethodAttributes.Public | MethodAttributes.HideBySig, CompilationContext.ReturnType(ft), CompilationContext.ParamTypes(ft));
+                var il = entry.GetILGenerator();
+                for (int p = 1; p <= ft.Params.Length; p++) il.Emit(OpCodes.Ldarg, (short)p);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Call, functions[funcIndex]);
+                il.Emit(OpCodes.Ret);
+            }
+            var exported = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var export in module.Exports)
+                if (export.Kind == ExternalKind.Function && exported.Add(export.Name)) Entry(ExportMethodPrefix + export.Name, export.Index);
+            if (module.StartFunction is { } start) Entry(StartMethodName, start);
+        }
         return new Emitted(state, [.. classes.Select(c => c.Type)], typeIds, importDelegateTypes, names, registry, regions);
     }
 
-    private static void EmitFill(TypeBuilder type, MethodBuilder[] functions, int start, int end)
+    private static void EmitFill(TypeBuilder type, MethodBuilder[] functions, int start, int end, HashSet<int> inTable)
     {
         var fill = type.DefineMethod(FillMethodName, MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
             typeof(void), [typeof(nint[])]);
         var il = fill.GetILGenerator();
         for (int i = start; i < end; i++)
         {
+            if (!inTable.Contains(i)) continue;
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldc_I4, i);
             il.Emit(OpCodes.Ldftn, functions[i]);
@@ -332,13 +494,21 @@ public static partial class WasmCompiler
 /// <summary>Assigns unique method names to function indices (based on the name section, avoiding duplicates).</summary>
 public sealed class FunctionNames
 {
-    private readonly string[] _names;
+    private readonly WasmModule _module;
+    private string[]? _names;
 
-    public FunctionNames(WasmModule module)
+    // The table is made when it is needed. An assembly that is bound to its module asks for a dozen names (the
+    // functions a host calls), and the table is 14,000 strings of a kernel's name section, with a set of them to
+    // tell the names that come twice: 2 to 3 ms of every start. The first few names that are asked for are found
+    // in the section's bytes instead (Few; a compiler, which asks for every name, has the table after those).
+    public FunctionNames(WasmModule module) => _module = module;
+
+    private string[] Make()
     {
-        _names = new string[module.TotalFunctionCount];
+        var module = _module;
+        string[] names = new string[module.TotalFunctionCount];
         var used = new HashSet<string>(StringComparer.Ordinal) { WasmCompiler.FillMethodName };
-        for (int i = 0; i < _names.Length; i++)
+        for (int i = 0; i < names.Length; i++)
         {
             string baseName = module.FunctionNames.TryGetValue(i, out var n) && n.Length > 0 && !n.Contains('\0') ? n : $"func{i}";
             string name = baseName;
@@ -347,9 +517,110 @@ public sealed class FunctionNames
                 name = $"{baseName}#{i}";
                 used.Add(name);
             }
-            _names[i] = name;
+            names[i] = name;
+        }
+        return names;
+    }
+
+    public string this[int index]
+    {
+        get
+        {
+            if (_names is { } names) return names[index];
+            if (Volatile.Read(ref _asked) < Few && Interlocked.Increment(ref _asked) <= Few && One(index) is { } name) return name;
+            return LazyInitializer.EnsureInitialized(ref _names, Make)[index];
         }
     }
 
-    public string this[int index] => _names[index];
+    private const int Few = 32;
+    private int _asked;
+    // Where each function's name is in the name section's list of them (the name's bytes, and how many), -1 for
+    // a function that the list does not name
+    private ReadOnlyMemory<byte> _list;
+    private int[]? _length;
+    private volatile int[]? _at;
+    private volatile bool _noList;
+    private static readonly byte[] s_fill = Encoding.ASCII.GetBytes(WasmCompiler.FillMethodName);
+
+    /// <summary>
+    /// One function's name as <see cref="Make"/> gives it, found in the name section's bytes; null where only the
+    /// table can say (the function has no name, or one with something in it that the table's rules turn on).
+    /// </summary>
+    /// <remarks>
+    /// The table gives a function the name of the name section, or "func" and its index where it has none (or an
+    /// empty one, or one with a NUL), and puts "#" and the index after a name that a function before it has
+    /// got. A name here is of plain printable characters, with no "#", not starting with "func" and not the
+    /// fill method's: such a name is taken by a function before this one only as that function's own name in the
+    /// section, so looking for the same bytes among the names before it says all. The list is to be in the order
+    /// of the indices with each once, as a well-formed one is; any other is left to the table, which says which
+    /// of two names holds.
+    /// </remarks>
+    private string? One(int index)
+    {
+        if (_noList) return null;
+        int[]? at = _at;
+        if (at is null)
+        {
+            if (!Find())
+            {
+                _noList = true;
+                return null;
+            }
+            at = _at!;
+        }
+        if ((uint)index >= (uint)at.Length || at[index] < 0) return null;
+        int[] lengths = _length!;
+        int length = lengths[index];
+        var list = _list.Span;
+        var name = list.Slice(at[index], length);
+        if (length == 0 || name.ContainsAnyExceptInRange((byte)0x20, (byte)0x7E) || name.Contains((byte)'#') || name.StartsWith("func"u8) || name.SequenceEqual(s_fill))
+            return null;
+        bool taken = false;
+        for (int j = 0; j < index && !taken; j++)
+            taken = lengths[j] == length && at[j] >= 0 && list.Slice(at[j], length).SequenceEqual(name);
+        string text = Encoding.ASCII.GetString(name);
+        return taken ? $"{text}#{index}" : text;
+    }
+
+    private bool Find()
+    {
+        if (_module.FunctionNameList() is not { } list) return false;
+        int count = _module.TotalFunctionCount;
+        int[] at = new int[count], length = new int[count];
+        Array.Fill(at, -1);
+        try
+        {
+            var r = new WasmReader(list.Span);
+            uint names = r.ReadU32();
+            long last = -1;
+            for (uint n = 0; n < names; n++)
+            {
+                uint function = r.ReadU32();
+                int size = checked((int)r.ReadU32());
+                if (function <= last) return false;
+                last = function;
+                if (function < count)
+                {
+                    at[function] = r.Position;
+                    length[function] = size;
+                }
+                r.Skip(size);
+            }
+        }
+        catch (Exception e) when (e is WasmFormatException or OverflowException)
+        {
+            return false;
+        }
+        _list = list;
+        _length = length;
+        _at = at;
+        return true;
+    }
+
+    // The names are the module's alone: one table for all that is compiled or loaded of it (every CPU of an SMP
+    // kernel loads the assembly again)
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WasmModule, FunctionNames> s_of = [];
+
+    /// <summary>The names of a module's functions, made once for the module.</summary>
+    public static FunctionNames Of(WasmModule module) => s_of.GetValue(module, static m => new FunctionNames(m));
 }

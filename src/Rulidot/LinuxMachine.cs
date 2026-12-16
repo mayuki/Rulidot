@@ -222,6 +222,7 @@ public sealed class LinuxMachine : IAsyncDisposable
     private readonly bool _patched;
     private readonly KernelHost _host;
     private readonly TaskCompletionSource<ExitResult> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private ExitResult? _exitResult; // (under _lock: there from the last change of the state on, before _completion has it)
     private readonly Lock _lock = new();
     private LinuxMachineState _state = LinuxMachineState.Created;
     private Task? _starting;
@@ -379,13 +380,20 @@ public sealed class LinuxMachine : IAsyncDisposable
         get { lock (_lock) return _state; }
     }
 
-    /// <summary>Raised when the state changes (on any thread).</summary>
+    /// <summary>
+    /// Raised when the state changes (on any thread). The last one, Stopped or Faulted, is raised before
+    /// <see cref="Completion"/> completes, with <see cref="ExitResult"/> already there.
+    /// </summary>
     public event EventHandler<LinuxMachineState>? StateChanged;
 
-    /// <summary>Completes when the kernel exits.</summary>
+    /// <summary>Completes when the kernel exits, once <see cref="StateChanged"/> has said so.</summary>
     public Task<ExitResult> Completion => _completion.Task;
 
-    public ExitResult? ExitResult => _completion.Task.IsCompleted ? _completion.Task.Result : null;
+    /// <summary>How the kernel exited; null while it has not.</summary>
+    public ExitResult? ExitResult
+    {
+        get { lock (_lock) return _exitResult; }
+    }
 
     /// <summary>The kernel banner (linux_banner). Available once started.</summary>
     public string? Banner => _host.Banner;
@@ -485,6 +493,9 @@ public sealed class LinuxMachine : IAsyncDisposable
         // (a process that can load no assembly runs the kernel that is linked into it, which the host finds itself)
         if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported) return null;
         string assemblyPath = patched ? KernelAssembly.GetSmpPath(kernelPath) : KernelAssembly.GetPath(kernelPath);
+        // (with the precompiled kernel the saved assembly is asked about but not loaded: what it says is noted where the images are)
+        if (options.Precompile && options.UseKernelAssembly)
+            KernelAssembly.Prime(assemblyPath, Path.Combine(KernelPrecompiler.CacheRoot(options.PrecompilerOptions), "kernels"));
         var assemblyStatus = options.UseKernelAssembly ? KernelAssembly.Check(module, assemblyPath, options.GuardedMemory) : KernelAssemblyStatus.Missing;
         string? saved = assemblyStatus == KernelAssemblyStatus.Current ? assemblyPath : null;
         // It runs as it was saved: with the kernel's huge functions split, normally (SplitKernelFunctions)
@@ -633,35 +644,85 @@ public sealed class LinuxMachine : IAsyncDisposable
 
         public static ParsedKernel For(string path, LinuxMachineOptions options)
         {
-            var file = new FileInfo(path);
             bool smp = (options.Restore?.Cpus ?? options.Cpus) > 1;
-            string key = $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}|smp={smp}";
+            // What identifies the file's kernel is noted where the precompiled kernels are, for a process that was
+            // asked for one of those or that runs the kernel linked into it: the others compile or load for longer
+            // than hashing the file takes, and keep nothing where nobody asked them to
+            string? notes = options.Precompile || !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported
+                ? Path.Combine(KernelPrecompiler.CacheRoot(options.PrecompilerOptions), "kernels") : null;
             lock (s_lock)
             {
-                if (s_parsed.FindIndex(p => p.Key == key) is var found and >= 0) return s_parsed[found].Kernel;
-                var kernel = Parse(path, smp);
-                if (s_parsed.Count == Kept) s_parsed.RemoveAt(0);
-                s_parsed.Add((key, kernel));
-                return kernel;
+                for (bool again = false; ; again = true)
+                {
+                    var file = new FileInfo(path);
+                    string key = $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}|smp={smp}";
+                    if (s_parsed.FindIndex(p => p.Key == key) is var found and >= 0) return s_parsed[found].Kernel;
+                    ParsedKernel kernel;
+                    try
+                    {
+                        kernel = Parse(file, smp, key, notes);
+                    }
+                    catch (IOException) when (!again && new FileInfo(path) is { Exists: true } now && (now.Length != file.Length || now.LastWriteTimeUtc != file.LastWriteTimeUtc))
+                    {
+                        // (the file was replaced between its being found and its being read: the one that is there now)
+                        continue;
+                    }
+                    if (s_parsed.Count == Kept) s_parsed.RemoveAt(0);
+                    s_parsed.Add((key, kernel));
+                    return kernel;
+                }
             }
         }
 
-        private static ParsedKernel Parse(string path, bool smp)
+        // The file's own kernel is opened: what a start takes of it is read and parsed (the sections that say what
+        // the module is, its data, the initramfs when the host asks for it), and its code and its names stay in the
+        // file until a compiler or a trace asks for them, which a process that has the kernel compiled never does
+        // (WasmModule.OpenFile; 12 MB read and 14,000 functions parsed took 9 ms of every process's first start).
+        // The SMP kernel is the file's kernel patched, which takes all of the file.
+        private static ParsedKernel Parse(FileInfo file, bool smp, string key, string? notes)
         {
-            byte[] kernel = File.ReadAllBytes(path);
             bool patched = false;
-            List<string> traces = [], logs = [];
+            List<string> traces = [];
+            WasmModule module;
             if (smp)
             {
                 // The SMP kernel of the bundle: its kernel patched, with the bundle's initramfs, command line and data disk
+                byte[] kernel = ReadWhole(file.FullName);
                 if (KernelPatch.SmpKernelFromBundle(kernel) is { } patchedKernel)
                 {
                     kernel = patchedKernel;
                     patched = true;
                 }
-                else traces.Add($"[host] {path} carries no SMP kernel");
+                else traces.Add($"[host] {file.FullName} carries no SMP kernel");
+                module = WasmModule.Open(kernel);
             }
-            return new ParsedKernel(WasmModule.Parse(kernel), patched, [.. traces], [.. logs]);
+            else module = WasmModule.OpenFile(file.FullName, file.Length, file.LastWriteTimeUtc);
+            if (notes is not null) KernelFile.Identify(module, key, notes);
+            return new ParsedKernel(module, patched, [.. traces], []);
+        }
+
+        // The file into a new array, a share of it on each of a few threads: most of reading 12 MB that the system
+        // has in its cache is the array's memory being given its pages, which threads are given side by side
+        // (6 ms on one thread, 2 on four; every process that runs a machine reads its kernel once)
+        private static byte[] ReadWhole(string path)
+        {
+            using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            long length = RandomAccess.GetLength(file);
+            byte[] bytes = GC.AllocateUninitializedArray<byte>(checked((int)length));
+            const int Least = 2 << 20;
+            int shares = (int)Math.Clamp(length / Least, 1, Math.Min(Environment.ProcessorCount, 4));
+            int each = (int)((length + shares - 1) / shares);
+            Shares.Run(shares, share =>
+            {
+                int from = share * each, to = (int)Math.Min(length, from + (long)each);
+                while (from < to)
+                {
+                    int read = RandomAccess.Read(file, bytes.AsSpan(from, to - from), from);
+                    if (read == 0) throw new EndOfStreamException($"{path} is shorter than it was");
+                    from += read;
+                }
+            });
+            return bytes;
         }
     }
 
@@ -1035,13 +1096,23 @@ public sealed class LinuxMachine : IAsyncDisposable
             if (_completed) return;
             _completed = true;
             _state = state;
+            _exitResult = result;
             changed = _consoleChanged;
             _consoleChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
         Commands.Shutdown();
-        _completion.TrySetResult(result);
-        changed.TrySetResult(); // wake console waiters so that they see the exit
-        StateChanged?.Invoke(this, state);
+        // Whoever waits for the end has been told of it by then: a continuation of Completion runs on another
+        // thread, and read the states said so far before this one was among them. (A handler that throws does not
+        // keep the others from learning of the end: the exception is this caller's, as before.)
+        try
+        {
+            StateChanged?.Invoke(this, state);
+        }
+        finally
+        {
+            _completion.TrySetResult(result);
+            changed.TrySetResult(); // wake console waiters so that they see the exit
+        }
     }
 
     private void SetState(LinuxMachineState state)

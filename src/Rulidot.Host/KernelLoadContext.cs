@@ -8,7 +8,9 @@ namespace Rulidot.Host;
 
 /// <summary>
 /// The load context of a kernel assembly saved by <see cref="WasmCompiler.Save"/>. The generated code keeps its state in
-/// static fields, so every instance needs its own copy of the assembly: one context per instance.
+/// static fields, so every instance needs its own copy of the assembly: one context per instance. (An SMP
+/// kernel's code takes its state as an object, <see cref="WasmStateMode.Argument"/>: a machine's CPUs are instances
+/// of one load, and a load is still one machine's at a time.)
 /// </summary>
 /// <remarks>
 /// The context is not collectible: the runtime ignores ReadyToRun code in collectible contexts and would JIT-compile

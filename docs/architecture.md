@@ -83,6 +83,15 @@ WACS and the other existing compilers were not evaluated. They remain candidates
 - `Wasm.State`: static fields for the linear memory pointer (`byte*`), its size, the bounds (`MemLimit1/2/4/8` = size − access width),
   the globals (`G{n}`), the function table (the address of its first entry, and the `FunctionTable` that owns the memory), passive data and import delegates (`I{n}`).
   Because the state is static, one generated assembly backs exactly one instance (each machine compiles the kernel again).
+- With `WasmCompilerOptions.StateMode = WasmStateMode.Argument` the state is an object instead: the fields are
+  instance fields of `Wasm.State`, every function (the import wrappers and the region methods of a split function
+  too) takes the object as its last parameter, after the Wasm parameters, and passes it on at every call, and one
+  generated assembly backs any number of instances, each with an object of its own (`WasmInstance.Instantiate`
+  makes it). An export is reached by an instance method of `Wasm.State` that passes the object it is called on. A
+  global or the table is then a load off a register and not off a fixed address, and a `global.set` keeps its
+  value in a temporary while the object goes below it. Imports bound when the module is compiled (`StaticImports`)
+  are then methods of an object per instance, which the type's `Open()` gives. The SMP kernel is compiled so (see
+  Several CPUs); the UP kernel, of which a machine has one instance, keeps the static fields, which are faster.
 - `Wasm.F{n}`: the Wasm functions as static methods, 2,048 per class. Method names come from the name section, so stack traces show kernel function names.
 - The Wasm operand stack maps onto the CIL evaluation stack. Values are spilled to temporary locals only when a branch must drop extra operands.
 - Memory accesses, checked (`WasmCompilerOptions.GuardedMemory` off, the compiler's default): they compute
@@ -256,10 +265,11 @@ its input, and a machine asked for whole functions (`SplitKernelFunctions = fals
 
 The SMP kernel that the kernel file carries as a patch (see Several CPUs) is another module, so it has an assembly
 of its own beside the UP kernel's: `kernel/unkernel.smp.cil.dll` (`KernelAssembly.GetSmpPath`; `eng/update-kernel`
-saves both, the CLI with `--cpus 2 --save-assembly`). It matters more there: every CPU runs a copy of the kernel,
-so without it the kernel is compiled once per CPU at each start, and with it every copy is a load of the one file
-in a load context of its own. Booting to the shell's prompt and off again takes 2.6 s on two CPUs where it took
-5.0 s, and 4.1 s on four where it took 7.2 s (one CPU on the UP kernel: 2.3 s and 3.8 s; three runs each, 4 cores).
+saves both, the CLI with `--cpus 2 --save-assembly`). The SMP kernel's code takes its state as an object
+(`WasmStateMode.Argument`, see Several CPUs), so the file is loaded once and every CPU runs that load. (While
+every CPU ran a copy of the kernel, each a load of the file in a load context of its own, booting to the shell's
+prompt and off again took 2.6 s on two CPUs where it took 5.0 s without the file, and 4.1 s on four where it took
+7.2 s; one CPU on the UP kernel: 2.3 s and 3.8 s; three runs each, 4 cores.)
 
 - The compilation ID hashes `WasmCompiler.CompilerSourceHash`, a SHA-256 of `Rulidot.Runtime`'s C# sources and
   project file computed by its build (an inline MSBuild task, line endings normalized), rather than the assembly's
@@ -407,7 +417,8 @@ machine apart once nothing can touch it any more:
 - **The rest.** It also waits until no block request is in flight (an asynchronous read writes into guest memory
   from a pool thread), and the copies of the kernel for other CPUs are loaded.
 - **Then** it clears every static field of the kernels' generated code (`KernelHost.ReleaseState`: the memory's
-  address, the imports, the table, the globals), so the host, the machine and all they reach become garbage;
+  address, the imports, the table, the globals), so the host, the machine and all they reach become garbage
+  (an SMP kernel's code has no such fields: its instances' state objects go with the machine);
   hands a kernel loaded from an assembly (the saved one or a
   precompiled image) back to `KernelLoadContext`, whose next load of that file binds the same assembly again
   (`WasmCompiler.Load`, which checks that it is of this kernel; instantiation sets every static field again) instead
@@ -423,7 +434,8 @@ each instance. Starting and disposing machines one after another (`kw.root=base`
 saved assembly): the process held 117 MiB after the first and 134 MiB after the 24th, where it held 570 MiB after the
 6th before, and each machine after the first started and ran in 0.18 s instead of 1.3–1.45 s, its kernel's code
 compiled and tiered up already. Three machines at once take three assemblies, which the next three take again; two
-2-CPU machines at once four (an assembly per CPU).
+2-CPU machines at once two (an SMP kernel's assembly is one for all of a machine's CPUs, and a machine at a time
+has it: `KernelLoadContext` hands an assembly to one machine).
 
 ## Devices (M5)
 
@@ -748,13 +760,22 @@ per CPU on one shared memory (upstream `.agents/kernel/smp.md`, `js/core/cpu.ts`
   and one below a millisecond is spent yielding. A wait on a memory that is not
   shared traps.
 - **An instance per CPU.** The kernel's globals (`current`, the stack pointer, the interrupt flag) are per instance,
-  which is how they are per CPU. Generated code keeps globals in static fields, so every CPU has a copy of the
-  compiled kernel: a load of a copy of the precompiled image in a load context of its own, or another compile, made
-  while CPU 0 boots. A copy of the file (`kernel-….2.dll`, kept in the cache), because the runtime gives an image's
-  precompiled code to one module only: a second load of the same file is compiled by the JIT again, the
-  interpreter's huge functions unoptimized (three times the code), and Chromium's compositor ran 3–4 times slower
-  on such a CPU than on CPU 0. The saved assembly of the SMP kernel is CIL only and has no such code to lose:
-  every CPU loads the one file, which the JIT compiles for each, and no copy is written next to it.
+  which is how they are per CPU. The SMP kernel is therefore compiled to code that takes its instance's state as
+  an object (`WasmStateMode.Argument`, `KernelHost.StateModeOf`; see Generated code): the CPUs' instances are
+  state objects of one compiled module, which is compiled or loaded once and whose methods the JIT compiles and
+  tiers up once, for all CPUs. Measured on the kernels of one build with the guest CPU engine beside them, 4
+  cores, medians of five: booting the base shell to `nproc` and off takes 2.15 s, and 2.16 s of processor time,
+  on four CPUs where it took 2.90 s, and 3.21 s of processor time, with a load of the saved assembly per CPU;
+  the process peaks at 290 MiB instead of 319, and on two CPUs the time is the same within the runs' spread. The price is in the kernel's own code, a register for the object and
+  a load for every global: with the UP kernel compiled both ways, 8 million one-byte `read`/`write` pairs take 5%
+  longer, 300 `ls -lR` of `/proc/sys` and `/sys/devices` 7.5%, 6,000 `fork`/`exec` 2%, and tmpfs I/O and user-mode
+  work the same (x64 Linux; the best of five runs in a boot, medians of five boots). Which is why the UP kernel,
+  of which a machine has one instance, keeps its state in static fields. (Until then every CPU had a copy of the
+  compiled kernel, static fields and all: another load of the saved assembly in a load context of its own, which
+  the JIT compiled again, or, of a precompiled image, a load of a copy of the file, `kernel-….2.dll`, since the
+  runtime gives an image's precompiled code to one module only. An SMP kernel's assembly that keeps its state in
+  static fields is still run that way.) A state held in a thread-static field, which leaves the signatures alone,
+  was tried too and is slower: 13% on the `read`/`write` pairs, 19% on `fork`/`exec`.
   `wasm_cpu_start(cpu, idle)` starts the CPU's first thread
   (`SecondaryCpu`), which checks that the word behind `wasm_init_flag` reads 2 (the start function of an instance
   initialises the data segments unless it does), instantiates the copy on the same memory and enters
@@ -1324,6 +1345,130 @@ of a small container took 0.82 s without it and 0.50 s with it, `rulic ps` 0.14 
 `rulidot --exec` on the base shell 0.65 s and 0.49 s, for a file of 59 MB where it was 53. A build in the
 repository and the tools as .NET tools are CIL for every platform and have none of it.
 
+**What a new process paid besides** was found by listing what its runtime compiled (`DOTNET_JitDisasmSummary`)
+and by timing each step of a start (`RULIDOT_TRACE_START`), in the single file with the precompiled kernel:
+
+- 100 ms were five methods of the kernel's compiled by the JIT when they were first called, in every process:
+  the kernel's entry, process creation and the device ioctls, and parts of these, 20 KB of machine code each. A
+  saved assembly marks the functions it splits for the JIT, and their parts, for aggressive optimization (the
+  tiers would run them unoptimized for seconds), and crossgen2 compiles no method that asks for that: it says
+  "skipped", and the image has no code for it. The image is made of the saved assembly since the kernel's CPU is
+  in it, so it had none for these nine methods (the zstd decoder and the engine's loop without blocks are the
+  others). The precompiler clears the flag in the copy it hands to crossgen2
+  (`KernelPrecompiler.ClearAggressiveOptimization`); the functions are then in the image like the others, and
+  tiered up like them when they are hot. The guest's boot in a new process went from 230 ms to 115.
+- Binding the kernel's assembly to its module (`WasmCompiler.Load`) took 13 ms, and 10 in the Native AOT
+  executable, most of it the kernel's 14,000 methods looked up by name, of which a host calls a dozen. They
+  are looked up as they are asked for (`CompiledModule.GetFunctionMethod`; a saved assembly records how many
+  functions a class holds, so the class is known): 8 ms and 2.
+- 11 ms were the SHA-256 of the kernel file in the compilation ID. It is of the file's mebibytes now, each hashed
+  on one of a few threads (3 ms). The threads are the hashing's own: a process's first `Parallel.For` took 15 to
+  30 ms in the single file, longer than the work (`Shares` runs the restore's copy of a snapshot's memory and
+  the read of the kernel file on threads that it starts, for the same reason).
+- The table fill took the address of every function, of which the function table holds half; and the kernel
+  file (12 MB) and a snapshot's memory were read into more memory than the reading needed (the file on one
+  thread; the snapshot a chunk to an array, 175 of them, where a few arrays laid out as the file is are read in
+  one read each).
+- 150 ms of a run of the CLI's default machine (Alpine, with the network) were none of the machine's: every run
+  asked the release for its `distros.json` before it looked for the image in the cache. An image that is there
+  and verified is taken by the index as it was read less than a day ago
+  (`DistroFetchOptions.IndexMaxAge`), and the run waits for no network.
+- 25 to 40 ms were what the saved assembly's metadata says (its ID, its memory, whether it is split, the CPU's
+  sources), which names the precompiled image: the first use of the metadata reader in the process, for four
+  values of a 12 MB file. A process that runs the precompiled kernel leaves them in a note beside the images
+  (`kernels/saved-KEY.txt`, by the file's path, length and time: `KernelAssembly.Prime`), and the next takes
+  the note. An image found by a note that is wrong is still not loaded for another kernel: it carries its ID.
+- 15 ms of JIT were lists, dictionaries and sets of tuples and integers in the kernel's CPU: the framework's
+  code, instantiated over types that are no image's, so the runtime compiled 190 of their methods while each
+  process's guest booted. The CPU's own assembly (`Rulidot.Kernel.Cpu.dll`) is a file beside the application
+  and not a reference, so the single file's composite image had nothing of it. It is among the assemblies the
+  single file precompiles now (`eng/RulidotTool.targets`), the composite has those instantiations, and the copy
+  of the CPU that is in the kernel's image finds them there: 368 methods compiled at run time became 202.
+
+Those two took the single file's `uname -r` on the base shell from 237 to 223 ms and the default machine's
+command from 298 to 281 ms (21 and 15 runs of each in turns), and `rulic run` from 410 to 402 ms, which is
+within what its runs differ by.
+
+Tried, and of no use. `DOTNET_EnableDiagnostics=0`: the first thread that a start creates after the hashing's
+threads have ended takes 10 to 30 ms to run with the runtime's debugger and diagnostics server on and 2 ms with
+them off, but the start as a whole takes as long (222 ms against 222): what is waited for there is waited for
+elsewhere otherwise. For the same reason hashing the kernel on one thread, or on the thread pool's, changes
+where a start's time shows and not how much there is. `EventSourceSupport=false` changes nothing either.
+
+The same commands, the working tree against main before it, 15 runs of each in turns (medians):
+
+| Process start to exit | Before | Now |
+|---|---|---|
+| Single file, base shell: `--distro none --no-net --precompile --exec 'uname -r'` | 329 ms | 231 ms |
+| Single file, the default machine: `--precompile --exec 'cat /etc/alpine-release'` | 601 ms | 286 ms |
+| Native AOT (the spike below), base shell | 109 ms | 89 ms |
+| Native AOT, the default machine | 275 ms | 122 ms |
+| `rulic run --rm alpine cat /etc/alpine-release`, single file | 465 ms | 397 ms |
+
+In one process (`eng/start-bench.cs machines --precompile`, three runs of each in turns): the first machine of
+the process took 596, 379 and 419 ms before and 290, 280 and 269 ms now; a machine after it 83–99 ms and a
+restore 21–27 ms either way. The guest runs as it did: the shell loop, the reads of `/proc/uptime`, `sort`,
+`sha256sum`, 300 pipelines of two processes, 250 MB through two pipes and 64 MB of tmpfs took 0.51, 0.26, 0.29,
+0.15, 0.09, 1.54 and 0.44 s before and 0.51, 0.25, 0.29, 0.15, 0.09, 1.52 and 0.44 s now (five runs of each in
+turns, rounds two and three, medians), and 0.52, 0.25, 0.29, 0.15, 0.08, 1.53 and 0.44 s in the Native AOT
+executable.
+
+**The kernel file, as far as a start takes it.** A process that has the kernel compiled (the precompiled image,
+the saved assembly, or the kernel linked into a Native AOT executable) still read all of the kernel file and
+parsed it, and then hashed all of it: 12 MB into an array, 14,000 function bodies and as many names made into
+objects, and the SHA-256 of every mebibyte for the compilation ID, which says that the compiled kernel is this
+file's. A start takes of the file the sections that say what the module is, its data (1.5 MB) and the initramfs
+(1.5 MB); the code (6 MB) is for a compiler, the names for a trace, and the SMP kernel's patch (2 MB) for a
+machine of several CPUs.
+
+- The file is opened, not read (`WasmModule.OpenFile`): a module reads its bytes in blocks of 64 KiB as its
+  parts are asked for, parses what running compiled code takes, and leaves its code (`Bodies`) and its names
+  until somebody asks, which reads them then. A custom section's contents are read when the section is asked for
+  by its name. A start reads 3.4 MB in 10 reads; `Bytes`, which a compiler's ID and the SMP patch take, reads
+  the rest. The file is not kept open: each read opens it, and reads nothing of a file that has another length
+  or time than the one that was opened (a kernel file that is replaced is another file, and a machine made
+  after that opens it anew).
+- What identifies the bytes is noted beside the images (`kernels/file-KEY.txt`, by the file's path, length and
+  time: `KernelFile.Identify`): the digests of the mebibytes, and the ID that this build of the compiler makes of
+  them. A process that runs the precompiled kernel or the linked one takes the note (`WasmCompiler.Recall`) and
+  hashes nothing; the one that finds no note hashes the file once and leaves one, and a note by another build of
+  the compiler holds for the bytes, of which the ID is made anew. Nothing else says what the bytes are once they
+  are not read: a kernel file that is changed and given the length and the time it had is taken for the file it
+  was, as it always was by the machines of one process.
+- The table of the functions' method names (`FunctionNames`: the name section's names, with a function's index
+  after a name that an earlier function has) was made of all 14,000 names to find the dozen methods that a host
+  calls, 2 ms. The first few names that are asked for are found in the name section's bytes, by the table's rules
+  where they are simple (a plain name is another function's only as that function's own name); anything else,
+  and a compiler, which asks for every name, has the table.
+
+By the marks of a start (`RULIDOT_TRACE_START`), set against the command's own start, in the Native AOT
+executable on the base shell (21 runs of each in turns, medians):
+
+| ms after the command's start | Before | Now |
+|---|---|---|
+| The kernel file is opened and the machine starts | 12.6 | 7.3 |
+| The linked kernel is bound to the module | 21.7 | 10.7 |
+| The instance is made | 26.5 | 15.7 |
+| The kernel is entered | 27.4 | 16.7 |
+| The process ends | 102.4 | 93.4 |
+
+The guest boots as it did: by the kernel's own log, init starts 15.4 ms after the kernel's clock before and 14.3
+now, and the first program runs at 59.5 and 57.5. (Of the 11 ms that the kernel is entered sooner, 2 come back
+before the kernel's clock starts: the hashing was the process's first use of the system's cryptography, whose
+library is loaded then, and the kernel's first request for random bytes is that now.) Process start to exit,
+15 runs of each in turns:
+
+| Process start to exit | Before | Now |
+|---|---|---|
+| Native AOT, base shell | 109 ms | 98 ms |
+| Native AOT, the default machine | 142 ms | 125 ms |
+| Single file, base shell | 245 ms | 230 ms |
+| Single file, the default machine | 319 ms | 295 ms |
+| `rulic run --rm alpine cat /etc/alpine-release`, single file | 403 ms | 391 ms |
+
+In one process (`eng/start-bench.cs machines --precompile`, four runs of each in turns) the first machine took
+357, 320, 348 and 292 ms before and 327, 280, 282 and 288 ms now, and a machine after it as long as before.
+
 **What is left**, by what it would gain:
 
 - The code that a start runs once. A third of a boot's time in user space is translating blocks that run a few
@@ -1331,22 +1476,40 @@ repository and the tools as .NET tools are CIL for every platform and have none 
   of a process (the base's BusyBox is the same pages in each) or with a snapshot would take most of that; the
   engine's code is made for one engine's tables and addresses today (guest-cpu-engine.md).
 - The CPU engine's tables: its jump cache and data TLBs are 10 MiB that every engine fills with ones when it
-  starts (an entry that is all ones matches no address), which with the memory's first touch was 2 to 7 ms of
-  every boot and restore. Zero would do as well for every entry but the first of each table (no address that
-  selects another entry is zero), and would leave the memory untouched until an entry is filled; the places
-  that tell an empty entry by its ones (the lists of filled entries that a flush walks) would have to learn it.
-  Not tried, and likely worth less than it looks: the memory asks for huge pages, so the first entry that is
-  filled brings 2 MiB with it, and what is spared is the fill itself, a millisecond or two.
+  starts (an entry that is all ones matches no address), and its table of slots 4 MiB that it clears. By the
+  kernel's own log the CPU is ready 8 to 10 ms after the root file system is mounted, in the Native AOT
+  executable: the engine is made, which fills the tables, and then reset as `kw_cpu_init` asks, which empties
+  its code and fills them again (`FlushCode`; samples of a start at that moment are in the engine's making or
+  in that reset, in a fill). Filling once is the first thing to try. Zero would do as well as ones
+  for every entry but the first of each table (no address that selects another entry is zero), and would leave
+  the memory untouched until an entry is filled; the places that tell an empty entry by its ones (the lists of
+  filled entries that a flush walks) would have to learn it. The memory asks for huge pages, so the first entry
+  that is filled brings 2 MiB with it either way (without them the same start has its CPU ready 2 to 4 ms later).
+- What a Native AOT process does before the kernel runs, 17 ms now: 5 are the runtime's start and the command
+  line; 3 the instance (the data copied, the function table filled); 2 the imports, where the stubs of the
+  imports nobody answers are expression trees, which such a process interprets; and the first call of a
+  function of the C library looks the library up by several names. In the boot, 2 ms are the system's
+  cryptography library, loaded for the kernel's first random bytes. At the other end, 8 ms pass between the
+  first program's answer and the process's end.
 - A restore's copy: mapping a snapshot's memory from its file, copy on write, would take the remaining 5 ms and
   share the pages of machines resumed from one snapshot, for a file format that keeps the chunks page-aligned.
 - A boot that is not run at all: the containers' machines resume a saved one (containers.md, Templates). The
   same would serve a machine that boots a read-only distro image without a data disk, which is what the CLI does
   by default: the snapshot of the first boot, kept by the kernel, the image and the options, resumed by the
-  next run. (With a data disk it cannot be: a snapshot is bound to its disks as they were.)
-- The processes' own start: a runtime that starts in 50 ms and a kernel image that is loaded and bound in 150
-  are the floor of a command that runs one machine and ends, whatever the machine's start takes. Below that is
-  only a process that is there already (the daemon and its helpers kept ready) or code that is linked ahead of
-  time with nothing to bind, which the kernel as a loaded assembly is not: the spike below.
+  next run. (With a data disk it cannot be: a snapshot is bound to its disks as they were.) What it would give
+  is what `--restore` gives by hand: 21 to 27 ms in one process where a boot is 83 to 99, and 56 ms from process
+  start to exit in the Native AOT executable where a boot is 89.
+- What a new process's runtime still compiles: 200 methods in the single file (the lists of the CPU's own
+  structures, which are the kernel image's types and no composite's; the boxes of async methods; the
+  framework's vectorized searches), 25 ms of a start. crossgen2 compiles few of them into the kernel's image
+  even when it may take code from every module (`--opt-cross-module:*` was tried: 374 methods became 316, and
+  the start no shorter).
+- The processes themselves. `rulic ps` takes 85 ms and `rulic create` 125 to 145 ms, with no machine in either:
+  the runtime is up 40 to 60 ms after the process starts, and the command's own work compiles 156 methods. A
+  container's start is two such processes (the command and its helper), of whose 400 ms the machine's own
+  start is 25. Below that is only a process that is there already (the daemon and its helpers kept ready) or
+  code that is linked ahead of time with nothing to bind, which the kernel as a loaded assembly is not: the
+  spike below, which would do most for `rulic`.
 
 **The kernel linked ahead of time** (a spike: `eng/aot`, `dotnet publish eng/aot -c Release -r linux-x64`).
 `rulidot` as a Native AOT executable that references the kernel's saved assembly (`kernel/unkernel.cil.dll`, the
@@ -1360,7 +1523,8 @@ nothing else of the host had to change but the distro index, which was read with
 source-generated reader now).
 
 `--distro none --no-net --exec 'uname -r'`, process start to exit, 15 runs of each in turns on the machine of the
-numbers above (median, and the range):
+numbers above (median, and the range), as the spike was first made (the table above has what a boot takes
+now):
 
 | | Boot | `--restore` of the booted shell |
 |---|---|---|
@@ -1377,7 +1541,8 @@ and need not be: 13 are the SHA-256 that tells that the assembly was saved from 
 of the system's crypto library, which nothing else of the run needs), which an executable that carries its
 kernel file, or a cheaper identity of it, would not compute; 10 are the kernel's 14,000 methods looked up by
 name (`WasmCompiler.Load`), of which the host asks for the few exports it calls. Without them a boot would be at
-110 ms and a restore at 65.
+110 ms and a restore at 65. (Both are gone since: the hash is of the file's pieces on a few threads and the
+methods are looked up as they are asked for, and a boot is at 89 ms, a restore at 56.)
 
 The guest runs no slower. Six runs of each build in turns (rounds two and three of a run, median): the shell
 loop 0.54 s (0.55 for the single file with the runtime's JIT compiling the kernel, 0.55 for the repository's
@@ -1389,8 +1554,8 @@ each, are the one workload that differs by more than its runs do among themselve
 
 What such an executable does not do, and what the spike leaves open:
 
-- One machine at a time, of one CPU. The kernel's code keeps its instance in static fields, a loaded assembly is
-  loaded again for another instance (Several CPUs), and what is linked is there once. `--cpus 2` is refused, and
+- One machine at a time, of one CPU. The UP kernel's code keeps its instance in static fields, a loaded assembly is
+  loaded again for another machine, and what is linked is there once. `--cpus 2` is refused, and
   so is a second machine of the process until the first is taken apart.
 - The kernel that is linked, and no other: no compiling at start-up, no `--precompile`, no `--kernel` of
   another build (the check says so). The kernel file is still read, for the module's imports, data and initramfs.
@@ -1643,8 +1808,8 @@ Performance:
 
 - Start-up: what a start still costs and what would take it away is in Start-up, What is left (the code a start
   runs once, the CPU engine's tables, a restore's copy, a boot kept for machines that are no containers', the
-  processes' own start), and what a Native AOT executable with the kernel linked in gains is measured there
-  (`eng/aot`, a spike: the CLIs are not built that way).
+  processes' own start, what a new process's runtime still compiles), and what a Native AOT executable with the
+  kernel linked in gains is measured there (`eng/aot`, a spike: the CLIs are not built that way).
 - The guest CPU engine (`kernel/cpu`; `--cpu-native` then, the only CPU now): AArch64 translated straight to the host's machine
   code, in place of kwemu's Wasm modules and of nearly all its interpreter runs. It is there for x64 Linux (and for
   x64 Windows, run under Wine and not yet on a Windows machine; for arm64 hosts a first stage of a back end that
