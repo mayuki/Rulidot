@@ -83,6 +83,15 @@ WACS and the other existing compilers were not evaluated. They remain candidates
 - `Wasm.State`: static fields for the linear memory pointer (`byte*`), its size, the bounds (`MemLimit1/2/4/8` = size − access width),
   the globals (`G{n}`), the function table (the address of its first entry, and the `FunctionTable` that owns the memory), passive data and import delegates (`I{n}`).
   Because the state is static, one generated assembly backs exactly one instance (each machine compiles the kernel again).
+- With `WasmCompilerOptions.StateMode = WasmStateMode.Argument` the state is an object instead: the fields are
+  instance fields of `Wasm.State`, every function (the import wrappers and the region methods of a split function
+  too) takes the object as its last parameter, after the Wasm parameters, and passes it on at every call, and one
+  generated assembly backs any number of instances, each with an object of its own (`WasmInstance.Instantiate`
+  makes it). An export is reached by an instance method of `Wasm.State` that passes the object it is called on. A
+  global or the table is then a load off a register and not off a fixed address, and a `global.set` keeps its
+  value in a temporary while the object goes below it. Imports bound when the module is compiled (`StaticImports`)
+  are then methods of an object per instance, which the type's `Open()` gives. The SMP kernel is compiled so (see
+  Several CPUs); the UP kernel, of which a machine has one instance, keeps the static fields, which are faster.
 - `Wasm.F{n}`: the Wasm functions as static methods, 2,048 per class. Method names come from the name section, so stack traces show kernel function names.
 - The Wasm operand stack maps onto the CIL evaluation stack. Values are spilled to temporary locals only when a branch must drop extra operands.
 - Memory accesses, checked (`WasmCompilerOptions.GuardedMemory` off, the compiler's default): they compute
@@ -256,10 +265,11 @@ its input, and a machine asked for whole functions (`SplitKernelFunctions = fals
 
 The SMP kernel that the kernel file carries as a patch (see Several CPUs) is another module, so it has an assembly
 of its own beside the UP kernel's: `kernel/unkernel.smp.cil.dll` (`KernelAssembly.GetSmpPath`; `eng/update-kernel`
-saves both, the CLI with `--cpus 2 --save-assembly`). It matters more there: every CPU runs a copy of the kernel,
-so without it the kernel is compiled once per CPU at each start, and with it every copy is a load of the one file
-in a load context of its own. Booting to the shell's prompt and off again takes 2.6 s on two CPUs where it took
-5.0 s, and 4.1 s on four where it took 7.2 s (one CPU on the UP kernel: 2.3 s and 3.8 s; three runs each, 4 cores).
+saves both, the CLI with `--cpus 2 --save-assembly`). The SMP kernel's code takes its state as an object
+(`WasmStateMode.Argument`, see Several CPUs), so the file is loaded once and every CPU runs that load. (While
+every CPU ran a copy of the kernel, each a load of the file in a load context of its own, booting to the shell's
+prompt and off again took 2.6 s on two CPUs where it took 5.0 s without the file, and 4.1 s on four where it took
+7.2 s; one CPU on the UP kernel: 2.3 s and 3.8 s; three runs each, 4 cores.)
 
 - The compilation ID hashes `WasmCompiler.CompilerSourceHash`, a SHA-256 of `Rulidot.Runtime`'s C# sources and
   project file computed by its build (an inline MSBuild task, line endings normalized), rather than the assembly's
@@ -407,7 +417,8 @@ machine apart once nothing can touch it any more:
 - **The rest.** It also waits until no block request is in flight (an asynchronous read writes into guest memory
   from a pool thread), and the copies of the kernel for other CPUs are loaded.
 - **Then** it clears every static field of the kernels' generated code (`KernelHost.ReleaseState`: the memory's
-  address, the imports, the table, the globals), so the host, the machine and all they reach become garbage;
+  address, the imports, the table, the globals), so the host, the machine and all they reach become garbage
+  (an SMP kernel's code has no such fields: its instances' state objects go with the machine);
   hands a kernel loaded from an assembly (the saved one or a
   precompiled image) back to `KernelLoadContext`, whose next load of that file binds the same assembly again
   (`WasmCompiler.Load`, which checks that it is of this kernel; instantiation sets every static field again) instead
@@ -423,7 +434,8 @@ each instance. Starting and disposing machines one after another (`kw.root=base`
 saved assembly): the process held 117 MiB after the first and 134 MiB after the 24th, where it held 570 MiB after the
 6th before, and each machine after the first started and ran in 0.18 s instead of 1.3–1.45 s, its kernel's code
 compiled and tiered up already. Three machines at once take three assemblies, which the next three take again; two
-2-CPU machines at once four (an assembly per CPU).
+2-CPU machines at once two (an SMP kernel's assembly is one for all of a machine's CPUs, and a machine at a time
+has it: `KernelLoadContext` hands an assembly to one machine).
 
 ## Devices (M5)
 
@@ -748,13 +760,22 @@ per CPU on one shared memory (upstream `.agents/kernel/smp.md`, `js/core/cpu.ts`
   and one below a millisecond is spent yielding. A wait on a memory that is not
   shared traps.
 - **An instance per CPU.** The kernel's globals (`current`, the stack pointer, the interrupt flag) are per instance,
-  which is how they are per CPU. Generated code keeps globals in static fields, so every CPU has a copy of the
-  compiled kernel: a load of a copy of the precompiled image in a load context of its own, or another compile, made
-  while CPU 0 boots. A copy of the file (`kernel-….2.dll`, kept in the cache), because the runtime gives an image's
-  precompiled code to one module only: a second load of the same file is compiled by the JIT again, the
-  interpreter's huge functions unoptimized (three times the code), and Chromium's compositor ran 3–4 times slower
-  on such a CPU than on CPU 0. The saved assembly of the SMP kernel is CIL only and has no such code to lose:
-  every CPU loads the one file, which the JIT compiles for each, and no copy is written next to it.
+  which is how they are per CPU. The SMP kernel is therefore compiled to code that takes its instance's state as
+  an object (`WasmStateMode.Argument`, `KernelHost.StateModeOf`; see Generated code): the CPUs' instances are
+  state objects of one compiled module, which is compiled or loaded once and whose methods the JIT compiles and
+  tiers up once, for all CPUs. Measured on the kernels of one build with the guest CPU engine beside them, 4
+  cores, medians of five: booting the base shell to `nproc` and off takes 2.15 s, and 2.16 s of processor time,
+  on four CPUs where it took 2.90 s, and 3.21 s of processor time, with a load of the saved assembly per CPU;
+  the process peaks at 290 MiB instead of 319, and on two CPUs the time is the same within the runs' spread. The price is in the kernel's own code, a register for the object and
+  a load for every global: with the UP kernel compiled both ways, 8 million one-byte `read`/`write` pairs take 5%
+  longer, 300 `ls -lR` of `/proc/sys` and `/sys/devices` 7.5%, 6,000 `fork`/`exec` 2%, and tmpfs I/O and user-mode
+  work the same (x64 Linux; the best of five runs in a boot, medians of five boots). Which is why the UP kernel,
+  of which a machine has one instance, keeps its state in static fields. (Until then every CPU had a copy of the
+  compiled kernel, static fields and all: another load of the saved assembly in a load context of its own, which
+  the JIT compiled again, or, of a precompiled image, a load of a copy of the file, `kernel-….2.dll`, since the
+  runtime gives an image's precompiled code to one module only. An SMP kernel's assembly that keeps its state in
+  static fields is still run that way.) A state held in a thread-static field, which leaves the signatures alone,
+  was tried too and is slower: 13% on the `read`/`write` pairs, 19% on `fork`/`exec`.
   `wasm_cpu_start(cpu, idle)` starts the CPU's first thread
   (`SecondaryCpu`), which checks that the word behind `wasm_init_flag` reads 2 (the start function of an instance
   initialises the data segments unless it does), instantiates the copy on the same memory and enters
@@ -1533,8 +1554,8 @@ each, are the one workload that differs by more than its runs do among themselve
 
 What such an executable does not do, and what the spike leaves open:
 
-- One machine at a time, of one CPU. The kernel's code keeps its instance in static fields, a loaded assembly is
-  loaded again for another instance (Several CPUs), and what is linked is there once. `--cpus 2` is refused, and
+- One machine at a time, of one CPU. The UP kernel's code keeps its instance in static fields, a loaded assembly is
+  loaded again for another machine, and what is linked is there once. `--cpus 2` is refused, and
   so is a second machine of the process until the first is taken apart.
 - The kernel that is linked, and no other: no compiling at start-up, no `--precompile`, no `--kernel` of
   another build (the check says so). The kernel file is still read, for the module's imports, data and initramfs.

@@ -22,6 +22,7 @@ KW_EMU(kw_run) uint32_t kw_emu_run(struct kw_cpu *cpu, struct kw_regs *regs);
 KW_EMU(kw_set_pgd) void kw_emu_set_pgd(struct kw_cpu *cpu, uint64_t pgd);
 KW_EMU(kw_flush_tlb_all) void kw_emu_flush_tlb_all(struct kw_cpu *cpu);
 KW_EMU(kw_flush_tlb_range) void kw_emu_flush_tlb_range(struct kw_cpu *cpu, uint64_t start, uint64_t end);
+KW_EMU(kw_flush_icache) void kw_emu_flush_icache(struct kw_cpu *cpu, uint64_t phys, uint64_t size);
 KW_EMU(kw_clear_reservation) void kw_emu_clear_reservation(struct kw_cpu *cpu);
 KW_EMU(kw_isa_supported) uint64_t kw_emu_isa_supported(void);
 KW_EMU(kw_set_isa) uint64_t kw_emu_set_isa(struct kw_cpu *cpu, uint64_t isa);
@@ -50,6 +51,11 @@ void kw_flush_tlb_all(struct kw_cpu *cpu)
 void kw_flush_tlb_range(struct kw_cpu *cpu, uint64_t start, uint64_t end)
 {
 	kw_emu_flush_tlb_range(cpu, start, end);
+}
+
+void kw_flush_icache(struct kw_cpu *cpu, uint64_t phys, uint64_t size)
+{
+	kw_emu_flush_icache(cpu, phys, size);
 }
 
 void kw_clear_reservation(struct kw_cpu *cpu)

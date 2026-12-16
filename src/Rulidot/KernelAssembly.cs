@@ -24,8 +24,9 @@ public enum KernelAssemblyStatus
 /// The repository carries one next to its kernel (<c>kernel/unkernel.wasm</c> and <c>kernel/unkernel.cil.dll</c>,
 /// rebuilt by <c>eng/update-kernel</c>); <see cref="LinuxMachine"/> runs it when it is current and compiles the kernel
 /// otherwise. The SMP kernel that a kernel file carries as a patch (<see cref="LinuxMachineOptions.Cpus"/>) is
-/// another module and has an assembly of its own beside it (<c>kernel/unkernel.smp.cil.dll</c>): every CPU runs a
-/// copy of the kernel, so without it the kernel is compiled once per CPU at each start.
+/// another module and has an assembly of its own beside it (<c>kernel/unkernel.smp.cil.dll</c>). Its code takes
+/// its instance's state as an object (<see cref="Host.KernelHost.StateModeOf"/>): every CPU is an instance of the
+/// kernel, and all of a machine's CPUs run the one load of the assembly.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -220,6 +221,8 @@ public static class KernelAssembly
                     GuardedMemory = guardedMemory,
                     SplitFunctions = splitFunctions ? FunctionSplitOptions.OutsideLoops : null,
                     StaticImports = staticImports,
+                    // (an SMP kernel's code is one for all its CPUs)
+                    StateMode = Host.KernelHost.StateModeOf(kernel),
                 });
             }, cancellationToken).ConfigureAwait(false);
             File.Move(temp, full, overwrite: true);

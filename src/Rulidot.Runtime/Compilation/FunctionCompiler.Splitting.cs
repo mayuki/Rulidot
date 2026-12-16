@@ -73,7 +73,7 @@ internal sealed partial class FunctionCompiler
     private const double MaxLoadPerByte = 1.0 / 1500;
 
     /// <summary>A compiler for one region of <paramref name="parent"/>'s function, emitting into <paramref name="method"/>.</summary>
-    private FunctionCompiler(FunctionCompiler parent, MethodBuilder method, Outline outline, int[] referenced, Region region)
+    private FunctionCompiler(FunctionCompiler parent, MethodBuilder method, Outline outline, int[] referenced, Region region, int stateArg)
     {
         _ctx = parent._ctx;
         _method = method;
@@ -85,6 +85,7 @@ internal sealed partial class FunctionCompiler
         _locals = [];
         _outline = outline;
         _il = method.GetILGenerator();
+        _stateArg = stateArg;
         if (_ctx.GuardedMemory && UsesMemory(_body.Code.Span[region.Start..region.Stop])) EmitMemoryBase();
         _localMap = new LocalBuilder?[_localTypes.Length];
         foreach (int l in referenced) _localMap[l] = _il.DeclareLocal(CompilationContext.ClrType(_localTypes[l]));
@@ -118,7 +119,11 @@ internal sealed partial class FunctionCompiler
             int next = reader.EndOfCode ? -1 : code[reader.Position];
             if (ins.Opcode is >= 0x28 and <= 0x3E || IsSimdAccess(in ins) || IsAtomicAccess(in ins)) _usesMemory |= _ctx.GuardedMemory;
             _usesSimd |= ins.IsSimd;
-            if (!unreachable || ins.Opcode is 0x05 or 0x0B) total.Add(in ins, _ctx.GuardedMemory, next, constantShift);
+            if (!unreachable || ins.Opcode is 0x05 or 0x0B)
+            {
+                total.Add(in ins, _ctx.GuardedMemory, next, constantShift);
+                if (_stateArg >= 0) total.AddState(in ins, _ctx.GuardedMemory, _stateArg);
+            }
             constantShift = (ins.Opcode == 0x41 && next is >= 0x74 and <= 0x76) || (ins.Opcode == 0x42 && next is >= 0x86 and <= 0x88);
             switch (ins.Opcode)
             {
@@ -167,6 +172,27 @@ internal sealed partial class FunctionCompiler
         public static Cost operator +(Cost a, Cost b) => new() { Bytes = a.Bytes + b.Bytes, Instructions = a.Instructions + b.Instructions, Blocks = a.Blocks + b.Blocks, LocalRefs = a.LocalRefs + b.LocalRefs };
         public static Cost operator -(Cost a, Cost b) => new() { Bytes = a.Bytes - b.Bytes, Instructions = a.Instructions - b.Instructions, Blocks = a.Blocks - b.Blocks, LocalRefs = a.LocalRefs - b.LocalRefs };
         public static Cost operator *(Cost a, int n) => new() { Bytes = a.Bytes * n, Instructions = a.Instructions * n, Blocks = a.Blocks * n, LocalRefs = a.LocalRefs * n };
+
+        /// <summary>
+        /// Adds what <see cref="Emit"/> emits more for <paramref name="ins"/> where the instance's state is an
+        /// object, the method's argument <paramref name="stateArg"/> (<see cref="WasmStateMode.Argument"/>): a load
+        /// of the argument for every field of the state that is read and for every call of one of the module's
+        /// functions, and a temporary for the value a global is set to (the object goes below it).
+        /// </summary>
+        public void AddState(in Instruction ins, bool guarded, int stateArg)
+        {
+            int loads = ins.Opcode switch
+            {
+                0x10 or 0x12 or 0x23 or 0x24 or 0x3F or 0x40 or 0xFC09 => 1,
+                0x11 or 0x13 => 3,     // the callee's argument, and the table's address for the entry and for the trap
+                0xFC08 => 3,
+                0xFC0A or 0xFC0B => 2,
+                _ => !guarded && (ins.Opcode is >= 0x28 and <= 0x3E || IsSimdAccess(in ins) || IsAtomicAccess(in ins)) ? 2 : 0, // the bound and the base
+            };
+            if (loads == 0) return;
+            Add(loads * (stateArg <= 3 ? 1 : stateArg <= 255 ? 2 : 4), loads, 0, loads);
+            if (ins.Opcode == 0x24) Add(4, 2, 0, 2); // stloc, ldloc
+        }
 
         /// <summary>
         /// Adds what <see cref="Emit"/> emits for <paramref name="ins"/>: the same IL instruction for instruction, but
@@ -298,7 +324,11 @@ internal sealed partial class FunctionCompiler
             int next = reader.EndOfCode ? -1 : code[reader.Position];
             var cost = default(Cost);
             // Unreachable code is not emitted, but for the labels at its ends
-            if (!unreachable || ins.Opcode is 0x05 or 0x0B) cost.Add(in ins, _ctx.GuardedMemory, next, constantShift);
+            if (!unreachable || ins.Opcode is 0x05 or 0x0B)
+            {
+                cost.Add(in ins, _ctx.GuardedMemory, next, constantShift);
+                if (_stateArg >= 0) cost.AddState(in ins, _ctx.GuardedMemory, _stateArg);
+            }
             constantShift = (ins.Opcode == 0x41 && next is >= 0x74 and <= 0x76) || (ins.Opcode == 0x42 && next is >= 0x86 and <= 0x88);
             // A block's, loop's or if's own instruction opens its node; the node's cost joins its parent's at its end
             if (ins.Opcode is not (0x02 or 0x03 or 0x04)) cur.Cost += cost;
@@ -503,12 +533,18 @@ internal sealed partial class FunctionCompiler
                 paramTypes.Add(CompilationContext.ClrType(t).MakeByRefType());
             }
 
+        int stateArg = -1;
+        if (_ctx.StateMode == WasmStateMode.Argument)
+        {
+            stateArg = paramTypes.Count;
+            paramTypes.Add(_ctx.StateType);
+        }
         var owner = (TypeBuilder)_method.DeclaringType!;
         var method = owner.DefineMethod($"{_method.Name}$region{region.Start:x}", MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
             typeof(int), [.. paramTypes]);
         method.SetImplementationFlags(_method.MethodImplementationFlags);
         var outline = new Outline { Outer = outer, Returned = [.. returned], ValueParams = valueParams };
-        var child = new FunctionCompiler(this, method, outline, [.. referenced], region);
+        var child = new FunctionCompiler(this, method, outline, [.. referenced], region, stateArg);
         child.CompileRegion(region, passed, live.In);
         SplitRegions++;
         SplitILSize += method.GetILGenerator().ILOffset;
@@ -534,6 +570,7 @@ internal sealed partial class FunctionCompiler
         }
         foreach (var key in valueParams.OrderBy(kv => kv.Value).Select(kv => kv.Key))
             _il.Emit(OpCodes.Ldloca, ValueSlot(key.Item1, key.Item2));
+        if (stateArg >= 0) EmitState();
         _il.Emit(OpCodes.Call, method);
         // With its code on the stack: the locals it gave back
         for (int i = 0; i < copies.Length; i++)
