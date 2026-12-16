@@ -47,6 +47,49 @@ public class PrecompiledKernelTests
         return (r.StandardOutput, m.Timings!);
     }
 
+    /// <summary>
+    /// crossgen2 compiles no method that asks for aggressive optimization, and a saved assembly asks for it on the
+    /// functions it splits for the JIT: the copy that is precompiled asks for none, and is otherwise the same file.
+    /// </summary>
+    [Fact]
+    public void TheCopyThatIsPrecompiledAsksForNoAggressiveOptimization()
+    {
+        string? kernel = LinuxMachine.FindKernel();
+        Assert.SkipWhen(kernel is null, "unkernel.wasm was not found (the repository's kernel/unkernel.wasm)");
+        string saved = KernelAssembly.GetPath(kernel);
+        Assert.SkipWhen(!File.Exists(saved), $"{saved} is missing");
+        string copy = Path.Combine(Path.GetTempPath(), $"rulidot-test-{Guid.NewGuid():N}.dll");
+        try
+        {
+            File.Copy(saved, copy);
+            static string[] Asking(string path)
+            {
+                using var pe = new PEReader(File.OpenRead(path));
+                var md = pe.GetMetadataReader();
+                return [.. md.MethodDefinitions.Select(md.GetMethodDefinition)
+                    .Where(m => (m.ImplAttributes & MethodImplAttributes.AggressiveOptimization) != 0)
+                    .Select(m => md.GetString(m.Name))];
+            }
+            var before = Asking(copy);
+            // (the kernel's entry and process creation are split, whatever else is)
+            Assert.Contains("_start", before);
+            Assert.Contains("kernel_clone", before);
+            Assert.Equal(before.Length, KernelPrecompiler.ClearAggressiveOptimization(copy));
+            Assert.Empty(Asking(copy));
+            Assert.Equal(new FileInfo(saved).Length, new FileInfo(copy).Length);
+            // Nothing else of the file changed: the flag is one bit of each of those methods' rows
+            byte[] a = File.ReadAllBytes(saved), b = File.ReadAllBytes(copy);
+            int bits = 0;
+            for (int at = 0; at < a.Length; at++) bits += int.PopCount(a[at] ^ b[at]);
+            Assert.Equal(before.Length, bits);
+            Assert.Equal(0, KernelPrecompiler.ClearAggressiveOptimization(copy));
+        }
+        finally
+        {
+            File.Delete(copy);
+        }
+    }
+
     [Fact]
     public async Task PrecompiledKernelComputesWhatTheCompiledKernelComputes()
     {

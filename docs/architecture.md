@@ -1324,6 +1324,53 @@ of a small container took 0.82 s without it and 0.50 s with it, `rulic ps` 0.14 
 `rulidot --exec` on the base shell 0.65 s and 0.49 s, for a file of 59 MB where it was 53. A build in the
 repository and the tools as .NET tools are CIL for every platform and have none of it.
 
+**What a new process paid besides** was found by listing what its runtime compiled (`DOTNET_JitDisasmSummary`)
+and by timing each step of a start (`RULIDOT_TRACE_START`), in the single file with the precompiled kernel:
+
+- 100 ms were five methods of the kernel's compiled by the JIT when they were first called, in every process:
+  the kernel's entry, process creation and the device ioctls, and parts of these, 20 KB of machine code each. A
+  saved assembly marks the functions it splits for the JIT, and their parts, for aggressive optimization (the
+  tiers would run them unoptimized for seconds), and crossgen2 compiles no method that asks for that: it says
+  "skipped", and the image has no code for it. The image is made of the saved assembly since the kernel's CPU is
+  in it, so it had none for these nine methods (the zstd decoder and the engine's loop without blocks are the
+  others). The precompiler clears the flag in the copy it hands to crossgen2
+  (`KernelPrecompiler.ClearAggressiveOptimization`); the functions are then in the image like the others, and
+  tiered up like them when they are hot. The guest's boot in a new process went from 230 ms to 115.
+- Binding the kernel's assembly to its module (`WasmCompiler.Load`) took 13 ms, and 10 in the Native AOT
+  executable, most of it the kernel's 14,000 methods looked up by name, of which a host calls a dozen. They
+  are looked up as they are asked for (`CompiledModule.GetFunctionMethod`; a saved assembly records how many
+  functions a class holds, so the class is known): 8 ms and 2.
+- 11 ms were the SHA-256 of the kernel file in the compilation ID. It is of the file's mebibytes now, each hashed
+  on one of a few threads (3 ms). The threads are the hashing's own: a process's first `Parallel.For` took 15 to
+  30 ms in the single file, longer than the work (`Shares` runs the restore's copy of a snapshot's memory and
+  the read of the kernel file on threads that it starts, for the same reason).
+- The table fill took the address of every function, of which the function table holds half; and the kernel
+  file (12 MB) and a snapshot's memory were read into more memory than the reading needed (the file on one
+  thread; the snapshot a chunk to an array, 175 of them, where a few arrays laid out as the file is are read in
+  one read each).
+- 150 ms of a run of the CLI's default machine (Alpine, with the network) were none of the machine's: every run
+  asked the release for its `distros.json` before it looked for the image in the cache. An image that is there
+  and verified is taken by the index as it was read less than a day ago
+  (`DistroFetchOptions.IndexMaxAge`), and the run waits for no network.
+
+The same commands, the working tree against main before it, 15 runs of each in turns (medians):
+
+| Process start to exit | Before | Now |
+|---|---|---|
+| Single file, base shell: `--distro none --no-net --precompile --exec 'uname -r'` | 329 ms | 231 ms |
+| Single file, the default machine: `--precompile --exec 'cat /etc/alpine-release'` | 601 ms | 286 ms |
+| Native AOT (the spike below), base shell | 109 ms | 89 ms |
+| Native AOT, the default machine | 275 ms | 122 ms |
+| `rulic run --rm alpine cat /etc/alpine-release`, single file | 465 ms | 397 ms |
+
+In one process (`eng/start-bench.cs machines --precompile`, three runs of each in turns): the first machine of
+the process took 596, 379 and 419 ms before and 290, 280 and 269 ms now; a machine after it 83–99 ms and a
+restore 21–27 ms either way. The guest runs as it did: the shell loop, the reads of `/proc/uptime`, `sort`,
+`sha256sum`, 300 pipelines of two processes, 250 MB through two pipes and 64 MB of tmpfs took 0.51, 0.26, 0.29,
+0.15, 0.09, 1.54 and 0.44 s before and 0.51, 0.25, 0.29, 0.15, 0.09, 1.52 and 0.44 s now (five runs of each in
+turns, rounds two and three, medians), and 0.52, 0.25, 0.29, 0.15, 0.08, 1.53 and 0.44 s in the Native AOT
+executable.
+
 **What is left**, by what it would gain:
 
 - The code that a start runs once. A third of a boot's time in user space is translating blocks that run a few
@@ -1342,7 +1389,15 @@ repository and the tools as .NET tools are CIL for every platform and have none 
 - A boot that is not run at all: the containers' machines resume a saved one (containers.md, Templates). The
   same would serve a machine that boots a read-only distro image without a data disk, which is what the CLI does
   by default: the snapshot of the first boot, kept by the kernel, the image and the options, resumed by the
-  next run. (With a data disk it cannot be: a snapshot is bound to its disks as they were.)
+  next run. (With a data disk it cannot be: a snapshot is bound to its disks as they were.) What it would give
+  is what `--restore` gives by hand: 21 to 27 ms in one process where a boot is 83 to 99, and 56 ms from process
+  start to exit in the Native AOT executable where a boot is 89.
+- What a new process's runtime still compiles: 340 methods in the single file, nearly all of them generic
+  instantiations over value types (lists and dictionaries of tuples in the CPU engine and in the host, the
+  boxes of async methods), 40 ms of a start. crossgen2 compiles few of them into the kernel's image even when
+  it may take code from every module (`--opt-cross-module:*` was tried: 374 methods became 316, and the start
+  no shorter). And a container's start is two such processes (the command and its helper), of whose 430 ms the
+  machine's own start is 25: what the Native AOT spike does for `rulidot` would do most for `rulic`.
 - The processes' own start: a runtime that starts in 50 ms and a kernel image that is loaded and bound in 150
   are the floor of a command that runs one machine and ends, whatever the machine's start takes. Below that is
   only a process that is there already (the daemon and its helpers kept ready) or code that is linked ahead of
@@ -1360,7 +1415,8 @@ nothing else of the host had to change but the distro index, which was read with
 source-generated reader now).
 
 `--distro none --no-net --exec 'uname -r'`, process start to exit, 15 runs of each in turns on the machine of the
-numbers above (median, and the range):
+numbers above (median, and the range), as the spike was first made (the table above has what a boot takes
+now):
 
 | | Boot | `--restore` of the booted shell |
 |---|---|---|
@@ -1377,7 +1433,8 @@ and need not be: 13 are the SHA-256 that tells that the assembly was saved from 
 of the system's crypto library, which nothing else of the run needs), which an executable that carries its
 kernel file, or a cheaper identity of it, would not compute; 10 are the kernel's 14,000 methods looked up by
 name (`WasmCompiler.Load`), of which the host asks for the few exports it calls. Without them a boot would be at
-110 ms and a restore at 65.
+110 ms and a restore at 65. (Both are gone since: the hash is of the file's pieces on a few threads and the
+methods are looked up as they are asked for, and a boot is at 89 ms, a restore at 56.)
 
 The guest runs no slower. Six runs of each build in turns (rounds two and three of a run, median): the shell
 loop 0.54 s (0.55 for the single file with the runtime's JIT compiling the kernel, 0.55 for the repository's
@@ -1643,8 +1700,8 @@ Performance:
 
 - Start-up: what a start still costs and what would take it away is in Start-up, What is left (the code a start
   runs once, the CPU engine's tables, a restore's copy, a boot kept for machines that are no containers', the
-  processes' own start), and what a Native AOT executable with the kernel linked in gains is measured there
-  (`eng/aot`, a spike: the CLIs are not built that way).
+  processes' own start, what a new process's runtime still compiles), and what a Native AOT executable with the
+  kernel linked in gains is measured there (`eng/aot`, a spike: the CLIs are not built that way).
 - The guest CPU engine (`kernel/cpu`; `--cpu-native` then, the only CPU now): AArch64 translated straight to the host's machine
   code, in place of kwemu's Wasm modules and of nearly all its interpreter runs. It is there for x64 Linux (and for
   x64 Windows, run under Wine and not yet on a Windows machine; for arm64 hosts a first stage of a back end that

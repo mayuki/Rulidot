@@ -169,3 +169,5 @@ Downloaded distro images and precompiled ReadyToRun kernels are stored in:
 - Linux / macOS: `~/.cache/rulidot`
 - Windows: `%LOCALAPPDATA%\Rulidot\cache`
 - Override: `RULIDOT_CACHE_DIR`
+
+A distro image that is in the cache is used without asking the release for its index when the index was read less than a day ago, so a run waits for no network before its machine starts.
