@@ -61,8 +61,35 @@ public sealed unsafe partial class CpuEngine
     private long _ownStepped; // (of them, those that blocks do not hold: not the first tier's)
     private int _ownMore; // (the stretches of the last call after its first)
 
+    private delegate Why LoopCode(ulong* x, byte* state, Lap* lap);
+    private static int s_loopsAsked;
+
+    /// <summary>
+    /// The loops are compiled before they first run, on another thread: the runtime's JIT takes some fifteen
+    /// milliseconds for <see cref="Loop"/> and a hundred for <see cref="LoopAlone"/>, which the guest's first
+    /// instruction would otherwise wait for (and, where blocks are machine code, the first instruction that the
+    /// interpreter is asked for). An engine is made while the kernel boots.
+    /// </summary>
+    private static void CompileLoops(bool alone)
+    {
+        if (Interlocked.Exchange(ref s_loopsAsked, 1) != 0) return;
+        ThreadPool.UnsafeQueueUserWorkItem(static alone =>
+        {
+            try
+            {
+                if (alone) RuntimeHelpers.PrepareMethod(new LoopCode(LoopAlone).Method.MethodHandle);
+                RuntimeHelpers.PrepareMethod(new LoopCode(Loop).Method.MethodHandle);
+            }
+            catch (Exception)
+            {
+                // (a runtime that prepares nothing, or tells nothing of a method: the loops are compiled when they run)
+            }
+        }, alone, preferLocal: false);
+    }
+
     private void StartOwn()
     {
+        if (!Opt.FixedOffset) CompileLoops(_alone && Opt.OwnJumps);
         _own = _il is not null && Opt.IlInterpret && !Opt.FixedOffset;
         _whole = Opt.Complete && !Opt.FixedOffset;
         _tlbIndexMask = (long)(Opt.TlbEntries - 1) << 4;
@@ -513,6 +540,13 @@ public sealed unsafe partial class CpuEngine
     /// The interpreter's loop: the instructions from <see cref="Lap.At"/> on, by their decoded forms. It calls
     /// nothing, so that what it goes by stays in registers from one instruction to the next.
     /// </summary>
+    /// <remarks>
+    /// Compiled once, with every optimization, as <see cref="LoopAlone"/> is. Left to the runtime's tiers it ran
+    /// as code that is not optimized until the runtime got round to it, which is seconds into a boot (the runtime
+    /// waits for a pause in methods called for the first time, and a kernel that boots has none), and that is
+    /// when the first tier of blocks made as CIL runs most: every form was then several times as slow.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Loop(ulong* x, byte* state, Lap* lap)
     {
         // The instruction that runs is known by its op, which is where the loop is: the next instruction's is the
