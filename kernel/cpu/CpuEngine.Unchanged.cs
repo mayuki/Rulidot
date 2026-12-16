@@ -4,7 +4,8 @@ using System.Numerics;
 
 namespace Rulidot.GuestCpu;
 
-// The guest's code as it is, on the host's own processor (CpuEngineOptions.Hypervisor on macOS on Apple silicon): the
+// The guest's code as it is, on the host's own processor (CpuEngineOptions.Hypervisor on macOS on Apple silicon, and on
+// Windows on Arm, whose part is CpuEngine.UnchangedWindows.cs): the
 // host's instruction set is the guest's, so in a virtual machine nothing is translated. The guest's code runs at EL0
 // of a virtual processor (AppleProcessor), on the registers of struct kw_regs, and reaches its memory through page
 // tables that are made here from the guest's as the guest comes to need them: the guest's are of another form (Sv48, as
@@ -32,11 +33,19 @@ public sealed unsafe partial class CpuEngine
     private AppleProcessor? _apple;
 
     /// <summary>Whether the guest's code runs unchanged in a virtual machine of the host's (and no blocks are made of it).</summary>
-    internal bool RunsUnchanged => _apple is not null;
+    internal bool RunsUnchanged => _apple is not null || _machine is not null;
+
+    /// <summary>Whether a virtual machine of this host's hypervisor runs the guest's code unchanged, and not the engine's.</summary>
+    internal static bool UnchangedHost => AppleHypervisor.IsHost || Arm64Machine.IsHost;
+
+    /// <summary>The hypervisor that does, by its name.</summary>
+    internal static string UnchangedPlatform => AppleHypervisor.IsHost ? "Hypervisor.framework" : "the Windows Hypervisor Platform";
 
     /// <summary>Why this process can have no virtual machine of the host's hypervisor for the guest's code or the engine's, or null.</summary>
     internal static string? WhyNoHypervisor()
-        => AppleHypervisor.IsHost ? AppleHypervisor.WhyNot() : HypervisorUnsupported;
+        => AppleHypervisor.IsHost ? AppleHypervisor.WhyNot()
+            : Arm64Machine.IsHost ? Arm64Machine.WhyNot()
+            : HypervisorUnsupported;
 
     /// <summary>An address space's tables, made from the guest's.</summary>
     private sealed class Shadow
@@ -83,7 +92,8 @@ public sealed unsafe partial class CpuEngine
         var memory = _pages.Memory;
         try
         {
-            _apple = new AppleProcessor((byte*)memory.Address, memory.Bytes, spins: !Opt.HypervisorEfficiency);
+            if (Arm64Machine.IsHost) MakeUnchangedWindows();
+            else _apple = new AppleProcessor((byte*)memory.Address, memory.Bytes, spins: !Opt.HypervisorEfficiency);
         }
         catch (InvalidOperationException e) when (!Opt.HypervisorRequired && Opt.Peers?.NoneUnchanged(e.Message) != false)
         {
@@ -95,6 +105,7 @@ public sealed unsafe partial class CpuEngine
             throw new InvalidOperationException($"the guest's code cannot run in a virtual machine of the host's hypervisor, which {(Opt.HypervisorRequired ? "was required" : "another CPU of the machine does")}: {e.Message}", e);
         }
         Opt.Peers?.SomeUnchanged();
+        if (_machine is not null) return;
         // (the ASID 0 is the processor's, for no address space)
         _shadowsMost = Math.Clamp(Opt.Spaces, 1, (1 << AppleHypervisor.AsidBits) - 1);
         _asidsFree = (2UL << _shadowsMost) - 2;
@@ -319,6 +330,12 @@ public sealed unsafe partial class CpuEngine
     /// </summary>
     private void SwitchUnchanged(ulong key)
     {
+        if (_machine is not null)
+        {
+            if (_pages.Tables is not { } tables) throw new InvalidOperationException("the guest's page tables are not where a virtual machine can walk them");
+            _machine.Space(tables.Root, tables.PhysicalBase);
+            return;
+        }
         _faultedAt = ulong.MaxValue;
         _apple!.FlushCode();
         if (_shadow.Key == key && Opt.Spaces > 0) { RecheckShadow(_shadow); return; }
@@ -375,6 +392,7 @@ public sealed unsafe partial class CpuEngine
     /// <summary>Any mapping may have changed: those of the address space that is the CPU's go; the others are looked up when they are the CPU's again.</summary>
     private void FlushUnchanged()
     {
+        if (_machine is not null) { _machine.Clear(); return; }
         ClearShadow(_shadow);
         _apple!.FlushCode();
     }
@@ -386,6 +404,7 @@ public sealed unsafe partial class CpuEngine
     /// </summary>
     private void FlushUnchanged(ulong first, ulong last)
     {
+        if (_machine is not null) { _machine.Flush(first << 12, (last + 1) << 12); return; }
         AppleProcessor apple = _apple!;
         apple.FlushCode();
         int leaf = -1, cleared = 0;
@@ -402,7 +421,7 @@ public sealed unsafe partial class CpuEngine
         }
     }
 
-    private string UnchangedReport => $"[host] cpu: the guest's code ran unchanged in a virtual machine of Hypervisor.framework ({(Opt.HypervisorEfficiency ? "efficiency" : "latency")}): "
+    private string UnchangedReport => _machine is not null ? _machine.Report() + $"; {_unchangedSingle:N0} instructions by the interpreter" : $"[host] cpu: the guest's code ran unchanged in a virtual machine of Hypervisor.framework ({(Opt.HypervisorEfficiency ? "efficiency" : "latency")}): "
         + $"{_apple!.Entries:N0} entries for {_unchangedSystemCalls:N0} system calls, {_unchangedFaults:N0} faults ({_faults:N0} the guest's) and {_apple.Interrupts:N0} interrupts; {_unchangedSingle:N0} instructions by the interpreter; "
         + $"{_tlbFills:N0} pages mapped for an access, {_unchangedAround:N0} around them and {_unchangedAhead:N0} before the guest asked again, {_unchangedCode:N0} with code new to the instruction cache; "
         + $"{_unchangedRechecked:N0} looked up again with their address space and {_unchangedGone:N0} found changed, the tables dropped {_unchangedDropped:N0} times; "

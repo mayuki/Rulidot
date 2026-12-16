@@ -140,6 +140,6 @@ Set `Gpu = new VirtioGpuOptions { Virgl = VirglMode.Preferred }` to expose a `vi
 | `FreePageReporting` | `true` | Enables `virtio_balloon` free page reporting so freed guest memory returns to the host OS (`madvise` / `DiscardVirtualMemory`) |
 | `Cpus` | `1` | Number of guest CPUs (1–16). Values > 1 use the bundled SMP kernel |
 | `CpuEngine` | Best available | `GuestCpuEngine`: `Default`, `Jit`, `Il`, or `Interpreter` |
-| `Hypervisor` / `HypervisorMode` | `Off` / `Latency` | Opt-in host hypervisor (`RULIDOT_HYPERVISOR`, `RULIDOT_HYPERVISOR_MODE`): Windows x64 WHP, Linux x64 KVM (`/dev/kvm`), or macOS Apple silicon Hypervisor.framework |
+| `Hypervisor` / `HypervisorMode` | `Off` / `Latency` | Opt-in host hypervisor (`RULIDOT_HYPERVISOR`, `RULIDOT_HYPERVISOR_MODE`): Windows WHP (x64, and Arm64 from Windows 11 24H2), Linux x64 KVM (`/dev/kvm`), or macOS Apple silicon Hypervisor.framework |
 | `RULIDOT_HUGEPAGES=0` | Enabled on Linux | On Linux, guarded guest memory requests transparent huge pages (~7% faster SDK boot); set `RULIDOT_HUGEPAGES=0` to disable |
 | `<TieredPGO>false</TieredPGO>` | Set in repo apps | Optional MSBuild property in host projects |

@@ -38,6 +38,9 @@ MB_IRQ_MAX      EQU 0x0C0
 MB_IRQ_OTHER    EQU 0x0C8   ; the last interrupt that was not the timer's
 MB_T0           EQU 0x0D0   ; CNTVCT_EL0 at the start and at the end of a measurement
 MB_T1           EQU 0x0D8
+MB_IRQ_LOG      EQU 0x0E0   ; where each interrupt's lateness goes, a word each; 0: nowhere
+MB_KICKS        EQU 0x0E8   ; how many interrupts came that were not the timer's
+MB_KICK_QUIT    EQU 0x0F0   ; nonzero: the next of them sends EL0 to SVC #1
 MB_CTX          EQU 0x100   ; EL1's registers while EL0 runs (0x68 bytes)
 MB_R0           EQU 0x200   ; results
 MB_R1           EQU 0x208
@@ -265,6 +268,10 @@ el0_irq
         csel    x12, x15, x12, hi
         str     x12, [x17, #MB_IRQ_MAX]
         ldr     x12, [x17, #MB_IRQ_COUNT]
+        ldr     x13, [x17, #MB_IRQ_LOG]
+        cbz     x13, el0_irq_count
+        str     x15, [x13, x12, lsl #3]
+el0_irq_count
         add     x12, x12, #1
         str     x12, [x17, #MB_IRQ_COUNT]
         ldr     x13, [x17, #MB_IRQ_LIMIT]
@@ -286,12 +293,86 @@ el0_irq_other
         str     x16, [x17, #MB_IRQ_OTHER]
         cmp     x15, #1020
         b.hs    el0_irq_ret             ; spurious: nothing to end
+        ldr     x12, [x17, #MB_KICK_QUIT]
+        cbz     x12, el0_irq_kicked
+        adr     x13, el0_irq_exit
+        msr     ELR_EL1, x13
+el0_irq_kicked
         msr     ICC_EOIR1_EL1, x16
+        ldr     x12, [x17, #MB_KICKS]
+        add     x12, x12, #1
+        str     x12, [x17, #MB_KICKS]
 el0_irq_ret
         ldp     x12, x13, [sp], #16
         ldp     x14, x15, [sp], #16
         ldp     x16, x17, [sp], #16
         eret
+
+; The GICv3 for this processor, as the host put it in the mailbox: the distributor on, the redistributor awake, the
+; virtual timer's PPI enabled, the CPU interface open. Leaves the distributor in X2, the redistributor in X3 and its
+; SGI and PPI frame in X4; X19 is the mailbox, X9 changes.
+gic_init
+        mrs     x9, ICC_SRE_EL1         ; the CPU interface through system registers
+        orr     x9, x9, #1
+        msr     ICC_SRE_EL1, x9
+        isb
+        ldr     x2, [x19, #MB_GICD_VA]  ; the distributor: affinity routing, both groups on
+        mov     w9, #0x13
+        str     w9, [x2]
+gic_rwp
+        ldr     w9, [x2]
+        tbnz    w9, #31, gic_rwp
+        ldr     x3, [x19, #MB_GICR_VA]  ; the redistributor: awake
+        ldr     w9, [x3, #0x14]
+        bic     w9, w9, #2
+        str     w9, [x3, #0x14]
+gic_wake
+        ldr     w9, [x3, #0x14]
+        tbnz    w9, #2, gic_wake
+        add     x4, x3, #0x10, lsl #12       ; its SGI and PPI frame: INTID 27 in group 1, priority 0x80, enabled
+        ldr     w9, [x4, #0x80]
+        orr     w9, w9, #0x8000000
+        str     w9, [x4, #0x80]
+        mov     w9, #0x80
+        strb    w9, [x4, #0x41B]
+        mov     w9, #0x8000000
+        str     w9, [x4, #0x100]
+gic_rrwp
+        ldr     w9, [x3]
+        tbnz    w9, #3, gic_rrwp
+        mov     x9, #0xFF
+        msr     ICC_PMR_EL1, x9
+        msr     ICC_BPR1_EL1, xzr
+        mov     x9, #1
+        msr     ICC_IGRPEN1_EL1, x9
+        isb
+        ret
+
+; After gic_init: SGI 1 and SPI 32, edge-triggered and routed to this processor, enabled. Changes X5, X9 and X10.
+kick_init
+        ldr     w9, [x4, #0x80]         ; SGI 1: group 1, priority 0x80, enabled
+        orr     w9, w9, #2
+        str     w9, [x4, #0x80]
+        mov     w10, #0x80
+        strb    w10, [x4, #0x401]
+        mov     w9, #2
+        str     w9, [x4, #0x100]
+        ldr     w9, [x2, #0x84]         ; SPI 32 likewise, by the distributor
+        orr     w9, w9, #1
+        str     w9, [x2, #0x84]
+        strb    w10, [x2, #0x420]
+        ldr     w9, [x2, #0xC08]
+        orr     w9, w9, #2
+        str     w9, [x2, #0xC08]
+        mrs     x9, MPIDR_EL1
+        and     x9, x9, #0xFFFFFF
+        add     x5, x2, #6, lsl #12
+        str     x9, [x5, #0x100]
+        mov     w9, #1
+        str     w9, [x2, #0x104]
+        dsb     sy
+        isb
+        ret
 
 ; ---------------------------------------------------------------------------------------------------------------
 ; Entry points
@@ -407,6 +488,98 @@ t_smc0_insn
         str     x0, [x19, #MB_R0]
         mrs     x2, CNTVCT_EL0
         str     x2, [x19, #MB_T1]
+        b       done
+
+; X0 times one of the instructions that a way into EL0 and back takes, X1 says which.
+        EXPORT  t_sysreg
+t_sysreg
+        mrs     x19, TPIDR_EL1
+        movn    x3, #0x8000, lsl #48    ; a deadline that does not come
+        mrs     x9, CNTVCT_EL0
+        str     x9, [x19, #MB_T0]
+        cmp     x1, #0
+        b.eq    t_sysreg_0
+        cmp     x1, #1
+        b.eq    t_sysreg_1
+        cmp     x1, #2
+        b.eq    t_sysreg_2
+        cmp     x1, #3
+        b.eq    t_sysreg_3
+        cmp     x1, #4
+        b.eq    t_sysreg_4
+        cmp     x1, #5
+        b.eq    t_sysreg_5
+        cmp     x1, #6
+        b.eq    t_sysreg_6
+        cmp     x1, #7
+        b.eq    t_sysreg_7
+        cmp     x1, #8
+        b.eq    t_sysreg_8
+        cmp     x1, #9
+        b.eq    t_sysreg_9
+        cmp     x1, #10
+        b.eq    t_sysreg_10
+t_sysreg_0
+        isb
+        subs    x0, x0, #1
+        b.ne    t_sysreg_0
+        b       t_sysreg_end
+t_sysreg_1
+        mrs     x4, CNTVCT_EL0
+        subs    x0, x0, #1
+        b.ne    t_sysreg_1
+        b       t_sysreg_end
+t_sysreg_2
+        msr     CNTV_CVAL_EL0, x3
+        subs    x0, x0, #1
+        b.ne    t_sysreg_2
+        b       t_sysreg_end
+t_sysreg_3
+        msr     CNTV_CTL_EL0, xzr
+        subs    x0, x0, #1
+        b.ne    t_sysreg_3
+        b       t_sysreg_end
+t_sysreg_4
+        msr     CNTV_CVAL_EL0, x3
+        mov     x4, #1
+        msr     CNTV_CTL_EL0, x4
+        msr     CNTV_CTL_EL0, xzr
+        subs    x0, x0, #1
+        b.ne    t_sysreg_4
+        b       t_sysreg_end
+t_sysreg_5
+        msr     TPIDR_EL0, xzr
+        subs    x0, x0, #1
+        b.ne    t_sysreg_5
+        b       t_sysreg_end
+t_sysreg_6
+        msr     FPCR, xzr
+        subs    x0, x0, #1
+        b.ne    t_sysreg_6
+        b       t_sysreg_end
+t_sysreg_7
+        mrs     x4, TTBR0_EL1
+        subs    x0, x0, #1
+        b.ne    t_sysreg_7
+        b       t_sysreg_end
+t_sysreg_8
+        mrs     x4, ICC_IAR1_EL1
+        subs    x0, x0, #1
+        b.ne    t_sysreg_8
+        b       t_sysreg_end
+t_sysreg_9
+        dmb     ish
+        subs    x0, x0, #1
+        b.ne    t_sysreg_9
+        b       t_sysreg_end
+t_sysreg_10
+        yield
+        subs    x0, x0, #1
+        b.ne    t_sysreg_10
+        b       t_sysreg_end
+t_sysreg_end
+        mrs     x9, CNTVCT_EL0
+        str     x9, [x19, #MB_T1]
         b       done
 
 ; Reads a word of each of X1 pages from X0: the host maps each page into the partition when the read exits.
@@ -525,40 +698,7 @@ t_cancel_next
 t_timer
         mrs     x19, TPIDR_EL1
         mov     x20, x0
-        mrs     x9, ICC_SRE_EL1         ; the CPU interface through system registers
-        orr     x9, x9, #1
-        msr     ICC_SRE_EL1, x9
-        isb
-        ldr     x2, [x19, #MB_GICD_VA]  ; the distributor: affinity routing, both groups on
-        mov     w9, #0x13
-        str     w9, [x2]
-t_timer_rwp
-        ldr     w9, [x2]
-        tbnz    w9, #31, t_timer_rwp
-        ldr     x3, [x19, #MB_GICR_VA]  ; the redistributor: awake
-        ldr     w9, [x3, #0x14]
-        bic     w9, w9, #2
-        str     w9, [x3, #0x14]
-t_timer_wake
-        ldr     w9, [x3, #0x14]
-        tbnz    w9, #2, t_timer_wake
-        add     x4, x3, #0x10, lsl #12       ; its SGI and PPI frame: INTID 27 in group 1, priority 0x80, enabled
-        ldr     w9, [x4, #0x80]
-        orr     w9, w9, #0x8000000
-        str     w9, [x4, #0x80]
-        mov     w9, #0x80
-        strb    w9, [x4, #0x41B]
-        mov     w9, #0x8000000
-        str     w9, [x4, #0x100]
-t_timer_rrwp
-        ldr     w9, [x3]
-        tbnz    w9, #3, t_timer_rrwp
-        mov     x9, #0xFF
-        msr     ICC_PMR_EL1, x9
-        msr     ICC_BPR1_EL1, xzr
-        mov     x9, #1
-        msr     ICC_IGRPEN1_EL1, x9
-        isb
+        bl      gic_init
         str     xzr, [x19, #MB_IRQ_COUNT]
         str     xzr, [x19, #MB_IRQ_LAT]
         str     xzr, [x19, #MB_IRQ_MAX]
@@ -580,8 +720,150 @@ t_timer_rrwp
         msr     CNTV_CTL_EL0, xzr
         b       done
 
+; EL0 counts X0 down while the host asks for interrupts (WHvRequestInterrupt), SGI 1 or SPI 32. MB_STATE is 1 when they can come; MB_KICKS counts them.
+        EXPORT  t_kick
+t_kick
+        mrs     x19, TPIDR_EL1
+        mov     x20, x0
+        bl      gic_init
+        bl      kick_init
+        str     xzr, [x19, #MB_KICKS]
+        mov     x9, #1
+        add     x10, x19, #MB_STATE
+        stlr    x9, [x10]
+        mov     x0, x20
+        adr     x8, el0_spin
+        bl      call_el0
+        b       done
+
+; Sleeps in WFI at EL1, with interrupts masked, until the host asks for an interrupt; the same words of the mailbox
+; as t_kick.
+        EXPORT  t_wfi
+t_wfi
+        mrs     x19, TPIDR_EL1
+        bl      gic_init
+        bl      kick_init
+        str     xzr, [x19, #MB_KICKS]
+        mov     x9, #1
+        add     x10, x19, #MB_STATE
+        stlr    x9, [x10]
+t_wfi_next
+        dsb     sy
+        wfi
+        mrs     x16, ICC_IAR1_EL1
+        and     x15, x16, #0xFFFFFF
+        cmp     x15, #1020
+        b.hs    t_wfi_next
+        str     x16, [x19, #MB_IRQ_OTHER]
+        ldr     x12, [x19, #MB_KICKS]
+        add     x12, x12, #1
+        str     x12, [x19, #MB_KICKS]
+        msr     ICC_EOIR1_EL1, x16
+        isb
+        ldr     x12, [x19, #MB_KICK_QUIT]
+        cbz     x12, t_wfi_next
+        b       done
+
+; X0 times one TLB invalidation and the barriers behind it: X1 0 the page at X2 on this processor, 1 that page on
+; every processor, 2 everything on this processor, 3 everything on every processor; 4 the instruction cache's line at
+; X2 (IC IVAU, DSB ISH, ISB), as EL0 does it for new code.
+        EXPORT  t_tlbi
+t_tlbi
+        mrs     x19, TPIDR_EL1
+        mov     x3, x2
+        lsr     x2, x2, #12
+        mrs     x9, CNTVCT_EL0
+        str     x9, [x19, #MB_T0]
+        cbz     x1, t_tlbi_page
+        cmp     x1, #4
+        b.eq    t_tlbi_code
+        cmp     x1, #2
+        b.lo    t_tlbi_page_is
+        b.eq    t_tlbi_all
+t_tlbi_all_is
+        tlbi    vmalle1is
+        dsb     ish
+        isb
+        subs    x0, x0, #1
+        b.ne    t_tlbi_all_is
+        b       t_tlbi_end
+t_tlbi_code
+        ic      ivau, x3
+        dsb     ish
+        isb
+        subs    x0, x0, #1
+        b.ne    t_tlbi_code
+        b       t_tlbi_end
+t_tlbi_page
+        tlbi    vae1, x2
+        dsb     nsh
+        isb
+        subs    x0, x0, #1
+        b.ne    t_tlbi_page
+        b       t_tlbi_end
+t_tlbi_page_is
+        tlbi    vae1is, x2
+        dsb     ish
+        isb
+        subs    x0, x0, #1
+        b.ne    t_tlbi_page_is
+        b       t_tlbi_end
+t_tlbi_all
+        tlbi    vmalle1
+        dsb     nsh
+        isb
+        subs    x0, x0, #1
+        b.ne    t_tlbi_all
+t_tlbi_end
+        mrs     x9, CNTVCT_EL0
+        str     x9, [x19, #MB_T1]
+        b       done
+
+; X0 times: takes away the page at X3, whose descriptor is at X2, tells every processor, and waits until the
+; processor that reads the page all the time (t_hammer) has faulted on it and mapped it again, which the count of
+; faults at X1 says. It never would if the invalidation did not reach it.
+        EXPORT  t_shootdown
+t_shootdown
+        mrs     x19, TPIDR_EL1
+        lsr     x3, x3, #12
+        mrs     x9, CNTVCT_EL0
+        str     x9, [x19, #MB_T0]
+t_shootdown_next
+        ldar    x4, [x1]
+        str     xzr, [x2]
+        dsb     ishst
+        tlbi    vae1is, x3
+        dsb     ish
+        isb
+t_shootdown_wait
+        ldar    x5, [x1]
+        cmp     x5, x4
+        b.eq    t_shootdown_wait
+        subs    x0, x0, #1
+        b.ne    t_shootdown_next
+        mrs     x9, CNTVCT_EL0
+        str     x9, [x19, #MB_T1]
+        b       done
+
+; EL0 reads the word at X0 until it is not zero.
+        EXPORT  t_hammer
+t_hammer
+        mrs     x19, TPIDR_EL1
+        str     xzr, [x19, #MB_FCOUNT]
+        mov     x9, #1
+        add     x10, x19, #MB_STATE
+        stlr    x9, [x10]
+        adr     x8, el0_hammer
+        bl      call_el0
+        b       done
+
 ; ---------------------------------------------------------------------------------------------------------------
 ; EL0
+
+el0_hammer
+        ldr     x2, [x0]
+        cbz     x2, el0_hammer
+        svc     #1
 
 el0_svc_loop
         svc     #0
@@ -676,6 +958,30 @@ c_seq_next
         subs    x2, x2, #1
         b.ne    c_seq_pass
         mov     x0, x3
+        ret
+
+; Reads the counter for X0 ticks and returns what was taken from it: the sum of the ticks between two reads more than
+; X1 apart, and from bit 40 on how many there were.
+        EXPORT  c_gaps
+c_gaps
+        mrs     x2, CNTVCT_EL0
+        add     x3, x2, x0
+        mov     x4, x2
+        mov     x5, #0
+        mov     x6, #0
+c_gaps_next
+        isb
+        mrs     x7, CNTVCT_EL0
+        sub     x8, x7, x4
+        mov     x4, x7
+        cmp     x8, x1
+        b.ls    c_gaps_small
+        add     x5, x5, x8
+        add     x6, x6, #1
+c_gaps_small
+        cmp     x7, x3
+        b.lo    c_gaps_next
+        orr     x0, x5, x6, lsl #40
         ret
 
         EXPORT  code_end
