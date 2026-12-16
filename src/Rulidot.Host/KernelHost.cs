@@ -310,7 +310,7 @@ public sealed class KernelHost : IDisposable
         }
         if (options.EnableVsock)
         {
-            Vsock = new VsockHost(_vsockDevice.Deliver, Log);
+            Vsock = new VsockHost(_vsockDevice.Deliver, Log) { SendPooled = _vsockDevice.DeliverPooled };
             _vsockDevice.PacketFromGuest = Vsock.Receive;
             _vsockDevice.Ready = Vsock.DeviceReady;
         }

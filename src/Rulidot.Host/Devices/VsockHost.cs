@@ -71,6 +71,25 @@ public sealed class VsockHost
         if (_down is null) _send(packet);
     }
 
+    /// <summary>
+    /// Takes a packet in an array of <see cref="System.Buffers.ArrayPool{T}.Shared"/> with its length, and gives
+    /// the array back when the guest has it. With it a packet of data is written into such an array: a file read
+    /// over 9P was an array per packet, a quarter of a gigabyte of them while the guest built a project.
+    /// </summary>
+    internal Action<byte[], int>? SendPooled { get; set; }
+
+    internal void SendPacket(in VsockHeader header, ReadOnlySpan<byte> payload)
+    {
+        if (_down is not null) return;
+        if (SendPooled is not { } send)
+        {
+            _send(header.Encode(payload));
+            return;
+        }
+        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(VsockHeader.Size + payload.Length);
+        send(buffer, header.EncodeTo(buffer, payload));
+    }
+
     internal void Forget(VsockConnection connection)
     {
         if (_connections.TryGetValue(connection.Key, out var c) && c == connection) _connections.Remove(connection.Key);

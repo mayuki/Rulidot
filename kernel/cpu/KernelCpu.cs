@@ -70,6 +70,9 @@ public sealed unsafe partial class KernelCpu : IDisposable
     // (blocks made as CIL: from 128 to 512 Node.js's session takes the same, a stretch being a tenth of a
     // microsecond of the engine's interpreter, and the JIT's threads a sixth less at 256 than at 128, a third at 512)
     private const int DefaultIlHot = 256;
+    // x64 machine code is made of code that has been reached eight times (docs/guest-cpu-engine.md, Machine code of
+    // hot code only): a third less memory for the host while the .NET SDK builds in the guest, in the same time
+    private const int DefaultNativeHot = 8;
     private const ulong PteV = 1, PteR = 2, PteW = 4, PteX = 8, PteU = 16, PteA = 64, PteD = 128, PpnMask = (1UL << 44) - 1;
 
     private readonly CpuEngineOptions _options;
@@ -167,8 +170,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
             // it has been reached so often, RULIDOT_CPU_IL_HOT; then its block is compiled in the background.
             // 0: at once, before it runs)
             IlHot = Env("RULIDOT_CPU_IL_HOT") is { } hot ? int.Parse(hot) : DefaultIlHot,
-            // (x64 machine code: the same for it, RULIDOT_CPU_HOT; 0, the default: a block is made the first time)
-            NativeHot = Env("RULIDOT_CPU_HOT") is { } nativeHot ? int.Parse(nativeHot) : 0,
+            // (x64 machine code: the same for it, RULIDOT_CPU_HOT; 0: a block is made the first time)
+            NativeHot = Env("RULIDOT_CPU_HOT") is { } nativeHot ? int.Parse(nativeHot) : DefaultNativeHot,
             // The engine runs every instruction itself, behind its blocks by its interpreter
             Complete = true,
             // (generated code in a virtual machine of the host's hypervisor, the Windows Hypervisor Platform or KVM,
