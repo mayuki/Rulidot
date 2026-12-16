@@ -354,6 +354,10 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 - `fd_write` to 1 is console output. Writes to 2 keep the last 4 KiB, used as the exit reason of a panic.
 - `clock_time_get` (realtime from `DateTime.UtcNow`, monotonic from `Stopwatch`), `random_get` (`RandomNumberGenerator`),
   `poll_oneoff` (clock waits; returns early when an IRQ is pending), `sched_yield`, `proc_exit`.
+- The monotonic clock is also told to the kernel's parts, as two numbers of the stopwatch (`WasiHost.MonotonicClock`,
+  the part option `clock`): the kernel's CPU makes the counter that the guest's code reads that clock, and the
+  kernel's vDSO has the guest's C libraries read the time from it without a system call
+  ([guest-cpu-engine.md](guest-cpu-engine.md), The guest's clocks without a system call).
 - `proc_exit(253)` is a kernel panic.
 
 ### unkernel imports
@@ -865,7 +869,7 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   others below `_end` cleared; above `_end` the fresh memory is zero already, so the pages the snapshot does not
   have stay uncommitted. The host then enters `kw_resume` instead of `_start`; on SMP the kernel starts the other
   CPUs with `wasm_cpu_start` as at boot, and they enter `kw_secondary_resume`. The monotonic clock goes on from the
-  snapshot's (an offset in `WasiHost`), the unread console input is queued again, the console size is the
+  snapshot's (an offset in `WasiHost`, which the kernel's CPU is told again for the guest's counter), the unread console input is queued again, the console size is the
   snapshot's when the new machine has none. The kernel does the rest: its CPU for guest code starts anew (`kw_host_reset`:
   the restored machine's engine may make other code than the saved one's did); kwvsock resets its connections; kwparkd steps the realtime clock and reseeds the random generator
   (`random: crng reseeded due to virtual machine fork`).

@@ -6,7 +6,7 @@
 | `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`KernelAssembly.SaveAsync`, for a guarded memory, the functions too large for the JIT split), with the kernel's CPU of `cpu/` in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
 | `unkernel.smp.cil.dll` | The SMP kernel that `unkernel.wasm` carries as a patch (its custom section `unkernel.kernel.smp.kwpatch`, applied by `KernelPatch`), compiled to CIL the same way | GPL-2.0-only |
 | `cpu/` | The kernel's CPU for guest code, in source: Rulidot's engine, which runs the guest's code where upstream's kernel has kwemu, built as `Rulidot.Kernel.Cpu.dll`; and `cpu/kw_emu.c`, by which the kernel calls it | GPL-2.0-or-later |
-| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the size of a CPU's block, and a driver added to Linux (rlcdev) | GPL-2.0-or-later, as the file of unkernel it changes |
+| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
 | `COPYING` | The text of the GNU General Public License, version 2 | |
 
 The binaries are covered by the GNU General Public License, version 2 ([COPYING](COPYING)). See
@@ -38,7 +38,7 @@ assembly to be in.
 
 ## What is changed of upstream (`patches/`)
 
-Four things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
+Five things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
 memory for each CPU) one page where upstream has 9 MiB. kwemu keeps its TLBs, its decoded blocks and its JIT's
 tables there; this kernel's CPU keeps its own outside the kernel's memory and uses 144 bytes of the block (the
 public fields of `struct kw_cpu`, and the optional parts of the instruction set that the kernel left on, for a
@@ -69,8 +69,24 @@ folio users may map), and tells a folio without it when `set_ptes()` maps it for
 into code tell their page. A flush speaks of mappings alone, `update_mmu_cache_range()` calls nothing, and the CPU
 may set the accessed and dirty bits of an entry that allows the access it makes, where it raised a fault for the
 kernel to set them ([../docs/process-start-performance.md](../docs/process-start-performance.md), The kernel says
-which pages hold other code). kwemu does not answer this version; Rulidot's CPU answers no other. Linux but those
-three, the base initramfs and everything else are as upstream has them.
+which pages hold other code).
+
+And `0010` is version 6 of the contract, with a vDSO for the guest, again in the header and in a patch added to
+unkernel's Linux series. Upstream's user mode has no vDSO: the counter that the guest's code can read
+(`CNTVCT_EL0`) counts kwemu's instructions, which is no clock, so every `clock_gettime()` of a C library is a system
+call. This kernel's CPU can make that counter the kernel's own monotonic clock, which it is told by the kernel's
+host, and says so: `kw_counter_is_clock(cpu)`. The kernel then gives every process arm64's vDSO, Linux's generic one
+(`lib/vdso`: `__kernel_clock_gettime`, `__kernel_gettimeofday` and `__kernel_clock_getres` of the version
+`LINUX_2.6.39`, which musl and glibc look up), with the pages of its data before it (`[vvar]`, `[vdso]`,
+`AT_SYSINFO_EHDR`), and has it read the time from the counter; where the CPU says that its counter is no clock,
+the vDSO's functions make the system call themselves. The vDSO is the guest's code: AArch64, in a kernel that is
+Wasm. `arch/wasm/kernel/vdso` builds it with the same clang called for `aarch64-linux-gnu`, as `arch/arm64` builds
+its 32-bit vDSO with a second compiler, from the kernel's own headers, and the image is data of the kernel that is
+copied into pages at boot. `kw.vdso=0` on the kernel's command line leaves it out, to compare
+([../docs/guest-cpu-engine.md](../docs/guest-cpu-engine.md), The guest's clocks without a system call).
+
+kwemu answers neither of these versions; Rulidot's CPU answers no other than the last. Linux but those four, the
+base initramfs and everything else are as upstream has them.
 
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next
@@ -115,7 +131,9 @@ release bundle's base initramfs, command line and data disk template (the conten
 `unkernel.cmdline` and `unkernel.datadisk` custom sections) and the patch that turns the UP kernel into the SMP one
 (`unkernel.kernel.smp.kwpatch`); then it records the file's SHA-256 and the kernel's banner in the manifest. It
 needs what unkernel's `./setup.sh --check` lists for a kernel build but Zig (clang 21 or later with lld and the LLVM
-tools, cmake, ninja, gcc, make, flex, bison, bc, m4, perl, python3) and Node.js for the bundler. The first run
+tools, cmake, ninja, gcc, make, flex, bison, bc, m4, perl, python3) and Node.js for the bundler; the clang must
+have the AArch64 target as well as the WebAssembly one, and `ld.lld` beside it or on the path, for the vDSO
+(LLVM's release binaries and the distributions' packages do). The first run
 builds unkernel's patched wasm-ld, about 20 minutes on 4 cores; a run after that takes a few minutes.
 
 unkernel's kernels are reproducible: the same sources built with the same toolchain give the same file. The

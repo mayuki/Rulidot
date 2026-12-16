@@ -78,6 +78,7 @@ public static class KwEmu
         public long kw_isa_supported() => KernelCpu.Seat.IsaSupported();
         public long kw_set_isa(long cpu, long isa) => _seat.SetIsa(cpu, isa);
         public void kw_host_reset(long cpu) => _seat.Reset(cpu);
+        public int kw_counter_is_clock(long cpu) => _seat.CounterIsClock(cpu);
         public int kw_option(long words, long size) => _seat.Option(words, size);
         public int kw_text(int kind, int index, long words, long size) => _seat.Text(kind, index, words, size);
         public void kw_close() => _seat.Close();
@@ -97,6 +98,7 @@ public static class KwEmu
     public static long kw_isa_supported() => KernelCpu.Seat.IsaSupported();
     public static long kw_set_isa(long cpu, long isa) => Here.SetIsa(cpu, isa);
     public static void kw_host_reset(long cpu) => Here.Reset(cpu);
+    public static int kw_counter_is_clock(long cpu) => Here.CounterIsClock(cpu);
     public static int kw_option(long words, long size) => Here.Option(words, size);
     public static int kw_text(int kind, int index, long words, long size) => Here.Text(kind, index, words, size);
     public static void kw_close()

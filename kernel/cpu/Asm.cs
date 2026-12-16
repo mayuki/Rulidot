@@ -208,6 +208,7 @@ internal unsafe sealed class Asm
     public void PushImm(int imm) { Written++; B(0x68); D(imm); }
     public byte* Call() { Written++; B(0xE8); byte* at = P; D(0); Calls++; return at; }
     public void CallTo(byte* target) { Written++; B(0xE8); D(checked((int)(target - (P + 4)))); Calls++; }
+    public void CallReg(int r) { Rex(false, 0, 0, r); B(0xFF); ModRR(2, r); Calls++; }
     public void Int3() => B(0xCC);
 
     // ---- more of the integer set ----

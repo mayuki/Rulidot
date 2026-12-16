@@ -820,6 +820,11 @@ engine on Windows, above); `RULIDOT_CPU_SPACES` how many address spaces are reme
 `RULIDOT_CPU_SPACE_FIRST` and `RULIDOT_CPU_SPACE_TURNS` for how many turns a page is brought back without
 being asked for, at first and at most, and `RULIDOT_CPU_SPACE_ENTRIES` how many pages of a kind at most.
 `RULIDOT_CPU_BACKEND=il` has the engine make its blocks as CIL for the runtime's JIT (Blocks made as CIL, below).
+`RULIDOT_CPU_SYSCALLS=1` counts the guest's system calls by their number (`-v` prints the most frequent, and the
+counters have `systemCalls` and a `systemCall<number>` each); `RULIDOT_CPU_CLOCK=0` leaves the guest's counter a
+count of instructions whatever the host tells, so that the kernel's vDSO makes system calls for the time, and
+`RULIDOT_CPU_COUNTER_CALL=0` has x64 blocks leave for the engine at a read of the counter where they would call
+(The guest's clocks without a system call, below).
 
 ## Where the time went under kwemu, and why
 
@@ -1637,7 +1642,8 @@ interface (`include/kw_emu.h`), with none of kwemu's code read or copied:
   system register space and prints what does not trap: the ID registers that EL0 may read (all zero but
   MIDR_EL1, MPIDR_EL1, ID_AA64PFR0_EL1, ID_AA64DFR0_EL1, ID_AA64ISAR0_EL1 and ID_AA64MMFR0_EL1), CTR_EL0 and
   DCZID_EL0, a counter of a gigahertz that counts the guest's instructions (CNTVCT_EL0: a loop of 600,012
-  instructions moves it by as many, on kwemu and on the engine), TPIDRRO_EL0 as zero. The same program has an
+  instructions moves it by as many, on kwemu and on the engine; under the kernel it has since become the kernel's
+  clock: The guest's clocks without a system call, below), TPIDRRO_EL0 as zero. The same program has an
   atomic, an acquiring and an exclusive access at an odd address, a BRK and an undefined word: SIGBUS, SIGTRAP
   and SIGILL on both. Its output on the engine is kwemu's, line for line.
 - **An engine that makes no blocks** (`CpuBackend.None`, `RULIDOT_CPU_BACKEND=none`): the interpreter from one
@@ -2092,6 +2098,110 @@ unsteady that day (the same build's js page took 21 and 30 s): the screenshot 17
 and 148.7 after; the script as a whole 395 and 369 s before, 389 and 369 after, which is no difference that
 can be told. The fuzz beside Unicorn has no difference in 1,200,000 tests of the SIMD class and of random
 words, and the tests pass.
+
+## The guest's clocks without a system call
+
+The kernel had no vDSO, so every `clock_gettime()`, `gettimeofday()` and `time()` of a C library was a system call:
+out of generated code, into the kernel, to the host for its clock, and back. On Linux proper those are a few
+instructions of the vDSO, which reads the processor's counter and computes with what the kernel last wrote beside it.
+Upstream has none because the counter that the guest can read, `CNTVCT_EL0`, counts kwemu's instructions (kwemu has no
+clock: it is a library without imports), and a vDSO needs the counter to be the kernel's own clock.
+
+**The counter is the kernel's clock now.** The kernel's clocksource is the host's monotonic clock
+(`WasiHost.MonotonicNs`: the runtime's `Stopwatch`, from where the machine started, plus what a restored snapshot
+adds). The host tells the kernel's CPU that clock as two numbers, a tick count of the stopwatch and what the clock
+read there (the part option `clock`, through the kernel like the others; again after a snapshot is loaded, where
+the clock goes on from the snapshot's), and the engine's counter is then
+floor((`Stopwatch.GetTimestamp()` − start) × 10⁹ / `Stopwatch.Frequency`) + offset: the same arithmetic on the same
+stopwatch, so a read by the guest and a read by the kernel are in the order they were made in, to the nanosecond,
+on every CPU of the machine (each CPU's engine is told the same two numbers). `CNTFRQ_EL0` says a gigahertz as it
+did. An engine that is told no clock counts instructions as before (`CpuEngine.Clock`; the engine's own tests and
+`eng/a64x` run so).
+
+**The contract's version 6** has the kernel ask whether that is so, `kw_counter_is_clock(cpu)`, when its CPU is made
+and again in a new instance of a snapshot, and **the kernel has arm64's vDSO** (`kernel/patches`, 0010;
+[../kernel/SOURCE.md](../kernel/SOURCE.md)): Linux's generic one, built as AArch64 code in the Wasm kernel's build,
+mapped into every process with the pages of its data (`[vvar]`, `[vdso]`, `AT_SYSINFO_EHDR`), with the names and the
+version that musl and glibc look up. Where the CPU's counter is no clock the vDSO's functions make the system call
+themselves. Time namespaces work by the generic code alone (a process in one with offsets reads its own clocks
+from the vDSO, checked with `unshare --time`). A snapshot keeps the vDSO's data like all memory; the restored
+machine's counter goes on from the snapshot's monotonic clock, and the kernel steps the realtime clock before any
+task runs, which writes the data anew.
+
+**How a read of the counter runs.** `MRS Xt, CNTVCT_EL0` had no translation and was the interpreter's, each
+time out of generated code and in again by way of the run loop. Where the counter is a clock:
+
+- x64 code on Linux calls the runtime's own function for the stopwatch's ticks from generated code
+  (`SystemNative_GetTimestamp` of libSystem.Native, found by name and checked once against the stopwatch; a stub
+  of the engine's puts the six registers by that System V lets a function change and computes the nanoseconds).
+  The instruction is a part of its block like any other.
+- Other generated code leaves at the instruction with it retired (`ExitCounter`), the engine writes the register,
+  and the next block is entered: arm64 code, x64 code on Windows and in a virtual machine, and blocks made as CIL.
+  It is a block's end for them, as an SVC is.
+- The interpreter reads the clock itself, and so does the guest's code unchanged in a virtual machine, where the
+  read traps as it did.
+
+**Measured** (4 cores of a Xeon at 2.1 GHz, family 6 model 207, in a virtual machine; Ubuntu 24.04, .NET 11.0.1;
+a host that others share, so the least of five runs each; `eng/a64x/bench/os/clockbench.c`, a loop of a million
+calls, glibc, static, in the base shell; "before" is the kernel and engine of the commit before):
+
+| | Before | Now | Now, leaving at the read (`RULIDOT_CPU_COUNTER_CALL=0`) | The host itself |
+|---|---|---|---|---|
+| `getppid` (a system call) | 184 ns | 161 ns | 155 ns | |
+| `clock_gettime(CLOCK_MONOTONIC)` | 197 ns | 51 ns | 86 ns | 26 ns |
+| `clock_gettime(CLOCK_REALTIME)` | 157 ns | 49 ns | 80 ns | |
+| `clock_gettime(CLOCK_BOOTTIME)` | 185 ns | 48 ns | 82 ns | |
+| `gettimeofday` | 167 ns | 49 ns | 80 ns | |
+| `clock_gettime(CLOCK_MONOTONIC_COARSE)` | 114 ns | 14 ns | 14 ns | 5 ns |
+| `clock_getres` | 111 ns | 11 ns | 10 ns | 4 ns |
+| `time()` | 114 ns | 19 ns | 18 ns | |
+| `clock_gettime(CLOCK_PROCESS_CPUTIME_ID)` (a system call still, as on any Linux) | 220 ns | 234 ns | 220 ns | |
+
+A read of the monotonic clock takes a quarter of what it did, and what is left is the host's own clock (26 ns
+here) and some 45 instructions of the vDSO's; a clock that needs no counter (the coarse ones, the resolution)
+takes a tenth. Leaving generated code for the read costs 35 ns more, which is what a way out and in costs
+(Leaving generated code, by what it costs). Blocks made as CIL: 171 ns before and 77 now (the coarse clock 76 and
+25). The interpreter alone gains nothing for a clock that needs the counter, 166 ns before and 183 now (the vDSO's
+instructions are more than a system call's, and it interprets each), and a fifth for the others (130 to 102).
+In turns with the build before (`ab.py`, `osb clock`, nine rounds): 0.17 of the time, and 0.33 and 0.43 in two
+series before generated code made the call itself. musl has `clock_gettime`, `gettimeofday` and `time()` from the
+vDSO's `__kernel_clock_gettime` (53, 56 and 52 ns in the same loop, built against Alpine's musl), and makes the
+system call for `clock_getres` (124 ns).
+
+**What it gives a program** depends on how often it asks, and the workloads that are measured here ask seldom
+(`RULIDOT_CPU_SYSCALLS=1`): the .NET SDK script makes 246,143 system calls, of which 89,095 are `clock_gettime`
+(the most frequent of all), and the Node.js script 68,658, of which 27,657. That is 0.01 to 0.02 s of a script
+that takes 40 s and more, which no run can show, and neither script takes another time (the Node.js script's steps in turns,
+eight rounds: their least times 0.85 to 1.03 of those before, on a host whose runs differ by more). A program that
+reads the clock all the time does gain: in Node.js `performance.now()` takes 284 to 305 ns a call where it took
+411 to 440, and `process.hrtime()` 225 to 341 for 356 to 568. Every `exec` maps two areas more, the data's four
+pages and the code's one. `fork`, `vfork` and the `exec` of the least program, in turns with the build before,
+gave ratios from 0.54 to 1.30 in three series on this host, slower in the first and faster in the other two,
+which is nothing that it could tell; with and without the vDSO on the same kernel (`kw.vdso=0`, five rounds in
+turns) a `fork` took 91 to 102 µs and 81 to 107.
+
+**Tested.** `VdsoTests` in `tests/Rulidot.Test`: the mappings and the auxiliary vector; a program without a C
+library, `tests/guest/vdsotest` (built by `eng/build-guest-vdsotest.sh`; the tests that need it are skipped
+without it), which finds the vDSO's functions as a C library does, reads every clock between two reads by the
+system call and the other way round, has several processes read the monotonic clock at the same time, and then
+has the kernel refuse `clock_gettime` and `gettimeofday` (a seccomp filter) and reads the clocks all the same; on
+machine code, as CIL and by the interpreter, on one CPU and several, and across a snapshot restored with another
+kind of engine. `kw.vdso=0` on the kernel's command line leaves the vDSO out. By hand: the same program and one
+with threads against glibc on Debian and against musl on Alpine, the arm64 back end on an emulated CPU, a time
+namespace. The engine's own tests have the counter as a clock on every back end, with NZCV kept across the read.
+Not run here, for want of the hosts: generated code in a virtual machine (KVM, the Windows Hypervisor Platform),
+Windows, an arm64 machine, and the guest's code unchanged on macOS and on Windows on Arm, where a read of the
+counter traps to the engine as it did and the engine answers with the clock.
+
+**What is left of it.** The read is a call of the host's clock, 26 ns of the 51. A processor's own counter
+(`RDTSC`; on an arm64 host the host's `CNTVCT_EL0`, which the guest's code unchanged could read with no trap at
+all) would be a few nanoseconds, but it is another clock than the host's stopwatch, at another frequency: the
+kernel's clocksource would have to be the CPU's counter then, with the frequency a part of the contract, and the
+engine would have to keep that counter in step with the host's clock across CPUs, pauses and snapshots. The call
+from generated code is made on Linux on x64 alone, the one place it could be run; Windows on x64 (by
+`QueryPerformanceCounter`, in Windows' convention) and the arm64 back end leave at the read until theirs are
+written and run there. The vDSO has no `getrandom` (which newer C libraries look for as `__kernel_getrandom`), and
+the signal trampoline stays the page of its own.
 
 ## What is left
 
@@ -3141,6 +3251,12 @@ and `CORES`.
   browser), and `SPEEDOMETER=TREE eng/browser-bench/run.sh kwemu=rulidot engine=engine` runs the rounds and
   prints the table.
 - The tests: `dotnet run --project tests/Rulidot.GuestCpu.Test`, and `GuestCpuTests` in `tests/Rulidot.Test`.
+- The guest's clocks: `eng/a64x/bench/os/build.sh`, then `/b/clockbench.a64` in the guest (`--distro none --no-net
+  --mount eng/a64x/bench/os/out:/b:ro`), with `--append "console=hvc0 rdinit=/init kw.vdso=0"` for the kernel
+  without its vDSO and `RULIDOT_CPU_COUNTER_CALL=0` or `RULIDOT_CPU_CLOCK=0` in the environment for the other ways
+  of the engine; `eng/a64x/bench/os/ab.py` with `'/b/osb.a64 clock 2000000'` for two builds in turns;
+  `RULIDOT_CPU_SYSCALLS=1` with `-v` for how often a workload makes each system call; and
+  `eng/build-guest-vdsotest.sh` for the program of `VdsoTests`.
 - `eng/a64x` (README.md there): `--fuzz N` against Unicorn (`libunicorn.so.2` on `LD_LIBRARY_PATH`; `pip install
   unicorn` brings one), `--lockstep`, `--translate-all FILE` for the translator's speed, and the study's
   benchmarks (`bench/build.sh`, needs `gcc-aarch64-linux-gnu`).

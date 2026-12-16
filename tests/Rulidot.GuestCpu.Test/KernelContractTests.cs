@@ -56,7 +56,7 @@ public unsafe class KernelContractTests
         private ulong _next = 0x10_0000;
         public ulong Root;
 
-        public Machine(string how)
+        public Machine(string how, params string[] options)
         {
             Assert.SkipUnless(how == "engine" || Arm64Machine.IsHost, "a virtual machine that walks the kernel's page tables is for Windows on Arm");
             // (a reservation of its own, as a kernel's memory is: a virtual machine is given it whole)
@@ -70,6 +70,7 @@ public unsafe class KernelContractTests
                 Option("hypervisor=required");
                 Option("hypervisor_mode=" + how);
             }
+            foreach (string option in options) Option(option);
             try
             {
                 ((Action<long, long, int>)_imports["kw_cpu_init"])(Cpu, 4096, KernelCpu.AbiVersion);
@@ -84,11 +85,23 @@ public unsafe class KernelContractTests
             SetSpace(Root);
         }
 
-        private void Option(string words)
+        public void Option(string words)
         {
             Encoding.UTF8.GetBytes(words + "\0").CopyTo(new Span<byte>(_memory + Words, 4096));
             Assert.Equal(0, ((Func<long, long, int>)_imports["kw_option"])(Words, 4096));
         }
+
+        /// <summary>An option that the CPU does not take: why, as it says in the page.</summary>
+        public string OptionRefused(string words)
+        {
+            Encoding.UTF8.GetBytes(words + "\0").CopyTo(new Span<byte>(_memory + Words, 4096));
+            Assert.Equal(-1, ((Func<long, long, int>)_imports["kw_option"])(Words, 4096));
+            var page = new Span<byte>(_memory + Words, 4096);
+            return Encoding.UTF8.GetString(page[..page.IndexOf((byte)0)]);
+        }
+
+        /// <summary>kw_counter_is_clock.</summary>
+        public int CounterIsClock => ((Func<long, int>)_imports["kw_counter_is_clock"])(Cpu);
 
         public ulong Page()
         {
@@ -438,6 +451,40 @@ public unsafe class KernelContractTests
         Assert.Equal(2UL, m.X[0] >> 4 & 15);                            // AES with PMULL
         Assert.Equal(0UL, m.X[1] >> 24);                                // no implementer: not the host's CPU
         Assert.Equal(0UL, m.X[2]);
+    }
+
+    [Theory, MemberData(nameof(Ways))]
+    public void TheCounterIsTheKernelsClockWhereTheHostToldIt(string how)
+    {
+        // The host's clock, as two numbers of the stopwatch: told before the CPU is made, and the kernel is told so
+        var clock = new GuestClock(Stopwatch.GetTimestamp() - 5 * Stopwatch.Frequency, 1_000_000_000_000);
+        using var m = new Machine(how, $"clock={clock.Start},{clock.Offset}");
+        Assert.Equal(1, m.CounterIsClock);
+        // mrs x3, CNTFRQ_EL0; mrs x4, CNTVCT_EL0; add x0, x0, #1; mrs x5, CNTVCT_EL0; svc #0
+        m.Program(0xD53BE003, 0xD53BE044, AddX0X0One, 0xD53BE045, Svc);
+        long before = clock.Now;
+        Assert.Equal(Syscall, m.RunOn());
+        long after = clock.Now;
+        Assert.Equal(1_000_000_000UL, m.X[3]);
+        Assert.InRange((long)m.X[4], before, after);
+        Assert.InRange((long)m.X[5], (long)m.X[4], after);
+        Assert.InRange(before, 1_005_000_000_000, 1_006_000_000_000);
+        // Another clock (one that goes on from a snapshot's), told again before the kernel runs: the CPU's from then on
+        var later = clock with { Offset = 9_000_000_000_000 };
+        m.Option($"clock={later.Start},{later.Offset}");
+        Assert.Equal(1, m.CounterIsClock);
+        m.Pc = CodeAt;
+        Assert.Equal(Syscall, m.RunOn());
+        Assert.InRange((long)m.X[5], 9_005_000_000_000, 9_006_000_000_000);
+    }
+
+    [Fact]
+    public void ACpuThatWasToldNoClockSaysThatItsCounterIsNone()
+    {
+        using var m = new Machine("engine");
+        Assert.Equal(0, m.CounterIsClock);
+        Assert.Contains("not a clock", m.OptionRefused("clock=soon"));
+        Assert.Equal(0, m.CounterIsClock);
     }
 
     [Theory, MemberData(nameof(Ways))]
