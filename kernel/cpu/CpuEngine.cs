@@ -272,6 +272,14 @@ public sealed class CpuEngineOptions
     /// the shell's workload, and a sixth less time); <c>RULIDOT_CPU_OWN_JUMPS=0</c> is the one loop, to compare.
     /// </summary>
     public bool OwnJumps { get; init; } = Environment.GetEnvironmentVariable("RULIDOT_CPU_OWN_JUMPS") != "0";
+
+    /// <summary>
+    /// The interpreter of an engine that makes no blocks, with <see cref="OwnJumps"/>: its forms as methods that
+    /// end each in a jump to the next op's form (CpuEngine.Interpreter.Threaded.cs), where the runtime's JIT makes
+    /// a jump of such a call (the engine asks, and runs its loop of one method where it does not);
+    /// <c>RULIDOT_CPU_THREADED=0</c> is that loop, to compare.
+    /// </summary>
+    public bool Threaded { get; init; } = Environment.GetEnvironmentVariable("RULIDOT_CPU_THREADED") != "0";
 }
 
 /// <summary>
@@ -634,6 +642,13 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// (<see cref="CpuBackend.None"/>): any 64-bit process.
     /// </summary>
     public static bool AloneSupported => Environment.Is64BitProcess;
+
+    /// <summary>
+    /// Whether an engine that makes no blocks runs its interpreter's forms as methods that jump to one another
+    /// here (<see cref="CpuEngineOptions.Threaded"/>, CpuEngine.Interpreter.Threaded.cs): where the runtime's JIT
+    /// makes a jump of a call that a method ends in. Asked of the runtime once.
+    /// </summary>
+    public static bool ThreadedSupported => AloneSupported && FormsJump();
 
     /// <summary>Why a process has no engine that makes code of the instruction set (<see cref="Supports"/>), for a message that says so.</summary>
     internal static string WhyNot(Architecture host) => MacOSForbids(host)

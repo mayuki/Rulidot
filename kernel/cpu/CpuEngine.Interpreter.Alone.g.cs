@@ -1883,12 +1883,12 @@ public sealed unsafe partial class CpuEngine
     Smaddl_n:
         goto next;
     Umulh_:
-        { x[op->A] = Math.BigMul(x[op->B], x[op->C], out _); goto Umulh_n;
+        { x[op->A] = HighOfProduct(x[op->B], x[op->C]); goto Umulh_n;
         }
     Umulh_n:
         goto next;
     Smulh_:
-        { x[op->A] = (ulong)Math.BigMul((long)x[op->B], (long)x[op->C], out _); goto Smulh_n;
+        { x[op->A] = HighOfSignedProduct(x[op->B], x[op->C]); goto Smulh_n;
         }
     Smulh_n:
         goto next;

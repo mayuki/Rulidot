@@ -70,26 +70,35 @@ public sealed unsafe partial class CpuEngine
     /// instruction would otherwise wait for (and, where blocks are machine code, the first instruction that the
     /// interpreter is asked for). An engine is made while the kernel boots.
     /// </summary>
-    private static void CompileLoops(bool alone)
+    /// <param name="alone">The engine makes no blocks: the loop of such an engine, and not the other, which it does not run.</param>
+    /// <param name="threaded">That loop is the forms as methods (CpuEngine.Interpreter.Threaded.cs).</param>
+    private static void CompileLoops(bool alone, bool threaded)
     {
         if (Interlocked.Exchange(ref s_loopsAsked, 1) != 0) return;
-        ThreadPool.UnsafeQueueUserWorkItem(static alone =>
+        ThreadPool.UnsafeQueueUserWorkItem(static which =>
         {
             try
             {
-                if (alone) RuntimeHelpers.PrepareMethod(new LoopCode(LoopAlone).Method.MethodHandle);
-                RuntimeHelpers.PrepareMethod(new LoopCode(Loop).Method.MethodHandle);
+                if (which == 2) CompileForms();
+                else if (which == 1) RuntimeHelpers.PrepareMethod(new LoopCode(LoopAlone).Method.MethodHandle);
+                if (which != 2) RuntimeHelpers.PrepareMethod(new LoopCode(Loop).Method.MethodHandle);
             }
             catch (Exception)
             {
                 // (a runtime that prepares nothing, or tells nothing of a method: the loops are compiled when they run)
             }
-        }, alone, preferLocal: false);
+        }, threaded ? 2 : alone ? 1 : 0, preferLocal: false);
     }
+
+    private bool _threaded; // (an engine that makes no blocks) the loop is the forms as methods
+
+    /// <summary>The interpreter of this engine, which makes no blocks, runs its forms as methods that jump to one another.</summary>
+    public bool InterpreterIsThreaded => _threaded;
 
     private void StartOwn()
     {
-        if (!Opt.FixedOffset) CompileLoops(_alone && Opt.OwnJumps);
+        _threaded = _alone && Opt.OwnJumps && Opt.Threaded && !Opt.FixedOffset && FormsJump();
+        if (!Opt.FixedOffset) CompileLoops(_alone && Opt.OwnJumps, _threaded);
         _own = _il is not null && Opt.IlInterpret && !Opt.FixedOffset;
         _whole = Opt.Complete && !Opt.FixedOffset;
         _tlbIndexMask = (long)(Opt.TlbEntries - 1) << 4;
@@ -267,6 +276,14 @@ public sealed unsafe partial class CpuEngine
 
     private static ulong Ones(int n) => n >= 64 ? ulong.MaxValue : (1UL << n) - 1;
 
+    // (UMULH and SMULH. Not a part of the form that calls them: the low half is given through an address, and a
+    // method that has a local's address taken does not end in a jump to the next form, CpuEngine.Interpreter.Threaded.cs)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ulong HighOfProduct(ulong a, ulong b) => Math.BigMul(a, b, out _);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ulong HighOfSignedProduct(ulong a, ulong b) => (ulong)Math.BigMul((long)a, (long)b, out _);
+
     /// <summary>The immediate of AND, ORR, EOR and ANDS (N, immr, imms), or false where the fields are none.</summary>
     private static bool LogicalImmediate(uint w, out ulong imm)
     {
@@ -425,14 +442,15 @@ public sealed unsafe partial class CpuEngine
             r->Id = page.Id;
         }
         lap.Left = count;
-        bool ownJumps = lap.Plain && Opt.OwnJumps;
+        bool ownJumps = lap.Plain && Opt.OwnJumps, threaded = lap.Plain && _threaded;
         fixed (ushort* reached = heat)
         {
             lap.Heat = reached;
             while (true)
             {
-                // (an engine that makes no blocks: the loop whose forms have their own jumps, CpuEngine.Interpreter.Alone.g.cs)
-                Why why = ownJumps ? LoopAlone(x, state, &lap) : Loop(x, state, &lap);
+                // (an engine that makes no blocks: the forms as methods that jump to one another, CpuEngine.Interpreter.Threaded.cs,
+                // or the loop whose forms have their own jumps, CpuEngine.Interpreter.Alone.g.cs)
+                Why why = threaded ? LoopThreaded(x, state, &lap) : ownJumps ? LoopAlone(x, state, &lap) : Loop(x, state, &lap);
                 if (why == Why.Decode)
                 {
                     Op* op = (Op*)(lap.ToOp + ((nint)lap.At << 2));
@@ -1400,8 +1418,8 @@ public sealed unsafe partial class CpuEngine
             case Kind.Msub32: x[op->A] = (uint)(x[(int)op->Imm] - x[op->B] * x[op->C]); break;
             case Kind.Umaddl: x[op->A] = x[(int)op->Imm] + (ulong)(uint)x[op->B] * (uint)x[op->C]; break;
             case Kind.Smaddl: x[op->A] = x[(int)op->Imm] + (ulong)((long)(int)x[op->B] * (int)x[op->C]); break;
-            case Kind.Umulh: x[op->A] = Math.BigMul(x[op->B], x[op->C], out _); break;
-            case Kind.Smulh: x[op->A] = (ulong)Math.BigMul((long)x[op->B], (long)x[op->C], out _); break;
+            case Kind.Umulh: x[op->A] = HighOfProduct(x[op->B], x[op->C]); break;
+            case Kind.Smulh: x[op->A] = HighOfSignedProduct(x[op->B], x[op->C]); break;
             case Kind.Asrv64: x[op->A] = (ulong)((long)x[op->B] >> (int)x[op->C]); break;
             case Kind.Asrv32: x[op->A] = (uint)((int)x[op->B] >> (int)x[op->C]); break;
             case Kind.Udiv64: { ulong b = x[op->C]; x[op->A] = b == 0 ? 0 : x[op->B] / b; break; }

@@ -52,6 +52,60 @@ public unsafe class DecodedFormTests
     }
 
     /// <summary>
+    /// The interpreter of an engine that makes no blocks has three ways through the decoded forms: the loop that
+    /// every engine has, the loop whose forms have their own jumps, and the forms as methods that jump to one
+    /// another (the last two made from the first: LoopSourceTests). Each leaves what the instructions' words leave,
+    /// on random instructions of every kind and on random words.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void EveryLoopOfAnEngineThatMakesNoBlocksRunsWhatTheWordsDo(bool anyWord, bool vectors)
+    {
+        Assert.SkipUnless(CpuEngine.AloneSupported, "the guest CPU engine needs a 64-bit process");
+        const int Seed = 60614, Tests = 40_000, Chunk = 1000;
+        List<string> Of(int decodedPages, bool ownJumps, bool threaded)
+        {
+            using var cases = new FuzzCases(Seed, vectorsOnly: vectors, backend: CpuBackend.None)
+            {
+                AnyWord = anyWord, RandomFpcr = true, DecodedPages = decodedPages, OwnJumps = ownJumps, Threaded = threaded,
+            };
+            return cases.Digests(Tests, Chunk, lazyFlags: false, own: true);
+        }
+        var expected = Of(0, ownJumps: false, threaded: false);
+        (string Name, bool OwnJumps, bool Threaded)[] loops =
+        [
+            ("the loop", false, false), ("the loop whose forms have their own jumps", true, false),
+            // (where the runtime makes no jump of a form's call of the next, this is the loop before it once more)
+            ("the forms as methods", true, true),
+        ];
+        foreach (var (name, ownJumps, threaded) in loops)
+        {
+            var digests = Of(-1, ownJumps, threaded);
+            Assert.Equal(expected.Count, digests.Count);
+            for (int i = 0; i < digests.Count; i++)
+                Assert.True(expected[i] == digests[i], $"tests {i * Chunk} to {(i + 1) * Chunk - 1} of seed {Seed} give another result by {name} than from their words");
+        }
+    }
+
+    /// <summary>
+    /// The forms as methods are what an engine that makes no blocks runs by where the runtime's JIT ends them in a
+    /// jump: on Linux on x64 it does (where this was seen; elsewhere the test says what the engine found).
+    /// </summary>
+    [Fact]
+    public void TheFormsJumpToOneAnotherHere()
+    {
+        Assert.SkipUnless(CpuEngine.AloneSupported, "the guest CPU engine needs a 64-bit process");
+        bool seen = OperatingSystem.IsLinux() && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.X64
+            && System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled;
+        Assert.SkipUnless(seen || CpuEngine.ThreadedSupported, "a form's call of the next op's form is no jump here: the interpreter runs its loop of one method");
+        Assert.True(CpuEngine.ThreadedSupported, "a form's call of the next op's form is no jump here: the interpreter runs its loop of one method");
+        using var m = NewMachine(CpuBackend.None, -1);
+        Assert.True(m.Engine.InterpreterIsThreaded);
+    }
+
+    /// <summary>
     /// A loop that calls into another page, and one that runs from a page's end into the next: every instruction is
     /// counted, a slice ends at its last, and what the code computes is what it computes in one piece.
     /// </summary>
