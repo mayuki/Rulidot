@@ -9,6 +9,10 @@ namespace Rulidot.Runtime.Compilation;
 internal sealed class CompilationContext
 {
     public required WasmModule Module { get; init; }
+    /// <summary>Where the generated code keeps its instance's state.</summary>
+    public WasmStateMode StateMode { get; init; }
+    /// <summary>The state class (<see cref="WasmStateMode.Argument"/>: every function's last parameter is one, and the fields below are its instance fields).</summary>
+    public required Type StateType { get; init; }
     public required FieldInfo MemField { get; init; }
     public required FieldInfo MemSizeField { get; init; }
     public required FieldInfo[] MemLimitFields { get; init; } // index: log2(size)

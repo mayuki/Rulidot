@@ -11,6 +11,8 @@ namespace Rulidot.GuestCpu;
 /// <remarks>
 /// The kernel's state is static fields of its assembly, one instance of the kernel to a load of the assembly, and
 /// so is this: the calls go to the one seat of this load (<see cref="KernelCpu.Seat"/>), made at the first of them.
+/// (An SMP kernel's code is one for all its instances, each with its state in an object: there the calls go to
+/// each instance's <see cref="Part"/>.)
 /// Nobody outside the kernel makes or configures it. The kernel's host speaks with the kernel's CPU through the
 /// kernel, by the kernel's exports kw_emu_option, kw_emu_text and kw_emu_close (kernel/cpu/kw_emu.c), which are
 /// calls of the imports kw_option, kw_text and kw_close here.
@@ -41,9 +43,15 @@ public static class KwEmu
     /// For one instance of a kernel whose assembly does not hold this type, made before the instance: the
     /// functions of its imports of the module, and where its memory is said.
     /// </summary>
-    public static object Open() => new Part();
+    public static Part Open() => new();
 
-    /// <summary>The CPU of one instance of a kernel that is another assembly's, as a host binds it.</summary>
+    /// <summary>
+    /// The CPU of one instance of a kernel that does not have the one seat of this load: of a kernel that is
+    /// another assembly's, as a host binds it (<see cref="Imports"/>), and of a kernel whose code is one for
+    /// several instances (an SMP kernel's, which keeps each instance's state in an object and not in static
+    /// fields). That code, where the kernel's assembly holds this type, calls the imports as the methods below
+    /// on its instance's object of this, which the instantiation gets from <see cref="Open"/>.
+    /// </summary>
     public sealed class Part
     {
         private readonly KernelCpu.Seat _seat = new();
@@ -57,6 +65,22 @@ public static class KwEmu
 
         /// <summary>The functions of the imports, by their names.</summary>
         public IReadOnlyDictionary<string, Delegate> Imports => _seat.Imports;
+
+#pragma warning disable IDE1006 // (the names are the kernel's)
+        public void kw_cpu_init(long cpu, long size, int abi) => _seat.CpuInit(cpu, size, abi);
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        public int kw_run(long cpu, long regs) => _seat.Run(cpu, regs);
+        public void kw_set_pgd(long cpu, long pgd) => _seat.SetPgd(cpu, pgd);
+        public void kw_flush_tlb_all(long cpu) => _seat.FlushAll(cpu);
+        public void kw_flush_tlb_range(long cpu, long start, long end) => _seat.FlushRange(cpu, start, end);
+        public void kw_clear_reservation(long cpu) => _seat.ClearReservation(cpu);
+        public long kw_isa_supported() => KernelCpu.Seat.IsaSupported();
+        public long kw_set_isa(long cpu, long isa) => _seat.SetIsa(cpu, isa);
+        public void kw_host_reset(long cpu) => _seat.Reset(cpu);
+        public int kw_option(long words, long size) => _seat.Option(words, size);
+        public int kw_text(int kind, int index, long words, long size) => _seat.Text(kind, index, words, size);
+        public void kw_close() => _seat.Close();
+#pragma warning restore IDE1006
     }
 
     private static KernelCpu.Seat Here => Seat ??= new();

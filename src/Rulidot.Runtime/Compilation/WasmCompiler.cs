@@ -8,8 +8,27 @@ using Rulidot.Runtime.Wasm;
 
 namespace Rulidot.Runtime.Compilation;
 
+/// <summary>Where generated code keeps its instance's state: the memory, the table, the globals and the imports.</summary>
+public enum WasmStateMode
+{
+    /// <summary>
+    /// In static fields, which the code reads at fixed addresses: the fastest code, and one generated assembly
+    /// backs one instance at a time.
+    /// </summary>
+    Static,
+    /// <summary>
+    /// In an object that every function takes as its last argument and passes on: any number of instances run the
+    /// one code, each with a state object of its own, for a register and a load per access (a kernel's system
+    /// calls measured 2 to 8% slower). For a module that is instantiated several times on one memory, as an SMP
+    /// kernel is once per CPU: its code is then compiled, loaded and optimized once and not once per instance.
+    /// </summary>
+    Argument,
+}
+
 public sealed record WasmCompilerOptions
 {
+    /// <summary>Where the code keeps its instance's state, and so whether it backs one instance or many.</summary>
+    public WasmStateMode StateMode { get; init; }
     /// <summary>The name of the generated assembly.</summary>
     public string AssemblyName { get; init; } = "Rulidot.Generated";
     /// <summary>The number of functions (methods) per generated class.</summary>
@@ -30,7 +49,11 @@ public sealed record WasmCompilerOptions
     /// Import modules that are not bound when the module is instantiated but when it is compiled: by the module's
     /// name, a type whose public static methods are the module's functions, each of the import's name and of its
     /// signature (i32: int, i64: long, f32: float, f64: double). The compiled code calls them with nothing in
-    /// between, where an import otherwise is a delegate that the instantiation fills in. For a module that is
+    /// between, where an import otherwise is a delegate that the instantiation fills in. With
+    /// <see cref="WasmStateMode.Argument"/> the code's instances each need the imports' state for themselves: the
+    /// type then has a public static method <c>Open</c> without parameters whose return type is a class with the
+    /// functions as public instance methods; each instance of the module gets an object of it from <c>Open</c>
+    /// (<see cref="Execution.WasmInstance.GetStaticImports"/>), and the code calls that object's methods. For a module that is
     /// saved (<see cref="WasmCompiler.Save"/>) the type is meant to be put into the saved assembly afterwards:
     /// <see cref="WasmCompiler.Load"/> takes the assembly only when it holds the type.
     /// </summary>
@@ -47,7 +70,10 @@ public sealed record WasmCompilerOptions
 /// - <c>Wasm.F{n}</c>: classes holding the Wasm functions as static methods (FunctionsPerClass each).
 ///   Each class's <c>__fill(nint[])</c> stores the function pointers (ldftn) at their function indices.
 ///
-/// Because the state is static, one generated assembly backs exactly one instance.
+/// Because the state is static, one generated assembly backs exactly one instance. With
+/// <see cref="WasmStateMode.Argument"/> the fields are instance fields of <c>Wasm.State</c>, of which every instance
+/// of the module has an object: every function (the import wrappers too) takes it as its last parameter, after the
+/// Wasm parameters, whose indices so stay what they are, and one generated assembly backs any number of instances.
 /// </summary>
 public static partial class WasmCompiler
 {
@@ -66,6 +92,14 @@ public static partial class WasmCompiler
     public const string TableFieldName = "Table";
     /// <summary>The state class's field with the <see cref="FunctionTable"/> itself.</summary>
     public const string TableOwnerFieldName = "Functions";
+    /// <summary>With <see cref="WasmStateMode.Argument"/>: before an export's name, the state class's instance method that calls the export with the instance's state.</summary>
+    public const string ExportMethodPrefix = "export:";
+    /// <summary>With <see cref="WasmStateMode.Argument"/>: the state class's instance method that calls the module's start function.</summary>
+    public const string StartMethodName = "start:";
+    /// <summary>With <see cref="WasmStateMode.Argument"/>: before an import module's name, the state class's field with the instance's object of the module's functions (<see cref="WasmCompilerOptions.StaticImports"/>).</summary>
+    public const string StaticImportsFieldPrefix = "imports:";
+    /// <summary>The method of a type of <see cref="WasmCompilerOptions.StaticImports"/> that gives an instance's object of the functions (<see cref="WasmStateMode.Argument"/>).</summary>
+    public const string StaticImportsOpenMethodName = "Open";
 
     public static CompiledModule Compile(WasmModule module, WasmCompilerOptions? options = null)
     {
@@ -205,10 +239,16 @@ public static partial class WasmCompiler
 
         const TypeAttributes classAttrs = TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed
             | TypeAttributes.Class | TypeAttributes.BeforeFieldInit;
-        const FieldAttributes staticField = FieldAttributes.Public | FieldAttributes.Static;
+        var mode = options.StateMode;
+        // (with a state object, the state's fields are instance fields)
+        FieldAttributes staticField = mode == WasmStateMode.Static ? FieldAttributes.Public | FieldAttributes.Static : FieldAttributes.Public;
         const MethodAttributes staticMethod = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig;
 
-        var state = mb.DefineType(StateTypeName, classAttrs);
+        var state = mb.DefineType(StateTypeName, mode == WasmStateMode.Static ? classAttrs
+            : TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.Class | TypeAttributes.BeforeFieldInit);
+        if (mode != WasmStateMode.Static) state.DefineDefaultConstructor(MethodAttributes.Public);
+        var importObjects = new Dictionary<string, FieldBuilder>(StringComparer.Ordinal);
+        Type[] Signature(FuncType ft) => mode == WasmStateMode.Argument ? [.. CompilationContext.ParamTypes(ft), state] : CompilationContext.ParamTypes(ft);
         var memField = state.DefineField("Mem", typeof(byte*), staticField);
         var memSizeField = state.DefineField("MemSize", typeof(ulong), staticField);
         FieldBuilder[] limits =
@@ -239,11 +279,33 @@ public static partial class WasmCompiler
             var delType = CompilationContext.DelegateType(ft);
             importDelegateTypes[fi] = delType;
             var field = state.DefineField($"I{fi}", delType, staticField);
-            var wrapper = state.DefineMethod(names[fi], staticMethod, CompilationContext.ReturnType(ft), CompilationContext.ParamTypes(ft));
+            var wrapper = state.DefineMethod(names[fi], staticMethod, CompilationContext.ReturnType(ft), Signature(ft));
             var il = wrapper.GetILGenerator();
             if (options.StaticImports is { } statics && statics.TryGetValue(imp.Module, out Type? provider))
             {
                 // Bound now: a call of the type's method of that name (the field stays, and stays empty)
+                if (mode == WasmStateMode.Argument)
+                {
+                    // Of the instance's object of the module's functions (the state's field, which instantiation fills in)
+                    if (!importObjects.TryGetValue(imp.Module, out var held))
+                    {
+                        var opened = provider.GetMethod(StaticImportsOpenMethodName, BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly, Type.EmptyTypes)?.ReturnType;
+                        if (opened is null || !opened.IsClass || opened == typeof(object))
+                            throw new InvalidOperationException($"{provider.FullName} has no public static method {StaticImportsOpenMethodName}() that gives a class with the functions of \"{imp.Module}\": code for several instances calls the imports on an object per instance");
+                        importObjects[imp.Module] = held = state.DefineField(StaticImportsFieldPrefix + imp.Module, opened, staticField);
+                    }
+                    var method = held.FieldType.GetMethod(imp.Name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly, CompilationContext.ParamTypes(ft));
+                    if (method is null || method.ReturnType != CompilationContext.ReturnType(ft))
+                        throw new InvalidOperationException($"{held.FieldType.FullName} has no public instance method {imp.Name} of the import {imp.Module}.{imp.Name}'s signature {ft}");
+                    il.Emit(OpCodes.Ldarg, (short)ft.Params.Length);
+                    il.Emit(OpCodes.Ldfld, held);
+                    for (int p = 0; p < ft.Params.Length; p++) il.Emit(OpCodes.Ldarg, (short)p);
+                    il.Emit(method.IsVirtual && !held.FieldType.IsSealed ? OpCodes.Callvirt : OpCodes.Call, method);
+                    il.Emit(OpCodes.Ret);
+                    functions[fi] = wrapper;
+                    fi++;
+                    continue;
+                }
                 var target = provider.GetMethod(imp.Name, BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly, CompilationContext.ParamTypes(ft));
                 if (target is null || target.ReturnType != CompilationContext.ReturnType(ft))
                     throw new InvalidOperationException($"{provider.FullName} has no public static method {imp.Name} of the import {imp.Module}.{imp.Name}'s signature {ft}");
@@ -254,7 +316,15 @@ public static partial class WasmCompiler
                 fi++;
                 continue;
             }
-            il.Emit(OpCodes.Ldsfld, field);
+            if (mode == WasmStateMode.Static)
+            {
+                il.Emit(OpCodes.Ldsfld, field);
+            }
+            else
+            {
+                il.Emit(OpCodes.Ldarg, (short)ft.Params.Length);
+                il.Emit(OpCodes.Ldfld, field);
+            }
             for (int p = 0; p < ft.Params.Length; p++) il.Emit(OpCodes.Ldarg, (short)p);
             il.Emit(OpCodes.Callvirt, delType.GetMethod("Invoke")!);
             il.Emit(OpCodes.Ret);
@@ -276,7 +346,7 @@ public static partial class WasmCompiler
                 int index = module.ImportedFunctionCount + i;
                 var ft = module.Types[module.FunctionTypeIndices[i]];
                 functions[index] = tb.DefineMethod(names[index], staticMethod,
-                    CompilationContext.ReturnType(ft), CompilationContext.ParamTypes(ft));
+                    CompilationContext.ReturnType(ft), Signature(ft));
             }
             classes.Add((tb, module.ImportedFunctionCount + start, module.ImportedFunctionCount + end));
         }
@@ -284,6 +354,8 @@ public static partial class WasmCompiler
         var ctx = new CompilationContext
         {
             Module = module,
+            StateMode = mode,
+            StateType = state,
             MemField = memField,
             MemSizeField = memSizeField,
             MemLimitFields = limits,
@@ -310,6 +382,26 @@ public static partial class WasmCompiler
         options.Progress?.Invoke(defined, defined);
 
         foreach (var (tb, start, end) in classes) EmitFill(tb, functions, start, end);
+
+        // For a host, which has the state object and not the functions' signatures with it: instance methods of
+        // the state class that call the exports, and the start function, with the object they are called on
+        if (mode == WasmStateMode.Argument)
+        {
+            void Entry(string name, int funcIndex)
+            {
+                var ft = module.GetFunctionType(funcIndex);
+                var entry = state.DefineMethod(name, MethodAttributes.Public | MethodAttributes.HideBySig, CompilationContext.ReturnType(ft), CompilationContext.ParamTypes(ft));
+                var il = entry.GetILGenerator();
+                for (int p = 1; p <= ft.Params.Length; p++) il.Emit(OpCodes.Ldarg, (short)p);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Call, functions[funcIndex]);
+                il.Emit(OpCodes.Ret);
+            }
+            var exported = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var export in module.Exports)
+                if (export.Kind == ExternalKind.Function && exported.Add(export.Name)) Entry(ExportMethodPrefix + export.Name, export.Index);
+            if (module.StartFunction is { } start) Entry(StartMethodName, start);
+        }
         return new Emitted(state, [.. classes.Select(c => c.Type)], typeIds, importDelegateTypes, names, registry, regions);
     }
 

@@ -36,6 +36,12 @@ internal static class TestModule
     };
 
     /// <summary>
+    /// RULIDOT_TEST_STATE=arg compiles every test module to code that takes its instance's state as an object
+    /// (<see cref="WasmStateMode.Argument"/>), to check that emitter on all tests.
+    /// </summary>
+    public static WasmStateMode StateMode { get; } = Environment.GetEnvironmentVariable("RULIDOT_TEST_STATE") == "arg" ? WasmStateMode.Argument : WasmStateMode.Static;
+
+    /// <summary>
     /// RULIDOT_TEST_GUARDED=1 compiles every test module for a guarded memory (no bounds checks in the generated
     /// code), to check that emitter on all tests; the tests of the checks themselves are skipped then.
     /// </summary>
@@ -63,6 +69,7 @@ internal static class TestModule
             Collectible = true,
             SplitFunctions = s_split,
             GuardedMemory = guarded ?? Guarded,
+            StateMode = StateMode,
         });
         VerifySaved(module, guarded ?? Guarded);
         return WasmInstance.Instantiate(compiled, imports ?? new WasmImports());
@@ -73,7 +80,7 @@ internal static class TestModule
     {
         string name = $"Rulidot.Test.Saved{Interlocked.Increment(ref s_counter)}";
         using var stream = new MemoryStream();
-        WasmCompiler.Save(module, stream, new WasmCompilerOptions { AssemblyName = name, SplitFunctions = s_split, GuardedMemory = guarded ?? Guarded });
+        WasmCompiler.Save(module, stream, new WasmCompilerOptions { AssemblyName = name, SplitFunctions = s_split, GuardedMemory = guarded ?? Guarded, StateMode = StateMode });
         stream.Position = 0;
         context = new AssemblyLoadContext(name, isCollectible: true);
         return WasmCompiler.Load(module, context.LoadFromStream(stream));
@@ -86,7 +93,8 @@ internal static class TestModule
     private static void VerifySaved(WasmModule module, bool guarded)
     {
         var compiled = CompileSaved(module, out var context, guarded);
-        const BindingFlags flags = BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly;
+        // (the state class's instance methods too: the exports of code that takes its state as an object)
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;
         foreach (var type in compiled.FunctionClasses.Prepend(compiled.StateType))
             foreach (var method in type.GetMethods(flags))
                 RuntimeHelpers.PrepareMethod(method.MethodHandle); // throws InvalidProgramException on bad IL or tokens

@@ -7,6 +7,7 @@ namespace Rulidot.Runtime.Compilation;
 public sealed class CompiledModule
 {
     private const BindingFlags StaticPublic = BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly;
+    private const BindingFlags AnyPublic = StaticPublic | BindingFlags.Instance;
     private readonly Dictionary<string, MethodInfo> _methodsByName;
     private int _instantiated;
 
@@ -16,6 +17,8 @@ public sealed class CompiledModule
         TypeRegistry = typeRegistry;
         Module = module;
         StateType = stateType;
+        // (a static class is abstract and sealed; with a state object per instance, the class is one to make objects of)
+        StateMode = stateType.IsAbstract ? WasmStateMode.Static : WasmStateMode.Argument;
         FunctionClasses = functionClasses;
         CanonicalTypeIds = canonicalTypeIds;
         ImportDelegateTypes = importDelegateTypes;
@@ -29,6 +32,8 @@ public sealed class CompiledModule
 
     public WasmModule Module { get; }
     public Type StateType { get; }
+    /// <summary>Where the code keeps its instance's state: in static fields, the module has one instance at a time; in an object per instance, any number.</summary>
+    public WasmStateMode StateMode { get; }
     public IReadOnlyList<Type> FunctionClasses { get; }
     public int[] CanonicalTypeIds { get; }
     public Type[] ImportDelegateTypes { get; }
@@ -54,17 +59,20 @@ public sealed class CompiledModule
     public int TableSize => Module.Tables.Count > 0 ? checked((int)Module.Tables[0].Limits.Min) : 0;
 
     public FieldInfo StateField(string name)
-        => StateType.GetField(name, StaticPublic) ?? throw new MissingFieldException(StateType.FullName, name);
+        => StateType.GetField(name, AnyPublic) ?? throw new MissingFieldException(StateType.FullName, name);
 
     public MethodInfo GetFunctionMethod(int funcIndex)
         => _methodsByName.TryGetValue(Names[funcIndex], out var m)
             ? m
             : throw new MissingMethodException(StateType.FullName, Names[funcIndex]);
 
-    /// <summary>Generated code keeps its state in static fields, so each generated assembly backs exactly one instance.</summary>
+    /// <summary>
+    /// Generated code that keeps its state in static fields backs exactly one instance
+    /// (<see cref="WasmStateMode.Static"/>); with a state object per instance there is no such limit.
+    /// </summary>
     internal void MarkInstantiated()
     {
-        if (Interlocked.Exchange(ref _instantiated, 1) != 0)
+        if (Interlocked.Exchange(ref _instantiated, 1) != 0 && StateMode == WasmStateMode.Static)
             throw new InvalidOperationException("this compiled module has already been instantiated; compile the module again for another instance");
     }
 

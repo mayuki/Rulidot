@@ -1821,8 +1821,13 @@ GuestCpuIsOfTheKernelsAssembly`).
   which, loads only when it holds the type, and is instantiated with nothing bound for that module), and of
   `--save-assembly` with `--cpu-in-assembly`, which `eng/update-kernel` gives. An assembly saved so and not put
   together yet does not load, and the kernel is compiled instead.
-- **A CPU's engine is its kernel's.** The kernel's state is static fields of its assembly, so each CPU of a
-  machine is a load of the assembly, and now of the engine in it: `KwEmu`'s calls go to the seat of that load.
+- **A CPU's engine is its kernel's.** The UP kernel's state is static fields of its assembly, and so is the
+  engine's in it: `KwEmu`'s calls go to the one seat of that load. The SMP kernel's code is one for all of a
+  machine's CPUs, each instance's state an object (docs/architecture.md, Several CPUs), and so each instance has
+  an object of the engine's too (`KwEmu.Part`, with a seat of its own): the kernel's code calls the imports as
+  that object's methods (`kw_emu_run` is `call instance KwEmu.Part::kw_run` on a field of the state), the
+  instantiation gets the object from `KwEmu.Open()`, and the host tells it where the kernel's memory is, as it
+  tells an engine that is beside the application.
   What the CPUs of a machine share (new code announced to all, the lock of what no instruction of the host's
   makes atomic) is made of the runtime's own types, since one load's types are not another's, and the engines
   find it themselves: the first engine of a machine keeps it for the process under the address of the kernel's
@@ -2635,7 +2640,7 @@ size, and leaves reading it to its caller.
   first CPU's engine makes the partition, with a virtual processor for each CPU the machine may have, and each
   engine takes one, with page tables, code, a stack and a mailbox of its own. What they share goes from one CPU's
   engine to the next with the rest of what they share (`CpuEnginePeers.Machine`, of the runtime's own types since
-  each CPU's engine is of a load of the kernel's assembly of its own): the partition, the host's reservations
+  a CPU's engine may be of a load of the kernel's assembly of its own): the partition, the host's reservations
   mapped in it (the kernel's memory once, for all) and the next guest-physical address. An engine's own memory
   leaves the machine with it, and the machine goes with the last of them. The CPU's word of pending interrupts,
   which generated code reads at every block, is mapped at its own address as the register files are. Without
