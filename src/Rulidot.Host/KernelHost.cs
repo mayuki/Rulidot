@@ -456,7 +456,7 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>Loads a kernel Wasm (unkernel.wasm or vmlinux32.wasm).</summary>
     public static KernelHost Load(string path, KernelOptions options)
-        => new(WasmModule.Parse(File.ReadAllBytes(path)), options);
+        => new(WasmModule.OpenFile(path), options);
 
     public LinearMemory Memory => _memory ?? throw new InvalidOperationException("the kernel has not been instantiated");
     /// <summary>Whether the started kernel runs on a guarded memory, without bounds checks (<see cref="KernelOptions.GuardedMemory"/>).</summary>
@@ -628,6 +628,7 @@ public sealed class KernelHost : IDisposable
         StartTrace.Mark("kernel: imports made");
 
         _instance = WasmInstance.Instantiate(compiled, imports);
+        StartTrace.Mark("kernel: instance made");
         StartParts(_parts, _instance, log: true);
         StartTrace.Mark("kernel: instantiated");
         _irqAddr = (ulong)Convert.ToInt64(_instance.GetGlobal("wasm_host_irqs"));

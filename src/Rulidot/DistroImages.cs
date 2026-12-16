@@ -37,6 +37,14 @@ public sealed record DistroFetchOptions
     public string? CacheDirectory { get; init; }
     public Action<DistroFetchProgress>? Progress { get; init; }
     public HttpClient? HttpClient { get; init; }
+    /// <summary>
+    /// For how long <see cref="DistroImages.FetchAsync"/> takes an image that is in the cache, by the release's
+    /// distros.json as it was last read, without asking the release again: a day by default. A run that starts a
+    /// machine then waits for no answer from the network (a tenth of a second and more, for a file that a release
+    /// does not change). <see cref="TimeSpan.Zero"/> asks every time, as <see cref="DistroImages.GetIndexAsync"/>
+    /// always does. An image that is not in the cache yet is fetched by what the release says now.
+    /// </summary>
+    public TimeSpan IndexMaxAge { get; init; } = TimeSpan.FromDays(1);
 }
 
 /// <summary>
@@ -102,6 +110,7 @@ public static class DistroImages
     /// </summary>
     public static async Task<string> FetchAsync(string name, DistroFetchOptions? options = null, CancellationToken cancellationToken = default)
     {
+        if (await FindCachedAsync(name, options, cancellationToken).ConfigureAwait(false) is { } known) return known;
         options?.Progress?.Invoke(new DistroFetchProgress("index", name));
         var index = await GetIndexAsync(options, cancellationToken).ConfigureAwait(false);
         var entry = index.Distros.FirstOrDefault(d => d.Name == name)
@@ -173,6 +182,37 @@ public static class DistroImages
     }
 
     // A cached image is hashed in full once; the sidecar records the size, mtime and hash it was checked with
+    /// <summary>
+    /// The image in the cache, when the release's distros.json was read less than
+    /// <see cref="DistroFetchOptions.IndexMaxAge"/> ago and the image it names is there, verified; else null (the
+    /// release is asked). Nothing of this touches the network.
+    /// </summary>
+    private static async Task<string?> FindCachedAsync(string name, DistroFetchOptions? options, CancellationToken cancellationToken)
+    {
+        var maxAge = options?.IndexMaxAge ?? new DistroFetchOptions().IndexMaxAge;
+        if (maxAge <= TimeSpan.Zero) return null;
+        string cache = ReleaseCache(ReleaseUrl(options), options);
+        string cached = Path.Combine(cache, "distros.json");
+        try
+        {
+            var read = File.GetLastWriteTimeUtc(cached);
+            var age = DateTime.UtcNow - read;
+            // (a file that is not there has a time long past; one from the future is not trusted either)
+            if (age < TimeSpan.Zero || age >= maxAge) return null;
+            if (await ReadAsync(cached, cancellationToken).ConfigureAwait(false) is not { } json) return null;
+            if (Parse(json).Distros.FirstOrDefault(d => d.Name == name) is not { } entry) return null;
+            if (entry.File.Contains('/') || entry.File.Contains('\\') || entry.File.StartsWith('.')) return null;
+            string path = Path.Combine(cache, entry.File);
+            if (!File.Exists(path) || !await IsVerifiedAsync(path, entry, cancellationToken).ConfigureAwait(false)) return null;
+            options?.Progress?.Invoke(new DistroFetchProgress("done", name, entry.Size, entry.Size));
+            return path;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
     private static async Task<bool> IsVerifiedAsync(string path, DistroIndexEntry entry, CancellationToken cancellationToken)
     {
         // (the stamp is of the file that is hashed, whatever comes to have its name meanwhile)

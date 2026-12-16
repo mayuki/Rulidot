@@ -8,11 +8,15 @@ public sealed class CompiledModule
 {
     private const BindingFlags StaticPublic = BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly;
     private const BindingFlags AnyPublic = StaticPublic | BindingFlags.Instance;
-    private readonly Dictionary<string, MethodInfo> _methodsByName;
+    // A function's method is looked up when it is asked for (the start function, the exports a host calls), and
+    // kept. A kernel has 14,000 functions and a host calls a dozen: a MethodInfo for each, made when the assembly
+    // was bound to its module, was most of what binding took (10 ms and more of every process's first machine)
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, MethodInfo> _methods = new();
+    private readonly int _functionsPerClass;
     private int _instantiated;
 
     internal CompiledModule(WasmModule module, Type stateType, Type[] functionClasses, int[] canonicalTypeIds,
-        Type[] importDelegateTypes, FunctionNames names, WasmTypeRegistry typeRegistry)
+        Type[] importDelegateTypes, FunctionNames names, WasmTypeRegistry typeRegistry, int functionsPerClass)
     {
         TypeRegistry = typeRegistry;
         Module = module;
@@ -23,11 +27,7 @@ public sealed class CompiledModule
         CanonicalTypeIds = canonicalTypeIds;
         ImportDelegateTypes = importDelegateTypes;
         Names = names;
-        _methodsByName = new Dictionary<string, MethodInfo>(StringComparer.Ordinal);
-        foreach (var m in stateType.GetMethods(StaticPublic)) _methodsByName.TryAdd(m.Name, m);
-        foreach (var c in functionClasses)
-            foreach (var m in c.GetMethods(StaticPublic))
-                if (m.Name != WasmCompiler.FillMethodName) _methodsByName[m.Name] = m;
+        _functionsPerClass = Math.Max(1, functionsPerClass);
     }
 
     public WasmModule Module { get; }
@@ -61,10 +61,37 @@ public sealed class CompiledModule
     public FieldInfo StateField(string name)
         => StateType.GetField(name, AnyPublic) ?? throw new MissingFieldException(StateType.FullName, name);
 
-    public MethodInfo GetFunctionMethod(int funcIndex)
-        => _methodsByName.TryGetValue(Names[funcIndex], out var m)
-            ? m
-            : throw new MissingMethodException(StateType.FullName, Names[funcIndex]);
+    /// <summary>The method of a function, by its index in the module (imports first: their wrappers).</summary>
+    /// <exception cref="MissingMethodException">The assembly has no such method: it is not whole (trimmed, perhaps), though it says it was compiled from this module.</exception>
+    public MethodInfo GetFunctionMethod(int funcIndex) => _methods.GetOrAdd(funcIndex, FindFunctionMethod);
+
+    private MethodInfo FindFunctionMethod(int funcIndex)
+    {
+        string name = Names[funcIndex];
+        int defined = funcIndex - Module.ImportedFunctionCount;
+        if (defined >= 0 && name != WasmCompiler.FillMethodName)
+        {
+            // In the class that the compiler put it in, where the classes are as large as this module was told
+            // (WasmCompilerOptions.FunctionsPerClass, which a saved assembly records); else in whichever has it
+            int expected = defined / _functionsPerClass;
+            if (expected < FunctionClasses.Count && Find(FunctionClasses[expected], name) is { } there) return there;
+            for (int c = FunctionClasses.Count - 1; c >= 0; c--)
+                if (c != expected && Find(FunctionClasses[c], name) is { } found) return found;
+        }
+        return Find(StateType, name) ?? throw new MissingMethodException(StateType.FullName, name);
+    }
+
+    private static MethodInfo? Find(Type type, string name)
+    {
+        try
+        {
+            return type.GetMethod(name, StaticPublic);
+        }
+        catch (AmbiguousMatchException)
+        {
+            return (MethodInfo)type.GetMember(name, MemberTypes.Method, StaticPublic)[0];
+        }
+    }
 
     /// <summary>
     /// Generated code that keeps its state in static fields backs exactly one instance

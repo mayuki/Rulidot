@@ -64,6 +64,55 @@ public class DistroImagesTests
         }
     }
 
+    private sealed class Counting(HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        public int Requests;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref Requests);
+            return base.SendAsync(request, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task AnImageInTheCacheIsFoundWithoutAskingTheRelease()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var cache = Directory.CreateTempSubdirectory("rulidot-distros-");
+        var release = new Release();
+        release.Resume.SetResult();
+        var counting = new Counting(release);
+        using var client = new HttpClient(counting);
+        var options = new DistroFetchOptions { CacheDirectory = cache.FullName, HttpClient = client, ReleaseUrl = "https://example.invalid/" };
+        try
+        {
+            string path = await DistroImages.FetchAsync("test", options, token);
+            Assert.Equal(2, counting.Requests); // the index and the image
+            // The next run of a machine: the index as it was read, the image as it was verified, and no request
+            Assert.Equal(path, await DistroImages.FetchAsync("test", options, token));
+            Assert.Equal(2, counting.Requests);
+            // An image the cached index does not name, and an index that is old, are the release's to answer
+            await Assert.ThrowsAsync<ArgumentException>(() => DistroImages.FetchAsync("other", options, token));
+            Assert.Equal(3, counting.Requests);
+            var index = cache.GetFiles("distros.json", SearchOption.AllDirectories).Single();
+            index.LastWriteTimeUtc = DateTime.UtcNow - TimeSpan.FromDays(2);
+            Assert.Equal(path, await DistroImages.FetchAsync("test", options, token));
+            Assert.Equal(4, counting.Requests);
+            Assert.Equal(path, await DistroImages.FetchAsync("test", options with { IndexMaxAge = TimeSpan.Zero }, token));
+            Assert.Equal(5, counting.Requests);
+            // A cached image that is not what the index says is fetched again
+            File.WriteAllBytes(path, new byte[512]);
+            Assert.Equal(path, await DistroImages.FetchAsync("test", options, token));
+            Assert.Equal(7, counting.Requests);
+            Assert.Equal(new byte[1024], File.ReadAllBytes(path));
+        }
+        finally
+        {
+            cache.Delete(recursive: true);
+        }
+    }
+
     // Windows does not let a file be replaced while another thread or process replaces or reads it: a fetch that
     // meets another one in the cache has to come out of it with what it was asked for.
 

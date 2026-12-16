@@ -7,8 +7,8 @@ namespace Rulidot.Host;
 /// Where a start's time goes, turned on with the environment variable RULIDOT_TRACE_START: a line at each step of
 /// a machine's and a container's start, with the wall clock (milliseconds of the minute, so that the lines of a
 /// command and of the helper process it starts can be read as one sequence), the time since this process started,
-/// the process ID, and what the runtime's JIT has compiled in this process so far (methods, and the time they
-/// took: of all threads together). 1 writes the lines to standard error; any other value names a file they are appended to,
+/// the process ID, what the runtime's JIT has compiled in this process so far (methods, and the time they
+/// took: of all threads together), and its garbage collections (how many, and the time they paused the process). 1 writes the lines to standard error; any other value names a file they are appended to,
 /// which is how a helper process's lines are seen (its standard error is not the command's). Off, a mark is a test
 /// of a static read-only field.
 /// </summary>
@@ -44,7 +44,7 @@ internal static class StartTrace
         var now = DateTime.UtcNow;
         double ofMinute = now.TimeOfDay.TotalMilliseconds % 60_000;
         string line = string.Create(CultureInfo.InvariantCulture,
-            $"[start {ofMinute,9:F1} +{(now - s_processStart).TotalMilliseconds,7:F1} ms, pid {Environment.ProcessId}, jit {System.Runtime.JitInfo.GetCompiledMethodCount()} methods {System.Runtime.JitInfo.GetCompilationTime().TotalMilliseconds:F0} ms] {step}");
+            $"[start {ofMinute,9:F1} +{(now - s_processStart).TotalMilliseconds,7:F1} ms, pid {Environment.ProcessId}, jit {System.Runtime.JitInfo.GetCompiledMethodCount()} methods {System.Runtime.JitInfo.GetCompilationTime().TotalMilliseconds:F0} ms, gc {GC.CollectionCount(0)} {GC.GetTotalPauseDuration().TotalMilliseconds:F0} ms] {step}");
         if (s_target is "1" or "true")
         {
             Console.Error.WriteLine(line);

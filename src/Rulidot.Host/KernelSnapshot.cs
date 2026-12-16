@@ -103,12 +103,7 @@ public sealed class KernelSnapshot
         stream.Write(word);
         stream.Write(header.GetBuffer().AsSpan(0, (int)header.Length));
         stream.Write(Input);
-        for (int i = 0; i < Memory.ChunkCount; i++)
-        {
-            BinaryPrimitives.WriteUInt32LittleEndian(word, (uint)Memory.IndexAt(i));
-            stream.Write(word);
-            stream.Write(Memory.ChunkAt(i));
-        }
+        Memory.WriteRecordsTo(stream);
     }
 
     /// <summary>Reads a snapshot that <see cref="WriteTo"/> wrote.</summary>
@@ -147,23 +142,12 @@ public sealed class KernelSnapshot
         }
         var input = new byte[inputBytes];
         stream.ReadExactly(input);
-        long count = size / SnapshotMemory.ChunkSize;
-        if (chunks < 0 || chunks > count) throw new InvalidDataException($"bad chunk count {chunks}");
-        var indices = new int[chunks];
-        var data = new byte[chunks][];
-        for (int i = 0; i < chunks; i++)
-        {
-            stream.ReadExactly(word[..4]);
-            uint index = BinaryPrimitives.ReadUInt32LittleEndian(word);
-            if (index >= count || (i > 0 && index <= indices[i - 1])) throw new InvalidDataException($"bad chunk index {index}");
-            indices[i] = (int)index;
-            stream.ReadExactly(data[i] = new byte[SnapshotMemory.ChunkSize]);
-        }
+        if (chunks < 0 || chunks > size / SnapshotMemory.ChunkSize) throw new InvalidDataException($"bad chunk count {chunks}");
         return new KernelSnapshot
         {
             Fingerprint = h.GetProperty("fingerprint").GetString() ?? "",
             Cpus = h.TryGetProperty("cpus", out var cpus) && cpus.TryGetInt32(out int c) && c > 1 ? c : 1,
-            Memory = new SnapshotMemory(size, indices, data),
+            Memory = SnapshotMemory.ReadRecordsFrom(stream, size, chunks),
             FreeBytes = h.TryGetProperty("freeBytes", out var fb) && fb.TryGetInt64(out long f) ? f : 0,
             MonotonicNanoseconds = monotonic,
             ConsoleSize = h.TryGetProperty("consoleSize", out var cs) && cs.TryGetInt32(out int s) ? s : 0,
@@ -197,7 +181,8 @@ public sealed class KernelSnapshot
     /// <summary>Reads a snapshot file (<see cref="ReadFrom"/>).</summary>
     public static async Task<KernelSnapshot> LoadAsync(string path, CancellationToken cancellationToken = default)
     {
-        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan);
+        // (a small buffer: the memory is read in pieces of megabytes, which go past it into their places)
+        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan);
         return await Task.Run(() => ReadFrom(file), cancellationToken).ConfigureAwait(false);
     }
 }
@@ -205,20 +190,30 @@ public sealed class KernelSnapshot
 /// <summary>
 /// A snapshot's memory: the guest's whole memory as chunks of 64 KiB, of which only those that are not zero are kept.
 /// </summary>
+/// <remarks>
+/// The chunks are kept as a snapshot file has them, each behind its index (a record: 4 bytes and the chunk), a
+/// few megabytes of records to an array. A file is then read in as many reads as there are arrays, each into its
+/// place, and written the same way. (A chunk to an array, as it was, took 175 arrays for a booted base, which the
+/// collector moved more than once while they were read: 20 ms of a start that resumes a file, of which 3 are left.)
+/// </remarks>
 public sealed class SnapshotMemory
 {
     /// <summary>The size of a chunk.</summary>
     public const int ChunkSize = 65536;
     private const int Page = 4096, PagesPerChunk = ChunkSize / Page;
+    // A chunk's record: its index (a u32, little-endian), then its bytes
+    private const int RecordSize = sizeof(uint) + ChunkSize;
+    // (4 MiB to an array: one that is being filled wastes no more than that)
+    private const int RecordsPerBlock = 64;
 
     private readonly int[] _indices;
-    private readonly byte[][] _chunks;
+    private readonly byte[][] _blocks;
 
-    internal SnapshotMemory(long size, int[] indices, byte[][] chunks)
+    private SnapshotMemory(long size, int[] indices, byte[][] blocks)
     {
         Size = size;
         _indices = indices;
-        _chunks = chunks;
+        _blocks = blocks;
     }
 
     /// <summary>The guest's memory size in bytes.</summary>
@@ -230,9 +225,60 @@ public sealed class SnapshotMemory
     /// <summary>The bytes kept.</summary>
     public long StoredBytes => (long)_indices.Length * ChunkSize;
 
-    internal int IndexAt(int i) => _indices[i];
+    private ReadOnlySpan<byte> Chunk(int i) => _blocks[i / RecordsPerBlock].AsSpan(i % RecordsPerBlock * RecordSize + sizeof(uint), ChunkSize);
 
-    internal byte[] ChunkAt(int i) => _chunks[i];
+    private static byte[] NewBlock(int records) => GC.AllocateUninitializedArray<byte>(records * RecordSize);
+
+    // The records of block b among `chunks` records
+    private static int RecordsOf(int block, int chunks) => Math.Min(RecordsPerBlock, chunks - block * RecordsPerBlock);
+
+    /// <summary>Writes the chunks kept as a snapshot file has them: each chunk's index, then its bytes.</summary>
+    internal void WriteRecordsTo(Stream stream)
+    {
+        for (int b = 0; b < _blocks.Length; b++) stream.Write(_blocks[b], 0, RecordsOf(b, _indices.Length) * RecordSize);
+    }
+
+    /// <summary>Reads <paramref name="chunks"/> records that <see cref="WriteRecordsTo"/> wrote, of a memory of <paramref name="size"/> bytes.</summary>
+    /// <exception cref="InvalidDataException">An index is outside the memory, or the indices do not ascend.</exception>
+    internal static SnapshotMemory ReadRecordsFrom(Stream stream, long size, int chunks)
+    {
+        long count = size / ChunkSize;
+        var indices = new int[chunks];
+        var blocks = new byte[(chunks + RecordsPerBlock - 1) / RecordsPerBlock][];
+        for (int b = 0, i = 0; b < blocks.Length; b++)
+        {
+            int records = RecordsOf(b, chunks);
+            var block = blocks[b] = NewBlock(records);
+            stream.ReadExactly(block);
+            for (int r = 0; r < records; r++, i++)
+            {
+                uint index = BinaryPrimitives.ReadUInt32LittleEndian(block.AsSpan(r * RecordSize));
+                if (index >= count || (i > 0 && index <= indices[i - 1])) throw new InvalidDataException($"bad chunk index {index}");
+                indices[i] = (int)index;
+            }
+        }
+        return new SnapshotMemory(size, indices, blocks);
+    }
+
+    // What Copy makes: records appended to blocks that are allocated as they are needed
+    private sealed class Builder
+    {
+        private readonly List<int> _indices = [];
+        private readonly List<byte[]> _blocks = [];
+
+        /// <summary>The place for the bytes of chunk <paramref name="index"/>, which is after those added before. Its content is whatever the memory held.</summary>
+        public Span<byte> Add(int index)
+        {
+            int record = _indices.Count % RecordsPerBlock;
+            if (record == 0) _blocks.Add(NewBlock(RecordsPerBlock));
+            _indices.Add(index);
+            var at = _blocks[^1].AsSpan(record * RecordSize, RecordSize);
+            BinaryPrimitives.WriteUInt32LittleEndian(at, (uint)index);
+            return at[sizeof(uint)..];
+        }
+
+        public SnapshotMemory Build(long size) => new(size, [.. _indices], [.. _blocks]);
+    }
 
     /// <summary>Reads guest memory at <paramref name="address"/> from the snapshot (for tests and tools).</summary>
     public void Read(long address, Span<byte> destination)
@@ -244,7 +290,7 @@ public sealed class SnapshotMemory
             int chunk = (int)(address / ChunkSize), at = (int)(address % ChunkSize);
             int n = Math.Min(destination.Length, ChunkSize - at);
             int i = Array.BinarySearch(_indices, chunk);
-            if (i >= 0) _chunks[i].AsSpan(at, n).CopyTo(destination);
+            if (i >= 0) Chunk(i).Slice(at, n).CopyTo(destination);
             else destination[..n].Clear();
             destination = destination[n..];
             address += n;
@@ -260,8 +306,7 @@ public sealed class SnapshotMemory
     {
         long size = (long)memory.Size;
         long pages = Math.Min(Math.Min(freeBits, size / Page), (long)free.Length * 8);
-        var indices = new List<int>();
-        var chunks = new List<byte[]>();
+        var kept = new Builder();
         long freePages = 0;
         byte* p = memory.Pointer;
         for (long c = 0, count = size / ChunkSize; c < count; c++)
@@ -281,25 +326,25 @@ public sealed class SnapshotMemory
             if (freeMask == 0)
             {
                 if (source.IndexOfAnyExcept((byte)0) < 0) continue;
-                indices.Add((int)c);
-                chunks.Add(source.ToArray());
+                source.CopyTo(kept.Add((int)c));
                 continue;
             }
-            byte[]? copy = null;
+            Span<byte> copy = default;
             for (int pg = 0; pg < PagesPerChunk; pg++)
             {
                 if ((freeMask & (1 << pg)) != 0) continue;
                 var page = source.Slice(pg * Page, Page);
                 if (page.IndexOfAnyExcept((byte)0) < 0) continue;
-                copy ??= new byte[ChunkSize];
-                page.CopyTo(copy.AsSpan(pg * Page));
+                if (copy.IsEmpty)
+                {
+                    copy = kept.Add((int)c);
+                    copy.Clear();
+                }
+                page.CopyTo(copy[(pg * Page)..]);
             }
-            if (copy is null) continue;
-            indices.Add((int)c);
-            chunks.Add(copy);
         }
         freeBytes = freePages * Page;
-        return new SnapshotMemory(size, [.. indices], [.. chunks]);
+        return kept.Build(size);
     }
 
     /// <summary>
@@ -324,15 +369,9 @@ public sealed class SnapshotMemory
         // the chunks each (most of a copy's time is the system giving the memory its pages, which it does for the
         // threads side by side). A small snapshot is not worth the threads' start.
         int threads = Math.Min(Math.Min(Environment.ProcessorCount, 4), _indices.Length / ParallelChunks);
-        if (threads <= 1)
-        {
-            CopyChunks(p, 0, _indices.Length);
-            return;
-        }
-        int share = (_indices.Length + threads - 1) / threads;
+        int share = (_indices.Length + Math.Max(1, threads) - 1) / Math.Max(1, threads);
         nint memoryBase = (nint)p;
-        Parallel.For(0, threads, new ParallelOptions { MaxDegreeOfParallelism = threads },
-            t => CopyChunks((byte*)memoryBase, t * share, Math.Min(_indices.Length, (t + 1) * share)));
+        Shares.Run(threads, t => CopyChunks((byte*)memoryBase, t * share, Math.Min(_indices.Length, (t + 1) * share)));
     }
 
     // (a thread for at least 4 MiB)
@@ -341,7 +380,43 @@ public sealed class SnapshotMemory
     private unsafe void CopyChunks(byte* memory, int from, int to)
     {
         for (int i = from; i < to; i++)
-            _chunks[i].CopyTo(new Span<byte>(memory + (long)_indices[i] * ChunkSize, ChunkSize));
+            Chunk(i).CopyTo(new Span<byte>(memory + (long)_indices[i] * ChunkSize, ChunkSize));
+    }
+}
+
+/// <summary>
+/// Work in shares that run side by side, on threads of their own for as long as the work takes. For a few
+/// milliseconds of work at a machine's start: the thread pool and <c>Parallel</c> take longer than that to get
+/// going when it is a process's first use of them (15 to 30 ms for a first <c>Parallel.For</c> in a process that
+/// has just started), and a thread starts in a tenth of a millisecond.
+/// </summary>
+internal static class Shares
+{
+    /// <summary>Runs <paramref name="share"/> for 0 to <paramref name="count"/> - 1, the last on the calling thread, and returns when all are done (at most one share: on the calling thread alone).</summary>
+    /// <exception cref="AggregateException">Shares threw.</exception>
+    public static void Run(int count, Action<int> share)
+    {
+        if (count <= 1)
+        {
+            share(0);
+            return;
+        }
+        var threads = new Thread[count - 1];
+        var failures = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+        for (int t = 0; t < threads.Length; t++)
+        {
+            int index = t;
+            threads[t] = new Thread(() =>
+            {
+                try { share(index); }
+                catch (Exception e) { failures.Enqueue(e); }
+            }) { IsBackground = true, Name = "Rulidot share" };
+            threads[t].Start();
+        }
+        try { share(count - 1); }
+        catch (Exception e) { failures.Enqueue(e); }
+        foreach (var thread in threads) thread.Join();
+        if (!failures.IsEmpty) throw new AggregateException(failures);
     }
 }
 
