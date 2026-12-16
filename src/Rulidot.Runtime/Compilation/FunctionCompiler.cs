@@ -44,6 +44,7 @@ internal sealed partial class FunctionCompiler
     private readonly Dictionary<(ValType, int), LocalBuilder> _temps = [];
     private LocalBuilder? _ea;
     private LocalBuilder? _memBase; // of a guarded memory, loaded at the method's entry
+    private int _stateArg = -1; // WasmStateMode.Argument: the index of the method's last parameter, the instance's state
     private bool _unreachable;
     private int _skipDepth;
     // Smaller IL for an instruction whose only consumer follows it. The opcode byte after the instruction being
@@ -77,8 +78,46 @@ internal sealed partial class FunctionCompiler
         _localTypes = [.. type.Params, .. body.Locals];
         // (a function may declare many more locals than it uses)
         _locals = new LocalBuilder?[body.Locals.Length];
+        if (_ctx.StateMode == WasmStateMode.Argument) _stateArg = _paramCount;
         Scan();
         if (_usesMemory) EmitMemoryBase();
+    }
+
+    // ---- The instance's state: static fields, or the fields of the object that is the method's last argument ----
+
+    /// <summary>Pushes the instance's state object (<see cref="WasmStateMode.Argument"/>).</summary>
+    private void EmitState() => EmitLoadArgument(_stateArg);
+
+    /// <summary>Pushes the state object as the last argument of a call of one of the module's functions, where they take one.</summary>
+    private void EmitStateArgument()
+    {
+        if (_ctx.StateMode == WasmStateMode.Argument) EmitState();
+    }
+
+    private void EmitLoadState(FieldInfo field)
+    {
+        if (_ctx.StateMode == WasmStateMode.Static)
+        {
+            _il.Emit(OpCodes.Ldsfld, field);
+            return;
+        }
+        EmitState();
+        _il.Emit(OpCodes.Ldfld, field);
+    }
+
+    /// <summary>Stores the value on the stack, of type <paramref name="type"/>, in a field of the state.</summary>
+    private void EmitStoreState(FieldInfo field, ValType type)
+    {
+        if (_ctx.StateMode == WasmStateMode.Static)
+        {
+            _il.Emit(OpCodes.Stsfld, field);
+            return;
+        }
+        var tmp = Temp(type, 0);
+        _il.Emit(OpCodes.Stloc, tmp);
+        EmitState();
+        _il.Emit(OpCodes.Ldloc, tmp);
+        _il.Emit(OpCodes.Stfld, field);
     }
 
     /// <summary>The IL local of a Wasm local that is not a parameter.</summary>
@@ -530,7 +569,7 @@ internal sealed partial class FunctionCompiler
     private void EmitMemoryBase()
     {
         _memBase = _il.DeclareLocal(typeof(nint));
-        _il.Emit(OpCodes.Ldsfld, _ctx.MemField);
+        EmitLoadState(_ctx.MemField);
         _il.Emit(OpCodes.Stloc, _memBase);
     }
 
@@ -595,13 +634,13 @@ internal sealed partial class FunctionCompiler
             _il.Emit(OpCodes.Add);
             size = 8;
         }
-        _il.Emit(OpCodes.Ldsfld, _ctx.MemLimitFields[SizeLog2(size)]);
+        EmitLoadState(_ctx.MemLimitFields[SizeLog2(size)]);
         _il.Emit(OpCodes.Ble_Un, ok);
         _il.Emit(OpCodes.Ldloc, ea);
         _il.Emit(OpCodes.Call, CompilationContext.Op("OutOfBounds"));
         _il.Emit(OpCodes.Throw);
         _il.MarkLabel(ok);
-        _il.Emit(OpCodes.Ldsfld, _ctx.MemField);
+        EmitLoadState(_ctx.MemField);
         _il.Emit(OpCodes.Ldloc, ea);
         _il.Emit(OpCodes.Conv_U);
         _il.Emit(OpCodes.Add);
@@ -946,12 +985,12 @@ internal sealed partial class FunctionCompiler
                 Push(_localTypes[ins.Imm]);
                 break;
             case 0x23: // global.get
-                _il.Emit(OpCodes.Ldsfld, _ctx.GlobalFields[ins.Imm]);
+                EmitLoadState(_ctx.GlobalFields[ins.Imm]);
                 Push(_ctx.Module.GetGlobalType((int)ins.Imm).Type);
                 break;
             case 0x24: // global.set
                 Pop(_ctx.Module.GetGlobalType((int)ins.Imm).Type);
-                _il.Emit(OpCodes.Stsfld, _ctx.GlobalFields[ins.Imm]);
+                EmitStoreState(_ctx.GlobalFields[ins.Imm], _ctx.Module.GetGlobalType((int)ins.Imm).Type);
                 break;
 
             // loads
@@ -982,7 +1021,7 @@ internal sealed partial class FunctionCompiler
             case 0x3E: EmitStore(in ins, 4, OpCodes.Stind_I4, I64, OpCodes.Conv_I4); break;
 
             case 0x3F: // memory.size
-                _il.Emit(OpCodes.Ldsfld, _ctx.MemSizeField);
+                EmitLoadState(_ctx.MemSizeField);
                 _il.Emit(OpCodes.Ldc_I4_S, (sbyte)16);
                 _il.Emit(OpCodes.Shr_Un);
                 _il.Emit(OpCodes.Conv_I4);
@@ -990,7 +1029,7 @@ internal sealed partial class FunctionCompiler
                 break;
             case 0x40: // memory.grow
                 Pop(I32);
-                _il.Emit(OpCodes.Ldsfld, _ctx.MemSizeField);
+                EmitLoadState(_ctx.MemSizeField);
                 _il.Emit(OpCodes.Call, CompilationContext.Op("MemoryGrow"));
                 Push(I32);
                 break;
@@ -1161,29 +1200,29 @@ internal sealed partial class FunctionCompiler
             // bulk memory
             case 0xFC08: // memory.init
                 Pop(I32); Pop(I32); Pop(I32);
-                _il.Emit(OpCodes.Ldsfld, _ctx.PassiveDataField);
+                EmitLoadState(_ctx.PassiveDataField);
                 _il.Emit(OpCodes.Ldc_I4, (int)ins.Imm);
                 _il.Emit(OpCodes.Ldelem_Ref);
-                _il.Emit(OpCodes.Ldsfld, _ctx.MemField);
-                _il.Emit(OpCodes.Ldsfld, _ctx.MemSizeField);
+                EmitLoadState(_ctx.MemField);
+                EmitLoadState(_ctx.MemSizeField);
                 _il.Emit(OpCodes.Call, CompilationContext.Op("MemoryInit"));
                 break;
             case 0xFC09: // data.drop
-                _il.Emit(OpCodes.Ldsfld, _ctx.PassiveDataField);
+                EmitLoadState(_ctx.PassiveDataField);
                 _il.Emit(OpCodes.Ldc_I4, (int)ins.Imm);
                 _il.Emit(OpCodes.Ldnull);
                 _il.Emit(OpCodes.Stelem_Ref);
                 break;
             case 0xFC0A: // memory.copy
                 Pop(I32); Pop(I32); Pop(I32);
-                _il.Emit(OpCodes.Ldsfld, _ctx.MemField);
-                _il.Emit(OpCodes.Ldsfld, _ctx.MemSizeField);
+                EmitLoadState(_ctx.MemField);
+                EmitLoadState(_ctx.MemSizeField);
                 _il.Emit(OpCodes.Call, CompilationContext.Op("MemoryCopy"));
                 break;
             case 0xFC0B: // memory.fill
                 Pop(I32); Pop(I32); Pop(I32);
-                _il.Emit(OpCodes.Ldsfld, _ctx.MemField);
-                _il.Emit(OpCodes.Ldsfld, _ctx.MemSizeField);
+                EmitLoadState(_ctx.MemField);
+                EmitLoadState(_ctx.MemSizeField);
                 _il.Emit(OpCodes.Call, CompilationContext.Op("MemoryFill"));
                 break;
 
@@ -1206,6 +1245,7 @@ internal sealed partial class FunctionCompiler
     {
         var ft = _ctx.Module.GetFunctionType(funcIndex);
         for (int i = ft.Params.Length - 1; i >= 0; i--) Pop(ft.Params[i]);
+        EmitStateArgument();
         _il.Emit(OpCodes.Call, _ctx.Functions[funcIndex]);
         foreach (var r in ft.Results) Push(r);
     }
@@ -1229,6 +1269,7 @@ internal sealed partial class FunctionCompiler
     private void EmitReturnCall(int funcIndex)
     {
         EmitTailCallArguments(_ctx.Module.GetFunctionType(funcIndex));
+        EmitStateArgument();
         _il.Emit(OpCodes.Tailcall);
         _il.Emit(OpCodes.Call, _ctx.Functions[funcIndex]);
         _il.Emit(OpCodes.Ret);
@@ -1249,7 +1290,8 @@ internal sealed partial class FunctionCompiler
         // empty entry has a type ID that is no function's). Its address stays on the stack for the entry point.
         var fail = _il.DefineLabel();
         var ok = _il.DefineLabel();
-        _il.Emit(OpCodes.Ldsfld, _ctx.TableField);
+        EmitStateArgument(); // (below the entry's address, which is computed next)
+        EmitLoadState(_ctx.TableField);
         _il.Emit(OpCodes.Ldloc, idx);
         _il.Emit(OpCodes.Conv_U);
         _il.Emit(OpCodes.Ldc_I4_4); // FunctionTable.EntryShift
@@ -1267,7 +1309,7 @@ internal sealed partial class FunctionCompiler
         _il.MarkLabel(fail);
         _il.Emit(OpCodes.Pop);
         _il.Emit(OpCodes.Ldloc, idx);
-        _il.Emit(OpCodes.Ldsfld, _ctx.TableField);
+        EmitLoadState(_ctx.TableField);
         _il.Emit(OpCodes.Ldc_I4, _ctx.TableSize);
         _il.Emit(OpCodes.Call, CompilationContext.Op("IndirectCallTrap"));
         _il.Emit(OpCodes.Throw);
@@ -1275,7 +1317,10 @@ internal sealed partial class FunctionCompiler
         _il.Emit(OpCodes.Ldind_I);
         if (tail) _il.Emit(OpCodes.Tailcall);
         _il.EmitCalli(OpCodes.Calli, CallingConventions.Standard,
-            CompilationContext.ReturnType(ft), CompilationContext.ParamTypes(ft), null);
+            CompilationContext.ReturnType(ft),
+            // (the state as an object: a call site's signature of its own cannot name the state class while the
+            // class is being built, a saved assembly then has no type there, and to the call the two are the same)
+            _ctx.StateMode == WasmStateMode.Argument ? [.. CompilationContext.ParamTypes(ft), typeof(object)] : CompilationContext.ParamTypes(ft), null);
         if (tail) _il.Emit(OpCodes.Ret);
         else foreach (var r in ft.Results) Push(r);
     }

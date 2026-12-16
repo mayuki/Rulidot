@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -23,6 +24,28 @@ public unsafe class KernelContractTests
     private const uint Svc = 0xD4000001, Brk7 = 0xD42000E0, Udf = 0, Self = 0x14000000, Nop = 0xD503201F;
     private const uint LdrX1AtX2 = 0xF9400041, StrX1AtX2 = 0xF9000041, AddX0X0One = 0x91000400, LdxrX1AtX2 = 0xC85F7C41;
     private static uint MovzX(int d, int value) => 0xD2800000 | (uint)value << 5 | (uint)d;
+
+    /// <summary>
+    /// Every function of the contract is answered in each of the ways a kernel calls its CPU by: as a static
+    /// method (a kernel of one CPU whose assembly holds its CPU), as a method of an instance's object (an SMP
+    /// kernel, whose code is one for its CPUs and calls the object that each instance has), and as a delegate by
+    /// its name (a kernel that a host binds), with one signature. A function that one of them lacks is a kernel
+    /// that cannot be compiled that way: its import has nothing to call.
+    /// </summary>
+    [Fact]
+    public void EveryFunctionOfTheContractIsAnsweredInEachWay()
+    {
+        const BindingFlags Declared = BindingFlags.Public | BindingFlags.DeclaredOnly;
+        static string Signature(string name, MethodInfo m) => $"{m.ReturnType} {name}({string.Join(", ", m.GetParameters().Select(p => p.ParameterType))})";
+        static string[] Functions(Type type, BindingFlags kind)
+            => [.. type.GetMethods(Declared | kind).Where(m => m.Name.StartsWith("kw_", StringComparison.Ordinal)).Select(m => Signature(m.Name, m)).Order(StringComparer.Ordinal)];
+
+        string[] statics = Functions(typeof(KwEmu), BindingFlags.Static);
+        Assert.NotEmpty(statics);
+        Assert.Equal(statics, Functions(typeof(KwEmu.Part), BindingFlags.Instance));
+        var part = (KwEmu.Part)KwEmu.Open();
+        Assert.Equal(statics, part.Imports.Select(i => Signature(i.Key, i.Value.GetType().GetMethod("Invoke")!)).Order(StringComparer.Ordinal));
+    }
 
     /// <summary>A kernel's memory with its CPU: a root table, a struct kw_cpu, a struct kw_regs.</summary>
     private sealed class Machine : IDisposable
@@ -122,6 +145,9 @@ public unsafe class KernelContractTests
         }
 
         public void SetSpace(ulong root) => ((Action<long, long>)_imports["kw_set_pgd"])(Cpu, (long)root);
+        /// <summary>kw_flush_icache: the kernel has given the page of its memory other contents.</summary>
+        public void Wrote(ulong physical) => ((Action<long, long, long>)_imports["kw_flush_icache"])(Cpu, (long)physical, 4096);
+
         public void Flush(ulong start, ulong end) => ((Action<long, long, long>)_imports["kw_flush_tlb_range"])(Cpu, (long)start, (long)end);
         public void FlushAll() => ((Action<long>)_imports["kw_flush_tlb_all"])(Cpu);
 
@@ -208,19 +234,32 @@ public unsafe class KernelContractTests
         *m.At(page + 0x128) = 77;
         Expect(Read);                                                   // an entry that is none
         *m.Entry(DataAt) = page >> 12 << 10 | V | R | U;
-        Expect(Read);                                                   // not marked as accessed
-        Assert.Equal(CodeAt, m.Pc);
-        *m.Entry(DataAt) |= A;
+        // An entry that allows the access and is not marked as accessed, or for a store as written: a CPU may mark
+        // it itself, as the engine does, or have the kernel do it at a fault, as the virtual machine does
+        // (the contract's version 5)
+        bool marks = how == "engine";
+        if (!marks)
+        {
+            Expect(Read);                                               // not marked as accessed
+            Assert.Equal(CodeAt, m.Pc);
+            *m.Entry(DataAt) |= A;
+        }
         Expect(Write);                                                  // the load goes, and the store may not write
         Assert.Equal(77UL, m.X[1]);
         Assert.Equal(CodeAt + 4, m.Pc);
+        Assert.NotEqual(0UL, *m.Entry(DataAt) & A);
+        Assert.Equal(0UL, *m.Entry(DataAt) & D);                        // (a load marks nothing as written)
         *m.Entry(DataAt) |= W;
-        Expect(Write);                                                  // not marked as written
-        *m.Entry(DataAt) |= D;
+        if (!marks)
+        {
+            Expect(Write);                                              // not marked as written
+            *m.Entry(DataAt) |= D;
+        }
         m.X[1] = 78;
         // (an entry that gains a permission needs no flush by the contract: the kernel answers such a fault again)
         Assert.Equal(Syscall, m.RunOn());
         Assert.Equal(78UL, *m.At(page + 0x128));
+        Assert.NotEqual(0UL, *m.Entry(DataAt) & D);
     }
 
     [Theory, MemberData(nameof(Ways))]
@@ -313,11 +352,15 @@ public unsafe class KernelContractTests
         {
             ulong at = DataAt + (ulong)i * 4096;
             (m.Pc, m.X[2]) = (CodeAt, at);
-            bool reads = i is 1 or 2 or 6;
+            // (an entry that lacks only its mark of an access or of a store: the engine sets it, the virtual
+            // machine has the kernel set it at a fault)
+            bool marks = how == "engine";
+            bool reads = i is 1 or 2 or 6 || (marks && i == 3);
             Assert.Equal(reads ? Syscall : Fault, m.RunOn());
             (m.Pc, m.X[2]) = (CodeAt + 8, at);
-            Assert.Equal(i == 6 ? Syscall : Fault, m.RunOn());
-            if (i != 6) Assert.Equal((Write, at >> 12), (m.EventAccess, m.EventAddress >> 12));
+            bool writes = i == 6 || (marks && i is 2 or 3);
+            Assert.Equal(writes ? Syscall : Fault, m.RunOn());
+            if (!writes) Assert.Equal((Write, at >> 12), (m.EventAccess, m.EventAddress >> 12));
         }
     }
 
@@ -459,16 +502,18 @@ public unsafe class KernelContractTests
     }
 
     [Theory, MemberData(nameof(Ways))]
-    public void CodeThatTheKernelWritesRunsAfterTheFlush(string how)
+    public void CodeThatTheKernelWritesRunsOnceItSaysSoOfThePage(string how)
     {
         using var m = new Machine(how);
         m.Program(MovzX(0, 1), Svc);
-        uint* code = (uint*)m.At(*m.Entry(CodeAt) >> 10 << 12);
+        ulong page = *m.Entry(CodeAt) >> 10 << 12;
+        uint* code = (uint*)m.At(page);
         for (int i = 1; i < 50; i++)
         {
             m.Pc = CodeAt;
             code[0] = MovzX(0, i);
-            m.Flush(CodeAt, CodeAt + 4096);
+            // (kw_flush_icache, by the page of memory: a flush of the mapping says nothing of it since version 5)
+            m.Wrote(page);
             Assert.Equal(Syscall, m.RunOn());
             Assert.Equal((ulong)i, m.X[0]);
         }

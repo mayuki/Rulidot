@@ -34,6 +34,16 @@ public unsafe interface IGuestPages
     (nint Address, ulong Bytes) Memory => default;
 
     /// <summary>
+    /// The next <see cref="ResolveData"/> or <see cref="ResolveExec"/> is for an access that the guest makes now
+    /// (set, and cleared again, around that one call). Page tables that keep an accessed and a dirty bit for their
+    /// owner may then give an entry that allows the access the bit it lacks (the accessed bit; for a store, the
+    /// dirty bit), as hardware that keeps those bits does, where they would otherwise say "no page" and have the
+    /// owner set the bit at a fault. A walk made for anything else (what an address space had in use, a look
+    /// ahead) changes nothing.
+    /// </summary>
+    bool Accessing { set { } }
+
+    /// <summary>
     /// The guest's page tables themselves, where they are in <see cref="Memory"/> in the form of the kernel's contract with
     /// its CPU (include/kw_emu.h, Sv48): the physical address of the first, and where in the memory physical address 0
     /// is. For a virtual machine that walks them itself (<see cref="CpuEngineOptions.Hypervisor"/> on Windows on Arm).
@@ -198,6 +208,16 @@ public sealed class CpuEngineOptions
     public bool Complete { get; init; }
     /// <summary>Read the interrupt word at every block (several CPUs); false: only the budget ends a slice.</summary>
     public bool PollInterrupts { get; init; }
+    /// <summary>
+    /// A flush (<see cref="CpuEngine.FlushRange"/>, <see cref="CpuEngine.FlushAll"/>) is also the word of whoever
+    /// owns the guest's memory that it may have written code there itself: a page of code whose address a flush
+    /// has named is compared with what its blocks were made from before they run again. That is the contract of a
+    /// kernel that has no other way to say it, and it costs a comparison of the page for every page of code in
+    /// every new process, and for all of them after every fork. False: a flush speaks of mappings alone, and the
+    /// owner says by <see cref="CpuEngine.ContentsChanged"/> which pages of its memory it has given other contents
+    /// (the kernel's kw_flush_icache); the blocks of the others are what they were.
+    /// </summary>
+    public bool FlushesTellContents { get; init; } = true;
     /// <summary>
     /// The engines of the other CPUs on this memory, and this one's place among them; null: one CPU. With it an
     /// atomic instruction is one locked instruction of the host, a store-exclusive is a compare-and-swap against
@@ -1547,8 +1567,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         ulong low = address - BounceBefore, boundary = (address | 0xFFF) + 1;
         if (address + (ulong)size <= boundary || low >> 12 != address >> 12) return 0;
+        _pages.Accessing = true;
         byte* first = address >> 48 == 0 ? _pages.ResolveData(address >> 12, write) : null;
+        _pages.Accessing = true;
         byte* second = boundary >> 48 == 0 ? _pages.ResolveData(boundary >> 12, write) : null;
+        _pages.Accessing = false;
         if (first == null || second == null) return 0;
         PageCode? page = PageAt(pc >> 12);
         if (page is null) return 0;
@@ -1645,7 +1668,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         _refills++;
         Slot(index) = 0;
+        _pages.Accessing = true;
         byte* source = vpage >> 36 == 0 ? _pages.ResolveExec(vpage) : null;
+        _pages.Accessing = false;
         if (source == null) return null;
         // (the slot's own page of before, nearly every time: an address space that had its turn again)
         PageCode? page = _slotPage[index];
@@ -1667,11 +1692,12 @@ public sealed unsafe partial class CpuEngine : IDisposable
         else
         {
             // The page's blocks may run again. They were compared with the page, and no store has come to it by
-            // the engine since (it is in no write TLB), nor a flush of the kernel's to this address, which is how
-            // the kernel says that it wrote there itself: then they are what they were. Else they are compared
-            // now, and stores into the page come by the engine again.
+            // the engine since (it is in no write TLB), nor the kernel's word that it wrote there itself: then
+            // they are what they were. Else they are compared now, and stores into the page come by the engine
+            // again. The kernel's word is ContentsChanged, which ends "compared"; or, of a kernel that has no
+            // such word (CpuEngineOptions.FlushesTellContents), any flush that named this address.
             SourcePage of = page.Of;
-            if (!of.Compared || of.ComparedAt < _flushedAllAt || of.ComparedAt < _flushedAt[vpage & 0xFFFF])
+            if (!of.Compared || (Opt.FlushesTellContents && (of.ComparedAt < _flushedAllAt || of.ComparedAt < _flushedAt[vpage & 0xFFFF])))
             {
                 Validate(of, source);
                 if ((page.Blocks.Count != 0 || of.Ops != 0) && AddCodeSource(page)) Protect(source);
@@ -2219,7 +2245,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private bool FillTlb(ulong address, bool write)
     {
         ulong vpage = address >> 12;
+        _pages.Accessing = true;
         byte* page = vpage >> 36 == 0 ? _pages.ResolveData(vpage, write) : null;
+        _pages.Accessing = false;
         if (page == null) { _noPage = true; return false; }
         if (write && IsCodeSource(page)) Unprotect(page);
         byte life = _lives.Ask(vpage);
@@ -2635,6 +2663,40 @@ public sealed unsafe partial class CpuEngine : IDisposable
         int index = (int)(vpage & (SlotCount - 1));
         if (_slotPage[index] is { } p && p.Vpage == vpage && p.Source != page) Slot(index) = 0;
     }
+
+    /// <summary>
+    /// Whoever owns the guest's memory has given this page of it other contents than it had, by writes of its own
+    /// (a page it freed and has made another's; a debugger's write into code), or may have: what was made from the
+    /// page is compared with it before it runs again, on every CPU. (The kernel's kw_flush_icache. A kernel says it
+    /// when it maps a page for execution whose contents it has made since it last said so, as arm64's kernel
+    /// decides what its instruction cache has not seen: PG_dcache_clean.) Code of the page that is running goes on
+    /// until it leaves the page, as after a store of another CPU's: what hardware leaves to IC IVAU.
+    /// </summary>
+    public void ContentsChanged(byte* page)
+    {
+        _contentsChanged++;
+        if (RunsUnchanged)
+        {
+            // (the guest's code as it is, in a virtual machine: what the processor has of the page's code goes. On
+            // Windows on Arm the machine walks the guest's tables itself, and all it holds goes: not run yet there)
+            if (_machine is not null) _machine.Clear(); else _apple!.FlushCode();
+            return;
+        }
+        if (_bySource.TryGetValue((nint)page, out SourcePage? of))
+        {
+            of.Compared = false;
+            foreach (PageCode p in of.Codes)
+            {
+                int index = (int)(p.Vpage & (SlotCount - 1));
+                if (_slotPage[index] == p) Slot(index) = 0;
+            }
+        }
+        Opt.Peers?.Announce(this, (nint)page);
+    }
+
+    private long _contentsChanged;
+    /// <summary>How often <see cref="ContentsChanged"/> was said of a page.</summary>
+    public long ContentsChangedCount => _contentsChanged;
 
     private void FreeSnapshots()
     {

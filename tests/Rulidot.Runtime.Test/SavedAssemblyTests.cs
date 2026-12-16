@@ -41,6 +41,80 @@ public class SavedAssemblyTests
         if (!Guarded) AssertTrap(() => instance.GetFunction<Func<int, int>>("load")(65535), "out of bounds");
     }
 
+    /// <summary>
+    /// A function's method is looked up when it is asked for, in the class the compiler put it in: with classes
+    /// of two functions, an exported function of every class is found, compiled or saved, and the table calls the
+    /// functions that the element segment names (the others' addresses are not taken).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FunctionsAreFoundInTheirClassesWhenAskedFor(bool saved)
+    {
+        var b = new WasmModuleBuilder().Table(3);
+        int unary = b.Type(I32, I32);
+        int host = b.ImportFunction("host", "twice", I32, I32);
+        var functions = new int[7];
+        for (int i = 0; i < functions.Length; i++)
+        {
+            int add = i * 10;
+            functions[i] = b.Function(I32, I32, c => c.Get(0).I32(add).Op(Op.I32Add));
+            b.Export($"f{i}", functions[i]);
+        }
+        // (an imported function, and functions of the first and of the last class, in the table)
+        b.Elements(0, host, functions[0], functions[6]);
+        b.Export("through", b.Function(I32I32, I32, c => c.Get(1).Get(0).CallIndirect(unary)));
+        var module = WasmModule.Parse(b.Build());
+        var options = new WasmCompilerOptions { FunctionsPerClass = 2, AssemblyName = $"Rulidot.Test.Classes{(saved ? "Saved" : "")}", GuardedMemory = Guarded };
+
+        CompiledModule compiled;
+        if (saved)
+        {
+            using var stream = new MemoryStream();
+            WasmCompiler.Save(module, stream, options);
+            stream.Position = 0;
+            compiled = WasmCompiler.Load(module, new System.Runtime.Loader.AssemblyLoadContext(options.AssemblyName, isCollectible: true).LoadFromStream(stream));
+        }
+        else compiled = WasmCompiler.Compile(module, options);
+        Assert.Equal(4, compiled.FunctionClasses.Count);
+        for (int i = 0; i < functions.Length; i++)
+        {
+            var method = compiled.GetFunctionMethod(functions[i]);
+            Assert.Equal(compiled.FunctionClasses[i / 2], method.DeclaringType);
+            Assert.Same(method, compiled.GetFunctionMethod(functions[i]));
+        }
+        Assert.Equal(compiled.StateType, compiled.GetFunctionMethod(host).DeclaringType);
+
+        var instance = WasmInstance.Instantiate(compiled, new WasmImports().AddFunction("host", "twice", (Func<int, int>)(x => x * 2)));
+        for (int i = 0; i < functions.Length; i++) Assert.Equal(5 + i * 10, instance.GetFunction<Func<int, int>>($"f{i}")(5));
+        var through = instance.GetFunction<Func<int, int, int>>("through");
+        Assert.Equal(10, through(0, 5));
+        Assert.Equal(5, through(1, 5));
+        Assert.Equal(65, through(2, 5));
+    }
+
+    /// <summary>The ID is of the module and the compiler, whoever asks and however many threads hash: the same for a module parsed twice, another for another module.</summary>
+    [Fact]
+    public void TheCompilationIdIsOfTheModulesBytes()
+    {
+        static WasmModule Module(int size, byte fill)
+        {
+            var b = new WasmModuleBuilder().Memory(64);
+            byte[] data = new byte[size];
+            data.AsSpan().Fill(fill);
+            b.ActiveData(0, data);
+            b.Export("f", b.Function(None, I32, c => c.I32(1)));
+            return WasmModule.Parse(b.Build());
+        }
+        // (three mebibytes and a bit: hashed in pieces, on more than one thread where there are processors)
+        string id = WasmCompiler.GetCompilationId(Module(3 * 1024 * 1024 + 17, 1));
+        Assert.Equal(64, id.Length);
+        Assert.Equal(id, WasmCompiler.GetCompilationId(Module(3 * 1024 * 1024 + 17, 1)));
+        Assert.NotEqual(id, WasmCompiler.GetCompilationId(Module(3 * 1024 * 1024 + 17, 2)));
+        Assert.NotEqual(id, WasmCompiler.GetCompilationId(Module(3 * 1024 * 1024 + 18, 1)));
+        Assert.NotEqual(WasmCompiler.GetCompilationId(Module(16, 1)), WasmCompiler.GetCompilationId(Module(16, 2)));
+    }
+
     [Fact]
     public void SavedAssemblyInfoIsReadWithoutLoadingTheAssembly()
     {

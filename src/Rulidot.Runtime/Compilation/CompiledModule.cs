@@ -7,28 +7,33 @@ namespace Rulidot.Runtime.Compilation;
 public sealed class CompiledModule
 {
     private const BindingFlags StaticPublic = BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly;
-    private readonly Dictionary<string, MethodInfo> _methodsByName;
+    private const BindingFlags AnyPublic = StaticPublic | BindingFlags.Instance;
+    // A function's method is looked up when it is asked for (the start function, the exports a host calls), and
+    // kept. A kernel has 14,000 functions and a host calls a dozen: a MethodInfo for each, made when the assembly
+    // was bound to its module, was most of what binding took (10 ms and more of every process's first machine)
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, MethodInfo> _methods = new();
+    private readonly int _functionsPerClass;
     private int _instantiated;
 
     internal CompiledModule(WasmModule module, Type stateType, Type[] functionClasses, int[] canonicalTypeIds,
-        Type[] importDelegateTypes, FunctionNames names, WasmTypeRegistry typeRegistry)
+        Type[] importDelegateTypes, FunctionNames names, WasmTypeRegistry typeRegistry, int functionsPerClass)
     {
         TypeRegistry = typeRegistry;
         Module = module;
         StateType = stateType;
+        // (a static class is abstract and sealed; with a state object per instance, the class is one to make objects of)
+        StateMode = stateType.IsAbstract ? WasmStateMode.Static : WasmStateMode.Argument;
         FunctionClasses = functionClasses;
         CanonicalTypeIds = canonicalTypeIds;
         ImportDelegateTypes = importDelegateTypes;
         Names = names;
-        _methodsByName = new Dictionary<string, MethodInfo>(StringComparer.Ordinal);
-        foreach (var m in stateType.GetMethods(StaticPublic)) _methodsByName.TryAdd(m.Name, m);
-        foreach (var c in functionClasses)
-            foreach (var m in c.GetMethods(StaticPublic))
-                if (m.Name != WasmCompiler.FillMethodName) _methodsByName[m.Name] = m;
+        _functionsPerClass = Math.Max(1, functionsPerClass);
     }
 
     public WasmModule Module { get; }
     public Type StateType { get; }
+    /// <summary>Where the code keeps its instance's state: in static fields, the module has one instance at a time; in an object per instance, any number.</summary>
+    public WasmStateMode StateMode { get; }
     public IReadOnlyList<Type> FunctionClasses { get; }
     public int[] CanonicalTypeIds { get; }
     public Type[] ImportDelegateTypes { get; }
@@ -54,17 +59,47 @@ public sealed class CompiledModule
     public int TableSize => Module.Tables.Count > 0 ? checked((int)Module.Tables[0].Limits.Min) : 0;
 
     public FieldInfo StateField(string name)
-        => StateType.GetField(name, StaticPublic) ?? throw new MissingFieldException(StateType.FullName, name);
+        => StateType.GetField(name, AnyPublic) ?? throw new MissingFieldException(StateType.FullName, name);
 
-    public MethodInfo GetFunctionMethod(int funcIndex)
-        => _methodsByName.TryGetValue(Names[funcIndex], out var m)
-            ? m
-            : throw new MissingMethodException(StateType.FullName, Names[funcIndex]);
+    /// <summary>The method of a function, by its index in the module (imports first: their wrappers).</summary>
+    /// <exception cref="MissingMethodException">The assembly has no such method: it is not whole (trimmed, perhaps), though it says it was compiled from this module.</exception>
+    public MethodInfo GetFunctionMethod(int funcIndex) => _methods.GetOrAdd(funcIndex, FindFunctionMethod);
 
-    /// <summary>Generated code keeps its state in static fields, so each generated assembly backs exactly one instance.</summary>
+    private MethodInfo FindFunctionMethod(int funcIndex)
+    {
+        string name = Names[funcIndex];
+        int defined = funcIndex - Module.ImportedFunctionCount;
+        if (defined >= 0 && name != WasmCompiler.FillMethodName)
+        {
+            // In the class that the compiler put it in, where the classes are as large as this module was told
+            // (WasmCompilerOptions.FunctionsPerClass, which a saved assembly records); else in whichever has it
+            int expected = defined / _functionsPerClass;
+            if (expected < FunctionClasses.Count && Find(FunctionClasses[expected], name) is { } there) return there;
+            for (int c = FunctionClasses.Count - 1; c >= 0; c--)
+                if (c != expected && Find(FunctionClasses[c], name) is { } found) return found;
+        }
+        return Find(StateType, name) ?? throw new MissingMethodException(StateType.FullName, name);
+    }
+
+    private static MethodInfo? Find(Type type, string name)
+    {
+        try
+        {
+            return type.GetMethod(name, StaticPublic);
+        }
+        catch (AmbiguousMatchException)
+        {
+            return (MethodInfo)type.GetMember(name, MemberTypes.Method, StaticPublic)[0];
+        }
+    }
+
+    /// <summary>
+    /// Generated code that keeps its state in static fields backs exactly one instance
+    /// (<see cref="WasmStateMode.Static"/>); with a state object per instance there is no such limit.
+    /// </summary>
     internal void MarkInstantiated()
     {
-        if (Interlocked.Exchange(ref _instantiated, 1) != 0)
+        if (Interlocked.Exchange(ref _instantiated, 1) != 0 && StateMode == WasmStateMode.Static)
             throw new InvalidOperationException("this compiled module has already been instantiated; compile the module again for another instance");
     }
 

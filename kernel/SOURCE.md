@@ -38,7 +38,7 @@ assembly to be in.
 
 ## What is changed of upstream (`patches/`)
 
-Three things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
+Four things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
 memory for each CPU) one page where upstream has 9 MiB. kwemu keeps its TLBs, its decoded blocks and its JIT's
 tables there; this kernel's CPU keeps its own outside the kernel's memory and uses 144 bytes of the block (the
 public fields of `struct kw_cpu`, and the optional parts of the instruction set that the kernel left on, for a
@@ -55,8 +55,22 @@ And `0008` turns on Linux's free page reporting: `CONFIG_VIRTIO_BALLOON=y` in `k
 `CONFIG_PAGE_REPORTING`), by a patch to unkernel's Linux series after rlcdev's. The stock `virtio_balloon` driver
 then tells a host that offers a balloon over kwvirtio which blocks of pages are free, and Rulidot's host gives their
 memory back to the operating system ([../docs/architecture.md](../docs/architecture.md), Free page reporting); a
-host that does not offer it gets the kernel it had. Linux but those two, the base initramfs and everything else are
-as upstream has them.
+host that does not offer it gets the kernel it had.
+
+And `0009` is version 5 of the contract with the kernel's CPU (`KW_ABI_VERSION`), in the header and in a patch added
+to unkernel's Linux series (`arch/wasm`). A CPU that translates guest code may run what it made of a page's code only
+while the page holds that code, and upstream's kernel has one word for "I wrote code myself": a flush of the mapping,
+which it also makes for every page a fault maps, since a page that it freed and gave other contents arrives so. The
+CPU then compared every page of code with what it had made of it in every new process, and all of them after every
+fork. Now the kernel says which pages hold other contents: `kw_flush_icache(cpu, phys, size)`. It keeps a flag for
+the folios the CPU has been told of, as arm64's kernel does for its instruction cache (`PG_dcache_clean`, which is
+`PG_arch_1`: clear in a page that is allocated, cleared by `flush_dcache_folio()` where the kernel writes into a
+folio users may map), and tells a folio without it when `set_ptes()` maps it for a user to execute; ptrace's writes
+into code tell their page. A flush speaks of mappings alone, `update_mmu_cache_range()` calls nothing, and the CPU
+may set the accessed and dirty bits of an entry that allows the access it makes, where it raised a fault for the
+kernel to set them ([../docs/process-start-performance.md](../docs/process-start-performance.md), The kernel says
+which pages hold other code). kwemu does not answer this version; Rulidot's CPU answers no other. Linux but those
+three, the base initramfs and everything else are as upstream has them.
 
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next

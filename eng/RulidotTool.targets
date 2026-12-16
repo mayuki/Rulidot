@@ -34,6 +34,23 @@
     <PublishReadyToRun Condition="'$(PublishReadyToRun)' == ''">true</PublishReadyToRun>
   </PropertyGroup>
 
+  <!--
+    The kernel's CPU (Rulidot.Kernel.Cpu.dll) is a file beside the application, not a reference, so the publish
+    precompiled nothing of it. The kernel runs the copy of it that is in the kernel's own image, but that code uses
+    lists, dictionaries and sets of tuples and integers, whose code is the framework's: an instantiation of it over
+    such types belongs to no image unless one asked for it, and the runtime compiled some 190 of their methods as
+    every process's guest booted. With the CPU's assembly among those the single file precompiles, the composite
+    image has them, for whichever copy of the CPU asks.
+  -->
+  <Target Name="RulidotPrecompileKernelCpu" BeforeTargets="_PrepareForReadyToRunCompilation"
+          Condition="'$(RulidotSingleFile)' == 'true' and '$(PublishReadyToRun)' == 'true'">
+    <ItemGroup>
+      <ResolvedFileToPublish Condition="'%(Filename)%(Extension)' == 'Rulidot.Kernel.Cpu.dll'">
+        <PostprocessAssembly>true</PostprocessAssembly>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+
   <PropertyGroup>
     <RulidotKernelFilesDirectory>$(MSBuildThisFileDirectory)../kernel/</RulidotKernelFilesDirectory>
     <RulidotKernelCopyToOutputDirectory>Never</RulidotKernelCopyToOutputDirectory>
