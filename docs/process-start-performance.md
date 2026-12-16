@@ -384,6 +384,32 @@ median of five rounds and 0.97 by the least, every step printing the same.) Trie
 its TLB entries and its slot, which was 3 to 12% slower than leaving them to be asked for (most pages mapped
 around a fault are not used).
 
+The other workloads, the commit before and the kernel built from this one (its saved assembly with it) in turns,
+by `ab.py`: the median of each, and the least in brackets.
+
+| | Rounds | Before | Now | Now by before |
+|---|---|---|---|---|
+| Base shell: `/bin/true` | 5 | 133 µs (106) | 86 µs (86) | 0.65 |
+| `( : )` | 5 | 86 µs (66) | 60 µs (53) | 0.70 |
+| `x=$(echo x)` | 5 | 106 µs (86) | 66 µs (66) | 0.62 |
+| `echo x \| cat` | 5 | 313 µs (273) | 166 µs (160) | 0.53 |
+| `osb`: `fork`, exit, `wait` | 5 | 36.8 µs (33.7) | 33.7 µs (31.0) | 0.91 |
+| `fork` and `exec` of a static glibc program | 5 | 140 µs (118) | 115 µs (103) | 0.82 |
+| `vfork` and `exec` of it, `posix_spawn` of it | 5 | 95, 97 µs (84, 89) | 84, 84 µs (72, 77) | 0.89, 0.86 |
+| `getppid`, `write`, `sched_yield` | 5 | 127, 112, 147 ns | 126, 106, 146 ns | 0.99, 0.95, 0.99 |
+| Debian loops, once more | 7 | | | 0.46 to 0.96 (by the least: 0.52 to 0.88) |
+| .NET SDK script (`sdk-bench.sh`) | 4 | 47.2 s (45.2) | 44.3 s (42.3) | 0.94 |
+| its `build`, `build --no-incremental`, `restore` | 4 | 13.6, 12.8, 5.4 s | 13.0, 11.6, 5.0 s | 0.95, 0.91, 0.92 |
+| Node.js script (`node-bench.sh`) | 5 | 10.77 s (10.34) | 10.67 s (10.12) | 0.99 |
+| Shell loop, awk, sort, md5sum, gzip (`shell-work.sh`), second round | 5 | | | 0.97 to 1.03 |
+
+The Node.js script and the shell's workloads print the same on both in every round. `osb`'s small system calls are
+where they were; its `clock`, `read`, `stat`, `mprotect`, a page's first write and a pipe's round came out at 1.08
+to 1.22 by the median and within a twentieth by the least, which on this host says nothing either way. A first
+run of the Debian loops in that session, five rounds, had medians from 0.40 to 1.38 with the least of each loop
+alike: the seven rounds above were taken again for it and agree with the table before. Not run: a browser, and
+several CPUs (their tests pass).
+
 ## Reproducing
 
 ```bash
