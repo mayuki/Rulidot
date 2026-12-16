@@ -1,17 +1,18 @@
-using System.Diagnostics;
 using static WhpArm64.Native;
 
 namespace WhpArm64;
 
 /// <summary>
-/// A partition of one virtual processor that runs guest.asm: its memory, the stage 1 tables the guest's EL1 uses
-/// (every address the same as virtual and as guest physical), its system registers and the runs to an exit.
+/// A partition of one virtual processor or two that runs guest.asm: its memory and the stage 1 tables the guest's EL1 uses
+/// (every address the same as virtual and as guest physical). <see cref="Vcpu"/> is one of the processors.
 /// </summary>
 internal sealed unsafe class Machine : IDisposable
 {
     // Guest physical (and virtual) addresses
     public const ulong RamGpa = 0x4000_0000, RamSize = 0x0600_0000;
+    // Each processor has a mailbox page, and stacks that end below the first one's by its number
     public const ulong CodeOff = 0, MailboxOff = 0x1_0000, El1StackTopOff = 0x2_0000, El0StackTopOff = 0x3_0000;
+    public const ulong StackSize = 0x4000;
     public const ulong TablesOff = 0x10_0000, TablesSize = 0x10_0000;
     public const ulong FaultOff = 0x20_0000, FaultSize = 0x10_0000;
     public const ulong BufferOff = 0x200_0000, BufferSize = 0x400_0000;
@@ -19,8 +20,11 @@ internal sealed unsafe class Machine : IDisposable
     public const ulong ExitGpa = 0x1000_0000, DoneGpa = 0x1000_1000, ReportGpa = 0x1000_2000;
     // In the partition one page at a time, as the guest reads them
     public const ulong S2Gpa = 0x2000_0000, S2Size = 0x10_0000;
+    // The buffer again, through 2 MiB blocks in stage 1; and 64 MiB of the host's large pages, where it lets this
+    // process have them, through blocks and through pages
+    public const ulong BlockVa = 0x1_0000_0000, LargeGpa = 0x8000_0000, LargeBlockVa = 0x1_4000_0000;
     // The GICv3 the partition emulates (where QEMU's virt machine has it)
-    public const ulong GicdGpa = 0x0800_0000, GitsGpa = 0x0808_0000, GicrGpa = 0x080A_0000;
+    public const ulong GicdGpa = 0x0800_0000, GitsGpa = 0x0808_0000, GicrGpa = 0x080A_0000, GicrSize = 0x2_0000;
 
     // Stage 1 descriptors (4 KiB granule): MAIR_EL1 attribute 0 is normal write-back memory, 1 is Device-nGnRE
     private const ulong Normal = 0UL << 2 | 3UL << 8 | 1UL << 10, Device = 1UL << 2 | 1UL << 10;
@@ -39,29 +43,25 @@ internal sealed unsafe class Machine : IDisposable
     public readonly nint Partition;
     public readonly byte* Ram;
     public readonly byte* S2;
-    public readonly ulong* Mailbox;
+    public readonly byte* Large;                        // null: no large pages
+    public readonly string LargeNote;
+    public readonly Vcpu First;
+    public readonly Vcpu? Second;
     public readonly ulong Root;
     public readonly List<string> Notes = [];
     public bool HypercallExits { get; }
     public bool GicConfigured { get; }
-    private readonly byte* _exit;
     private ulong _nextTable;
     private readonly bool[] _s2Mapped = new bool[S2Size / 4096];
 
-    private long _deadline;
-    private volatile bool _timedOut;
-    private readonly Thread _watchdog;
-    private volatile bool _disposed;
-
-    public Machine()
+    public Machine(uint processors = 2)
     {
         nint p;
         Check(WHvCreatePartition(&p), "WHvCreatePartition");
         Partition = p;
         try
         {
-            uint one = 1;
-            Check(WHvSetPartitionProperty(p, PropProcessorCount, &one, 4), "ProcessorCount");
+            Check(WHvSetPartitionProperty(p, PropProcessorCount, &processors, 4), "ProcessorCount");
 
             ulong exits = 0;
             uint written;
@@ -97,7 +97,8 @@ internal sealed unsafe class Machine : IDisposable
 
             Guest.Code.CopyTo(new Span<byte>(Ram + CodeOff, 0x1_0000));
             FlushInstructionCache(GetCurrentProcess(), Ram, 0x1_0000);
-            Mailbox = (ulong*)(Ram + MailboxOff);
+            Large = AllocateLarge((nuint)BufferSize, out LargeNote);
+            if (Large != null) Check(WHvMapGpaRange(p, Large, LargeGpa, BufferSize, MapRead | MapWrite), "WHvMapGpaRange (large pages)");
 
             _nextTable = RamGpa + TablesOff;
             Root = NewTable();
@@ -111,45 +112,22 @@ internal sealed unsafe class Machine : IDisposable
             Map(ExitGpa, 0x3000, Device | El1Rw | Pxn | Uxn);
             Map(S2Gpa, S2Size, Normal | El1Rw | Pxn | Uxn);
             Map(GicdGpa, 0x1_0000, Device | El1Rw | Pxn | Uxn);
-            Map(GicrGpa, 0x2_0000, Device | El1Rw | Pxn | Uxn);
-
-            Mailbox[Mb.DoneVa] = DoneGpa;
-            Mailbox[Mb.ExitVa] = ExitGpa;
-            Mailbox[Mb.ReportVa] = ReportGpa;
-            Mailbox[Mb.GicdVa] = GicdGpa;
-            Mailbox[Mb.GicrVa] = GicrGpa;
-            Mailbox[Mb.FBase] = RamGpa + FaultOff;
-            Mailbox[Mb.FSize] = FaultSize;
-            Mailbox[Mb.FL3] = (ulong)((byte*)Leaf(RamGpa + FaultOff) - Ram) + RamGpa;
-            Mailbox[Mb.FAttr] = FaultPage;
-
-            Check(WHvCreateVirtualProcessor(p, 0, 0), "WHvCreateVirtualProcessor");
-            _exit = (byte*)VirtualAlloc(null, 4096, MemCommit | MemReserve, PageReadWrite);
-
-            if (GicConfigured)
+            Map(GicrGpa, 2 * GicrSize, Device | El1Rw | Pxn | Uxn);
+            MapBlocks(BlockVa, RamGpa + BufferOff, BufferSize, Normal | BothRw | Pxn | Uxn);
+            if (Large != null)
             {
-                int hr = TrySet((GicrBaseGpa, GicrGpa));
-                if (hr < 0) Notes.Add($"GicrBaseGpa refused: 0x{hr:x8}");
+                Map(LargeGpa, BufferSize, Normal | BothRw | Pxn | Uxn);
+                MapBlocks(LargeBlockVa, LargeGpa, BufferSize, Normal | BothRw | Pxn | Uxn);
             }
-            ulong activity = TryGet(InternalActivityState, out int ahr);
-            if (ahr < 0) Notes.Add($"InternalActivityState unreadable: 0x{ahr:x8}");
-            else if (activity != 0)
-            {
-                Notes.Add($"the processor started suspended (InternalActivityState 0x{activity:x}): cleared");
-                Set((InternalActivityState, 0));
-            }
-            Set((SctlrEl1, Sctlr), (TcrEl1, Tcr), (MairEl1, Mair), (Ttbr0El1, Root), (Ttbr1El1, 0),
-                (VbarEl1, RamGpa + Guest.vectors), (CpacrEl1, 3UL << 20), (CntkctlEl1, 2),
-                (TpidrEl1, RamGpa + MailboxOff), (SpEl0, RamGpa + El0StackTopOff), (SpEl1, RamGpa + El1StackTopOff),
-                (Pstate, El1h));
+
+            First = new Vcpu(this, 0);
+            if (processors > 1) Second = new Vcpu(this, 1);
         }
         catch
         {
             Dispose();
             throw;
         }
-        _watchdog = new Thread(Watch) { IsBackground = true, Name = "watchdog" };
-        _watchdog.Start();
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -164,21 +142,31 @@ internal sealed unsafe class Machine : IDisposable
         return t;
     }
 
-    private ulong* Leaf(ulong va)
+    /// <summary>Where the guest finds the level 3 descriptor of an address.</summary>
+    public ulong LeafVa(ulong va) => (ulong)((byte*)Leaf(va) - Ram) + RamGpa;
+
+    private ulong* Leaf(ulong va) => Entry(va, 3);
+
+    private ulong* Entry(ulong va, int leaf)
     {
         ulong table = Root;
-        for (int level = 0; level < 3; level++)
+        for (int level = 0; level < leaf; level++)
         {
             ulong* e = (ulong*)(Ram + (table - RamGpa)) + ((va >> (39 - 9 * level)) & 511);
             if ((*e & 3) == 0) *e = NewTable() | 3;
             table = *e & 0x0000_FFFF_FFFF_F000;
         }
-        return (ulong*)(Ram + (table - RamGpa)) + ((va >> 12) & 511);
+        return (ulong*)(Ram + (table - RamGpa)) + ((va >> (39 - 9 * leaf)) & 511);
     }
 
     private void Map(ulong va, ulong size, ulong attributes)
     {
         for (ulong o = 0; o < size; o += 4096) *Leaf(va + o) = (va + o) | attributes | 3;
+    }
+
+    private void MapBlocks(ulong va, ulong gpa, ulong size, ulong attributes)
+    {
+        for (ulong o = 0; o < size; o += 2 << 20) *Entry(va + o, 2) = (gpa + o) | attributes | 1;
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -208,142 +196,6 @@ internal sealed unsafe class Machine : IDisposable
     }
 
     // ---------------------------------------------------------------------------------------------------------
-    // Registers
-
-    public void Set(params (uint Name, ulong Value)[] regs)
-    {
-        int hr = TrySet(regs);
-        Check(hr, "WHvSetVirtualProcessorRegisters " + string.Join(' ', regs.Select(r => r.Name.ToString("x"))));
-    }
-
-    public int TrySet(params (uint Name, ulong Value)[] regs)
-    {
-        uint* names = stackalloc uint[regs.Length];
-        ulong* values = stackalloc ulong[regs.Length * 2];
-        for (int i = 0; i < regs.Length; i++)
-        {
-            names[i] = regs[i].Name;
-            values[2 * i] = regs[i].Value;
-            values[2 * i + 1] = 0;
-        }
-        return WHvSetVirtualProcessorRegisters(Partition, 0, names, (uint)regs.Length, values);
-    }
-
-    public ulong Get(uint name)
-    {
-        ulong v = TryGet(name, out int hr);
-        Check(hr, $"WHvGetVirtualProcessorRegisters {name:x}");
-        return v;
-    }
-
-    public ulong TryGet(uint name, out int hr)
-    {
-        ulong* value = stackalloc ulong[2];
-        hr = WHvGetVirtualProcessorRegisters(Partition, 0, &name, 1, value);
-        return value[0];
-    }
-
-    /// <summary>The one register write an exit needs to step over an instruction.</summary>
-    public void SetPc(ulong pc)
-    {
-        uint name = Pc;
-        ulong* value = stackalloc ulong[2];
-        value[0] = pc;
-        value[1] = 0;
-        Check(WHvSetVirtualProcessorRegisters(Partition, 0, &name, 1, value), "set PC");
-    }
-
-    /// <summary>Starts an entry point of guest.asm at EL1 with X0-X3.</summary>
-    public void Start(int entry, ulong x0 = 0, ulong x1 = 0, ulong x2 = 0, ulong x3 = 0) =>
-        Set((Pc, RamGpa + (ulong)entry), (Pstate, El1h), (SpEl1, RamGpa + El1StackTopOff), (X0, x0), (X0 + 1, x1),
-            (X0 + 2, x2), (X0 + 3, x3));
-
-    // ---------------------------------------------------------------------------------------------------------
-    // Runs
-
-    public readonly record struct Exit(uint Reason, ulong Pc, ulong Cpsr, ulong Gpa, ulong Gva, ulong Syndrome,
-        byte Access, ushort Immediate, ulong X0, ulong X1, ulong X2)
-    {
-        public bool IsMemory => Reason is ExitUnmappedGpa or ExitGpaIntercept;
-    }
-
-    public Exit Run()
-    {
-        Check(WHvRunVirtualProcessor(Partition, 0, _exit, ExitContextSize), "WHvRunVirtualProcessor");
-        uint reason = *(uint*)_exit;
-        // WHV_INTERCEPT_MESSAGE_HEADER at 16: Pc at 24, Cpsr at 32. Memory: Gva 56, Gpa 64, Syndrome 72.
-        // Hypercall: Immediate at 40, X0.. at 48.
-        bool memory = reason is ExitUnmappedGpa or ExitGpaIntercept;
-        bool hypercall = reason == ExitHypercall;
-        return new Exit(reason, *(ulong*)(_exit + 24), *(ulong*)(_exit + 32),
-            memory ? *(ulong*)(_exit + 64) : 0, memory ? *(ulong*)(_exit + 56) : 0, memory ? *(ulong*)(_exit + 72) : 0,
-            _exit[21], hypercall ? *(ushort*)(_exit + 40) : (ushort)0,
-            hypercall ? *(ulong*)(_exit + 48) : 0, hypercall ? *(ulong*)(_exit + 56) : 0, hypercall ? *(ulong*)(_exit + 64) : 0);
-    }
-
-    /// <summary>
-    /// Runs until the guest writes to the "done" page. An exit <paramref name="onExit"/> takes (returns true for) is
-    /// passed over; a report of an unexpected exception, a timeout or any other exit throws.
-    /// </summary>
-    public void RunToDone(Func<Exit, bool>? onExit = null, double seconds = 30)
-    {
-        Deadline(seconds);
-        try
-        {
-            while (true)
-            {
-                var e = Run();
-                if (e.IsMemory && e.Gpa == DoneGpa) return;
-                if (e.IsMemory && e.Gpa == ReportGpa) throw new GuestException(DescribeUnexpected());
-                if (e.Reason == ExitCanceled)
-                {
-                    if (_timedOut) throw new TimeoutException($"stopped after {seconds} s at {Where(Get(Pc))}");
-                    continue;   // a cancel left from when the processor was not running
-                }
-                if (onExit is not null && onExit(e)) continue;
-                throw new GuestException($"exit {Describe(e)}");
-            }
-        }
-        finally
-        {
-            Deadline(0);
-        }
-    }
-
-    /// <summary>Stops the virtual processor if it is still running after so many seconds (0: never).</summary>
-    public void Deadline(double seconds)
-    {
-        _timedOut = false;
-        Volatile.Write(ref _deadline, seconds <= 0 ? 0 : Stopwatch.GetTimestamp() + (long)(seconds * Stopwatch.Frequency));
-    }
-
-    public bool TimedOut => _timedOut;
-
-    private void Watch()
-    {
-        while (!_disposed)
-        {
-            Thread.Sleep(50);
-            long d = Volatile.Read(ref _deadline);
-            if (d != 0 && Stopwatch.GetTimestamp() > d)
-            {
-                Volatile.Write(ref _deadline, 0);
-                _timedOut = true;
-                WHvCancelRunVirtualProcessor(Partition, 0, 0);
-            }
-        }
-    }
-
-    public void Cancel() => Check(WHvCancelRunVirtualProcessor(Partition, 0, 0), "WHvCancelRunVirtualProcessor");
-
-    /// <summary>Runs to done once, through any cancel left over.</summary>
-    public void Settle()
-    {
-        Start(Guest.done);
-        RunToDone(seconds: 5);
-    }
-
-    // ---------------------------------------------------------------------------------------------------------
     // Telling what happened
 
     public static string Where(ulong va)
@@ -354,7 +206,7 @@ internal sealed unsafe class Machine : IDisposable
         return off == best.Offset ? best.Name : $"{best.Name}+0x{off - best.Offset:x}";
     }
 
-    public static string Describe(Exit e)
+    public static string Describe(Vcpu.Exit e)
     {
         string reason = e.Reason switch
         {
@@ -374,17 +226,6 @@ internal sealed unsafe class Machine : IDisposable
         if (e.IsMemory) s += $", {(e.Access == 1 ? "write" : e.Access == 2 ? "fetch" : "read")} of GPA 0x{e.Gpa:x} (VA 0x{e.Gva:x}, syndrome 0x{e.Syndrome:x})";
         if (e.Reason == ExitHypercall) s += $", immediate {e.Immediate}, X0 0x{e.X0:x} X1 0x{e.X1:x}";
         return s;
-    }
-
-    public string DescribeUnexpected()
-    {
-        ulong esr = Mailbox[Mb.Esr];
-        string[] vectors = ["EL1t sync", "EL1t IRQ", "EL1t FIQ", "EL1t SError", "EL1h sync", "EL1h IRQ", "EL1h FIQ",
-            "EL1h SError", "EL0 sync", "EL0 IRQ", "EL0 FIQ", "EL0 SError", "EL0 (AArch32) sync", "AArch32 IRQ",
-            "AArch32 FIQ", "AArch32 SError"];
-        ulong v = Mailbox[Mb.Vec];
-        return $"unexpected exception ({(v < 16 ? vectors[v] : v.ToString())}): {Esr(esr)} at {Where(Mailbox[Mb.Elr])}, " +
-            $"FAR 0x{Mailbox[Mb.Far]:x}, SPSR 0x{Mailbox[Mb.Spsr]:x}";
     }
 
     public static string Esr(ulong esr)
@@ -414,15 +255,16 @@ internal sealed unsafe class Machine : IDisposable
 
     public void Dispose()
     {
-        _disposed = true;
+        First?.Dispose();
+        Second?.Dispose();
         if (Partition != 0) WHvDeletePartition(Partition);
         if (Ram != null) VirtualFree(Ram, 0, MemRelease);
         if (S2 != null) VirtualFree(S2, 0, MemRelease);
-        if (_exit != null) VirtualFree(_exit, 0, MemRelease);
+        if (Large != null) VirtualFree(Large, 0, MemRelease);
     }
 }
 
-/// <summary>The mailbox's words (guest.asm, MB_*), as indexes of <see cref="Machine.Mailbox"/>.</summary>
+/// <summary>The mailbox's words (guest.asm, MB_*), as indexes of <see cref="Vcpu.Mailbox"/>.</summary>
 internal static class Mb
 {
     public const int State = 0x000 / 8, Sys = 0x008 / 8, Spinning = 0x010 / 8, Skip = 0x018 / 8, DoneVa = 0x020 / 8,
@@ -430,7 +272,7 @@ internal static class Mb
         Spsr = 0x058 / 8, ProbeEsr = 0x060 / 8, FBase = 0x068 / 8, FSize = 0x070 / 8, FL3 = 0x078 / 8,
         FAttr = 0x080 / 8, FCount = 0x088 / 8, GicdVa = 0x090 / 8, GicrVa = 0x098 / 8, IrqInterval = 0x0A0 / 8,
         IrqLimit = 0x0A8 / 8, IrqCount = 0x0B0 / 8, IrqLat = 0x0B8 / 8, IrqMax = 0x0C0 / 8, IrqOther = 0x0C8 / 8,
-        T0 = 0x0D0 / 8, T1 = 0x0D8 / 8, R0 = 0x200 / 8;
+        T0 = 0x0D0 / 8, T1 = 0x0D8 / 8, IrqLog = 0x0E0 / 8, Kicks = 0x0E8 / 8, KickQuit = 0x0F0 / 8, R0 = 0x200 / 8;
 }
 
 internal sealed class GuestException(string message) : Exception(message);

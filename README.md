@@ -167,7 +167,7 @@ Each Linux app window opens as a native window via Rulidot's C# Wayland composit
 | **Kernel & CPU** | Linux 7.3 Wasm kernel (32-bit) | ✅ Supported | Bundled `unkernel.wasm`, saved CIL assemblies (`unkernel.cil.dll`), and ReadyToRun precompilation (`--precompile`) |
 | | 64-bit Wasm kernel (`memory64`) | ❌ Not supported | Only 32-bit linear memory (`vmlinux32.wasm`) is supported |
 | | Guest AArch64 CPU engine | ✅ Supported | Direct AArch64→x64 (Linux, Windows) and AArch64→ARM64 (Linux, Windows, macOS) JIT, CIL backend, and interpreter |
-| | Optional host hypervisor (`--hypervisor`) | ✅ Supported | Off by default; opt-in Windows x64 WHP, Linux x64 KVM, and macOS Apple silicon Hypervisor.framework (unchanged AArch64 guest code) with `latency` / `efficiency` modes |
+| | Optional host hypervisor (`--hypervisor`) | ✅ Supported | Off by default; opt-in Windows x64 WHP, Linux x64 KVM, and, with unchanged AArch64 guest code, Windows Arm64 WHP and macOS Apple silicon Hypervisor.framework, with `latency` / `efficiency` modes |
 | | Multi-CPU (SMP) | ✅ Supported | Up to 16 guest CPUs (`--cpus N`) via the bundled SMP kernel patch |
 | | Free page reporting (`virtio_balloon`) | ✅ Supported | Reclaims freed guest memory back to the host OS (`madvise` / `DiscardVirtualMemory`), enabled by default |
 | | Snapshots & restore | ⚠️ Partial | Preserves memory (excluding free pages), processes, and 9P mounts with disk generation checks, plus reusable `PlaceholderBlockDevice` templates (restore in ~25–34 ms); active `--exec` sessions, port forwards, live TCP sockets, GPU, and managed devices are not preserved |
