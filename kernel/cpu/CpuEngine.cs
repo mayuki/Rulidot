@@ -243,6 +243,15 @@ public sealed class CpuEngineOptions
     /// </summary>
     public int IlHot { get; init; }
     /// <summary>
+    /// Blocks made as x64 machine code, by an engine that runs everything itself (<see cref="Complete"/>): how
+    /// often the code at a pc is reached before its block is made; until then the engine's interpreter runs it
+    /// (CpuEngine.Interpreter.cs). Much of what a guest runs, it runs a few times (a runtime starting, a method
+    /// before it is compiled again), and a block is fifty bytes of code and stubs an instruction, with a block's
+    /// record beside it, where the interpreter needs nothing a page. 0: a block is made the first time.
+    /// (<c>RULIDOT_CPU_HOT</c>; not for arm64 code or in a virtual machine so far.)
+    /// </summary>
+    public int NativeHot { get; init; }
+    /// <summary>
     /// Blocks made as CIL, with <see cref="IlHot"/>: code that has no block's code yet is interpreted by the engine
     /// itself where it is integer code, branches, loads and stores (CpuEngine.Interpreter.cs), and the caller's
     /// only from the first instruction that is not (<c>RULIDOT_CPU_IL_INTERP=0</c>: all of it the caller's).
@@ -1252,8 +1261,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
             {
                 if (_whole)
                 {
-                    // Instructions without a translation: the interpreter's
-                    if (!Step(x, ref budget, block.InterpCount, out CpuExit way)) return way;
+                    // Instructions without a translation: the interpreter's (and code that is not made yet, counted till it is hot)
+                    if (!(block == _notMade ? Step(x, ref budget, budget, out CpuExit way, heat: true) : Step(x, ref budget, block.InterpCount, out way))) return way;
                     if (Opt.NoChain) return CpuExit.Block;
                     continue;
                 }
@@ -1288,7 +1297,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
                             host = (nint)(Arm ? Arm64Asm.Target((byte*)site.PatchAt) : Asm.Target((byte*)site.PatchAt));
                             goto enter;
                         }
-                        if (LookupOrMake(site.Target) is { Entry: not 0 } target)
+                        // (code counted till it is hot is counted where the loop starts, once)
+                        if ((_tiered ? Lookup(site.Target) : LookupOrMake(site.Target)) is { Entry: not 0 } target)
                         {
                             // (arm64: a jump that cannot be linked now, for want of a veneer, is not said to be)
                             bool linked = !Arm || LinkArm64(site, (byte*)target.Entry);
@@ -1310,7 +1320,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
                             host = *(nint*)(entry + 8);
                             goto enter;
                         }
-                        if (LookupOrMake(pc) is { Entry: not 0 } target)
+                        if ((_tiered ? Lookup(pc) : LookupOrMake(pc)) is { Entry: not 0 } target)
                         {
                             *(ulong*)entry = pc;
                             *(nint*)(entry + 8) = target.Entry;
@@ -1543,7 +1553,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (page is null) return null;
         if (page.ByPc.TryGetValue(Key(pc), out Block? block)) return block;
         if (CacheFull) return null;
-        return _il is not null && Opt.IlHot > 0 ? Heat(pc, page) : Make(pc, page, Form.Grouped);
+        return _tiered ? Heat(pc, page) : Make(pc, page, Form.Grouped);
     }
 
     /// <summary>The page in the slot of vpage now, if one is (no slot filled to find it).</summary>
@@ -1808,7 +1818,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             page = PageAt(pc >> 12);
             if (page is null) return TranslateResult.NotExecutable;
         }
-        block = _il is not null && Opt.IlHot > 0 ? Heat(pc, page) : Make(pc, page, Form.Grouped);
+        block = _tiered ? Heat(pc, page) : Make(pc, page, Form.Grouped);
         if (block.Entry == 0)
         {
             ExitCount = CountOf(block); ExitWord = block.FirstWord;

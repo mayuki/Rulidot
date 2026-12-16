@@ -167,6 +167,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
             // it has been reached so often, RULIDOT_CPU_IL_HOT; then its block is compiled in the background.
             // 0: at once, before it runs)
             IlHot = Env("RULIDOT_CPU_IL_HOT") is { } hot ? int.Parse(hot) : DefaultIlHot,
+            // (x64 machine code: the same for it, RULIDOT_CPU_HOT; 0, the default: a block is made the first time)
+            NativeHot = Env("RULIDOT_CPU_HOT") is { } nativeHot ? int.Parse(nativeHot) : 0,
             // The engine runs every instruction itself, behind its blocks by its interpreter
             Complete = true,
             // (generated code in a virtual machine of the host's hypervisor, the Windows Hypervisor Platform or KVM,
