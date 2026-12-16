@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -23,6 +24,28 @@ public unsafe class KernelContractTests
     private const uint Svc = 0xD4000001, Brk7 = 0xD42000E0, Udf = 0, Self = 0x14000000, Nop = 0xD503201F;
     private const uint LdrX1AtX2 = 0xF9400041, StrX1AtX2 = 0xF9000041, AddX0X0One = 0x91000400, LdxrX1AtX2 = 0xC85F7C41;
     private static uint MovzX(int d, int value) => 0xD2800000 | (uint)value << 5 | (uint)d;
+
+    /// <summary>
+    /// Every function of the contract is answered in each of the ways a kernel calls its CPU by: as a static
+    /// method (a kernel of one CPU whose assembly holds its CPU), as a method of an instance's object (an SMP
+    /// kernel, whose code is one for its CPUs and calls the object that each instance has), and as a delegate by
+    /// its name (a kernel that a host binds), with one signature. A function that one of them lacks is a kernel
+    /// that cannot be compiled that way: its import has nothing to call.
+    /// </summary>
+    [Fact]
+    public void EveryFunctionOfTheContractIsAnsweredInEachWay()
+    {
+        const BindingFlags Declared = BindingFlags.Public | BindingFlags.DeclaredOnly;
+        static string Signature(string name, MethodInfo m) => $"{m.ReturnType} {name}({string.Join(", ", m.GetParameters().Select(p => p.ParameterType))})";
+        static string[] Functions(Type type, BindingFlags kind)
+            => [.. type.GetMethods(Declared | kind).Where(m => m.Name.StartsWith("kw_", StringComparison.Ordinal)).Select(m => Signature(m.Name, m)).Order(StringComparer.Ordinal)];
+
+        string[] statics = Functions(typeof(KwEmu), BindingFlags.Static);
+        Assert.NotEmpty(statics);
+        Assert.Equal(statics, Functions(typeof(KwEmu.Part), BindingFlags.Instance));
+        var part = (KwEmu.Part)KwEmu.Open();
+        Assert.Equal(statics, part.Imports.Select(i => Signature(i.Key, i.Value.GetType().GetMethod("Invoke")!)).Order(StringComparer.Ordinal));
+    }
 
     /// <summary>A kernel's memory with its CPU: a root table, a struct kw_cpu, a struct kw_regs.</summary>
     private sealed class Machine : IDisposable
