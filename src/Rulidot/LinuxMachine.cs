@@ -222,6 +222,7 @@ public sealed class LinuxMachine : IAsyncDisposable
     private readonly bool _patched;
     private readonly KernelHost _host;
     private readonly TaskCompletionSource<ExitResult> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private ExitResult? _exitResult; // (under _lock: there from the last change of the state on, before _completion has it)
     private readonly Lock _lock = new();
     private LinuxMachineState _state = LinuxMachineState.Created;
     private Task? _starting;
@@ -379,13 +380,20 @@ public sealed class LinuxMachine : IAsyncDisposable
         get { lock (_lock) return _state; }
     }
 
-    /// <summary>Raised when the state changes (on any thread).</summary>
+    /// <summary>
+    /// Raised when the state changes (on any thread). The last one, Stopped or Faulted, is raised before
+    /// <see cref="Completion"/> completes, with <see cref="ExitResult"/> already there.
+    /// </summary>
     public event EventHandler<LinuxMachineState>? StateChanged;
 
-    /// <summary>Completes when the kernel exits.</summary>
+    /// <summary>Completes when the kernel exits, once <see cref="StateChanged"/> has said so.</summary>
     public Task<ExitResult> Completion => _completion.Task;
 
-    public ExitResult? ExitResult => _completion.Task.IsCompleted ? _completion.Task.Result : null;
+    /// <summary>How the kernel exited; null while it has not.</summary>
+    public ExitResult? ExitResult
+    {
+        get { lock (_lock) return _exitResult; }
+    }
 
     /// <summary>The kernel banner (linux_banner). Available once started.</summary>
     public string? Banner => _host.Banner;
@@ -1088,13 +1096,23 @@ public sealed class LinuxMachine : IAsyncDisposable
             if (_completed) return;
             _completed = true;
             _state = state;
+            _exitResult = result;
             changed = _consoleChanged;
             _consoleChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
         Commands.Shutdown();
-        _completion.TrySetResult(result);
-        changed.TrySetResult(); // wake console waiters so that they see the exit
-        StateChanged?.Invoke(this, state);
+        // Whoever waits for the end has been told of it by then: a continuation of Completion runs on another
+        // thread, and read the states said so far before this one was among them. (A handler that throws does not
+        // keep the others from learning of the end: the exception is this caller's, as before.)
+        try
+        {
+            StateChanged?.Invoke(this, state);
+        }
+        finally
+        {
+            _completion.TrySetResult(result);
+            changed.TrySetResult(); // wake console waiters so that they see the exit
+        }
     }
 
     private void SetState(LinuxMachineState state)
