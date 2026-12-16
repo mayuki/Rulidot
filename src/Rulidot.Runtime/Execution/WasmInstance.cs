@@ -28,9 +28,14 @@ public sealed unsafe class WasmInstance
     private readonly CompiledModule _compiled;
     private readonly FieldInfo[] _globals;
 
-    private WasmInstance(CompiledModule compiled, LinearMemory memory)
+    /// <summary>The state object of the generated code (null: its state is static fields, <see cref="WasmStateMode.Static"/>).</summary>
+    private readonly object? _state;
+    private readonly Dictionary<string, object> _staticImports = new(StringComparer.Ordinal);
+
+    private WasmInstance(CompiledModule compiled, LinearMemory memory, object? state)
     {
         _compiled = compiled;
+        _state = state;
         Memory = memory;
         Table = new FunctionTable(compiled.TableSize);
         _globals = new FieldInfo[compiled.Module.TotalGlobalCount];
@@ -74,23 +79,33 @@ public sealed unsafe class WasmInstance
                     ?? throw new PlatformNotSupportedException("the module was compiled for a guarded memory, but the address space for one cannot be reserved");
         }
 
-        compiled.StateField("Mem").SetValue(null, Pointer.Box(memory.Pointer, typeof(byte*)));
-        compiled.StateField("MemSize").SetValue(null, memory.Size);
+        object? state = compiled.StateMode == WasmStateMode.Static ? null : Activator.CreateInstance(compiled.StateType);
+        compiled.StateField("Mem").SetValue(state, Pointer.Box(memory.Pointer, typeof(byte*)));
+        compiled.StateField("MemSize").SetValue(state, memory.Size);
         ulong Limit(ulong n) => memory.Size >= n ? memory.Size - n : 0;
-        compiled.StateField("MemLimit1").SetValue(null, Limit(1));
-        compiled.StateField("MemLimit2").SetValue(null, Limit(2));
-        compiled.StateField("MemLimit4").SetValue(null, Limit(4));
-        compiled.StateField("MemLimit8").SetValue(null, Limit(8));
+        compiled.StateField("MemLimit1").SetValue(state, Limit(1));
+        compiled.StateField("MemLimit2").SetValue(state, Limit(2));
+        compiled.StateField("MemLimit4").SetValue(state, Limit(4));
+        compiled.StateField("MemLimit8").SetValue(state, Limit(8));
 
         // Imported functions
+        var staticImports = new Dictionary<string, object>(StringComparer.Ordinal);
         int fi = 0;
         var missing = new List<string>();
         foreach (var imp in module.FunctionImports)
         {
             var expected = compiled.ImportDelegateTypes[fi];
-            // (bound when the module was compiled: the code calls a type's method itself)
-            if (compiled.StaticImports.ContainsKey(imp.Module))
+            // (bound when the module was compiled: the code calls a type's method itself, or, where the state is
+            // an object, a method of the instance's object of that type's, which is made here)
+            if (compiled.StaticImports.TryGetValue(imp.Module, out Type? provider))
             {
+                if (state is not null && !staticImports.ContainsKey(imp.Module))
+                {
+                    object opened = provider.GetMethod(WasmCompiler.StaticImportsOpenMethodName, BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly, Type.EmptyTypes)?.Invoke(null, null)
+                        ?? throw new InvalidOperationException($"{provider.FullName}.{WasmCompiler.StaticImportsOpenMethodName}() gave no object for the imports of \"{imp.Module}\"");
+                    compiled.StateField(WasmCompiler.StaticImportsFieldPrefix + imp.Module).SetValue(state, opened);
+                    staticImports[imp.Module] = opened;
+                }
                 fi++;
                 continue;
             }
@@ -112,19 +127,20 @@ public sealed unsafe class WasmInstance
                         $"import {imp.Module}.{imp.Name} has type {d.GetType()} but {module.Types[imp.TypeIndex]} ({expected}) is required", ex);
                 }
             }
-            compiled.StateField($"I{fi}").SetValue(null, d);
+            compiled.StateField($"I{fi}").SetValue(state, d);
             fi++;
         }
         if (missing.Count > 0)
             throw new InvalidOperationException($"unresolved imports: {string.Join(", ", missing)}");
 
-        var instance = new WasmInstance(compiled, memory);
+        var instance = new WasmInstance(compiled, memory, state);
+        foreach (var (name, opened) in staticImports) instance._staticImports[name] = opened;
 
         // Globals
         for (int g = module.ImportedGlobalCount; g < module.TotalGlobalCount; g++)
         {
             var def = module.Globals[g - module.ImportedGlobalCount];
-            instance._globals[g].SetValue(null, instance.EvaluateConst(def.Init, def.Type.Type));
+            instance._globals[g].SetValue(state, instance.EvaluateConst(def.Init, def.Type.Type));
         }
 
         // Function table
@@ -147,8 +163,8 @@ public sealed unsafe class WasmInstance
                 table.Set((int)(offset + j), ptrs[item.Index], compiled.CanonicalTypeIds[module.GetFunctionTypeIndex(item.Index)]);
             }
         }
-        compiled.StateField(WasmCompiler.TableOwnerFieldName).SetValue(null, table);
-        compiled.StateField(WasmCompiler.TableFieldName).SetValue(null, table.Address);
+        compiled.StateField(WasmCompiler.TableOwnerFieldName).SetValue(state, table);
+        compiled.StateField(WasmCompiler.TableFieldName).SetValue(state, table.Address);
 
         // Data segments
         var passive = new byte[]?[module.Data.Count];
@@ -163,11 +179,14 @@ public sealed unsafe class WasmInstance
             ulong offset = (ulong)(uint)Convert.ToInt32(instance.EvaluateConst(seg.Offset, ValType.I32));
             memory.Write(offset, seg.Data.Span);
         }
-        compiled.StateField("PassiveData").SetValue(null, passive);
+        compiled.StateField("PassiveData").SetValue(state, passive);
 
         // Start function
         if (module.StartFunction is { } start)
-            compiled.GetFunctionMethod(start).CreateDelegate<Action>()();
+        {
+            if (state is null) compiled.GetFunctionMethod(start).CreateDelegate<Action>()();
+            else compiled.StateType.GetMethod(WasmCompiler.StartMethodName, BindingFlags.Public | BindingFlags.Instance)!.CreateDelegate<Action>(state)();
+        }
 
         return instance;
     }
@@ -178,7 +197,7 @@ public sealed unsafe class WasmInstance
         ConstExprKind.I64Const => e.Value,
         ConstExprKind.F32Const => BitConverter.Int32BitsToSingle((int)e.Value),
         ConstExprKind.F64Const => BitConverter.Int64BitsToDouble(e.Value),
-        ConstExprKind.GlobalGet => _globals[e.Index].GetValue(null)!,
+        ConstExprKind.GlobalGet => _globals[e.Index].GetValue(_state)!,
         _ => throw new NotSupportedException($"constant expression {e} for {type.ToShortName()}"),
     };
 
@@ -190,11 +209,24 @@ public sealed unsafe class WasmInstance
 
     /// <summary>Gets an exported function as a delegate.</summary>
     public TDelegate GetFunction<TDelegate>(string name) where TDelegate : Delegate
-        => _compiled.GetFunctionMethod(FindExport(name, ExternalKind.Function).Index).CreateDelegate<TDelegate>();
+    {
+        int index = FindExport(name, ExternalKind.Function).Index;
+        if (_state is null) return _compiled.GetFunctionMethod(index).CreateDelegate<TDelegate>();
+        // (the state class's method for the export, which passes the object it is called on: WasmStateMode.Argument)
+        return _compiled.StateType.GetMethod(WasmCompiler.ExportMethodPrefix + name, BindingFlags.Public | BindingFlags.Instance)!.CreateDelegate<TDelegate>(_state);
+    }
 
-    public object GetGlobal(string name) => _globals[FindExport(name, ExternalKind.Global).Index].GetValue(null)!;
+    /// <summary>
+    /// This instance's object of the functions of an import module that was bound when the module was compiled
+    /// (<see cref="WasmCompilerOptions.StaticImports"/>), where the code keeps its state in an object per instance
+    /// (<see cref="WasmStateMode.Argument"/>); null where it calls the type's static methods, or for a module
+    /// that was not bound so.
+    /// </summary>
+    public object? GetStaticImports(string module) => _staticImports.GetValueOrDefault(module);
 
-    public object GetGlobal(int index) => _globals[index].GetValue(null)!;
+    public object GetGlobal(string name) => _globals[FindExport(name, ExternalKind.Global).Index].GetValue(_state)!;
 
-    public void SetGlobal(int index, object value) => _globals[index].SetValue(null, value);
+    public object GetGlobal(int index) => _globals[index].GetValue(_state)!;
+
+    public void SetGlobal(int index, object value) => _globals[index].SetValue(_state, value);
 }
