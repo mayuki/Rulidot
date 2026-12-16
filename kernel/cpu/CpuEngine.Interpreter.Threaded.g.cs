@@ -2274,18 +2274,19 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_B(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
     {
-        nint by, isTaken;
+        nint isTaken;
         {
-                by = (nint)op->Imm;
+                
                 isTaken = -1;
                 goto jump;
         }
     jump:
         if (isTaken == 0) goto next;
         {
-            Op* to = (Op*)((byte*)op + (by << 2));
+            Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
+            // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(op, lap->ToOp) + lap->ToPc + by), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
             op = to;
             lap->More++;
             if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
@@ -2300,19 +2301,20 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Bl(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
     {
-        nint by, isTaken;
+        nint isTaken;
         {
                 x[30] = (ulong)((nint)AtOf(op, lap->ToOp) + lap->ToPc + 4);
-                by = (nint)op->Imm;
+                
                 isTaken = -1;
                 goto jump;
         }
     jump:
         if (isTaken == 0) goto next;
         {
-            Op* to = (Op*)((byte*)op + (by << 2));
+            Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
+            // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(op, lap->ToOp) + lap->ToPc + by), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
             op = to;
             lap->More++;
             if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
@@ -2327,18 +2329,19 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Bcond(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
     {
-        nint by, isTaken;
+        nint isTaken;
         {
                 isTaken = -(nint)((uint)(op->Mask >> (int)f) & 1);
-                by = (nint)op->Imm;
+                
                 goto jump;
         }
     jump:
         if (isTaken == 0) goto next;
         {
-            Op* to = (Op*)((byte*)op + (by << 2));
+            Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
+            // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(op, lap->ToOp) + lap->ToPc + by), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
             op = to;
             lap->More++;
             if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
@@ -2353,15 +2356,16 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cbz64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
     {
-        nint by, isTaken;
-        { { ulong v = x[op->A]; isTaken = (nint)((v - 1) & ~v) >> 63; by = (nint)op->Imm; goto jump; }
+        nint isTaken;
+        { { ulong v = x[op->A]; isTaken = (nint)((v - 1) & ~v) >> 63;  goto jump; }
         }
     jump:
         if (isTaken == 0) goto next;
         {
-            Op* to = (Op*)((byte*)op + (by << 2));
+            Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
+            // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(op, lap->ToOp) + lap->ToPc + by), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
             op = to;
             lap->More++;
             if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
@@ -2376,15 +2380,16 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cbz32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
     {
-        nint by, isTaken;
-        { { ulong v = (uint)x[op->A]; isTaken = (nint)((v - 1) & ~v) >> 63; by = (nint)op->Imm; goto jump; }
+        nint isTaken;
+        { { ulong v = (uint)x[op->A]; isTaken = (nint)((v - 1) & ~v) >> 63;  goto jump; }
         }
     jump:
         if (isTaken == 0) goto next;
         {
-            Op* to = (Op*)((byte*)op + (by << 2));
+            Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
+            // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(op, lap->ToOp) + lap->ToPc + by), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
             op = to;
             lap->More++;
             if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
@@ -2399,15 +2404,16 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cbnz64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
     {
-        nint by, isTaken;
-        { { ulong v = x[op->A]; isTaken = ~((nint)((v - 1) & ~v) >> 63); by = (nint)op->Imm; goto jump; }
+        nint isTaken;
+        { { ulong v = x[op->A]; isTaken = ~((nint)((v - 1) & ~v) >> 63);  goto jump; }
         }
     jump:
         if (isTaken == 0) goto next;
         {
-            Op* to = (Op*)((byte*)op + (by << 2));
+            Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
+            // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(op, lap->ToOp) + lap->ToPc + by), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
             op = to;
             lap->More++;
             if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
@@ -2422,15 +2428,16 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cbnz32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
     {
-        nint by, isTaken;
-        { { ulong v = (uint)x[op->A]; isTaken = ~((nint)((v - 1) & ~v) >> 63); by = (nint)op->Imm; goto jump; }
+        nint isTaken;
+        { { ulong v = (uint)x[op->A]; isTaken = ~((nint)((v - 1) & ~v) >> 63);  goto jump; }
         }
     jump:
         if (isTaken == 0) goto next;
         {
-            Op* to = (Op*)((byte*)op + (by << 2));
+            Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
+            // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(op, lap->ToOp) + lap->ToPc + by), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
             op = to;
             lap->More++;
             if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
@@ -2445,15 +2452,16 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Tbz(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
     {
-        nint by, isTaken;
-        { isTaken = (nint)((x[op->A] >> op->C) & 1) - 1; by = (nint)op->Imm; goto jump;
+        nint isTaken;
+        { isTaken = (nint)((x[op->A] >> op->C) & 1) - 1;  goto jump;
         }
     jump:
         if (isTaken == 0) goto next;
         {
-            Op* to = (Op*)((byte*)op + (by << 2));
+            Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
+            // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(op, lap->ToOp) + lap->ToPc + by), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
             op = to;
             lap->More++;
             if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
@@ -2468,15 +2476,16 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Tbnz(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
     {
-        nint by, isTaken;
-        { isTaken = -(nint)((x[op->A] >> op->C) & 1); by = (nint)op->Imm; goto jump;
+        nint isTaken;
+        { isTaken = -(nint)((x[op->A] >> op->C) & 1);  goto jump;
         }
     jump:
         if (isTaken == 0) goto next;
         {
-            Op* to = (Op*)((byte*)op + (by << 2));
+            Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
+            // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(op, lap->ToOp) + lap->ToPc + by), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
             op = to;
             lap->More++;
             if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);

@@ -257,7 +257,7 @@ public sealed class CpuEngineOptions
     public bool IlInterpret { get; init; } = Environment.GetEnvironmentVariable("RULIDOT_CPU_IL_INTERP") != "0";
     /// <summary>
     /// The engine's interpreter: of how many pages of code it keeps the decoded form
-    /// (CpuEngine.Interpreter.Decode.cs; <c>RULIDOT_CPU_DECODED_PAGES</c>). A page's is 16 KiB of the host's
+    /// (CpuEngine.Interpreter.Decode.cs; <c>RULIDOT_CPU_DECODED_PAGES</c>). A page's is 20 KiB of the host's
     /// memory from when its code is first interpreted; one page more than this takes the decoded form of a page
     /// the interpreter has not started in for longest, which is decoded again when it runs. 0: no decoded form,
     /// every instruction from its word (what the decoded forms must agree with). Less than 0: 2048 for an engine

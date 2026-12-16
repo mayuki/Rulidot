@@ -334,7 +334,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         }
         lines.Add($"[host] cpu: {c.NativeInstructions:N0} instructions in blocks, {e.OwnInstructions:N0} interpreted ({100.0 * e.OwnInstructions / Math.Max(1, c.NativeInstructions + e.OwnInstructions):F2}%) in {e.OwnStretches:N0} stretches; {c.Runs:N0} runs, {e.NativeExits:N0} exits from blocks ({e.LinkExits:N0} to link, {e.IndirectMisses:N0} indirect, {e.TlbFills:N0} TLB fills, {e.Faults:N0} faults, {e.HandBacks:N0} handed back, {e.TwoPageAccesses:N0} accesses in two pages)");
         if (e.DecodedPages != 0)
-            lines.Add($"[host] cpu: the interpreter has the decoded form of {e.DecodedPages:N0} pages of code ({e.DecodedPages * 16:N0} KiB){(_cores.Any(core => core.Engine.InterpreterIsThreaded) ? ", and runs its forms as methods that jump to one another" : "")}");
+            lines.Add($"[host] cpu: the interpreter has the decoded form of {e.DecodedPages:N0} pages of code ({e.DecodedPages * 20:N0} KiB){(_cores.Any(core => core.Engine.InterpreterIsThreaded) ? ", and runs its forms as methods that jump to one another" : "")}");
         if (c.InRun > TimeSpan.Zero)
             lines.Add($"[host] cpu: {c.InRun.TotalMilliseconds:F0} ms in kw_run, of which {c.InEngine.TotalMilliseconds:F0} ms in the engine ({e.InBlocks.TotalMilliseconds:F0} in blocks made as CIL)");
         if (e.IlBytes > 0)

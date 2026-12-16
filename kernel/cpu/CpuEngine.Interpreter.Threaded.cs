@@ -6,15 +6,17 @@ using System.Runtime.InteropServices;
 namespace Rulidot.GuestCpu;
 
 // The interpreter's loop as no loop: each form of an instruction is a method of its own, which ends in a call of
-// the next op's form, found by the op's kind in a table. The runtime's JIT makes a jump of a call that a method
-// ends in, where the method it calls takes no more room for its arguments than the method itself was given (they
-// all take the same), so that a form's code is its few instructions, a load of the next form's address and a jump
-// there: no jump table of a switch with its check of the range, and nothing of the other forms in the registers.
+// the next op's form, whose code the op itself says where to find (Op.Form: how far it is from FormsBase). The
+// runtime's JIT makes a jump of a call that a method ends in, where the method it calls takes no more room for
+// its arguments than the method itself was given (they all take the same), so that a form's code is its few
+// instructions, a load of the next op's form, an addition and a jump there: no jump table of a switch with its
+// check of the range, and nothing of the other forms in the registers.
 //
 // What an interpreter costs is the jumps by the next op's form that the host does not predict: a third of them
 // in real programs, each some twenty cycles, of which the way from the op to the jump's target is a part. Here
-// that way is two loads; in the loops of one method (CpuEngine.Interpreter.cs, CpuEngine.Interpreter.Alone.g.cs)
-// it is two loads, an addition and the bounds of a table, and the forms share what registers the method has.
+// that way is one load and an addition; in the loops of one method (CpuEngine.Interpreter.cs,
+// CpuEngine.Interpreter.Alone.g.cs) it is two loads, an addition and the bounds of a table, and the forms share
+// what registers the method has.
 //
 // The forms' methods are made from the loop itself (CpuEngine.Interpreter.Threaded.g.cs, by
 // tests/Rulidot.GuestCpu.Test/LoopSourceTests.cs), so that they are no other forms than the loop's. What the
@@ -28,6 +30,12 @@ namespace Rulidot.GuestCpu;
 // to LoopThreaded: that bounds the stack where one form should end in a call after all, and it is where the
 // runtime can stop the thread (for a garbage collection), which in a row of jumps it cannot.
 //
+// Where a form's code is: the address that the runtime gives for a method is of a few instructions of its own
+// that jump to the code (CodeOf), and a jump from form to form by them was two for the host to predict. So an
+// op is given the place of the code itself, which a form has once it is compiled: the decoder asks for it
+// (FormOf), and has the form compiled where it is not yet. They all are, usually: CompileLoops has them
+// compiled on another thread while the kernel boots.
+//
 // The arguments, in the order that keeps the most used in registers where there are only four for them
 // (Windows on x64: the op, the registers, NZCV and the count; the engine's state and the lap are then read from
 // the stack by the forms that want them).
@@ -40,32 +48,90 @@ public sealed unsafe partial class CpuEngine
     private const int FormsMost = 8192;
 
     /// <summary>
-    /// The forms' code by <see cref="Kind"/> (256 of them: a kind is a byte, and one without a form is run from
-    /// its word), and behind them <see cref="GoOn"/>'s (<see cref="GoOnAt"/>): what the forms jump to is found
-    /// here, because the table can be told where the code itself is (<see cref="CodeOf"/>).
+    /// Where the forms' code is counted from (<see cref="Op.Form"/>): the address the runtime gives for the form
+    /// of an op that is not decoded yet (<see cref="Kind.None"/>), so that an op that is all zeros is one of those.
     /// </summary>
-    private static readonly nint* s_forms = NewForms();
+    private static readonly nint s_formsBase = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_None;
 
-    private const int GoOnAt = 256;
+    /// <summary>
+    /// By <see cref="Kind"/> (a byte: 256 of them, and a kind without a form is run from its word): where the
+    /// form's code is, from <see cref="s_formsBase"/>, and behind those, a byte each, whether that is the code
+    /// itself yet (<see cref="FormOf"/>). Null: the forms' code is too far apart for an op to say where it is.
+    /// </summary>
+    private static readonly int* s_formAt = NewFormPlaces();
 
-    private static nint* NewForms()
+    /// <summary><see cref="GoOn"/>'s code: found here by the forms, since it can be told where the code itself is.</summary>
+    private static readonly nint* s_goOn = NewGoOn();
+
+    private static int* NewFormPlaces()
     {
-        nint* forms = (nint*)NativeMemory.Alloc(GoOnAt + 1, (nuint)sizeof(nint));
+        nint* forms = stackalloc nint[256];
         for (int i = 0; i < 256; i++) forms[i] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&LeftSlow;
         FillForms(forms);
-        forms[GoOnAt] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&GoOn;
-        return forms;
+        int* at = (int*)NativeMemory.AllocZeroed(256, sizeof(int) + 1);
+        for (int i = 0; i < 256; i++)
+        {
+            long from = forms[i] - s_formsBase;
+            if (from != (int)from)
+            {
+                NativeMemory.Free(at);
+                return null;
+            }
+            at[i] = (int)from;
+        }
+        return at;
+    }
+
+    private static nint* NewGoOn()
+    {
+        nint* goOn = (nint*)NativeMemory.Alloc((nuint)sizeof(nint));
+        *goOn = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&GoOn;
+        return goOn;
+    }
+
+    /// <summary>
+    /// Where the code of a kind's form is, for an op of that kind: the code itself, for which the form is compiled
+    /// now if it is not yet (once a kind; nearly always it is, on another thread: <see cref="CompileLoops"/>).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int FormOf(Kind kind) => ((byte*)(s_formAt + 256))[(int)kind] != 0 ? s_formAt[(int)kind] : FindForm(kind);
+
+    private static FormCode?[]? s_formCodes;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int FindForm(Kind kind)
+    {
+        try
+        {
+            FormCode?[]? codes = s_formCodes;
+            if (codes is null)
+            {
+                codes = new FormCode?[256];
+                foreach (var (of, code) in FormMethods()) codes[(int)of] = code;
+                s_formCodes = codes;
+            }
+            RuntimeMethodHandle form = (codes[(int)kind] ?? LeftSlow).Method.MethodHandle;
+            RuntimeHelpers.PrepareMethod(form);
+            long from = CodeOf(form.GetFunctionPointer()) - s_formsBase;
+            if (from == (int)from) s_formAt[(int)kind] = (int)from;
+        }
+        catch (Exception)
+        {
+            // (a runtime that prepares nothing, or tells nothing of a method: the place the form had is right as it is)
+        }
+        ((byte*)(s_formAt + 256))[(int)kind] = 1;
+        return s_formAt[(int)kind];
     }
 
     /// <summary>On at an op: its form.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Why NextForm(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
-        => ((delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)s_forms[op->Kind])(op, x, f, left, state, lap);
+        => ((delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)(s_formsBase + op->Form))(op, x, f, left, state, lap);
 
     /// <summary><see cref="GoOn"/>, as the forms reach it.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Why Go(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
-        => ((delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)s_forms[GoOnAt])(op, x, f, left, state, lap);
+        => ((delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)(*s_goOn))(op, x, f, left, state, lap);
 
     /// <summary>
     /// The interpreter's loop for an engine that makes no blocks, by forms that jump to one another: as
@@ -149,7 +215,7 @@ public sealed unsafe partial class CpuEngine
     }
 
     /// <summary>Back to <see cref="Interpret"/> at op, which has not run: the instructions asked for have, or something waits for the run loop.</summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private static Why LeftDone(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
     {
         byte* at = AtOf(op, lap->ToOp);
@@ -161,7 +227,7 @@ public sealed unsafe partial class CpuEngine
     }
 
     /// <summary>Back to <see cref="Interpret"/>: the instruction at op is to run from its word.</summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private static Why LeftSlow(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
     {
         lap->At = AtOf(op, lap->ToOp);
@@ -171,7 +237,7 @@ public sealed unsafe partial class CpuEngine
     }
 
     /// <summary>Back to <see cref="Interpret"/>: the instruction at op has no decoded form yet.</summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private static Why LeftDecode(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
     {
         lap->At = AtOf(op, lap->ToOp);
@@ -198,7 +264,7 @@ public sealed unsafe partial class CpuEngine
             if (s_formsJump == 0)
             {
                 bool they;
-                try { they = AskForms(); }
+                try { they = s_formAt != null && AskForms(); }
                 catch (Exception) { they = false; }
                 Volatile.Write(ref s_formsJump, they ? 1 : -1);
             }
@@ -206,29 +272,29 @@ public sealed unsafe partial class CpuEngine
         }
     }
 
-    /// <summary>The kind of no instruction that <see cref="AskForms"/> gives a form of its own while it asks.</summary>
-    private const int AskKind = 255;
-
     private static bool AskForms()
     {
         // A form that says where the stack is: alone, and behind a row of NOPs (which jump to it, or call it)
         const int Row = 64;
-        Op* ops = NewOps();
-        nint had = s_forms[AskKind];
+        long asked = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&FormAsked - s_formsBase;
+        if (asked != (int)asked) return false;
+        Op* ops = NewOps(forms: false);
         try
         {
-            s_forms[AskKind] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&FormAsked;
             Lap lap = default;
-            ops[0].Kind = AskKind;
+            ops[0].Form = (int)asked;
             nint alone = Asked(ops, &lap);
-            for (int i = 0; i < Row; i++) ops[i].Kind = (byte)Kind.Nop;
-            ops[Row].Kind = AskKind;
+            for (int i = 0; i < Row; i++)
+            {
+                ops[i].Kind = (byte)Kind.Nop;
+                ops[i].Form = s_formAt[(int)Kind.Nop];
+            }
+            ops[Row].Form = (int)asked;
             nint behind = Asked(ops, &lap);
             return alone != 0 && alone == behind;
         }
         finally
         {
-            s_forms[AskKind] = had;
             NativeMemory.AlignedFree(ops);
         }
     }
@@ -250,21 +316,18 @@ public sealed unsafe partial class CpuEngine
     }
 
     /// <summary>
-    /// The forms' methods compiled ahead of their first run (each is compiled once, with every optimization), and
-    /// the table told where each one's code is.
+    /// The forms' methods compiled ahead of their first run (each is compiled once, with every optimization), the
+    /// ones that run most first, so that the decoder finds where each one's code is (<see cref="FormOf"/>).
     /// </summary>
     private static void CompileForms()
     {
-        foreach (var (kind, code) in FormMethods())
-        {
-            RuntimeMethodHandle form = code.Method.MethodHandle;
-            RuntimeHelpers.PrepareMethod(form);
-            s_forms[(int)kind] = CodeOf(form.GetFunctionPointer());
-        }
+        foreach (var (kind, _) in FormMethods()) FormOf(kind);
+        FormOf(Kind.Slow);
         RuntimeMethodHandle goOn = new FormCode(GoOn).Method.MethodHandle;
         RuntimeHelpers.PrepareMethod(goOn);
-        s_forms[GoOnAt] = CodeOf(goOn.GetFunctionPointer());
+        *s_goOn = CodeOf(goOn.GetFunctionPointer());
         RuntimeHelpers.PrepareMethod(new FormCode(PageEnded).Method.MethodHandle);
+        RuntimeHelpers.PrepareMethod(new FormCode(LeftDone).Method.MethodHandle);
         RuntimeHelpers.PrepareMethod(new LoopCode(LoopThreaded).Method.MethodHandle);
     }
 

@@ -65,23 +65,29 @@ public class LoopSourceTests
             text = text.Replace("goto taken;", "return Go((Op*)target, x, f, left - 1, state, lap);");
             text = text.Replace("break;", "goto next;");
             text = Regex.Replace(Regex.Replace(text, @"\btoPc\b", "lap->ToPc"), @"\btoOp\b", "lap->ToOp");
+            bool goesBy = text.Contains("by = (nint)op->Imm;");
+            if (text.Contains("goto jump;")) text = text.Replace("by = (nint)op->Imm;", "");
             Assert.False(Regex.IsMatch(text, @"goto (back|top|other|on);|\bwhy\b"), $"the form {kind} leaves the loop in a way this test does not know");
             bool jumps = text.Contains("goto jump;"), goesOn = jumps || text.Contains("goto next;");
             made.Append($"    [MethodImpl(MethodImplOptions.AggressiveOptimization)]\n    private static Why Form_{kind}{FormArgs}\n    {{\n");
-            if (jumps) made.Append("        nint by, isTaken;\n");
+            if (jumps) made.Append("        nint isTaken;\n");
             if (Regex.IsMatch(text, @"\btarget\b")) made.Append("        ulong target;\n");
             made.Append($"        {{{text.TrimEnd()}\n        }}\n");
             if (jumps)
             {
                 // The loop's `jump`: not taken, the next op; taken inside the page, the op it leads to (a page's
-                // ops are 16 KiB at a multiple of 16 KiB); else where the loop's `taken` looks
+                // ops are 16 KiB at a multiple of 16 KiB); else where the loop's `taken` looks. (How far a branch
+                // goes is read where it is taken, not before: a branch that is not taken has no use for it, and
+                // the form's method would keep it in a register that it has to save.)
+                Assert.True(goesBy, $"the branch {kind} does not go by its op's Imm, as this test has it");
                 made.Append($$"""
                         jump:
                             if (isTaken == 0) goto next;
                             {
-                                Op* to = (Op*)((byte*)op + (by << 2));
+                                Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
+                                // (in another page: the pc is where the op would be, were the ops to go on so far)
                                 if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                                    return Go((Op*)((nint)AtOf(op, lap->ToOp) + lap->ToPc + by), x, f, left - 1, state, lap);
+                                    return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
                                 op = to;
                                 lap->More++;
                                 if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone{{FormPass}};

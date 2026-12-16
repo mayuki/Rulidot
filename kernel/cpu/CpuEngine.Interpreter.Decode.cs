@@ -23,20 +23,25 @@ namespace Rulidot.GuestCpu;
 // next starts in it (TrustOps).
 //
 // A page's ops are memory of the host's from the first time code of the page is interpreted (16 bytes an
-// instruction: four times the code), of CpuEngineOptions.DecodedPages pages at most: one page more takes the ops
+// instruction, and the word it was made from: five times the code), of CpuEngineOptions.DecodedPages pages at most: one page more takes the ops
 // of the next page in turn that the interpreter has not started in since its turn came last, which is then no
-// page the loop goes on into until the interpreter starts in it again and decodes what it runs. 32 MiB at most
-// where the interpreter is all of the engine and 8 MiB where it stands behind blocks: Node.js's script (4,000
+// page the loop goes on into until the interpreter starts in it again and decodes what it runs. 40 MiB at most
+// where the interpreter is all of the engine and 10 MiB where it stands behind blocks: Node.js's script (4,000
 // pages of code and more) took a page's ops away 670,000 times with 512 pages and 34,000 times with 2,048.
 public sealed unsafe partial class CpuEngine
 {
     /// <summary>
     /// An instruction, decoded: registers are in A (Rd, Rt), B (Rn) and C (Rm, Rt2) unless its form says otherwise.
     /// </summary>
+    /// <remarks>
+    /// The word it was made from is not a part of it: a page's words are kept behind the page's ops
+    /// (<see cref="WordsOf"/>), since only <see cref="CheckOps"/> asks for them, and the op has in their place
+    /// where its form's code is, for the forms that are methods (CpuEngine.Interpreter.Threaded.cs).
+    /// </remarks>
     [StructLayout(LayoutKind.Explicit, Size = 16)]
     private struct Op
     {
-        [FieldOffset(0)] public uint Word;   // what it was decoded from (CheckOps)
+        [FieldOffset(0)] public int Form;    // (the forms as methods) the form's code, from FormsBase; 0 is Kind.None's
         [FieldOffset(4)] public byte Kind;   // (0: nothing decoded yet)
         [FieldOffset(5)] public byte A;
         [FieldOffset(6)] public byte B;
@@ -153,9 +158,12 @@ public sealed unsafe partial class CpuEngine
             _opsOf = new SourcePage?[pages];
             if (_fromWords)
             {
-                _slowOps = NewOps();
-                for (int i = 0; i < 1024; i++) _slowOps[i].Kind = (byte)Kind.Slow;
-                _slowOps[1024].Kind = (byte)Kind.End;
+                _slowOps = NewOps(_threaded);
+                for (int i = 0; i < 1024; i++)
+                {
+                    _slowOps[i].Kind = (byte)Kind.Slow;
+                    if (_threaded) _slowOps[i].Form = FormOf(Kind.Slow);
+                }
             }
         }
         if (_fromWords) return _slowOps;
@@ -174,7 +182,7 @@ public sealed unsafe partial class CpuEngine
             }
             if (_ops[at] == 0)
             {
-                _ops[at] = (nint)NewOps();
+                _ops[at] = (nint)NewOps(_threaded);
                 _decodedPages++;
             }
             else
@@ -199,14 +207,22 @@ public sealed unsafe partial class CpuEngine
     /// <summary>
     /// A page's ops, none decoded: 16 KiB at a multiple of 16 KiB, so that two ops are one page's where their
     /// addresses differ below that (the loop's branches), and one more op, which says that the page has ended.
+    /// Behind them, the words that the ops are made from (<see cref="WordsOf"/>).
     /// </summary>
-    private static Op* NewOps()
+    /// <param name="forms">The ops are run by the forms as methods, and have where their forms' code is (<see cref="Op.Form"/>).</param>
+    private static Op* NewOps(bool forms)
     {
-        Op* ops = (Op*)NativeMemory.AlignedAlloc(1025 * (nuint)sizeof(Op), 1024 * (nuint)sizeof(Op));
-        new Span<byte>(ops, 1025 * sizeof(Op)).Clear();
+        nuint bytes = 1025 * (nuint)sizeof(Op) + 1024 * sizeof(uint);
+        Op* ops = (Op*)NativeMemory.AlignedAlloc(bytes, 1024 * (nuint)sizeof(Op));
+        new Span<byte>(ops, (int)bytes).Clear();
         ops[1024].Kind = (byte)Kind.End;
+        if (forms) ops[1024].Form = FormOf(Kind.End);
         return ops;
     }
+
+    /// <summary>The words that a page's ops were made from, each at its op's place: of the ops that are decoded.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint* WordsOf(Op* ops) => (uint*)(ops + 1025);
 
     /// <summary>The page's ops are another page's from now on: the loop is not to go on into it by what it knew.</summary>
     private void LoseOps(SourcePage of)
@@ -228,7 +244,7 @@ public sealed unsafe partial class CpuEngine
     /// (Not a part of <see cref="Interpret"/>: an op is made once, and that method's frame is entered at every stretch.)
     /// </summary>
     /// <param name="word">
-    /// The word the op was made of, as the decoder read it (<see cref="Op.Word"/>), and not the memory read once
+    /// The word the op was made of, as the decoder read it (<see cref="WordsOf"/>), and not the memory read once
     /// more: another CPU may have stored the snapshot's word there in between, and the op of the word before
     /// would pass for one of the snapshot's.
     /// </param>
@@ -243,9 +259,9 @@ public sealed unsafe partial class CpuEngine
     private static void CheckOps(SourcePage of, byte* source)
     {
         Op* ops = (Op*)of.Ops;
-        uint* words = (uint*)source;
+        uint* words = (uint*)source, had = WordsOf(ops);
         for (int i = 0; i < 1024; i++)
-            if (ops[i].Kind != 0 && ops[i].Word != words[i]) ops[i] = default;
+            if (ops[i].Kind != 0 && had[i] != words[i]) ops[i] = default;
     }
 
     /// <summary>No page of code is what it was (the engine has let go of them all): no ops are any page's.</summary>
@@ -310,15 +326,21 @@ public sealed unsafe partial class CpuEngine
     }
 
     /// <summary>Makes the op of a word: one of the loop's forms where the word is all of what the form runs, else <see cref="Kind.Slow"/>.</summary>
+    /// <param name="op">The op, in a page of ops (<see cref="NewOps"/>), which keeps the word.</param>
+    /// <param name="forms">The op is run by the forms as methods: with where its form's code is.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void Decode(Op* op, uint w)
+    private static void Decode(Op* op, uint w, bool forms)
     {
         Op made = default;
-        made.Word = w;
         made.A = (byte)(w & 31);
         made.B = (byte)((w >> 5) & 31);
         made.C = (byte)((w >> 16) & 31);
-        made.Kind = (byte)KindOf(&made, w);
+        Kind kind = KindOf(&made, w);
+        if (kind == Kind.None) kind = Kind.Slow;
+        made.Kind = (byte)kind;
+        if (forms) made.Form = FormOf(kind);
+        Op* ops = (Op*)((nint)op & ~(nint)0x3FFF);
+        WordsOf(ops)[op - ops] = w;
         *op = made;
     }
 

@@ -453,10 +453,9 @@ public sealed unsafe partial class CpuEngine
                 Why why = threaded ? LoopThreaded(x, state, &lap) : ownJumps ? LoopAlone(x, state, &lap) : Loop(x, state, &lap);
                 if (why == Why.Decode)
                 {
-                    Op* op = (Op*)(lap.ToOp + ((nint)lap.At << 2));
-                    Decode(op, *(uint*)lap.At);
-                    if (op->Kind == (byte)Kind.None) op->Kind = (byte)Kind.Slow;
-                    Decoded(page, lap.Source, lap.At, op->Word);
+                    uint word = *(uint*)lap.At;
+                    Decode((Op*)(lap.ToOp + ((nint)lap.At << 2)), word, _threaded);
+                    Decoded(page, lap.Source, lap.At, word);
                     continue;
                 }
                 if (why == Why.Slow)
