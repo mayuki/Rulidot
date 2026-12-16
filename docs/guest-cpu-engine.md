@@ -720,13 +720,37 @@ With it, and beside it:
   a packet of data is written into an array of the pool's that comes back when the guest has taken it
   (`VsockHost.SendPooled`): 715 MiB allocated in the run became 230.
 
-Together, three runs each in turns: 1,481–1,599 MiB at the peak with `RULIDOT_CPU_HOT=0` (45.0 to 45.4 s) and
-1,106–1,126 MiB as the host is (43.0 to 47.7 s). What is left at the peak: the guest's memory 340–360 MiB
-(24 MiB of it large pages' rounding: `RULIDOT_HUGEPAGES=0`), the heap 290–370 MiB with 180 MiB in use (the heap
-has one or two collections in the run now, so nearly all that was allocated is there), the code cache 200 MiB,
-and the runtime with the kernel's own code 150 MiB. `DOTNET_GCgen0size=0x1000000` took 120 MiB off the heap
-before these changes, at no cost in time; it is not among the settings the runtime documents, and
-`System.GC.ConserveMemory=7`, which is, changed nothing that the runs could tell.
+Together, against the engine as it was (main, 9e4af00), each workload three times in turns on four cores of a
+Xeon, one guest CPU, `-v`; a run's time with the boot, and the host process's peak RSS:
+
+| | As it was | Now | Now, with `RULIDOT_CPU_HOT=0` |
+|---|---|---|---|
+| The base shell's loop, awk, sort, md5sum and gzip, twice (`os/shell-work.sh`) | 8.9–10.5 s, 190–194 MiB | 9.2–10.2 s, 186–187 MiB | 9.5–10.4 s, 187–190 MiB |
+| Four loops of 1,500 process starts (`os/shell-loops.sh`) | 2.2–2.8 s, 177–179 MiB | 2.2–2.9 s, 173–177 MiB | 2.5–3.8 s, 174–177 MiB |
+| The .NET SDK (`sdk-bench.sh`) | 46.2–50.7 s, 1,782–1,837 MiB | 42.8–47.4 s, 959–987 MiB | 43.5–48.9 s, 1,453–1,491 MiB |
+| Node.js 26 (`node/node-bench.sh`) | 11.2–12.3 s, 706–713 MiB | 11.0–12.2 s, 579 MiB | 11.0–11.7 s, 628–631 MiB |
+| Six pages in headless Chromium 156 (`browser/browser-bench.sh`) | 29.3–32.2 s, 1,353–1,385 MiB | 28.5–31.8 s, 1,092–1,116 MiB | 31.1–33.3 s, 1,220–1,233 MiB |
+| Speedometer 3.1, one iteration (`eng/browser-bench`) | 1.021 (1.016–1.030), 56 s, 2,250 MiB | 1.039 (0.986–1.083), 53 s, 1,639 MiB | 0.990 (two runs), 56 s, 1,980 MiB |
+
+The SDK's blocks are 0.43 M for 1.36 M (210 MiB of code and stubs for 553), the pages' 0.32 M for 0.48 M,
+Node.js's 0.17 M for 0.26 M. The steps take the same within what the runs differ by; the one that came out
+slower three times of three is the first page of plain JavaScript (`js.html`: 3.1 to 3.5 s for 2.5 to 2.9, and
+as much with `RULIDOT_CPU_HOT=0`), and four more runs of each in turns, with the first commit's build among
+them, did not show it again (3.0 to 4.1 s for 2.7 to 3.5; the pages together 29.3 to 35.0 s for 28.2 to 34.7).
+
+The other engines have what is beside the tier only, once or twice each: blocks made as CIL (`--cpu-engine il`)
+take 158 and 176 s for the SDK where they took 151 and 165, 2.5 GiB at the peak as before, 36 s for Node.js's
+34 (1,244 MiB for 1,276), 152 s for the pages' 165 (2,088 MiB for 2,231), and score 0.177 in Speedometer (290 s,
+5.6 GiB); the interpreter alone (`--cpu-engine interpreter`) 152 s for the SDK's 160, with 629 MiB for 687, 93 s
+for the shell's 86, and, measured now only, 48 s and 465 MiB for Node.js and 205 s and 882 MiB for the pages.
+Not run: an arm64 host, Windows and macOS, a virtual machine, several CPUs, Speedometer on the interpreter.
+
+What is left at the SDK's peak: the guest's memory 340–360 MiB (24 MiB of it large pages' rounding:
+`RULIDOT_HUGEPAGES=0`), the heap some 250 MiB with 180 MiB in use (it has one or two collections in the run now,
+so nearly all that was allocated is there), the code cache 210 MiB, and the runtime with the kernel's own code
+150 MiB. `DOTNET_GCgen0size=0x1000000` took 120 MiB off the heap before these changes, at no cost in time; it is
+not among the settings the runtime documents, and `System.GC.ConserveMemory=7`, which is, changed nothing that
+the runs could tell.
 
 ### Tested
 
