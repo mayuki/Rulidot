@@ -2159,11 +2159,21 @@ leave, on 40,000 random tests each of instructions, of any word and of the SIMD 
 fails it); `TheFormsJumpToOneAnotherHere`; the engine's tests (386, of which 171 are for hosts that this one is
 not) and the kernel's `GuestCpuTests`.
 
-**Not known.** Windows on x64 has four registers for arguments and the forms take six: the engine's state and
-the lap are on the stack there, and whether the JIT still jumps, and what it gives, was not seen (the engine
-asks, as everywhere). On arm64 nothing of it ran: the eight registers are enough, and `CodeOf` reads the
-runtime's instructions there as they are in its source. Node.js and a browser, where a twentieth of the
-instructions are run from their words, were not measured.
+**Four arguments, for Windows.** The forms took six at first (the op, the guest's registers, NZCV, the count,
+the engine's state and the lap), which are all in registers on Linux and on arm64. Windows on x64 has four
+registers for them, and a report from there (a Ryzen 7 255, Windows 11) was that `sort` alone took longer by
+the forms than by `LoopAlone`. The code that the JIT makes for Windows (its cross-compiling build as the
+runtime's second JIT on Linux, `DOTNET_AltJitName`, which lists what it makes and runs nothing of it) had the
+reason: every form loaded the two arguments on the stack and stored them again before its jump, whether it had
+a use for them or not, and the forms of branches saved three registers besides. So the forms take four: the lap
+is in the engine's state (`SLap`: `Interpret` has it there), and where the guest's registers are is a word of
+the state that a form loads. By that listing no form touches the stack for an argument on Windows now, and the
+forms of loads and stores save one register. On Linux four took what six took (eight rounds in turns: `kw_run`
+9.8 s and 10.3 s in the middle, the shell's loop 0.92 the other way, sort 1.18 this way, gzip the same).
+
+**Not known.** What the forms give on Windows: the listing is what was seen, and nothing ran there. On arm64
+nothing of it ran either: `CodeOf` reads the runtime's instructions there as they are in its source. Node.js
+and a browser, where a twentieth of the instructions are run from their words, were not measured.
 
 ## What is left
 

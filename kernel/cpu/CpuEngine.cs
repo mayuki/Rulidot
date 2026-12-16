@@ -454,7 +454,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
     internal const int SHost = SSpFloor + 8;    // the host instructions that generated code has counted itself running
     // Blocks made as CIL: the return addresses of the guest calls that are calls of the host (IlTranslator.CallTo)
     internal const int SRetDepth = SHost + 8, SRetStack = SRetDepth + 8, RetDepth = 512;
-    internal const int StateSize = SRetStack + RetDepth * 8;
+    // (the interpreter's lap, CpuEngine.Interpreter.cs: here so that the forms as methods find it by the state)
+    internal const int SLap = SRetStack + RetDepth * 8, LapBytes = 128;
+    internal const int StateSize = SLap + LapBytes;
 
     internal const int ExitLink = 1, ExitIndirect = 2, ExitSyscall = 3, ExitBudget = 4, ExitUnsupported = 5, ExitTlbMiss = 6, ExitGone = 7, ExitHandBack = 8, ExitPlain = 9, ExitCode = 10, ExitBounce = 11,
         ExitNotKept = 12, // (from the entry that tests the Windows convention elsewhere: a register it keeps came back changed)

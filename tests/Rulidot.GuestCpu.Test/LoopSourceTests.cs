@@ -41,8 +41,8 @@ public class LoopSourceTests
         return [.. forms[most..forms.IndexOf('\n', most)].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)];
     }
 
-    private const string FormArgs = "(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)";
-    private const string FormPass = "(op, x, f, left, state, lap)";
+    private const string FormArgs = "(Op* op, byte* state, uint f, int left)";
+    private const string FormPass = "(op, state, f, left)";
 
     /// <summary>
     /// The loop as methods, one a form, each of which ends in a call of the next op's form: a jump, where the
@@ -62,14 +62,18 @@ public class LoopSourceTests
             string text = Regex.Replace(code, @"why = Why\.(\w+);\s*goto back;", m => $"return Left{m.Groups[1].Value}{FormPass};");
             text = text.Replace("goto ended;", $"return PageEnded{FormPass};");
             // (a branch that the loop ends a stretch at: counted, and on where it leads, which GoOn takes in the op's place)
-            text = text.Replace("goto taken;", "return Go((Op*)target, x, f, left - 1, state, lap);");
+            text = text.Replace("goto taken;", "return Go((Op*)target, state, f, left - 1);");
             text = text.Replace("break;", "goto next;");
             text = Regex.Replace(Regex.Replace(text, @"\btoPc\b", "lap->ToPc"), @"\btoOp\b", "lap->ToOp");
+            // (the lap is in the state: named by the state where it is used, so that no register holds where it is)
+            text = Regex.Replace(text, @"\blap->", "LapOf(state)->");
             bool goesBy = text.Contains("by = (nint)op->Imm;");
             if (text.Contains("goto jump;")) text = text.Replace("by = (nint)op->Imm;", "");
             Assert.False(Regex.IsMatch(text, @"goto (back|top|other|on);|\bwhy\b"), $"the form {kind} leaves the loop in a way this test does not know");
             bool jumps = text.Contains("goto jump;"), goesOn = jumps || text.Contains("goto next;");
             made.Append($"    [MethodImpl(MethodImplOptions.AggressiveOptimization)]\n    private static Why Form_{kind}{FormArgs}\n    {{\n");
+            // (the registers and the lap are found by the state, which is the argument: four arguments are all in registers everywhere)
+            if (Regex.IsMatch(text, @"\bx\b")) made.Append("        ulong* x = *(ulong**)(state + SRegs);\n");
             if (jumps) made.Append("        nint isTaken;\n");
             if (Regex.IsMatch(text, @"\btarget\b")) made.Append("        ulong target;\n");
             made.Append($"        {{{text.TrimEnd()}\n        }}\n");
@@ -87,9 +91,9 @@ public class LoopSourceTests
                                 Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
                                 // (in another page: the pc is where the op would be, were the ops to go on so far)
                                 if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                                    return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
+                                    return Go((Op*)((nint)AtOf(to, LapOf(state)->ToOp) + LapOf(state)->ToPc), state, f, left - 1);
                                 op = to;
-                                lap->More++;
+                                LapOf(state)->More++;
                                 if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone{{FormPass}};
                                 return NextForm{{FormPass}};
                             }
@@ -110,7 +114,7 @@ public class LoopSourceTests
         }
         // By Kind: the forms that run most first (the order they are compiled in, ahead of their first run)
         var order = cases.Select(k => k.Kind).OrderBy(k => hot.Contains(k) ? 0 : 1).ToList();
-        string fill = string.Join("\n", order.Select(k => $"        forms[(int)Kind.{k}] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_{k};"));
+        string fill = string.Join("\n", order.Select(k => $"        forms[(int)Kind.{k}] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_{k};"));
         string all = string.Join("\n", order.Select(k => $"        (Kind.{k}, Form_{k}),"));
         return $$"""
             // SPDX-License-Identifier: GPL-2.0-or-later
@@ -187,7 +191,7 @@ public class LoopSourceTests
                                     goto taken;
                                 }
                                 op = to;
-                                lap->More++;
+                                LapOf(state)->More++;
                                 if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) goto done;
                                 {{among}}
                             }

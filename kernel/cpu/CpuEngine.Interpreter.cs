@@ -97,6 +97,7 @@ public sealed unsafe partial class CpuEngine
 
     private void StartOwn()
     {
+        if (sizeof(Lap) > LapBytes) throw new InvalidOperationException("the interpreter's lap has outgrown its place in the engine's state");
         _threaded = _alone && Opt.OwnJumps && Opt.Threaded && !Opt.FixedOffset && FormsJump();
         if (!Opt.FixedOffset) CompileLoops(_alone && Opt.OwnJumps, _threaded);
         _own = _il is not null && Opt.IlInterpret && !Opt.FixedOffset;
@@ -413,7 +414,9 @@ public sealed unsafe partial class CpuEngine
         _ownMore = 0;
         if (count <= 0) return 0;
         ulong pc = x[32];
-        Lap lap;
+        // (the lap is in the engine's state, where the forms as methods find it: LapOf)
+        Lap* at = (Lap*)(state + SLap);
+        ref Lap lap = ref *at;
         // (NZCV as four bits, N to V: what blocks made as CIL keep; the machine code's form is the host's)
         lap.F = _managed ? *(uint*)(state + SFlags) & 15 : NzcvFromFlags(Flags) >> 28;
         lap.At = source + (pc & 0xFFF);
@@ -450,7 +453,7 @@ public sealed unsafe partial class CpuEngine
             {
                 // (an engine that makes no blocks: the forms as methods that jump to one another, CpuEngine.Interpreter.Threaded.cs,
                 // or the loop whose forms have their own jumps, CpuEngine.Interpreter.Alone.g.cs)
-                Why why = threaded ? LoopThreaded(x, state, &lap) : ownJumps ? LoopAlone(x, state, &lap) : Loop(x, state, &lap);
+                Why why = threaded ? LoopThreaded(x, state, at) : ownJumps ? LoopAlone(x, state, at) : Loop(x, state, at);
                 if (why == Why.Decode)
                 {
                     uint word = *(uint*)lap.At;
@@ -512,6 +515,7 @@ public sealed unsafe partial class CpuEngine
     }
 
     /// <summary>What <see cref="Loop"/> goes by, and where it is when it comes back.</summary>
+    [StructLayout(LayoutKind.Sequential)]
     private struct Lap
     {
         // The instruction that runs is at At, in the host's memory, and Left of them may run, that one with them.

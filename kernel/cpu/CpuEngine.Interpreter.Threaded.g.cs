@@ -19,215 +19,215 @@ public sealed unsafe partial class CpuEngine
     /// <summary>Where each form's code is, by its <see cref="Kind"/>.</summary>
     private static void FillForms(nint* forms)
     {
-        forms[(int)Kind.Nop] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Nop;
-        forms[(int)Kind.MovImm] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_MovImm;
-        forms[(int)Kind.Mov64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Mov64;
-        forms[(int)Kind.Mov32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Mov32;
-        forms[(int)Kind.Movk64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Movk64;
-        forms[(int)Kind.Movk32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Movk32;
-        forms[(int)Kind.Adrp] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Adrp;
-        forms[(int)Kind.AddImm64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_AddImm64;
-        forms[(int)Kind.AddImm32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_AddImm32;
-        forms[(int)Kind.SubsImm64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_SubsImm64;
-        forms[(int)Kind.SubsImm32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_SubsImm32;
-        forms[(int)Kind.CmpImm64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CmpImm64;
-        forms[(int)Kind.CmpImm32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CmpImm32;
-        forms[(int)Kind.AndImm] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_AndImm;
-        forms[(int)Kind.OrrImm32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_OrrImm32;
-        forms[(int)Kind.TstImm64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_TstImm64;
-        forms[(int)Kind.Ubfm] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Ubfm;
-        forms[(int)Kind.Sbfm64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Sbfm64;
-        forms[(int)Kind.Add64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Add64;
-        forms[(int)Kind.Add32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Add32;
-        forms[(int)Kind.Sub64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Sub64;
-        forms[(int)Kind.Sub32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Sub32;
-        forms[(int)Kind.Subs64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Subs64;
-        forms[(int)Kind.Cmp64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Cmp64;
-        forms[(int)Kind.Cmp32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Cmp32;
-        forms[(int)Kind.And32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_And32;
-        forms[(int)Kind.Orr64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Orr64;
-        forms[(int)Kind.Orr32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Orr32;
-        forms[(int)Kind.Csel64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Csel64;
-        forms[(int)Kind.Cset] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Cset;
-        forms[(int)Kind.CcmpImm64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CcmpImm64;
-        forms[(int)Kind.CcmpImm32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CcmpImm32;
-        forms[(int)Kind.Madd64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Madd64;
-        forms[(int)Kind.Ld64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Ld64;
-        forms[(int)Kind.Ld32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Ld32;
-        forms[(int)Kind.Ld16] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Ld16;
-        forms[(int)Kind.Ld8] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Ld8;
-        forms[(int)Kind.St64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_St64;
-        forms[(int)Kind.St32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_St32;
-        forms[(int)Kind.St16] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_St16;
-        forms[(int)Kind.St8] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_St8;
-        forms[(int)Kind.StZ64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StZ64;
-        forms[(int)Kind.StZ32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StZ32;
-        forms[(int)Kind.StZ16] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StZ16;
-        forms[(int)Kind.StZ8] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StZ8;
-        forms[(int)Kind.LdR64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdR64;
-        forms[(int)Kind.LdR32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdR32;
-        forms[(int)Kind.LdR16] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdR16;
-        forms[(int)Kind.LdR8] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdR8;
-        forms[(int)Kind.LdWb64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdWb64;
-        forms[(int)Kind.LdWb32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdWb32;
-        forms[(int)Kind.LdWb16] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdWb16;
-        forms[(int)Kind.LdWb8] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdWb8;
-        forms[(int)Kind.StWb64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StWb64;
-        forms[(int)Kind.StWb32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StWb32;
-        forms[(int)Kind.StWb16] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StWb16;
-        forms[(int)Kind.StWb8] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StWb8;
-        forms[(int)Kind.Ldp64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Ldp64;
-        forms[(int)Kind.Stp64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Stp64;
-        forms[(int)Kind.LdpPost64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdpPost64;
-        forms[(int)Kind.StpPre64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StpPre64;
-        forms[(int)Kind.B] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_B;
-        forms[(int)Kind.Bl] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Bl;
-        forms[(int)Kind.Bcond] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Bcond;
-        forms[(int)Kind.Cbz64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Cbz64;
-        forms[(int)Kind.Cbz32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Cbz32;
-        forms[(int)Kind.Cbnz64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Cbnz64;
-        forms[(int)Kind.Cbnz32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Cbnz32;
-        forms[(int)Kind.Tbz] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Tbz;
-        forms[(int)Kind.Tbnz] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Tbnz;
-        forms[(int)Kind.None] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_None;
-        forms[(int)Kind.End] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_End;
-        forms[(int)Kind.Adr] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Adr;
-        forms[(int)Kind.AddsImm64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_AddsImm64;
-        forms[(int)Kind.AddsImm32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_AddsImm32;
-        forms[(int)Kind.CmnImm64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CmnImm64;
-        forms[(int)Kind.CmnImm32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CmnImm32;
-        forms[(int)Kind.OrrImm64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_OrrImm64;
-        forms[(int)Kind.EorImm64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_EorImm64;
-        forms[(int)Kind.EorImm32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_EorImm32;
-        forms[(int)Kind.AndsImm64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_AndsImm64;
-        forms[(int)Kind.AndsImm32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_AndsImm32;
-        forms[(int)Kind.TstImm32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_TstImm32;
-        forms[(int)Kind.Sbfm32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Sbfm32;
-        forms[(int)Kind.Bfm64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Bfm64;
-        forms[(int)Kind.Bfm32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Bfm32;
-        forms[(int)Kind.Extr64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Extr64;
-        forms[(int)Kind.Extr32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Extr32;
-        forms[(int)Kind.Neg64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Neg64;
-        forms[(int)Kind.Neg32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Neg32;
-        forms[(int)Kind.Adds64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Adds64;
-        forms[(int)Kind.Adds32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Adds32;
-        forms[(int)Kind.Subs32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Subs32;
-        forms[(int)Kind.AddExt64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_AddExt64;
-        forms[(int)Kind.SubExt64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_SubExt64;
-        forms[(int)Kind.CmpExt64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CmpExt64;
-        forms[(int)Kind.And64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_And64;
-        forms[(int)Kind.Eor64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Eor64;
-        forms[(int)Kind.Eor32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Eor32;
-        forms[(int)Kind.Ands64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Ands64;
-        forms[(int)Kind.Ands32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Ands32;
-        forms[(int)Kind.Tst64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Tst64;
-        forms[(int)Kind.Tst32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Tst32;
-        forms[(int)Kind.Csel32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Csel32;
-        forms[(int)Kind.Csinc64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Csinc64;
-        forms[(int)Kind.Csinc32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Csinc32;
-        forms[(int)Kind.CcmpReg64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CcmpReg64;
-        forms[(int)Kind.CcmpReg32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CcmpReg32;
-        forms[(int)Kind.Mul64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Mul64;
-        forms[(int)Kind.Mul32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Mul32;
-        forms[(int)Kind.Madd32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Madd32;
-        forms[(int)Kind.Umull] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Umull;
-        forms[(int)Kind.Smull] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Smull;
-        forms[(int)Kind.Lslv64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Lslv64;
-        forms[(int)Kind.Lslv32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Lslv32;
-        forms[(int)Kind.Lsrv64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Lsrv64;
-        forms[(int)Kind.Lsrv32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Lsrv32;
-        forms[(int)Kind.Clz64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Clz64;
-        forms[(int)Kind.Clz32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Clz32;
-        forms[(int)Kind.LdS32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdS32;
-        forms[(int)Kind.StR64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StR64;
-        forms[(int)Kind.StR32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StR32;
-        forms[(int)Kind.StR16] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StR16;
-        forms[(int)Kind.StR8] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StR8;
-        forms[(int)Kind.StpZ64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StpZ64;
-        forms[(int)Kind.StpPost64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StpPost64;
-        forms[(int)Kind.LdpPre64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdpPre64;
-        forms[(int)Kind.LdV32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdV32;
-        forms[(int)Kind.LdV64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdV64;
-        forms[(int)Kind.LdV128] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdV128;
-        forms[(int)Kind.StV32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StV32;
-        forms[(int)Kind.StV64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StV64;
-        forms[(int)Kind.StV128] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StV128;
-        forms[(int)Kind.LdpV64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdpV64;
-        forms[(int)Kind.StpV64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StpV64;
-        forms[(int)Kind.LdpV128] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdpV128;
-        forms[(int)Kind.StpV128] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StpV128;
-        forms[(int)Kind.Br] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Br;
-        forms[(int)Kind.Blr] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Blr;
-        forms[(int)Kind.MrsTpidr] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_MrsTpidr;
-        forms[(int)Kind.MsrTpidr] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_MsrTpidr;
-        forms[(int)Kind.MrsFpcr] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_MrsFpcr;
-        forms[(int)Kind.FmovXD] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_FmovXD;
-        forms[(int)Kind.FmovWS] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_FmovWS;
-        forms[(int)Kind.FmovDX] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_FmovDX;
-        forms[(int)Kind.FmovSW] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_FmovSW;
-        forms[(int)Kind.LdLit64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdLit64;
-        forms[(int)Kind.LdLit32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdLit32;
-        forms[(int)Kind.LdLitS32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdLitS32;
-        forms[(int)Kind.LdS16] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdS16;
-        forms[(int)Kind.LdS8] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdS8;
-        forms[(int)Kind.LdS16W] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdS16W;
-        forms[(int)Kind.LdS8W] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdS8W;
-        forms[(int)Kind.LdRS32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdRS32;
-        forms[(int)Kind.LdRS16] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdRS16;
-        forms[(int)Kind.LdRS8] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdRS8;
-        forms[(int)Kind.LdRS16W] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdRS16W;
-        forms[(int)Kind.LdRS8W] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdRS8W;
-        forms[(int)Kind.Ldp32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Ldp32;
-        forms[(int)Kind.Stp32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Stp32;
-        forms[(int)Kind.LdRV32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdRV32;
-        forms[(int)Kind.LdRV64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdRV64;
-        forms[(int)Kind.LdRV128] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdRV128;
-        forms[(int)Kind.StRV32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StRV32;
-        forms[(int)Kind.StRV64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StRV64;
-        forms[(int)Kind.StRV128] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StRV128;
-        forms[(int)Kind.MovOp64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_MovOp64;
-        forms[(int)Kind.MovOp32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_MovOp32;
-        forms[(int)Kind.AddOp64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_AddOp64;
-        forms[(int)Kind.AddOp32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_AddOp32;
-        forms[(int)Kind.SubOp64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_SubOp64;
-        forms[(int)Kind.SubOp32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_SubOp32;
-        forms[(int)Kind.CmpOp64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CmpOp64;
-        forms[(int)Kind.CmpOp32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CmpOp32;
-        forms[(int)Kind.Cmn64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Cmn64;
-        forms[(int)Kind.Cmn32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Cmn32;
-        forms[(int)Kind.AddExt32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_AddExt32;
-        forms[(int)Kind.SubExt32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_SubExt32;
-        forms[(int)Kind.CmpExt32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CmpExt32;
-        forms[(int)Kind.CselG64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CselG64;
-        forms[(int)Kind.CselG32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CselG32;
-        forms[(int)Kind.CcmnImm64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CcmnImm64;
-        forms[(int)Kind.CcmnImm32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CcmnImm32;
-        forms[(int)Kind.CcmnReg64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CcmnReg64;
-        forms[(int)Kind.CcmnReg32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_CcmnReg32;
-        forms[(int)Kind.Msub64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Msub64;
-        forms[(int)Kind.Msub32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Msub32;
-        forms[(int)Kind.Umaddl] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Umaddl;
-        forms[(int)Kind.Smaddl] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Smaddl;
-        forms[(int)Kind.Umulh] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Umulh;
-        forms[(int)Kind.Smulh] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Smulh;
-        forms[(int)Kind.Asrv64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Asrv64;
-        forms[(int)Kind.Asrv32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Asrv32;
-        forms[(int)Kind.Udiv64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Udiv64;
-        forms[(int)Kind.Udiv32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Udiv32;
-        forms[(int)Kind.Sdiv64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Sdiv64;
-        forms[(int)Kind.Sdiv32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Sdiv32;
-        forms[(int)Kind.Rbit64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Rbit64;
-        forms[(int)Kind.Rbit32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Rbit32;
-        forms[(int)Kind.Rev64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Rev64;
-        forms[(int)Kind.Rev32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_Rev32;
-        forms[(int)Kind.LdAr64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdAr64;
-        forms[(int)Kind.LdAr32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdAr32;
-        forms[(int)Kind.LdAr16] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdAr16;
-        forms[(int)Kind.LdAr8] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_LdAr8;
-        forms[(int)Kind.StLr64] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StLr64;
-        forms[(int)Kind.StLr32] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StLr32;
-        forms[(int)Kind.StLr16] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StLr16;
-        forms[(int)Kind.StLr8] = (nint)(delegate*<Op*, ulong*, uint, int, byte*, Lap*, Why>)&Form_StLr8;
+        forms[(int)Kind.Nop] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Nop;
+        forms[(int)Kind.MovImm] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_MovImm;
+        forms[(int)Kind.Mov64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Mov64;
+        forms[(int)Kind.Mov32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Mov32;
+        forms[(int)Kind.Movk64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Movk64;
+        forms[(int)Kind.Movk32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Movk32;
+        forms[(int)Kind.Adrp] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Adrp;
+        forms[(int)Kind.AddImm64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AddImm64;
+        forms[(int)Kind.AddImm32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AddImm32;
+        forms[(int)Kind.SubsImm64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_SubsImm64;
+        forms[(int)Kind.SubsImm32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_SubsImm32;
+        forms[(int)Kind.CmpImm64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CmpImm64;
+        forms[(int)Kind.CmpImm32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CmpImm32;
+        forms[(int)Kind.AndImm] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AndImm;
+        forms[(int)Kind.OrrImm32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_OrrImm32;
+        forms[(int)Kind.TstImm64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_TstImm64;
+        forms[(int)Kind.Ubfm] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Ubfm;
+        forms[(int)Kind.Sbfm64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Sbfm64;
+        forms[(int)Kind.Add64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Add64;
+        forms[(int)Kind.Add32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Add32;
+        forms[(int)Kind.Sub64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Sub64;
+        forms[(int)Kind.Sub32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Sub32;
+        forms[(int)Kind.Subs64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Subs64;
+        forms[(int)Kind.Cmp64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Cmp64;
+        forms[(int)Kind.Cmp32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Cmp32;
+        forms[(int)Kind.And32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_And32;
+        forms[(int)Kind.Orr64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Orr64;
+        forms[(int)Kind.Orr32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Orr32;
+        forms[(int)Kind.Csel64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Csel64;
+        forms[(int)Kind.Cset] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Cset;
+        forms[(int)Kind.CcmpImm64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CcmpImm64;
+        forms[(int)Kind.CcmpImm32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CcmpImm32;
+        forms[(int)Kind.Madd64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Madd64;
+        forms[(int)Kind.Ld64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Ld64;
+        forms[(int)Kind.Ld32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Ld32;
+        forms[(int)Kind.Ld16] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Ld16;
+        forms[(int)Kind.Ld8] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Ld8;
+        forms[(int)Kind.St64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_St64;
+        forms[(int)Kind.St32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_St32;
+        forms[(int)Kind.St16] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_St16;
+        forms[(int)Kind.St8] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_St8;
+        forms[(int)Kind.StZ64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StZ64;
+        forms[(int)Kind.StZ32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StZ32;
+        forms[(int)Kind.StZ16] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StZ16;
+        forms[(int)Kind.StZ8] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StZ8;
+        forms[(int)Kind.LdR64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdR64;
+        forms[(int)Kind.LdR32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdR32;
+        forms[(int)Kind.LdR16] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdR16;
+        forms[(int)Kind.LdR8] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdR8;
+        forms[(int)Kind.LdWb64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdWb64;
+        forms[(int)Kind.LdWb32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdWb32;
+        forms[(int)Kind.LdWb16] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdWb16;
+        forms[(int)Kind.LdWb8] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdWb8;
+        forms[(int)Kind.StWb64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StWb64;
+        forms[(int)Kind.StWb32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StWb32;
+        forms[(int)Kind.StWb16] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StWb16;
+        forms[(int)Kind.StWb8] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StWb8;
+        forms[(int)Kind.Ldp64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Ldp64;
+        forms[(int)Kind.Stp64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Stp64;
+        forms[(int)Kind.LdpPost64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdpPost64;
+        forms[(int)Kind.StpPre64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StpPre64;
+        forms[(int)Kind.B] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_B;
+        forms[(int)Kind.Bl] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Bl;
+        forms[(int)Kind.Bcond] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Bcond;
+        forms[(int)Kind.Cbz64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Cbz64;
+        forms[(int)Kind.Cbz32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Cbz32;
+        forms[(int)Kind.Cbnz64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Cbnz64;
+        forms[(int)Kind.Cbnz32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Cbnz32;
+        forms[(int)Kind.Tbz] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Tbz;
+        forms[(int)Kind.Tbnz] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Tbnz;
+        forms[(int)Kind.None] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_None;
+        forms[(int)Kind.End] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_End;
+        forms[(int)Kind.Adr] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Adr;
+        forms[(int)Kind.AddsImm64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AddsImm64;
+        forms[(int)Kind.AddsImm32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AddsImm32;
+        forms[(int)Kind.CmnImm64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CmnImm64;
+        forms[(int)Kind.CmnImm32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CmnImm32;
+        forms[(int)Kind.OrrImm64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_OrrImm64;
+        forms[(int)Kind.EorImm64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_EorImm64;
+        forms[(int)Kind.EorImm32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_EorImm32;
+        forms[(int)Kind.AndsImm64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AndsImm64;
+        forms[(int)Kind.AndsImm32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AndsImm32;
+        forms[(int)Kind.TstImm32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_TstImm32;
+        forms[(int)Kind.Sbfm32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Sbfm32;
+        forms[(int)Kind.Bfm64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Bfm64;
+        forms[(int)Kind.Bfm32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Bfm32;
+        forms[(int)Kind.Extr64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Extr64;
+        forms[(int)Kind.Extr32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Extr32;
+        forms[(int)Kind.Neg64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Neg64;
+        forms[(int)Kind.Neg32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Neg32;
+        forms[(int)Kind.Adds64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Adds64;
+        forms[(int)Kind.Adds32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Adds32;
+        forms[(int)Kind.Subs32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Subs32;
+        forms[(int)Kind.AddExt64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AddExt64;
+        forms[(int)Kind.SubExt64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_SubExt64;
+        forms[(int)Kind.CmpExt64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CmpExt64;
+        forms[(int)Kind.And64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_And64;
+        forms[(int)Kind.Eor64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Eor64;
+        forms[(int)Kind.Eor32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Eor32;
+        forms[(int)Kind.Ands64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Ands64;
+        forms[(int)Kind.Ands32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Ands32;
+        forms[(int)Kind.Tst64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Tst64;
+        forms[(int)Kind.Tst32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Tst32;
+        forms[(int)Kind.Csel32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Csel32;
+        forms[(int)Kind.Csinc64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Csinc64;
+        forms[(int)Kind.Csinc32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Csinc32;
+        forms[(int)Kind.CcmpReg64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CcmpReg64;
+        forms[(int)Kind.CcmpReg32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CcmpReg32;
+        forms[(int)Kind.Mul64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Mul64;
+        forms[(int)Kind.Mul32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Mul32;
+        forms[(int)Kind.Madd32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Madd32;
+        forms[(int)Kind.Umull] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Umull;
+        forms[(int)Kind.Smull] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Smull;
+        forms[(int)Kind.Lslv64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Lslv64;
+        forms[(int)Kind.Lslv32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Lslv32;
+        forms[(int)Kind.Lsrv64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Lsrv64;
+        forms[(int)Kind.Lsrv32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Lsrv32;
+        forms[(int)Kind.Clz64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Clz64;
+        forms[(int)Kind.Clz32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Clz32;
+        forms[(int)Kind.LdS32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdS32;
+        forms[(int)Kind.StR64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StR64;
+        forms[(int)Kind.StR32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StR32;
+        forms[(int)Kind.StR16] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StR16;
+        forms[(int)Kind.StR8] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StR8;
+        forms[(int)Kind.StpZ64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StpZ64;
+        forms[(int)Kind.StpPost64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StpPost64;
+        forms[(int)Kind.LdpPre64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdpPre64;
+        forms[(int)Kind.LdV32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdV32;
+        forms[(int)Kind.LdV64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdV64;
+        forms[(int)Kind.LdV128] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdV128;
+        forms[(int)Kind.StV32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StV32;
+        forms[(int)Kind.StV64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StV64;
+        forms[(int)Kind.StV128] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StV128;
+        forms[(int)Kind.LdpV64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdpV64;
+        forms[(int)Kind.StpV64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StpV64;
+        forms[(int)Kind.LdpV128] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdpV128;
+        forms[(int)Kind.StpV128] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StpV128;
+        forms[(int)Kind.Br] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Br;
+        forms[(int)Kind.Blr] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Blr;
+        forms[(int)Kind.MrsTpidr] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_MrsTpidr;
+        forms[(int)Kind.MsrTpidr] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_MsrTpidr;
+        forms[(int)Kind.MrsFpcr] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_MrsFpcr;
+        forms[(int)Kind.FmovXD] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_FmovXD;
+        forms[(int)Kind.FmovWS] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_FmovWS;
+        forms[(int)Kind.FmovDX] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_FmovDX;
+        forms[(int)Kind.FmovSW] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_FmovSW;
+        forms[(int)Kind.LdLit64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdLit64;
+        forms[(int)Kind.LdLit32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdLit32;
+        forms[(int)Kind.LdLitS32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdLitS32;
+        forms[(int)Kind.LdS16] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdS16;
+        forms[(int)Kind.LdS8] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdS8;
+        forms[(int)Kind.LdS16W] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdS16W;
+        forms[(int)Kind.LdS8W] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdS8W;
+        forms[(int)Kind.LdRS32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdRS32;
+        forms[(int)Kind.LdRS16] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdRS16;
+        forms[(int)Kind.LdRS8] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdRS8;
+        forms[(int)Kind.LdRS16W] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdRS16W;
+        forms[(int)Kind.LdRS8W] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdRS8W;
+        forms[(int)Kind.Ldp32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Ldp32;
+        forms[(int)Kind.Stp32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Stp32;
+        forms[(int)Kind.LdRV32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdRV32;
+        forms[(int)Kind.LdRV64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdRV64;
+        forms[(int)Kind.LdRV128] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdRV128;
+        forms[(int)Kind.StRV32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StRV32;
+        forms[(int)Kind.StRV64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StRV64;
+        forms[(int)Kind.StRV128] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StRV128;
+        forms[(int)Kind.MovOp64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_MovOp64;
+        forms[(int)Kind.MovOp32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_MovOp32;
+        forms[(int)Kind.AddOp64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AddOp64;
+        forms[(int)Kind.AddOp32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AddOp32;
+        forms[(int)Kind.SubOp64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_SubOp64;
+        forms[(int)Kind.SubOp32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_SubOp32;
+        forms[(int)Kind.CmpOp64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CmpOp64;
+        forms[(int)Kind.CmpOp32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CmpOp32;
+        forms[(int)Kind.Cmn64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Cmn64;
+        forms[(int)Kind.Cmn32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Cmn32;
+        forms[(int)Kind.AddExt32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AddExt32;
+        forms[(int)Kind.SubExt32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_SubExt32;
+        forms[(int)Kind.CmpExt32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CmpExt32;
+        forms[(int)Kind.CselG64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CselG64;
+        forms[(int)Kind.CselG32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CselG32;
+        forms[(int)Kind.CcmnImm64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CcmnImm64;
+        forms[(int)Kind.CcmnImm32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CcmnImm32;
+        forms[(int)Kind.CcmnReg64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CcmnReg64;
+        forms[(int)Kind.CcmnReg32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_CcmnReg32;
+        forms[(int)Kind.Msub64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Msub64;
+        forms[(int)Kind.Msub32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Msub32;
+        forms[(int)Kind.Umaddl] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Umaddl;
+        forms[(int)Kind.Smaddl] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Smaddl;
+        forms[(int)Kind.Umulh] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Umulh;
+        forms[(int)Kind.Smulh] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Smulh;
+        forms[(int)Kind.Asrv64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Asrv64;
+        forms[(int)Kind.Asrv32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Asrv32;
+        forms[(int)Kind.Udiv64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Udiv64;
+        forms[(int)Kind.Udiv32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Udiv32;
+        forms[(int)Kind.Sdiv64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Sdiv64;
+        forms[(int)Kind.Sdiv32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Sdiv32;
+        forms[(int)Kind.Rbit64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Rbit64;
+        forms[(int)Kind.Rbit32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Rbit32;
+        forms[(int)Kind.Rev64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Rev64;
+        forms[(int)Kind.Rev32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Rev32;
+        forms[(int)Kind.LdAr64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdAr64;
+        forms[(int)Kind.LdAr32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdAr32;
+        forms[(int)Kind.LdAr16] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdAr16;
+        forms[(int)Kind.LdAr8] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdAr8;
+        forms[(int)Kind.StLr64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StLr64;
+        forms[(int)Kind.StLr32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StLr32;
+        forms[(int)Kind.StLr16] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StLr16;
+        forms[(int)Kind.StLr8] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StLr8;
     }
 
     /// <summary>The forms' methods by their <see cref="Kind"/>, the ones that run most first.</summary>
@@ -445,23 +445,23 @@ public sealed unsafe partial class CpuEngine
     ];
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_None(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_None(Op* op, byte* state, uint f, int left)
     {
         {
-                return LeftDecode(op, x, f, left, state, lap);
+                return LeftDecode(op, state, f, left);
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_End(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_End(Op* op, byte* state, uint f, int left)
     {
         {
-                return PageEnded(op, x, f, left, state, lap);
+                return PageEnded(op, state, f, left);
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Nop(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Nop(Op* op, byte* state, uint f, int left)
     {
         {
                 goto next;
@@ -470,714 +470,778 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_MovImm(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_MovImm(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (ulong)op->Imm; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Mov64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Mov64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B]; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Mov32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Mov32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)x[op->B]; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Movk64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Movk64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (x[op->A] & ~(0xFFFFUL << op->B)) | (ulong)op->Imm; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Movk32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Movk32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)((x[op->A] & ~(0xFFFFUL << op->B)) | (ulong)op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Adr(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Adr(Op* op, byte* state, uint f, int left)
     {
-        { x[op->A] = (ulong)((nint)AtOf(op, lap->ToOp) + lap->ToPc + (nint)op->Imm); goto next;
+        ulong* x = *(ulong**)(state + SRegs);
+        { x[op->A] = (ulong)((nint)AtOf(op, LapOf(state)->ToOp) + LapOf(state)->ToPc + (nint)op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Adrp(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Adrp(Op* op, byte* state, uint f, int left)
     {
-        { x[op->A] = (ulong)((nint)lap->Source + lap->ToPc + (nint)op->Imm); goto next;
+        ulong* x = *(ulong**)(state + SRegs);
+        { x[op->A] = (ulong)((nint)LapOf(state)->Source + LapOf(state)->ToPc + (nint)op->Imm); goto next;
 
             // ---- an immediate ----
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_AddImm64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_AddImm64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] + (ulong)op->Imm; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_AddImm32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_AddImm32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(x[op->B] + (ulong)op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_AddsImm64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_AddsImm64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong a = x[op->B], b = (ulong)op->Imm, r = a + b; f = AddFlags(a, b, r); x[op->A] = r; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_AddsImm32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_AddsImm32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { uint a = (uint)x[op->B], b = (uint)op->Imm, r = a + b; f = AddFlags(a, b, r); x[op->A] = r; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_SubsImm64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_SubsImm64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong a = x[op->B], b = (ulong)op->Imm, r = a - b; f = SubFlags(a, b, r); x[op->A] = r; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_SubsImm32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_SubsImm32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { uint a = (uint)x[op->B], b = (uint)op->Imm, r = a - b; f = SubFlags(a, b, r); x[op->A] = r; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CmnImm64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CmnImm64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong a = x[op->B], b = (ulong)op->Imm; f = AddFlags(a, b, a + b); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CmnImm32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CmnImm32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { uint a = (uint)x[op->B], b = (uint)op->Imm; f = AddFlags(a, b, a + b); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CmpImm64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CmpImm64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong a = x[op->B], b = (ulong)op->Imm; f = SubFlags(a, b, a - b); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CmpImm32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CmpImm32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { uint a = (uint)x[op->B], b = (uint)op->Imm; f = SubFlags(a, b, a - b); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_AndImm(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_AndImm(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] & (ulong)op->Imm; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_OrrImm64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_OrrImm64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] | (ulong)op->Imm; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_OrrImm32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_OrrImm32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)x[op->B] | (ulong)op->Imm; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_EorImm64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_EorImm64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] ^ (ulong)op->Imm; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_EorImm32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_EorImm32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)x[op->B] ^ (ulong)op->Imm; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_AndsImm64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_AndsImm64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong r = x[op->B] & (ulong)op->Imm; f = Nz(r); x[op->A] = r; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_AndsImm32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_AndsImm32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { uint r = (uint)x[op->B] & (uint)op->Imm; f = Nz(r); x[op->A] = r; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_TstImm64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_TstImm64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { f = Nz(x[op->B] & (ulong)op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_TstImm32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_TstImm32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { f = Nz((uint)x[op->B] & (uint)op->Imm); goto next;
 
             // ---- fields ----
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Ubfm(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Ubfm(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (x[op->B] << op->C) >> (int)op->Imm; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Sbfm64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Sbfm64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (ulong)((long)(x[op->B] << op->C) >> (int)op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Sbfm32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Sbfm32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)((long)(x[op->B] << op->C) >> (int)op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Bfm64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Bfm64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong m = (ulong)op->Imm; x[op->A] = (x[op->A] & ~m) | (BitOperations.RotateRight(x[op->B], op->C) & m); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Bfm32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Bfm32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { uint m = (uint)op->Imm; x[op->A] = ((uint)x[op->A] & ~m) | (BitOperations.RotateRight((uint)x[op->B], op->C) & m); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Extr64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Extr64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->C] >> (int)op->Imm | x[op->B] << (64 - (int)op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Extr32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Extr32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)x[op->C] >> (int)op->Imm | (uint)x[op->B] << (32 - (int)op->Imm); goto next;
 
             // ---- registers ----
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Add64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Add64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] + (x[op->C] << (int)op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Add32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Add32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(x[op->B] + (x[op->C] << (int)op->Imm)); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Sub64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Sub64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] - (x[op->C] << (int)op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Sub32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Sub32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(x[op->B] - (x[op->C] << (int)op->Imm)); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Neg64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Neg64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = 0 - (x[op->C] << (int)op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Neg32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Neg32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(0 - (x[op->C] << (int)op->Imm)); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Adds64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Adds64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong a = x[op->B], b = x[op->C], r = a + b; f = AddFlags(a, b, r); x[op->A] = r; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Adds32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Adds32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { uint a = (uint)x[op->B], b = (uint)x[op->C], r = a + b; f = AddFlags(a, b, r); x[op->A] = r; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Subs64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Subs64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong a = x[op->B], b = x[op->C], r = a - b; f = SubFlags(a, b, r); x[op->A] = r; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Subs32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Subs32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { uint a = (uint)x[op->B], b = (uint)x[op->C], r = a - b; f = SubFlags(a, b, r); x[op->A] = r; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Cmp64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Cmp64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong a = x[op->B], b = x[op->C]; f = SubFlags(a, b, a - b); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Cmp32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Cmp32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { uint a = (uint)x[op->B], b = (uint)x[op->C]; f = SubFlags(a, b, a - b); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_AddExt64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_AddExt64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] + Extended(x[op->C], op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_SubExt64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_SubExt64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] - Extended(x[op->C], op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CmpExt64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CmpExt64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong a = x[op->B], b = Extended(x[op->C], op->Imm); f = SubFlags(a, b, a - b); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_And64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_And64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] & Operand(x[op->C], op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_And32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_And32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(x[op->B] & Operand((uint)x[op->C], op->Imm)); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Orr64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Orr64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] | Operand(x[op->C], op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Orr32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Orr32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(x[op->B] | Operand((uint)x[op->C], op->Imm)); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Eor64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Eor64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] ^ Operand(x[op->C], op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Eor32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Eor32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(x[op->B] ^ Operand((uint)x[op->C], op->Imm)); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Ands64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Ands64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong r = x[op->B] & Operand(x[op->C], op->Imm); f = Nz(r); x[op->A] = r; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Ands32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Ands32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { uint r = (uint)(x[op->B] & Operand((uint)x[op->C], op->Imm)); f = Nz(r); x[op->A] = r; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Tst64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Tst64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { f = Nz(x[op->B] & Operand(x[op->C], op->Imm)); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Tst32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Tst32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { f = Nz((uint)(x[op->B] & Operand((uint)x[op->C], op->Imm))); goto next;
 
             // ---- by a condition ----
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Csel64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Csel64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = ((op->Imm >> (int)f) & 1) != 0 ? x[op->B] : x[op->C]; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Csel32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Csel32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(((op->Imm >> (int)f) & 1) != 0 ? x[op->B] : x[op->C]); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Csinc64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Csinc64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = ((op->Imm >> (int)f) & 1) != 0 ? x[op->B] : x[op->C] + 1; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Csinc32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Csinc32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(((op->Imm >> (int)f) & 1) != 0 ? x[op->B] : x[op->C] + 1); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Cset(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Cset(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (ulong)(op->Imm >> (int)f) & 1; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CcmpImm64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CcmpImm64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     if (((op->Imm >> (int)f) & 1) == 0) { f = op->A; goto next; }
@@ -1188,13 +1252,14 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CcmpImm32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CcmpImm32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     if (((op->Imm >> (int)f) & 1) == 0) { f = op->A; goto next; }
@@ -1205,13 +1270,14 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CcmpReg64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CcmpReg64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     if (((op->Imm >> (int)f) & 1) == 0) { f = op->A; goto next; }
@@ -1222,13 +1288,14 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CcmpReg32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CcmpReg32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     if (((op->Imm >> (int)f) & 1) == 0) { f = op->A; goto next; }
@@ -1241,512 +1308,545 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Mul64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Mul64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] * x[op->C]; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Mul32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Mul32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(x[op->B] * x[op->C]); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Madd64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Madd64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[(int)op->Imm] + x[op->B] * x[op->C]; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Madd32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Madd32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(x[(int)op->Imm] + x[op->B] * x[op->C]); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Umull(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Umull(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (ulong)(uint)x[op->B] * (uint)x[op->C]; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Smull(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Smull(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (ulong)((long)(int)x[op->B] * (int)x[op->C]); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Lslv64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Lslv64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] << (int)x[op->C]; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Lslv32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Lslv32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)x[op->B] << (int)x[op->C]; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Lsrv64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Lsrv64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] >> (int)x[op->C]; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Lsrv32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Lsrv32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)x[op->B] >> (int)x[op->C]; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Clz64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Clz64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (ulong)BitOperations.LeadingZeroCount(x[op->B]); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Clz32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Clz32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (ulong)BitOperations.LeadingZeroCount((uint)x[op->B]); goto next;
 
             // ---- loads and stores: where the TLB has the bytes ----
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Ld64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Ld64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(ulong*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Ld32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Ld32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(uint*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Ld16(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Ld16(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(ushort*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Ld8(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Ld8(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(byte*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdS32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdS32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = (ulong)(long)*(int*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_St64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_St64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(ulong*)(ea + *(ulong*)(e + 8)) = x[op->A];
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_St32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_St32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(uint*)(ea + *(ulong*)(e + 8)) = (uint)x[op->A];
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_St16(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_St16(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(ushort*)(ea + *(ulong*)(e + 8)) = (ushort)x[op->A];
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_St8(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_St8(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(byte*)(ea + *(ulong*)(e + 8)) = (byte)x[op->A];
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StZ64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StZ64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(ulong*)(ea + *(ulong*)(e + 8)) = 0;
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StZ32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StZ32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(uint*)(ea + *(ulong*)(e + 8)) = 0;
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StZ16(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StZ16(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(ushort*)(ea + *(ulong*)(e + 8)) = 0;
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StZ8(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StZ8(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(byte*)(ea + *(ulong*)(e + 8)) = 0;
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdR64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdR64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(ulong*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdR32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdR32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(uint*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdR16(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdR16(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(ushort*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdR8(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdR8(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(byte*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StR64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StR64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(ulong*)(ea + *(ulong*)(e + 8)) = Zr(x, op->A);
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StR32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StR32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(uint*)(ea + *(ulong*)(e + 8)) = (uint)Zr(x, op->A);
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StR16(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StR16(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(ushort*)(ea + *(ulong*)(e + 8)) = (ushort)Zr(x, op->A);
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StR8(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StR8(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(byte*)(ea + *(ulong*)(e + 8)) = (byte)Zr(x, op->A);
                     goto next;
                 }
@@ -1755,18 +1855,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdWb64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdWb64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(ulong*)(ea + *(ulong*)(e + 8));
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -1774,18 +1875,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdWb32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdWb32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(uint*)(ea + *(ulong*)(e + 8));
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -1793,18 +1895,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdWb16(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdWb16(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(ushort*)(ea + *(ulong*)(e + 8));
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -1812,18 +1915,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdWb8(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdWb8(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(byte*)(ea + *(ulong*)(e + 8));
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -1831,18 +1935,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StWb64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StWb64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(ulong*)(ea + *(ulong*)(e + 8)) = Zr(x, op->A);
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -1850,18 +1955,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StWb32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StWb32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(uint*)(ea + *(ulong*)(e + 8)) = (uint)Zr(x, op->A);
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -1869,18 +1975,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StWb16(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StWb16(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(ushort*)(ea + *(ulong*)(e + 8)) = (ushort)Zr(x, op->A);
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -1888,18 +1995,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StWb8(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StWb8(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(byte*)(ea + *(ulong*)(e + 8)) = (byte)Zr(x, op->A);
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -1909,18 +2017,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Ldp64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Ldp64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     ulong first = h[0], second = h[1];
                     x[op->C] = second;
@@ -1930,18 +2039,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Stp64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Stp64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     h[0] = Zr(x, op->A);
                     h[1] = Zr(x, op->C);
@@ -1950,18 +2060,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StpZ64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StpZ64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     h[0] = 0;
                     h[1] = 0;
@@ -1970,18 +2081,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdpPost64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdpPost64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B];
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     ulong first = h[0], second = h[1];
                     x[op->C] = second;
@@ -1992,18 +2104,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StpPost64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StpPost64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B];
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     h[0] = Zr(x, op->A);
                     h[1] = Zr(x, op->C);
@@ -2013,18 +2126,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdpPre64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdpPre64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     ulong first = h[0], second = h[1];
                     x[op->C] = second;
@@ -2035,18 +2149,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StpPre64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StpPre64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     h[0] = Zr(x, op->A);
                     h[1] = Zr(x, op->C);
@@ -2058,18 +2173,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdV32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdV32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     ulong* v = x + KV / 8 + 2 * op->A;
                     v[0] = *(uint*)(ea + *(ulong*)(e + 8));
                     v[1] = 0;
@@ -2078,18 +2194,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdV64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdV64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     ulong* v = x + KV / 8 + 2 * op->A;
                     v[0] = *(ulong*)(ea + *(ulong*)(e + 8));
                     v[1] = 0;
@@ -2098,18 +2215,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdV128(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdV128(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8)), v = x + KV / 8 + 2 * op->A;
                     ulong low = h[0], high = h[1];
                     v[0] = low;
@@ -2119,54 +2237,57 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StV32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StV32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(uint*)(ea + *(ulong*)(e + 8)) = (uint)x[KV / 8 + 2 * op->A];
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StV64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StV64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(ulong*)(ea + *(ulong*)(e + 8)) = x[KV / 8 + 2 * op->A];
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StV128(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StV128(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8)), v = x + KV / 8 + 2 * op->A;
                     h[0] = v[0];
                     h[1] = v[1];
@@ -2175,18 +2296,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdpV64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdpV64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8)), v = x + KV / 8 + 2 * op->A, v2 = x + KV / 8 + 2 * op->C;
                     ulong first = h[0], second = h[1];
                     v[0] = first;
@@ -2198,18 +2320,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StpV64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StpV64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     h[0] = x[KV / 8 + 2 * op->A];
                     h[1] = x[KV / 8 + 2 * op->C];
@@ -2218,18 +2341,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdpV128(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdpV128(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 31) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 31) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8)), v = x + KV / 8 + 2 * op->A, v2 = x + KV / 8 + 2 * op->C;
                     ulong a = h[0], b = h[1], c = h[2], d = h[3];
                     v[0] = a;
@@ -2241,18 +2365,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StpV128(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StpV128(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 31) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 31) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8)), v = x + KV / 8 + 2 * op->A, v2 = x + KV / 8 + 2 * op->C;
                     h[0] = v[0];
                     h[1] = v[1];
@@ -2267,12 +2392,12 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_B(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_B(Op* op, byte* state, uint f, int left)
     {
         nint isTaken;
         {
@@ -2286,24 +2411,25 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, LapOf(state)->ToOp) + LapOf(state)->ToPc), state, f, left - 1);
             op = to;
-            lap->More++;
-            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
-            return NextForm(op, x, f, left, state, lap);
+            LapOf(state)->More++;
+            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, state, f, left);
+            return NextForm(op, state, f, left);
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Bl(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Bl(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         nint isTaken;
         {
-                x[30] = (ulong)((nint)AtOf(op, lap->ToOp) + lap->ToPc + 4);
+                x[30] = (ulong)((nint)AtOf(op, LapOf(state)->ToOp) + LapOf(state)->ToPc + 4);
                 
                 isTaken = -1;
                 goto jump;
@@ -2314,20 +2440,20 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, LapOf(state)->ToOp) + LapOf(state)->ToPc), state, f, left - 1);
             op = to;
-            lap->More++;
-            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
-            return NextForm(op, x, f, left, state, lap);
+            LapOf(state)->More++;
+            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, state, f, left);
+            return NextForm(op, state, f, left);
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Bcond(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Bcond(Op* op, byte* state, uint f, int left)
     {
         nint isTaken;
         {
@@ -2341,21 +2467,22 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, LapOf(state)->ToOp) + LapOf(state)->ToPc), state, f, left - 1);
             op = to;
-            lap->More++;
-            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
-            return NextForm(op, x, f, left, state, lap);
+            LapOf(state)->More++;
+            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, state, f, left);
+            return NextForm(op, state, f, left);
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Cbz64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Cbz64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         nint isTaken;
         { { ulong v = x[op->A]; isTaken = (nint)((v - 1) & ~v) >> 63;  goto jump; }
         }
@@ -2365,21 +2492,22 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, LapOf(state)->ToOp) + LapOf(state)->ToPc), state, f, left - 1);
             op = to;
-            lap->More++;
-            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
-            return NextForm(op, x, f, left, state, lap);
+            LapOf(state)->More++;
+            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, state, f, left);
+            return NextForm(op, state, f, left);
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Cbz32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Cbz32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         nint isTaken;
         { { ulong v = (uint)x[op->A]; isTaken = (nint)((v - 1) & ~v) >> 63;  goto jump; }
         }
@@ -2389,21 +2517,22 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, LapOf(state)->ToOp) + LapOf(state)->ToPc), state, f, left - 1);
             op = to;
-            lap->More++;
-            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
-            return NextForm(op, x, f, left, state, lap);
+            LapOf(state)->More++;
+            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, state, f, left);
+            return NextForm(op, state, f, left);
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Cbnz64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Cbnz64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         nint isTaken;
         { { ulong v = x[op->A]; isTaken = ~((nint)((v - 1) & ~v) >> 63);  goto jump; }
         }
@@ -2413,21 +2542,22 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, LapOf(state)->ToOp) + LapOf(state)->ToPc), state, f, left - 1);
             op = to;
-            lap->More++;
-            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
-            return NextForm(op, x, f, left, state, lap);
+            LapOf(state)->More++;
+            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, state, f, left);
+            return NextForm(op, state, f, left);
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Cbnz32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Cbnz32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         nint isTaken;
         { { ulong v = (uint)x[op->A]; isTaken = ~((nint)((v - 1) & ~v) >> 63);  goto jump; }
         }
@@ -2437,21 +2567,22 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, LapOf(state)->ToOp) + LapOf(state)->ToPc), state, f, left - 1);
             op = to;
-            lap->More++;
-            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
-            return NextForm(op, x, f, left, state, lap);
+            LapOf(state)->More++;
+            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, state, f, left);
+            return NextForm(op, state, f, left);
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Tbz(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Tbz(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         nint isTaken;
         { isTaken = (nint)((x[op->A] >> op->C) & 1) - 1;  goto jump;
         }
@@ -2461,21 +2592,22 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, LapOf(state)->ToOp) + LapOf(state)->ToPc), state, f, left - 1);
             op = to;
-            lap->More++;
-            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
-            return NextForm(op, x, f, left, state, lap);
+            LapOf(state)->More++;
+            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, state, f, left);
+            return NextForm(op, state, f, left);
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Tbnz(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Tbnz(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         nint isTaken;
         { isTaken = -(nint)((x[op->A] >> op->C) & 1);  goto jump;
         }
@@ -2485,126 +2617,136 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), x, f, left - 1, state, lap);
+                return Go((Op*)((nint)AtOf(to, LapOf(state)->ToOp) + LapOf(state)->ToPc), state, f, left - 1);
             op = to;
-            lap->More++;
-            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, x, f, left, state, lap);
-            return NextForm(op, x, f, left, state, lap);
+            LapOf(state)->More++;
+            if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, state, f, left);
+            return NextForm(op, state, f, left);
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Br(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Br(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         ulong target;
         {
                 target = x[op->B];
-                return Go((Op*)target, x, f, left - 1, state, lap);
+                return Go((Op*)target, state, f, left - 1);
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Blr(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Blr(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         ulong target;
         {
                 target = x[op->B];
-                x[30] = (ulong)((nint)AtOf(op, lap->ToOp) + lap->ToPc + 4);
-                return Go((Op*)target, x, f, left - 1, state, lap);
+                x[30] = (ulong)((nint)AtOf(op, LapOf(state)->ToOp) + LapOf(state)->ToPc + 4);
+                return Go((Op*)target, state, f, left - 1);
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_MrsTpidr(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_MrsTpidr(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = *(ulong*)((byte*)x + OffTpidr + RegsBias); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_MsrTpidr(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_MsrTpidr(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { *(ulong*)((byte*)x + OffTpidr + RegsBias) = x[op->A]; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_MrsFpcr(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_MrsFpcr(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = *(uint*)((byte*)x + KFpcr); goto next;
 
             // ---- the bits of a V register's low half, to and from a general register ----
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_FmovXD(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_FmovXD(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[KV / 8 + 2 * op->B]; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_FmovWS(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_FmovWS(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)x[KV / 8 + 2 * op->B]; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_FmovDX(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_FmovDX(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong* v = x + KV / 8 + 2 * op->A; v[0] = x[op->B]; v[1] = 0; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_FmovSW(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_FmovSW(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong* v = x + KV / 8 + 2 * op->A; v[0] = (uint)x[op->B]; v[1] = 0; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdLit64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdLit64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
-                    ulong ea = (ulong)((nint)AtOf(op, lap->ToOp) + lap->ToPc + (nint)op->Imm);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    ulong ea = (ulong)((nint)AtOf(op, LapOf(state)->ToOp) + LapOf(state)->ToPc + (nint)op->Imm);
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = *(ulong*)h;
                     goto next;
@@ -2612,18 +2754,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdLit32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdLit32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
-                    ulong ea = (ulong)((nint)AtOf(op, lap->ToOp) + lap->ToPc + (nint)op->Imm);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    ulong ea = (ulong)((nint)AtOf(op, LapOf(state)->ToOp) + LapOf(state)->ToPc + (nint)op->Imm);
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = *(uint*)h;
                     goto next;
@@ -2631,18 +2774,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdLitS32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdLitS32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
-                    ulong ea = (ulong)((nint)AtOf(op, lap->ToOp) + lap->ToPc + (nint)op->Imm);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    ulong ea = (ulong)((nint)AtOf(op, LapOf(state)->ToOp) + LapOf(state)->ToPc + (nint)op->Imm);
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (ulong)(long)*(int*)h;
                     goto next;
@@ -2650,18 +2794,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdS16(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdS16(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (ulong)(long)*(short*)h;
                     goto next;
@@ -2669,18 +2814,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdS8(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdS8(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (ulong)(long)*(sbyte*)h;
                     goto next;
@@ -2688,18 +2834,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdS16W(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdS16W(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (uint)*(short*)h;
                     goto next;
@@ -2707,18 +2854,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdS8W(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdS8W(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (uint)*(sbyte*)h;
                     goto next;
@@ -2726,18 +2874,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdRS32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdRS32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (ulong)(long)*(int*)h;
                     goto next;
@@ -2745,18 +2894,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdRS16(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdRS16(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (ulong)(long)*(short*)h;
                     goto next;
@@ -2764,18 +2914,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdRS8(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdRS8(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (ulong)(long)*(sbyte*)h;
                     goto next;
@@ -2783,18 +2934,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdRS16W(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdRS16W(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (uint)*(short*)h;
                     goto next;
@@ -2802,18 +2954,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdRS8W(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdRS8W(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (uint)*(sbyte*)h;
                     goto next;
@@ -2821,18 +2974,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Ldp32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Ldp32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     uint first = *(uint*)h, second = *(uint*)(h + 4); x[op->C] = second; x[op->A] = first;
                     goto next;
@@ -2840,18 +2994,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Stp32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Stp32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     *(uint*)h = (uint)Zr(x, op->A); *(uint*)(h + 4) = (uint)Zr(x, op->C);
                     goto next;
@@ -2859,18 +3014,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdRV32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdRV32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     ulong* v = x + KV / 8 + 2 * op->A; v[0] = *(uint*)h; v[1] = 0;
                     goto next;
@@ -2878,18 +3034,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdRV64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdRV64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     ulong* v = x + KV / 8 + 2 * op->A; v[0] = *(ulong*)h; v[1] = 0;
                     goto next;
@@ -2897,18 +3054,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdRV128(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdRV128(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     ulong* v = x + KV / 8 + 2 * op->A; ulong low = *(ulong*)h, high = *(ulong*)(h + 8); v[0] = low; v[1] = high;
                     goto next;
@@ -2916,18 +3074,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StRV32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StRV32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     *(uint*)h = (uint)x[KV / 8 + 2 * op->A];
                     goto next;
@@ -2935,18 +3094,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StRV64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StRV64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     *(ulong*)h = x[KV / 8 + 2 * op->A];
                     goto next;
@@ -2954,18 +3114,19 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StRV128(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StRV128(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     ulong* v = x + KV / 8 + 2 * op->A; *(ulong*)h = v[0]; *(ulong*)(h + 8) = v[1];
                     goto next;
@@ -2973,156 +3134,170 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_MovOp64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_MovOp64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = Operand(x[op->C], op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_MovOp32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_MovOp32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)Operand((uint)x[op->C], op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_AddOp64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_AddOp64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] + Operand(x[op->C], op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_AddOp32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_AddOp32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(x[op->B] + Operand((uint)x[op->C], op->Imm)); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_SubOp64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_SubOp64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[op->B] - Operand(x[op->C], op->Imm); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_SubOp32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_SubOp32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(x[op->B] - Operand((uint)x[op->C], op->Imm)); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CmpOp64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CmpOp64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong a = x[op->B], b = Operand(x[op->C], op->Imm); f = SubFlags(a, b, a - b); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CmpOp32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CmpOp32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { uint a = (uint)x[op->B], b = (uint)Operand((uint)x[op->C], op->Imm); f = SubFlags(a, b, a - b); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Cmn64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Cmn64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong a = x[op->B], b = x[op->C]; f = AddFlags(a, b, a + b); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Cmn32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Cmn32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { uint a = (uint)x[op->B], b = (uint)x[op->C]; f = AddFlags(a, b, a + b); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_AddExt32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_AddExt32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(x[op->B] + Extended(x[op->C], op->Imm)); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_SubExt32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_SubExt32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(x[op->B] - Extended(x[op->C], op->Imm)); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CmpExt32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CmpExt32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { uint a = (uint)x[op->B], b = (uint)Extended(x[op->C], op->Imm); f = SubFlags(a, b, a - b); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CselG64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CselG64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong r;
@@ -3139,13 +3314,14 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CselG32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CselG32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong r;
@@ -3162,13 +3338,14 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CcmnImm64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CcmnImm64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     if (((op->Imm >> (int)f) & 1) == 0) { f = op->A; goto next; }
@@ -3179,13 +3356,14 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CcmnImm32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CcmnImm32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     if (((op->Imm >> (int)f) & 1) == 0) { f = op->A; goto next; }
@@ -3196,13 +3374,14 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CcmnReg64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CcmnReg64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     if (((op->Imm >> (int)f) & 1) == 0) { f = op->A; goto next; }
@@ -3213,13 +3392,14 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_CcmnReg32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_CcmnReg32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     if (((op->Imm >> (int)f) & 1) == 0) { f = op->A; goto next; }
@@ -3230,327 +3410,351 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Msub64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Msub64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[(int)op->Imm] - x[op->B] * x[op->C]; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Msub32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Msub32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(x[(int)op->Imm] - x[op->B] * x[op->C]); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Umaddl(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Umaddl(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[(int)op->Imm] + (ulong)(uint)x[op->B] * (uint)x[op->C]; goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Smaddl(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Smaddl(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = x[(int)op->Imm] + (ulong)((long)(int)x[op->B] * (int)x[op->C]); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Umulh(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Umulh(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = HighOfProduct(x[op->B], x[op->C]); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Smulh(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Smulh(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = HighOfSignedProduct(x[op->B], x[op->C]); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Asrv64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Asrv64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (ulong)((long)x[op->B] >> (int)x[op->C]); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Asrv32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Asrv32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)((int)x[op->B] >> (int)x[op->C]); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Udiv64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Udiv64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong b = x[op->C]; x[op->A] = b == 0 ? 0 : x[op->B] / b; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Udiv32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Udiv32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { uint b = (uint)x[op->C]; x[op->A] = b == 0 ? 0 : (uint)x[op->B] / b; goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Sdiv64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Sdiv64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { ulong a = x[op->B], b = x[op->C]; x[op->A] = b == 0 ? 0 : b == ulong.MaxValue ? 0 - a : (ulong)((long)a / (long)b); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Sdiv32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Sdiv32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { { uint a = (uint)x[op->B], b = (uint)x[op->C]; x[op->A] = b == 0 ? 0 : b == uint.MaxValue ? 0 - a : (uint)((int)a / (int)b); goto next; }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Rbit64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Rbit64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = ReverseBits(x[op->B]); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Rbit32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Rbit32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = ReverseBits(x[op->B] << 32); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Rev64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Rev64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = BinaryPrimitives.ReverseEndianness(x[op->B]); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_Rev32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_Rev32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = BinaryPrimitives.ReverseEndianness((uint)x[op->B]); goto next;
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdAr64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdAr64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B];
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (lap->Shared || (ea & 7) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (LapOf(state)->Shared || (ea & 7) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(ulong*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdAr32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdAr32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B];
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (lap->Shared || (ea & 3) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (LapOf(state)->Shared || (ea & 3) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(uint*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdAr16(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdAr16(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B];
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (lap->Shared || (ea & 1) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (LapOf(state)->Shared || (ea & 1) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(ushort*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_LdAr8(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_LdAr8(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B];
-                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (lap->Shared || (ea & 0) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (LapOf(state)->Shared || (ea & 0) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     x[op->A] = *(byte*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StLr64(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StLr64(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B];
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (lap->Shared || (ea & 7) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (LapOf(state)->Shared || (ea & 7) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(ulong*)(ea + *(ulong*)(e + 8)) = (ulong)Zr(x, op->A);
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StLr32(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StLr32(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B];
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (lap->Shared || (ea & 3) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (LapOf(state)->Shared || (ea & 3) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(uint*)(ea + *(ulong*)(e + 8)) = (uint)Zr(x, op->A);
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StLr16(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StLr16(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B];
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (lap->Shared || (ea & 1) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (LapOf(state)->Shared || (ea & 1) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(ushort*)(ea + *(ulong*)(e + 8)) = (ushort)Zr(x, op->A);
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_StLr8(Op* op, ulong* x, uint f, int left, byte* state, Lap* lap)
+    private static Why Form_StLr8(Op* op, byte* state, uint f, int left)
     {
+        ulong* x = *(ulong**)(state + SRegs);
         {
                 {
                     ulong ea = x[op->B];
-                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (lap->Shared || (ea & 0) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, x, f, left, state, lap); }
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (LapOf(state)->Shared || (ea & 0) != 0 || *(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
                     *(byte*)(ea + *(ulong*)(e + 8)) = (byte)Zr(x, op->A);
                     goto next;
                 }
         }
     next:
         op++;
-        if (--left == 0) return LeftDone(op, x, f, left, state, lap);
-        return NextForm(op, x, f, left, state, lap);
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
     }
 }
