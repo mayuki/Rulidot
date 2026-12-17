@@ -789,6 +789,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (options.TlbEntries is < 16 or > TlbSize || (options.TlbEntries & (options.TlbEntries - 1)) != 0) throw new ArgumentException("the TLB's entries: a power of two from 16 to 65536");
         _ageRead = new byte[Opt.TlbEntries]; _ageWrite = new byte[Opt.TlbEntries];
         _lifeRead = new byte[Opt.TlbEntries]; _lifeWrite = new byte[Opt.TlbEntries];
+        _writeNext = new int[Opt.TlbEntries]; _writeOn = new int[Opt.TlbEntries];
         if (_managed)
         {
             // Blocks made as CIL: no machine code of the engine's own, so no cache for it and no ways in and out,
@@ -2274,15 +2275,61 @@ public sealed unsafe partial class CpuEngine : IDisposable
         entry[1] = (ulong)page - (vpage << 12);
         (write ? _ageWrite : _ageRead)[i] = age;
         (write ? _lifeWrite : _lifeRead)[i] = life;
-        if (write) _writeHas[Bit(page) >> 6] |= 1UL << (Bit(page) & 63);
+        if (write) Chain((int)i, Bit(page));
         Emulated?.Touch(page);
         if (_vm is not null) VmMap(vpage, page, write);
     }
 
-    // Two sets of pages of guest memory, each a bit by the page's number (so a set bit says "maybe"): those the
-    // write TLB has got an entry for since it was empty, and those that have been among _codeSources. A fill asks
-    // the second before it asks _codeSources itself, which nearly every time spares the question.
-    private readonly ulong[] _writeHas = new ulong[1 << 10], _codeHas = new ulong[1 << 10];
+    // The pages of guest memory that have been among _codeSources, a bit each by the page's number (so a set bit
+    // says "maybe"): a fill asks it before it asks _codeSources itself, which nearly every time spares the question.
+    private readonly ulong[] _codeHas = new ulong[1 << 10];
+
+    // The write TLB's entries by the page each is for, so that Protect finds a page's without looking at them all:
+    // a chain for every value of the same bits of a page's number (pages that share them share a chain, and
+    // Protect compares). An entry is put on its page's chain when it is filled and stays there, also after it is
+    // flushed by itself, until its place is filled for a page of another chain or the write TLB is emptied; so
+    // every entry that holds a page is on that page's chain. Each is an entry's index plus one, 0 for none.
+    private readonly int[] _writeFirst = new int[1 << 16]; // by the page's bits: the chain's first entry
+    private readonly int[] _writeNext;                     // by entry: the one after it on its chain
+    private readonly int[] _writeOn;                       // by entry: the chain it is on, as the page's bits plus one
+
+    private void Chain(int index, int bit)
+    {
+        int on = _writeOn[index] - 1;
+        if (on == bit) return;
+        if (on >= 0)
+        {
+            // (off the chain of the page that the place held before: found from the chain's start, which is a few
+            // entries at most)
+            ref int link = ref _writeFirst[on];
+            while (link != index + 1) link = ref _writeNext[link - 1];
+            link = _writeNext[index];
+        }
+        _writeNext[index] = _writeFirst[bit];
+        _writeFirst[bit] = index + 1;
+        _writeOn[index] = bit + 1;
+    }
+
+    /// <summary>The write TLB is being emptied (its filled entries are still listed): no entry is on a chain.</summary>
+    private void Unchain()
+    {
+        if (_filledWrite.Count < Opt.TlbEntries / 8)
+        {
+            // (every entry on a chain is listed: it was filled since the TLB was last empty)
+            foreach (int i in _filledWrite)
+            {
+                int on = _writeOn[i];
+                if (on == 0) continue;
+                _writeFirst[on - 1] = 0;
+                _writeOn[i] = 0;
+            }
+        }
+        else
+        {
+            Array.Clear(_writeFirst);
+            Array.Clear(_writeOn);
+        }
+    }
 
     private static int Bit(byte* page) => (int)((nuint)page >> 12) & 0xFFFF;
 
@@ -2302,10 +2349,10 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         // (the machine's page tables keep what the write TLB has let go of since: they are asked whatever it says)
         _vm?.WriteProtect(source);
-        if ((_writeHas[Bit(source) >> 6] & 1UL << (Bit(source) & 63)) == 0) return;
-        foreach (int i in _filledWrite)
+        // (the entries on the page's chain, which are the few for pages with the same bits in their numbers)
+        for (int at = _writeFirst[Bit(source)]; at != 0; at = _writeNext[at - 1])
         {
-            ulong* entry = (ulong*)(_state + STlbW + (long)i * 16);
+            ulong* entry = (ulong*)(_state + STlbW + (long)(at - 1) * 16);
             if (entry[0] != ulong.MaxValue && entry[0] + entry[1] == (ulong)source) entry[0] = ulong.MaxValue;
         }
     }
@@ -2313,8 +2360,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private void ClearTlb(bool read = true)
     {
         if (read) Clear(STlbR, _filledRead);
+        Unchain();
         Clear(STlbW, _filledWrite);
-        Array.Clear(_writeHas);
 
         void Clear(int tlb, List<int> filled)
         {
@@ -2532,8 +2579,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
             _spaces[_space] = space;
         }
         Take(STlbR, _filledRead, _ageRead, _lifeRead, space?.Read);
+        Unchain();
         Take(STlbW, _filledWrite, _ageWrite, _lifeWrite, space?.Write);
-        Array.Clear(_writeHas);
         foreach (int index in _filledSlots)
         {
             if (Slot(index) == 0) continue; // (emptied since, or listed twice)

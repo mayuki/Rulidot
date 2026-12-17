@@ -163,6 +163,20 @@ fills a slot and checks every block. The SDK script stores into 104,000 pages of
 any store costs. A JIT in the guest that writes its code through one mapping and runs it through another, as .NET
 does, is covered because both mappings are the same page of memory.
 
+The other way round, code that is made from a page takes the page out of the write TLB, at whatever addresses the
+TLB holds it (`Protect`). The write TLB's entries are kept on chains by the page each is for (by 16 bits of the
+page's number; an entry goes on its page's chain when it is filled and stays until its place is filled for another
+page or the TLB is emptied), so a page's entries are found without a look at the others. It was a look at every
+filled entry: 3,300 of them a time, more than 65,000 times in the SDK script, whose guest makes code from pages
+it has just written, and that one loop was 4.1% of the script's samples on the host (2,025 of 49,225; 0.2% of
+Node.js's). With the chains the SDK script takes 40.6 s where it took 43.4 (the repository's build without
+`--precompile`, `ab.py`, four rounds in turns, medians: csc's three runs 0.88 to 0.93 of their time, `restore`,
+`build` and `build --no-incremental` 0.93 to 0.95), the engine makes as many blocks and sees as many stores into
+code as it did (1.34 M and 104,000 in a run of each build), and a fill of the write TLB costs what it did (osb's `touch`, `fault` and `mprotect`, eleven rounds in turns: within 3%). For one
+run of the script on two CPUs both were done, and the look at every entry found none that the chain had not;
+and `dotnet --version` runs in the guest on machine code, on two CPUs, with blocks as CIL, by the interpreter
+alone and on the arm64 back end on an emulated CPU.
+
 (Since the contract's version 5 the kernel says of a page that it wrote there itself, `kw_flush_icache`, and its
 flushes speak of mappings alone: no flush has a page compared any more. docs/process-start-performance.md, The
 kernel says which pages hold other code.)
@@ -702,8 +716,9 @@ how well a block is translated.
   runs that Unicorn agreed with (also as a CPU among several runs them: `--shared`), and small programs for what
   the engine does where it stops: the budget, hand-backs, faults, the monitor, jumps to code not made yet (which
   leave once, for the block and the link together), code that changes (also where the
-  page changes and changes back between two looks at it), pages mapped anew, accesses in two pages that are not
-  neighbours in memory.
+  page changes and changes back between two looks at it, and where the page is in the write TLB at forty
+  addresses when code is made from it, in a TLB of 65,536 places and in one of 16: a store by any of them
+  afterwards is seen), pages mapped anew, accesses in two pages that are not neighbours in memory.
 - **Address spaces** (`AddressSpaceTests`): what one had in use comes back with it, and is not asked for again;
   a mapping the kernel changed while its address space was away is followed, for data and for code, and a page
   that is gone faults; code stored into from another address space, or written by the kernel with a flush of its
