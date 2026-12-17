@@ -32,7 +32,11 @@ look at the bounds of every probe (docs/guest-cpu-engine.md, A second pass, by a
 Where the host's CPUs are in a workload, generated code and the kernel with it, `perf` says: `perf record -e
 cpu-clock -F 1999 -g -- dotnet Rulidot.Cli.dll ...` with `DOTNET_PerfMapEnabled=1` and
 `DOTNET_EnableWriteXorExecute=0` in the environment (the runtime's own mapping of its code hides the methods'
-names from `perf` otherwise); addresses without a name in `[JIT]` are generated code.
+names from `perf` otherwise); addresses without a name in `[JIT]` are generated code. For the samples of each
+instruction of a method the JIT compiled, record with `-k 1` too (the runtime writes `/tmp/jit-PID.dump` beside its
+perf map), then `perf inject --input perf.data --jit --output perfjit.data` and `perf annotate --stdio2 -i
+perfjit.data --percent-limit 0.25 -M intel`: a sample is at the instruction behind the one that waited, mostly.
+That is how the decoder was found to wait for its own stores (a struct written by the byte and read back whole).
 
 What the engine allocates as it runs a guest's workload is better seen in the workload itself: the host's
 `RULIDOT_PROFILE=1` prints the collections and what was allocated, `dotnet-gcdump` shows the heap by type, and an

@@ -58,7 +58,6 @@ public sealed unsafe partial class CpuEngine
     private int _ilGeneration;
     private long _ilStretches, _ilInstalled, _ilPendingHits;
     private readonly Block _notMade = new(); // (what LookupOrMake gives for code that is not made yet)
-    private uint _notMadeWord;               // (and its first instruction)
     // (diagnostics: RULIDOT_CPU_IL_STRETCH=n has the interpreter run at least n instructions of code not made yet)
     private static readonly int s_stretch = int.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_IL_STRETCH"), out int n) ? n : 0;
 
@@ -112,8 +111,8 @@ public sealed unsafe partial class CpuEngine
         _ilStretches++;
         _notMade.Pc = pc;
         _notMade.Page = page;
-        _notMade.InterpCount = 0; // (found when it is asked for: CountOf)
-        _notMadeWord = *(uint*)(page.Source + (pc & 0xFFF));
+        _notMade.InterpCount = 0; // (found when it is asked for: CountOf; so is its first word, FirstWordOf: read here, it was a
+                                  // line of guest code brought into the cache at every start of the interpreter, which mostly has the op)
         return _notMade;
     }
 
@@ -141,7 +140,7 @@ public sealed unsafe partial class CpuEngine
     private int CountOf(Block b) => b.InterpCount != 0 ? b.InterpCount : b.InterpCount = StretchAt(b.Page.Source, b.Pc);
 
     /// <summary>A block's first instruction, as it was when the block was made: the first of its words in the arena.</summary>
-    private uint FirstWordOf(Block b) => b == _notMade ? _notMadeWord : Arena(b.SourceAt, 1)[0];
+    private uint FirstWordOf(Block b) => b == _notMade ? *(uint*)(b.Page.Source + (b.Pc & 0xFFF)) : Arena(b.SourceAt, 1)[0];
 
     /// <summary>
     /// Whether a block of the page at pc is worth a place in another's region: always where blocks are made the first

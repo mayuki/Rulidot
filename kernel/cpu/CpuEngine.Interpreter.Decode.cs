@@ -350,17 +350,20 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Decode(Op* op, uint w, bool forms)
     {
-        Op made = default;
-        made.A = (byte)(w & 31);
-        made.B = (byte)((w >> 5) & 31);
-        made.C = (byte)((w >> 16) & 31);
-        Kind kind = KindOf(&made, w);
+        // The op is made where it is, field by field, and its kind last (none till then: not decoded). Made
+        // beside its place and copied there, it was read back by one load of sixteen bytes, which the processor
+        // could not take from the stores of single bytes just before it and waited for: three fifths of the time
+        // here, by the samples of each instruction (perf annotate with the runtime's jitdump).
+        *op = default;
+        op->A = (byte)(w & 31);
+        op->B = (byte)((w >> 5) & 31);
+        op->C = (byte)((w >> 16) & 31);
+        Kind kind = KindOf(op, w);
         if (kind == Kind.None) kind = Kind.Slow;
-        made.Kind = (byte)kind;
-        if (forms) made.Form = FormOf(kind);
+        if (forms) op->Form = FormOf(kind);
         Op* ops = (Op*)((nint)op & ~(nint)0x3FFF);
-        WordsOf(ops)[op - ops] = w;
-        *op = made;
+        WordsOf(ops)[(int)((nuint)op - (nuint)ops) >> 4] = w;
+        op->Kind = (byte)kind;
     }
 
     // (Every test that keeps a word from a form is one of One's, in its order: what that takes for no instruction,

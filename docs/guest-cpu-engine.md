@@ -957,6 +957,29 @@ Tried, measured and not kept:
 So what the tier costs is what it does: 0.8 to 0.9 s to run instructions that are new to the host's caches and
 its branch predictor (26 ns each), 0.6 s to decode them, and 0.8 s around the 3.4 M starts.
 
+**By the instruction.** `perf` has the samples of every instruction of the methods that the JIT compiled, where
+the runtime writes its jitdump and `perf` takes it in (`perf record -k 1` with `DOTNET_PerfMapEnabled=1`, then
+`perf inject --jit` and `perf annotate`: eng/cpu-bench/README.md). In the engine's methods nearly all of them are
+at the instruction behind a load, of a line that the caches do not hold: in the loop a fifth at the op's kind
+(the op itself), in `BlockAt` four fifths at the table's entry and the block's place, in `PageAt` as much at the
+page's record, in the run loop a third at the entry of the block it was given. Two were something else:
+
+- **An op is decoded where it is** (`Decode`), field by field with its kind last. It was made beside its place and
+  copied there, and the copy began with one load of sixteen bytes, which the processor cannot take from the
+  stores of single bytes just before it and waits for (store-to-load forwarding): three fifths of the method's
+  samples were there. 0.26 to 0.30 s of CPU in the script became 0.11.
+- **The first word of code that is not made yet is read when it is asked for** (`FirstWordOf`), which is where
+  the engine does not run everything itself. Read at every start of the interpreter, it was a line of guest code
+  brought in for an instruction that mostly has its op: `LookupOrMake` 0.22 s to 0.14.
+
+Looked at for the same reason and found in order: no method of the engine is compiled without optimization for
+its size (`DOTNET_JitDisasmSummary=1`: the loop is 17 KB of IL and FullOpts), and the loop is no faster with more
+locals tracked by the JIT (`DOTNET_JitMaxLocalsToTrack=0x10000`: the base shell's loop, md5sum and awk on the
+interpreter alone, 12.2 to 12.5 s, 1.4 to 1.5 s and 11.5 to 11.9 s as it is, 12.0 to 13.5 s, 1.4 to 1.6 s and 10.6
+to 11.1 s with it). What is left of finding a block is its six lines one behind another (the slot, the pages by
+their ids, the page, its table, its blocks, the block), 0.7 s in the script: fewer lines want a page's hot fields
+in one record that is not the runtime's to lay out.
+
 ### Tested
 
 - **Against Unicorn, instruction by instruction** (`eng/a64x --fuzz`): tests of one to eight instructions, random
