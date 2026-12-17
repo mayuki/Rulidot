@@ -1625,9 +1625,14 @@ it costs is the large pages of the mapped part. Five workloads in the restored b
 sort`, `sha256sum` of 32 MiB, 300 runs of `/bin/true`, an awk that fills an array), three runs of each way in
 turns, took what they took within what the runs differ by (the third rounds: 0.62 to 0.68, 1.11 to 1.39, 0.35 to
 0.42, 0.03 to 0.08 and 2.34 to 3.14 s before; 0.63 to 0.68, 1.23 to 1.57, 0.35 to 0.50, 0.03 to 0.05 and 2.36 to
-2.71 s mapped; 0.61 to 0.88, 1.17 to 1.58, 0.35 to 0.43, 0.03 to 0.05 and 2.86 to 3.09 s read into place). Not
-measured: a restore in a process that has run machines, a container's start from its template, a snapshot of
-hundreds of megabytes, whose small pages a long-running guest would feel more, and anything but Linux x64.
+2.71 s mapped; 0.61 to 0.88, 1.17 to 1.58, 0.35 to 0.43, 0.03 to 0.05 and 2.86 to 3.09 s read into place). A
+container's start from its template is no shorter for it (the container tool's Native AOT spike with this in it:
+`run --rm alpine` 214.6 ms where it was 213.5, 21 runs of each in turns; redis's first PONG 295 ms where it was
+285, 11 runs). Its helper has the template loaded 20 ms sooner (29 ms after its start where it was 49) and
+resumes the machine when it did (68 ms): the start waits for the container's disk, made meanwhile, of which the
+grown disk image of 9 MB is read into memory, written to the container's file and synced (23 ms). Not measured: a
+restore in a process that has run machines, a snapshot of hundreds of megabytes, whose small pages a long-running
+guest would feel more, and anything but Linux x64.
 
 **What is left**, by what it would gain:
 
