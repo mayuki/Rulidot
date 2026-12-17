@@ -25,11 +25,11 @@
 # link to another upstream checkout's, to share its toolchain). The same sources with the same toolchain give the
 # same kernel (upstream's kernel/build.sh, "Kernels are reproducible").
 #
-# The kernel's release (uname -r) carries Rulidot's version and commit, e.g. 7.3.8-rulidot-0.1.0-g0904ee5f1a2b
+# The kernel's release (uname -r) carries the commit it was built from, e.g. 7.3.8-rulidot-g0904ee5f1a2b
 # (see LOCALVERSION below).
 #
 # Environment: UNKERNEL_REPO, where upstream is fetched from (default: the manifest's "upstream"; a local clone
-# works); LOCALVERSION, the suffix of the kernel's release (default: Rulidot's version and commit); and what
+# works); LOCALVERSION, the suffix of the kernel's release (default: the commit); and what
 # upstream's kernel/build.sh reads (JOBS, LINUX_REPO, ...).
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -98,19 +98,14 @@ export KBUILD_BUILD_VERSION="${KBUILD_BUILD_VERSION:-$({
   clang --version | head -1
   sha256sum < "$end"
 } | sha256sum | cut -c1-12)}"
-# The kernel's release (uname -r, and the banner's "Linux version ...") names Rulidot's version and the commit of
-# this repository it was built from: 7.3.8-rulidot-<version> at a tag v<version>, else
-# 7.3.8-rulidot-<VersionPrefix of Directory.Build.props>-g<12 hex digits of HEAD>, with -dirty when the kernel's
-# sources here (kernel/patches, kernel/cpu/kw_emu.c, this script) differ from HEAD. Linux appends it to its version
-# in place of the "+" it appends without one (CONFIG_LOCALVERSION_AUTO is off). LOCALVERSION in the environment
-# takes precedence, even empty (for 7.3.8 alone).
+# The kernel's release (uname -r, and the banner's "Linux version ...") names the commit of this repository it was
+# built from: 7.3.8-rulidot-g<12 hex digits of HEAD>, with -dirty when the kernel's sources here (kernel/patches,
+# kernel/cpu/kw_emu.c, this script) differ from HEAD. Not Rulidot's version: that is decided when a release is
+# made, after the kernel was built and committed, and a kernel goes into several releases unchanged. Linux appends
+# it to its version in place of the "+" it appends without one (CONFIG_LOCALVERSION_AUTO is off). LOCALVERSION in
+# the environment takes precedence, even empty (for 7.3.8 alone).
 if [[ -z "${LOCALVERSION+set}" ]]; then
-  if tag=$(git -C "$root" describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null); then
-    LOCALVERSION="-rulidot-${tag#v}"
-  else
-    prefix=$(sed -n 's|.*<VersionPrefix>\(.*\)</VersionPrefix>.*|\1|p' "$root/Directory.Build.props" | head -1)
-    LOCALVERSION="-rulidot-${prefix:-0.0.0}-g$(git -C "$root" rev-parse --short=12 HEAD)"
-  fi
+  LOCALVERSION="-rulidot-g$(git -C "$root" rev-parse --short=12 HEAD)"
   git -C "$root" diff --quiet HEAD -- kernel/patches kernel/cpu/kw_emu.c eng/build-kernel.sh || LOCALVERSION+="-dirty"
 fi
 export LOCALVERSION
