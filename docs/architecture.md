@@ -263,6 +263,37 @@ It holds the kernel as the JIT needs it, with the huge functions split, and says
 (`SavedAssemblyInfo.SplitFunctions`, `KernelAssembly.IsSplit`): the precompiler does not take such an assembly for
 its input, and a machine asked for whole functions (`SplitKernelFunctions = false`) compiles the kernel instead.
 
+The assembly keeps the kernel's module too, without its code (`WasmCompilerOptions.KeepModule`,
+`WasmModule.WithoutCode`: a manifest resource, `Wasm.Module`): the types, imports, exports, elements, data and
+custom sections, which are what running the compiled code takes of the kernel file, with the length of the file it
+was saved from, the digests of its mebibytes and the compiler's source hash in literal fields.
+`WasmCompiler.OpenKeptModule` opens it where the assembly has it (the mapped file, or the application the assembly
+is linked into: nothing is read or copied) and knows it for the module it was saved from, so that `WasmCompiler.Load`
+takes it as that module; its ID is the assembly's own where this build of the compiler saved it, and nothing is
+hashed for it. The SMP kernel's patch is left out (`KernelPatch.SmpPatchSection`: 2 MB that only the making of the
+SMP kernel reads, from the file). The UP assembly is 15.6 MB with it where it was 12.1.
+
+A machine takes the kept module in place of the kernel file's in two cases (`LinuxMachine`'s `ParsedKernel`):
+
+- **The kernel file is noted as the one the assembly was saved from** (Start-up, The kernel file is not read): a
+  process that has the kernel linked into it, and one that runs the precompiled kernel (`Precompile`), which keep
+  such notes. The assembly a start would load without building anything is found by the kernel's compilation ID
+  alone (`KernelToLoad`: the cached image, or the saved assembly an image is yet to be made of), loaded then
+  (`KernelLoadContext.KeptModuleOf`, which keeps it for the start as a load ahead of it does), and its module
+  taken when its digests are the note's. The SMP kernel is found the same way, by its own assembly, and the
+  kernel file is neither read nor patched for it.
+- **There is no kernel file.** `LinuxMachine.FindKernel` gives the kernel file's name where only its saved
+  assembly is there (a file is preferred, wherever one is found), `LinuxMachine.IsKernelThere` says whether a
+  machine can be made of a path, and a machine of a path without a file runs with the assembly beside it alone
+  (`FromAssemblyAlone`; `unkernel.smp.cil.dll` for more CPUs than one), or with the kernel that is linked into
+  the application, which then needs no file anywhere. What cannot be without the file is whatever compiles the
+  kernel's code: an assembly of another build of the compiler, a kernel with its functions whole where the
+  assembly has them split, a machine without `UseKernelAssembly`. Such a machine's start says that the kernel file
+  is needed (`AMachineRunsWithItsSavedAssemblyAloneWhereThereIsNoKernelFile`).
+
+A process that neither precompiles nor has the kernel linked in keeps no notes, and opens the kernel file when
+there is one.
+
 The SMP kernel that the kernel file carries as a patch (see Several CPUs) is another module, so it has an assembly
 of its own beside the UP kernel's: `kernel/unkernel.smp.cil.dll` (`KernelAssembly.GetSmpPath`; `eng/update-kernel`
 saves both, the CLI with `--cpus 2 --save-assembly`). The SMP kernel's code takes its state as an object
@@ -1519,6 +1550,52 @@ and clearing them) comes then instead; giving them on a thread of their own whil
 three rounds in turns) a machine and a restore take what they took, and the process's largest resident set was 229,
 244 and 235 MiB where it was 239, 250 and 240.
 
+**The kernel file is not read.** The kernel file is beside the application so that its code can be compiled when a
+machine starts. A process that has the code compiled still read 3.4 MB of it at every start (strace: the sections
+at its start, the 1.5 MB of data, the names, and the initramfs of 1.6 MB), into a buffer of the file's 12 MB, parsed
+them, copied the data into the kernel's memory and the initramfs into an array, from which the kernel copied it
+again. The saved assembly keeps the module now (The saved kernel assembly, above), and a process that has the
+kernel linked into it takes the module from there when the kernel file is noted as the one the assembly was saved
+from: by the file's path, length and time (`KernelFile.NotedDigests`, the note a process leaves that hashed the
+file), and the digests and length the assembly has (`LinkedKernel.KeptModule`). They are compared as they are, with
+nothing hashed: a first version made the kept module's ID anew, and loading the system's cryptography library for
+one SHA-256 took the 3 ms that not reading the file had gained. The kernel file is found and its length and time
+are looked at, and no more; without a note it is read and hashed once, as before. The initramfs is given to the
+kernel where the module has it (`WasiHost`'s files are memory, not arrays). A process that runs the precompiled
+kernel does the same with the image it loads, for one CPU and for several (strace: no `unkernel.wasm` opened from
+the second start on), and a machine runs with no kernel file at all (The saved kernel assembly, above). Such a
+process's start is 0.5 s of which the runtime's own compiling is most, and is no shorter for it that could be
+told (`--precompile --distro none`: 484 to 550 ms where it was 454 to 562; with two CPUs, where the file was read
+whole and patched, medians of 717 and 937 ms in two rounds of seven where they were 899 and 1,080).
+
+That alone gained nothing. By the marks of a start the kernel was entered 3 ms sooner (20.4 ms after the command's
+start, then 17.3), and the process took as long as before, because of the one garbage collection a start has. The
+buffer of 12 MB was more than a new process may put on the large object heap, so the collection came while the file
+was parsed: a background one, 1 ms. Without the buffer it came when the CPU's engine was made, in the middle of the
+kernel's boot, by the engine's own large arrays (10 MiB and more: a page of code for each of a million slots, the
+slots' ages, a chunk of source words, the flushes by page, the records for a virtual machine), with the kernel's
+threads to stop and their stacks to walk: 2 to 6 ms. A collection forced before the kernel is entered did not keep
+the second away, nor a larger gen0 budget, nor the latency modes; a region without collections
+(`GC.TryStartNoGCRegion`) starts with one of 2 to 3 ms; and a higher threshold for large objects
+(`System.GC.LOHThreshold`) took the collection away and gained 1 ms or nothing. So the engine has no large objects
+when it is made (guest-cpu-engine.md, Machine code of hot code only): a boot of the base shell has no collection.
+
+Both together, the Native AOT executable before and after in turns, 41 runs of each, medians, on a host that was
+busier than in the tables above:
+
+| `--distro none --no-net --exec true` | Before | Now |
+|---|---|---|
+| The kernel is entered, after the command's start | 22.8 ms | 18.3 ms |
+| The first program's server answers | 95.9 ms | 89.9 ms |
+| Process start to exit (`dmesg` as the program) | 107 ms | 102 ms |
+| Garbage collections in the start | 1 (1 to 6 ms) | 0 |
+
+The executable is 29.3 MB where it was 25.8. Five workloads in the base shell (the loop, 20,000 reads of
+`/proc/uptime`, `seq | sort`, `sha256sum`, 300 runs of `/bin/true`), three runs of each build in turns, took what
+they took within what the runs differ by (the third round: 0.74 to 0.91, 0.34 to 0.43, 0.36 to 0.61, 0.22 to 0.28
+and 0.05 s before, 0.80 to 0.95, 0.32 to 0.47, 0.36 to 0.60, 0.21 to 0.28 and 0.04 to 0.06 s after). Not run: the
+.NET SDK, Node.js, a browser, and anything but Linux x64.
+
 **What is left**, by what it would gain:
 
 - The code that a start runs once. A third of a boot's time in user space is translating blocks that run a few
@@ -1598,7 +1675,8 @@ What such an executable does not do, and what the spike leaves open:
   loaded again for another machine, and what is linked is there once. `--cpus 2` is refused, and
   so is a second machine of the process until the first is taken apart.
 - The kernel that is linked, and no other: no compiling at start-up, no `--precompile`, no `--kernel` of
-  another build (the check says so). The kernel file is still read, for the module's imports, data and initramfs.
+  another build (the check says so). The kernel file is to be there and is the one the linked kernel was saved
+  from; nothing of it is read once that is noted (The kernel file is not read, above).
 - Machine code or the interpreter for the guest: the engine's blocks as CIL (`--cpu-engine il`) need the runtime's
   JIT. The engine's x64 back end asks for AVX2, LZCNT and BMI1, which code compiled ahead of time for the least
   x64 CPU answers with no, so the executable is built for x86-64-v3 (`IlcInstructionSet`) and does not start on

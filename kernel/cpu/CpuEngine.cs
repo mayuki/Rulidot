@@ -740,13 +740,49 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private readonly bool _managed, _alone; // no machine code of the engine's own: blocks made as CIL, or no blocks at all
     private readonly ITranslator _translator;
     private readonly Translator? _classes; // (the x64 translator, for what it knows of every instruction: not on arm64)
-    private readonly PageCode?[] _slotPage = new PageCode?[SlotCount];
+    private readonly SlotPages _slotPage = new();
+
+    /// <summary>
+    /// A page of code for each slot, in parts that are made when a slot of theirs is first filled. As one array
+    /// it was 8 MiB of the large object heap for every engine, of which a boot fills some thousands of entries;
+    /// with the engine's other large arrays it was more than a new process may allocate there before the garbage
+    /// collector runs, which it then did in the middle of the kernel's boot, with all the kernel's threads to stop
+    /// and their stacks to walk (2 to 6 ms of a start).
+    /// </summary>
+    private sealed class SlotPages
+    {
+        private const int Bits = 12; // (a part is 32 KiB: not of the large object heap)
+        private readonly PageCode?[]?[] _parts = new PageCode?[]?[SlotCount >> Bits];
+
+        public PageCode? this[uint index]
+        {
+            get => _parts[index >> Bits]?[index & ((1 << Bits) - 1)];
+            set
+            {
+                PageCode?[]? part = _parts[index >> Bits];
+                if (part is null)
+                {
+                    if (value is null) return;
+                    part = _parts[index >> Bits] = new PageCode?[1 << Bits];
+                }
+                part[index & ((1 << Bits) - 1)] = value;
+            }
+        }
+
+        public PageCode? this[int index]
+        {
+            get => this[(uint)index];
+            set => this[(uint)index] = value;
+        }
+
+        public void Clear() => Array.Clear(_parts);
+    }
     private readonly Dictionary<(ulong Vpage, nint Source, int Map), PageCode> _pageCodes = [];
     private readonly Dictionary<nint, SourcePage> _bySource = [];
     // The blocks' source words (ArenaAdd), in chunks: a place in it is its chunk's number and the place in the chunk.
     // (One array that doubled as it grew was copied whenever it did, 64 MiB of it at the end of a compiler run and as
     // much again in all the arrays before, and the large object heap kept the holes they left.)
-    private const int ArenaChunkBits = 18;
+    private const int ArenaChunkBits = 14; // (a chunk is 64 KiB: not of the large object heap)
     private readonly List<uint[]> _arena = [new uint[1 << ArenaChunkBits]];
     private int _arenaUsed; // (in the last chunk)
     private uint _nextPageId = 1;
@@ -1977,7 +2013,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     // The kernel's flushes, counted: when everything was flushed last, and each address (by the end of its page's
     // number) in a range. A page of code compared before that is compared again when its slot is filled.
     private uint _flushClock = 1, _flushedAllAt;
-    private readonly uint[] _flushedAt = new uint[1 << 16];
+    private readonly uint* _flushedAt = (uint*)NativeMemory.AllocZeroed(1 << 16, sizeof(uint)); // (the host's memory, as _ageSlot is)
 
     /// <summary>
     /// The count of the kernel's next flush. A machine that faults a hundred thousand pages a second has counted
@@ -1990,7 +2026,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (_flushClock == uint.MaxValue)
         {
             foreach (SourcePage of in _bySource.Values) of.Compared = false;
-            Array.Clear(_flushedAt);
+            NativeMemory.Clear(_flushedAt, (1 << 16) * sizeof(uint));
             foreach (Space space in _spaces.Values) space.LeftAt = 0;
             _flushClock = _flushedAllAt = 1;
         }
@@ -2352,7 +2388,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         Sites.Clear(); PlainSites.Clear();
         _arena.RemoveRange(1, _arena.Count - 1);
         _arenaUsed = 0;
-        Array.Clear(_slotPage);
+        _slotPage.Clear();
         new Span<byte>(_state + SSlots, SlotCount * 4).Clear();
         _filledSlots.Clear();
         new Span<byte>(_state + SJc, JcSize * JcEntry).Fill(0xFF);
@@ -2603,7 +2639,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private readonly Dictionary<ulong, Space> _spaces = [];
     private readonly Stack<Space> _spareSpaces = [];
     private ulong _space = ulong.MaxValue;
-    private readonly byte[] _ageRead, _ageWrite, _lifeRead, _lifeWrite, _ageSlot = new byte[SlotCount];
+    private readonly byte[] _ageRead, _ageWrite, _lifeRead, _lifeWrite;
+    // (the host's memory, zero until it is written to: a megabyte that is no large object, of which a boot touches little)
+    private readonly byte* _ageSlot = (byte*)NativeMemory.AllocZeroed(SlotCount);
     private long _switches, _broughtBack, _spaceClock, _switchTicks;
 
     /// <summary>
@@ -2875,6 +2913,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     public void Dispose()
     {
         Opt.Peers?.Remove(this);
+        NativeMemory.Free(_ageSlot);
+        NativeMemory.Free(_flushedAt);
         FreeSnapshots();
         FreeOwn();
         DisposeIl();

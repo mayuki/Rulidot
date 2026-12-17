@@ -28,6 +28,29 @@ public unsafe class AddressSpaceTests
         return m.X(0);
     }
 
+    /// <summary>
+    /// A new engine has no large objects: its large tables are the host's memory or are made in parts as they
+    /// are used. As arrays of a megabyte and more (a page of code for each of a million slots among them) they
+    /// were more than a new process may put on the large object heap before the garbage collector runs, which
+    /// it then did in the middle of the kernel's boot. An engine that has run a program has made the parts it
+    /// used, and still none of them is large.
+    /// </summary>
+    [Fact]
+    public void ANewEngineHasNoLargeObjects()
+    {
+        using var first = NewMachine();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        using var m = new TestMachine(first, new CpuEngineOptions());
+        long made = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(made < 2 << 20, $"a new engine allocated {made:N0} bytes");
+        int large = GC.CollectionCount(GC.MaxGeneration);
+        *(ulong*)first.Page(TestMachine.DataPage) = 111;
+        for (int i = 0; i < 100; i++) Assert.Equal(111UL, Load(first));
+        first.Engine.ForgetCode();
+        Assert.Equal(111UL, Load(first));
+        Assert.True(GC.CollectionCount(GC.MaxGeneration) - large <= 1);
+    }
+
     [Theory]
     [InlineData(16)]
     [InlineData(0)]

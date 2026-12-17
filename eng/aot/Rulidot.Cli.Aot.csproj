@@ -9,8 +9,10 @@
     kernel compiled to CIL, with its CPU engine in it), referenced and kept whole, so that
     the compiler that makes the application's code makes the kernel's too: nothing is loaded, compiled or bound when
     a machine starts (Rulidot.Host's LinkedKernel). The engine still makes machine code of the guest's code as it
-    runs: it writes that code itself and asks nothing of a runtime's JIT. The executable reads kernel/unkernel.wasm
-    as every host does (RULIDOT_KERNEL, or kernel/ beside it or above the current directory).
+    runs: it writes that code itself and asks nothing of a runtime's JIT. The executable finds kernel/unkernel.wasm
+    as every host does (RULIDOT_KERNEL, or kernel/ beside it or above the current directory) and reads it once: the
+    linked assembly keeps the kernel's module, and a file that is noted as the one it was saved from is not read.
+    Without a kernel file anywhere it runs the linked kernel as it is.
 
     What such an executable cannot do: more than one machine at a time, more than one CPU (each is an instance of
     the kernel, and one is linked), a kernel other than the one linked (compiling at start-up, the precompiled
