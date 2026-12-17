@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>The host's speakers and microphone for Rulidot's guest sound card: playback and recording through WASAPI on Windows, Core Audio (AudioQueue) on macOS and PulseAudio or ALSA on Linux, with the guest's format converted and the drift between the guest's clock and the device's corrected.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rulidot.Host\Rulidot.Host.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rulidot.Audio.Test" />
+  </ItemGroup>
+
+</Project>
