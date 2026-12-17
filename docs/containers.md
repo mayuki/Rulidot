@@ -281,6 +281,21 @@ the disks are made after 15 ms where it took 24, and the machine is resumed 10 m
 `alpine:3.21` with `cat /etc/alpine-release`, process start to exit, 25 runs of each in turns: 168.8 ms (154 to
 209) where it was 176.1 (160 to 209). What is left of making the disk is 12 ms, of which 7 are the file's sync.
 
+And the new disks are made beside the machine, not before it. A machine that is resumed from a template asks
+nothing of its disks until the agent mounts them (the template's machine had placeholders of their shapes, and a
+restore takes a disk by its shape), so the container's new disk and each new volume's is a `DeferredDisk`: a disk
+of the size the file will have, whose file is made on another thread as before (the image copied to a temporary
+file, synced, and renamed), and whatever the guest first asks of it waits for the file. A machine that boots, with
+templates off or where none could be resumed, has its disks made first as it had: its init reads their labels
+at once. What failed in making a disk is the start's failure, once the agent is ready. In the same spike, by the
+marks of a helper's start (15 runs of each in turns): the machine is resumed 49 ms after the command's start
+where it was 61, with the container's disk made by 53 ms, beside it. Process start to exit, in turns:
+
+| | Before | Disks made beside the machine |
+|---|---|---|
+| `run --rm alpine:3.21 cat /etc/alpine-release` (31 runs) | 189.4 ms (169 to 214) | 173.7 ms (149 to 202) |
+| `redis:7-alpine`, which has a volume, command to first PONG (15 runs) | 276.9 ms (234 to 368) | 253.1 ms (213 to 332) |
+
 Measured (4 cores, Release, the precompiled kernel, `alpine:3.21` with `cat /etc/alpine-release`; medians):
 
 | | Before | Templates off | Templates |
