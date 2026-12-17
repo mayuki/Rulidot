@@ -17,8 +17,9 @@ namespace Rulidot.Host;
 /// <remarks>
 /// The kernel's code keeps its instance's state in static fields, and a linked assembly is there once: such a
 /// process runs one machine at a time, on one CPU (every CPU of an SMP kernel is an instance of its own). A machine
-/// that is taken apart leaves the kernel for the next. The kernel file is still read (the module's imports, data
-/// and initramfs are there), and the linked assembly must be the one that was saved from it.
+/// that is taken apart leaves the kernel for the next. The linked assembly must be the one that was saved from the
+/// kernel file; where it keeps the kernel's module and the file is noted as that one, nothing of the file is read
+/// (<see cref="KeptModule"/>).
 /// </remarks>
 internal static class LinkedKernel
 {

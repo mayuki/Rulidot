@@ -726,6 +726,14 @@ With it, and beside it:
 
 - **The words blocks are made from, and the sites, in chunks** (`CpuEngine.ArenaAdd`, `Chunked`): nothing is
   copied when they grow, and the large object heap keeps no holes of the arrays before.
+- **No large objects in a new engine.** The page of code of each slot was an array of a million references
+  (8 MiB), the slots' ages one of a megabyte, a chunk of source words another, the kernel's flushes by page
+  256 KiB and the records of blocks for a virtual machine 1.3 MiB: more than a new process may put on the large
+  object heap before the garbage collector runs, which it then did when the engine was made, in the middle of
+  the kernel's boot (2 to 6 ms of a start: architecture.md, The kernel file is not read). The slots' pages are in
+  parts of 4,096 that are made when a slot of theirs is first filled (`CpuEngine.SlotPages`), the ages and the
+  flushes are the host's memory, a chunk of source words is 64 KiB, and the records start at 4,096 entries and
+  grow. A new engine allocates 12.4 MB less (`AddressSpaceTests.ANewEngineHasNoLargeObjects`).
 - **A block's record without what only blocks made as CIL have** (their method, the cells linked to them, a
   region's blocks): beside the block where there is any, 60 bytes less where there is not.
 - **A write to a vsock connection goes out from the caller's memory** as far as the guest's credit allows, and

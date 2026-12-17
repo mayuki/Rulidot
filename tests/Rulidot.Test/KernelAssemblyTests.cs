@@ -221,6 +221,41 @@ public class KernelAssemblyTests
     }
 
     /// <summary>
+    /// The repository's saved kernel assembly keeps the kernel's module (eng/update-kernel), so that a process
+    /// that has the assembly linked into it starts without reading the kernel file: the kept module is known for
+    /// the file's, has the initramfs, the command line and the data, and not the SMP kernel's patch. Skipped
+    /// where the assembly is stale, as <see cref="TheRepositorysKernelAssemblyIsCurrent"/> is.
+    /// </summary>
+    [Fact]
+    public void TheRepositorysKernelAssemblyKeepsTheKernelsModule()
+    {
+        string kernelPath = RepositoryKernelOrSkip();
+        string saved = KernelAssembly.GetPath(kernelPath);
+        var kernel = WasmModule.Parse(File.ReadAllBytes(kernelPath));
+        Assert.SkipWhen(KernelAssembly.Check(kernel, saved) != KernelAssemblyStatus.Current, "kernel/unkernel.cil.dll is not current: run eng/update-kernel to save it again");
+        var context = new System.Runtime.Loader.AssemblyLoadContext("kept kernel module", isCollectible: true);
+        try
+        {
+            var kept = WasmCompiler.OpenKeptModule(context.LoadFromAssemblyPath(saved), out int savedFrom);
+            Assert.SkipWhen(kept is null, "kernel/unkernel.cil.dll keeps no module: run eng/update-kernel to save it again");
+            Assert.Equal(kernel.Length, savedFrom);
+            Assert.Equal(WasmCompiler.GetIdentity(kernel), WasmCompiler.GetIdentity(kept!));
+            Assert.False(kept!.HasCode);
+            Assert.Equal(KernelHost.GetBundledBoot(kernel).CommandLine, KernelHost.GetBundledBoot(kept).CommandLine);
+            Assert.True(KernelHost.GetBundledBoot(kernel).Initrd.AsSpan().SequenceEqual(KernelHost.GetBundledBoot(kept).Initrd));
+            Assert.Equal(kernel.Data.Count, kept.Data.Count);
+            for (int i = 0; i < kernel.Data.Count; i++) Assert.True(kernel.Data[i].Data.Span.SequenceEqual(kept.Data[i].Data.Span));
+            Assert.NotNull(kernel.GetCustomSection(KernelPatch.SmpPatchSection));
+            Assert.Null(kept.GetCustomSection(KernelPatch.SmpPatchSection));
+            Assert.True(new FileInfo(saved).Length < new FileInfo(kernelPath).Length * 3 / 2);
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
+    /// <summary>
     /// What a saved assembly's metadata says is noted beside the precompiled images for the next process
     /// (<see cref="KernelAssembly.Prime"/>): a note is written where the file had to be read, taken in place of
     /// reading the file where it is of the file as it is, and passed over where it is of another file or time.

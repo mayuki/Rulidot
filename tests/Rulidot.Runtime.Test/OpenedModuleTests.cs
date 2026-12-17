@@ -135,6 +135,79 @@ public class OpenedModuleTests
         context.Unload();
     }
 
+    /// <summary>
+    /// A module without its code is the module in everything but the code: what running compiled code of it
+    /// takes is there, the custom sections that were asked for too, and the code is said to be elsewhere.
+    /// </summary>
+    [Fact]
+    public void AModuleWithoutItsCodeIsEverythingButTheCode()
+    {
+        byte[] bytes = Module(out _);
+        var parsed = WasmModule.Parse(bytes);
+        byte[] without = parsed.WithoutCode(name => name != "big");
+        Assert.True(without.Length < bytes.Length - 2 * Big + 4096, $"{without.Length} bytes of {bytes.Length}");
+        var module = WasmModule.OpenWithoutCode(without);
+        Assert.False(module.HasCode);
+        Assert.True(parsed.HasCode);
+        Assert.Equal(parsed.Types.Count, module.Types.Count);
+        Assert.Equal(parsed.Imports.Select(i => (i.Module, i.Name, i.Kind)), module.Imports.Select(i => (i.Module, i.Name, i.Kind)));
+        Assert.Equal(parsed.FunctionTypeIndices, module.FunctionTypeIndices);
+        Assert.Equal(parsed.Exports, module.Exports);
+        Assert.Equal(parsed.Elements.Select(e => e.Items.Length), module.Elements.Select(e => e.Items.Length));
+        Assert.Equal(parsed.Data.Select(d => Convert.ToHexString(d.Data.Span)), module.Data.Select(d => Convert.ToHexString(d.Data.Span)));
+        Assert.Equal(parsed.FunctionNames, module.FunctionNames);
+        Assert.Equal(["name", "small"], module.CustomSections.Select(c => c.Name));
+        Assert.Equal([1, 2, 3], module.GetCustomSection("small")!.Data.ToArray());
+        Assert.Throws<InvalidOperationException>(() => module.Bodies);
+        // (all the custom sections, where nobody says which)
+        Assert.Equal(["name", "big", "small"], WasmModule.OpenWithoutCode(parsed.WithoutCode()).CustomSections.Select(c => c.Name));
+    }
+
+    /// <summary>
+    /// A saved assembly that keeps its module is all that running the module takes: the kept module is known for
+    /// the module it was saved from (the same compilation ID, with nothing hashed), the assembly is bound to it
+    /// and runs, with the module's data. An assembly that was saved without it keeps none.
+    /// </summary>
+    [Fact]
+    public void ASavedAssemblyThatKeepsItsModuleRunsWithoutTheModulesBytes()
+    {
+        byte[] bytes = Module(out _);
+        var module = WasmModule.Parse(bytes);
+        using var saved = new MemoryStream();
+        WasmCompiler.Save(module, saved, new WasmCompilerOptions { AssemblyName = "Rulidot.Test.Kept", KeepModule = true, KeepCustomSection = name => name != "big" });
+        string file = Path.Combine(Path.GetTempPath(), $"rulidot-kept-{Guid.NewGuid():N}.dll");
+        File.WriteAllBytes(file, saved.ToArray());
+        var context = new System.Runtime.Loader.AssemblyLoadContext("Rulidot.Test.Kept", isCollectible: true);
+        try
+        {
+            // (from a file, as a kernel's is: the module is then where the assembly's file is mapped, and from a stream a copy)
+            foreach (var assembly in new[] { context.LoadFromAssemblyPath(file), new System.Runtime.Loader.AssemblyLoadContext("Rulidot.Test.Kept2", isCollectible: true).LoadFromStream(new MemoryStream(saved.ToArray())) })
+            {
+                var kept = WasmCompiler.OpenKeptModule(assembly, out int savedFrom);
+                Assert.NotNull(kept);
+                Assert.Equal(bytes.Length, savedFrom);
+                Assert.False(kept.HasCode);
+                Assert.Equal(WasmCompiler.GetIdentity(module), WasmCompiler.GetIdentity(kept));
+                Assert.Null(kept.GetCustomSection("big"));
+                Assert.Equal([1, 2, 3], kept.GetCustomSection("small")!.Data.ToArray());
+                var loaded = WasmCompiler.Load(kept, assembly);
+                var running = WasmInstance.Instantiate(loaded, new WasmImports().AddFunction("host", "scale", (Func<int, int>)(x => x * 100)));
+                Assert.Equal(507, running.GetFunction<Func<int, int>>("f")(5));
+            }
+        }
+        finally
+        {
+            context.Unload();
+        }
+
+        using var plain = new MemoryStream();
+        WasmCompiler.Save(module, plain, new WasmCompilerOptions { AssemblyName = "Rulidot.Test.NotKept" });
+        plain.Position = 0;
+        var other = new System.Runtime.Loader.AssemblyLoadContext("Rulidot.Test.NotKept", isCollectible: true);
+        Assert.Null(WasmCompiler.OpenKeptModule(other.LoadFromStream(plain)));
+        other.Unload();
+    }
+
     [Fact]
     public void AModuleReadsThePartsThatAreAskedFor()
     {
