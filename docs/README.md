@@ -24,6 +24,7 @@ Deep-dive technical notes, design rationale, and performance studies:
 | [Host Commands](host-commands.md) | Exposing C# methods as guest executables via `kwcmd` over vsock |
 | [Managed File Systems](managed-file-systems.md) | Serving Plan 9-style C# file trees to the guest over 9P2000.L |
 | [Managed Devices](managed-devices.md) | Serving guest `/dev/*` character devices from C# via the `rlcdev` virtio driver |
+| [Sound (design)](sound.md) | The guest's sound card (upstream's kwsnd) on the host's speakers and microphone: the kernel's end, host audio on WASAPI, Core Audio and PulseAudio/ALSA, drift control, API, and milestones |
 | [.NET Guest Performance Study](dotnet-guest-performance.md) | Profiling and performance investigation of .NET workloads inside the guest |
 | [Process Starts & System Calls](process-start-performance.md) | Profiling and optimizing short process starts, system calls, and task hand-overs on the CPU engine |
 | [Kernel Source & Build](../kernel/SOURCE.md) | Upstream `unkernel` pinning, patches, GPL-2.0 corresponding source, and kernel build/update instructions |

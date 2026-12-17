@@ -226,6 +226,7 @@ Each Linux app window opens as a native window via Rulidot's C# Wayland composit
 | [Host Commands](docs/host-commands.md) | Exposing C# methods as guest programs (`kwcmd` over vsock) |
 | [Managed File Systems](docs/managed-file-systems.md) | Serving Plan 9-style C# file trees over 9P2000.L |
 | [Managed Devices](docs/managed-devices.md) | Serving guest `/dev/*` character devices from C# (`rlcdev`) |
+| [Sound (design)](docs/sound.md) | Playing and recording through the guest's sound card (kwsnd) on the host's audio devices |
 | [.NET Guest Performance Study](docs/dotnet-guest-performance.md) | Profiling and performance investigation of .NET workloads in the guest |
 | [Process Starts & System Calls](docs/process-start-performance.md) | Profiling and optimizing process creation, syscalls, and task hand-overs on the CPU engine |
 | [Kernel Source & Build](kernel/SOURCE.md) | Upstream `unkernel` pinning, patches, GPL-2.0 source, and kernel build steps |
