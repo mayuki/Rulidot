@@ -206,13 +206,41 @@ internal interface IAudioEndpoint : IDisposable
 }
 ```
 
-On Windows the stream is opened in the engine's mix format (`GetMixFormat`, float32, usually 48 kHz), not in the
-guest's: the conversion and the drift control are the converter's below, the same on every system. (WASAPI could
-convert, `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM` with `SRC_DEFAULT_QUALITY`, and adjust the rate,
-`AUDCLNT_STREAMFLAGS_RATEADJUST` with `IAudioClockAdjustment::SetSampleRate` in shared mode; macOS and Pulse's simple
-API offer no such adjustment, so one managed path is simpler to test than three.) A device that goes away
-(`AUDCLNT_E_DEVICE_INVALIDATED`, a change of the default endpoint through `IMMNotificationClient`) is reopened on
-the new default; the guest notices nothing but a gap.
+Every backend opens its device in the device's own format (on Windows the engine's mix format, `GetMixFormat`:
+float32, usually 48 kHz), not in the guest's: the conversion and the drift control are the converter's below, the
+same on every system ([why](#a-resampler-of-our-own)). A device that goes away (`AUDCLNT_E_DEVICE_INVALIDATED`, a
+change of the default endpoint through `IMMNotificationClient`) is reopened on the new default; the guest notices
+nothing but a gap.
+
+### A resampler of our own
+
+Decided: `Rulidot.Audio` converts and resamples itself, on every system and in both directions, rather than leaving
+it to the operating system. The drift has to be corrected whichever is chosen, and the systems cannot all do it:
+
+| | Converts the format | Adjusts the rate while playing |
+|---|---|---|
+| WASAPI, output | yes (`AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`, `SRC_DEFAULT_QUALITY`) | yes, in shared mode (`AUDCLNT_STREAMFLAGS_RATEADJUST`, `IAudioClockAdjustment::SetSampleRate`, which must not be called from the real-time thread) |
+| WASAPI, input | yes | **no**: `RATEADJUST` is for rendering endpoints only (`GetService` fails with `AUDCLNT_E_WRONG_ENDPOINT_TYPE`) |
+| AudioQueue | yes | yes, by its playback rate (`kAudioQueueParam_PlayRate` with the varispeed time-pitch algorithm) |
+| PulseAudio | yes | only in the asynchronous API (`PA_STREAM_VARIABLE_RATE`, `pa_stream_update_sample_rate`), not the simple one |
+| ALSA | through its `plug` layer | **no** |
+
+So a managed resampler with a variable ratio is needed anyway (recording on Windows, ALSA), and once it is there,
+using it everywhere gives:
+
+- **one behaviour**: the same drift control, priming and underrun handling on four backends, instead of four
+  mechanisms of which two are missing;
+- **a device that stays open across streams**: a guest that plays a 44.1 kHz file after a 48 kHz one changes only
+  the converter's ratio, while WASAPI's own conversion is fixed when the stream is initialized, and
+  `IAudioClient::Initialize` can be called once per client: a new stream format would mean a new client;
+- **tests without hardware**: the converter and the controller run against a simulated device clock in CI
+  ([Testing](#testing)), where the systems' converters can only be checked by hand.
+
+What it costs: a polyphase filter and a PI controller, a few hundred lines, and some 3 million multiply-adds a
+second for a stereo stream. Where guest and device have the same rate (48 kHz, the common case) the ratio stays
+within ±0.2 % of 1. The systems' converters are mature and would be less code; if one ever sounds or costs better,
+a backend can use it behind `IAudioEndpoint` (WASAPI's conversion and rate adjustment for output, say) without a
+change to anything above it.
 
 ### Playback: ring, conversion, drift
 
@@ -414,7 +442,9 @@ sealed class PeakMeter : ISoundSink
 
 ## CLI and desktop apps
 
-`rulidot` takes upstream's names, with the host's devices as the default where upstream's CLI has none:
+`rulidot` takes upstream's names, with the host's devices as the default where upstream's CLI has none. Decided:
+`--sound` alone plays on the host's speakers, which is what a user of Rulidot means by it; upstream's meaning, a
+card whose output is dropped, is `--sound=null`.
 
 | Option | |
 |---|---|
@@ -427,9 +457,9 @@ sealed class PeakMeter : ISoundSink
 the largest lag, underruns), as upstream's CLI does.
 
 The desktop apps (`Rulidot.Desktop.Windows`, `Rulidot.Desktop.Avalonia`) give the guest a card with the host's
-output by default (`--no-sound` for none) and capture only with `--sound-in`, since a microphone open without the
-user asking is not acceptable. Their `--control` pipe gets `sound`, which prints the card's state and counters for
-scripted checks.
+output by default (decided; `--no-sound` for none), since a desktop's apps are expected to be heard, and capture
+only with `--sound-in`, since a microphone open without the user asking is not acceptable. Their `--control` pipe
+gets `sound`, which prints the card's state and counters for scripted checks.
 
 ## Guest user space
 
@@ -539,12 +569,16 @@ tx buffers returned from the device's thread through the transport's kept answer
 whether kwsnd stays (two cards, `hw:0` and `hw:1`) or the host stops offering it. `ISoundSink`, `ISoundSource` and
 `Rulidot.Audio` serve it as they are, except that the sink then gives back buffers rather than reporting a queue.
 
+## Decisions
+
+- `--sound` alone plays on the host's speakers; `--sound=null` is upstream's card whose output is dropped
+  ([CLI and desktop apps](#cli-and-desktop-apps)).
+- The desktop apps play by default (`--no-sound` for none) and record only with `--sound-in`.
+- The resampler is `Rulidot.Audio`'s own, on every system and in both directions
+  ([A resampler of our own](#a-resampler-of-our-own)).
+
 ## Open questions
 
-- Whether `--sound` alone should mean the host's speakers (as proposed) or, as upstream's, a card whose output is
-  dropped.
-- Whether the desktop apps should play by default (as proposed).
-- The resampler: the managed one everywhere (as proposed), or WASAPI's own conversion and rate adjustment on Windows.
 - The distro images' device permissions and whether the guest's user is in `audio`.
 - Whether the timer resolution on Windows should rather come from a high-resolution waitable timer in the kernel's
   idle wait, for all of the guest's timers.
