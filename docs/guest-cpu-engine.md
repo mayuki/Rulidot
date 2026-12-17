@@ -849,8 +849,26 @@ the time is the same within what the runs differ by, and so are the shell's work
 Not changed, since what they allocate does not come to much: the closures by which a virtual machine of KVM or the
 Windows Hypervisor Platform finds a range of its memory, when a CPU's engine is let go of; the copy of the address
 spaces' tables when macOS's virtual machine drops them all; and the methods and arrays that a block made as CIL
-allocates, which the JIT's 0.4 ms a block leaves unseen. Not run: an arm64 host but on an emulated CPU (the unit
-tests, `RULIDOT_CPU_HOST=arm64`), Windows and macOS, a virtual machine, Node.js and the browser.
+allocates, which the JIT's 0.4 ms a block leaves unseen.
+
+The other workloads, the two builds in turns as `os/ab.py` runs them (with the same copy of the kernel, compiled at
+the start): each step's exit status and what it printed compared, and a run's time, the host's peak RSS and what
+it allocated. Every step ended with 0 and printed the same on both in every round (Node.js's outputs, what the
+pages computed, the screenshot's digest), and the time is the same within what the runs differ by:
+
+| | Rounds | As it was | Now |
+|---|---|---|---|
+| Node.js 26 (`node/node-bench.sh`) | 6 | 11.3–13.4 s (median 11.7), 606–611 MiB, 248 MiB allocated | 10.8–12.3 s (11.4), 583–590 MiB, 218 MiB |
+| The same on two CPUs | 4 | 14.8–16.7 s (15.6), 807–819 MiB, 361–366 MiB | 13.1–15.6 s (15.2), 752–780 MiB, 305–309 MiB |
+| The same with blocks made as CIL (`--cpu-engine il`) | 6 | 37.3–45.8 s (41.3), 1,209–1,216 MiB, 1,073–1,078 MiB | 38.4–43.0 s (41.4), 1,187–1,195 MiB, 1,054–1,061 MiB |
+| Six pages in headless Chromium 156 (`browser/browser-bench.sh`) | 10 | 28.8–45.7 s (34.6), 1,204–1,300 MiB (1,280), 308–316 MiB | 30.5–39.2 s (33.6), 1,156–1,245 MiB (1,228), 256–264 MiB |
+| The SDK's script | 4 | 45.3–56.5 s (49.1), 983–1,002 MiB, 374–380 MiB | 43.0–48.7 s (47.3), 932–955 MiB, 307–314 MiB |
+| The base shell's workload, the interpreter alone (`--cpu-engine interpreter`) | 2 | 124.3–128.7 s, 289–290 MiB, 143 MiB | 114.4–122.5 s, 286–287 MiB, 134 MiB |
+
+With the machine code the SDK's script, Node.js's on two CPUs and the browser's (in six rounds of ten) have one
+collection of the whole heap where they had two, and the collections paused 99 ms for 179 in the browser's
+(medians). Not run: an arm64 host but on an emulated CPU (the unit tests, `RULIDOT_CPU_HOST=arm64`), Windows and
+macOS, a virtual machine, Speedometer.
 
 ### Tested
 
