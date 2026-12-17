@@ -100,7 +100,7 @@ public sealed class BlockHostTests : IDisposable
     }
 
     [Fact]
-    public async Task AsynchronousRequestsCompleteThroughTheIrq()
+    public void AsynchronousRequestsCompleteThroughTheIrq()
     {
         var disk = new SlowDisk();
         var host = Create(disk);
@@ -109,9 +109,11 @@ public sealed class BlockHostTests : IDisposable
         Assert.Equal(0, host.Reap());
         Assert.Equal(1, host.InFlight);
 
+        // The IRQ is raised once the request is done and queued, after it is no longer in flight: the kernel reaps
+        // when the IRQ comes, and so does the test
         disk.Gate.SetResult();
-        Assert.True(SpinWait.SpinUntil(() => host.InFlight == 0, TimeSpan.FromSeconds(10)));
-        await Task.Yield();
+        Assert.True(SpinWait.SpinUntil(() => { lock (_irqs) return _irqs.Count > 0; }, TimeSpan.FromSeconds(10)));
+        Assert.Equal(0, host.InFlight);
         Assert.Equal((long)Req, host.Reap());
         Assert.Equal(0u, _memory.ReadU32(Req + 28)); // status
         Assert.Equal(0x5A, _memory.ReadU8(Buf1 + 100));
