@@ -22,6 +22,31 @@ public class LifecycleTests
     }
 
     [Fact]
+    public async Task TheEndIsSaidBeforeCompletionCompletes()
+    {
+        // Whoever awaits Completion goes on in another thread: the handlers have run by then, and the last of them
+        // found how the machine ended
+        await using var machine = BootedMachine.CreateOrSkip();
+        var seen = new List<(LinuxMachineState State, bool Completed, Host.ExitKind? Kind)>();
+        machine.StateChanged += (_, s) =>
+        {
+            Thread.Sleep(s == LinuxMachineState.Stopped ? 200 : 0); // (a handler that takes its time)
+            lock (seen) seen.Add((s, machine.Completion.IsCompleted, machine.ExitResult?.Kind));
+        };
+        await machine.StartAsync(TestContext.Current.CancellationToken);
+        await BootedMachine.WaitForShellAsync(machine);
+        Assert.Null(machine.ExitResult);
+
+        var result = await machine.StopAsync();
+        lock (seen)
+        {
+            Assert.Equal((LinuxMachineState.Stopped, false, result.Kind), seen[^1]);
+            Assert.Single(seen, e => e.State == LinuxMachineState.Stopped);
+        }
+        Assert.Same(result, machine.ExitResult);
+    }
+
+    [Fact]
     public async Task StopAsyncStopsARunningMachine()
     {
         await using var machine = BootedMachine.CreateOrSkip();

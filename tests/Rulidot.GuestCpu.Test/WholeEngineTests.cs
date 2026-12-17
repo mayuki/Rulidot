@@ -375,8 +375,48 @@ public unsafe class WholeEngineTests
 
     [Theory]
     [MemberData(nameof(Backends))]
-    public void TheProgramsRunAsTheInterpreterAloneRunsThem(CpuBackend backend)
+    public void TheProgramsRunAsTheInterpreterAloneRunsThem(CpuBackend backend) => ProgramsRunAsTheInterpreterAloneRunsThem(backend, 0);
+
+    /// <summary>
+    /// Machine code of code that is hot only (<see cref="CpuEngineOptions.NativeHot"/>): interpreted until it has
+    /// been reached so often, then a block. Whatever the count, the programs leave what they leave without it.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(16)]
+    public void TheProgramsRunTheSameWithBlocksOfHotCodeOnly(int hot) => ProgramsRunAsTheInterpreterAloneRunsThem(CpuBackend.Native, hot);
+
+    [Fact]
+    public void MachineCodeIsMadeOfHotCodeOnly()
     {
+        Assert.SkipUnless(CpuEngine.IsSupported && CpuEngine.DefaultHost == System.Runtime.InteropServices.Architecture.X64, "x64 code of hot code only");
+        // MOVZ X0, #0; MOVZ X1, #100; loop: ADD X0, X0, X1; SUBS X1, X1, #1; B.NE loop; an undefined word
+        uint[] words = [0xD2800000, 0xD2800C81, 0x8B010000, 0xF1000421, 0x54FFFFC1, Udf];
+        long[] blocks = new long[2], interpreted = new long[2];
+        for (int i = 0; i < 2; i++)
+        {
+            using var m = new TestMachine(new CpuEngineOptions { Backend = CpuBackend.Native, Complete = true, SvcExits = true, NativeHot = i == 0 ? 60000 : 8 });
+            words.CopyTo(new Span<uint>(m.Page(TestMachine.SparePage), words.Length));
+            m.Map(At, TestMachine.SparePage, execute: true);
+            m.Pc = At;
+            Assert.Equal(CpuExit.Illegal, m.Run(out long used));
+            Assert.Equal(302, used);
+            Assert.Equal(5050UL, m.X(0));
+            Assert.Equal(At + 20, m.Pc);
+            (blocks[i], interpreted[i]) = (m.Engine.Statistics.Blocks, m.Engine.Statistics.OwnInstructions);
+        }
+        // Never hot: no block, every instruction the interpreter's. Hot after eight times: the loop's block, and a few turns before it
+        Assert.Equal(0, blocks[0]);
+        Assert.Equal(302, interpreted[0]);
+        Assert.True(blocks[1] >= 1, "the loop has no block");
+        Assert.InRange(interpreted[1], 2, 60);
+    }
+
+    private static void ProgramsRunAsTheInterpreterAloneRunsThem(CpuBackend backend, int hot)
+    {
+        if (hot != 0) Assert.SkipUnless(CpuEngine.IsSupported && CpuEngine.DefaultHost == System.Runtime.InteropServices.Architecture.X64, "x64 code of hot code only");
         // The programs of the other tests, each from registers that mostly point into the data: whatever comes of
         // that (an end at its undefined word, a fault, the budget's end), the engine with its blocks and the
         // interpreter alone, which Unicorn agreed with, say the same and leave the same registers and data
@@ -389,7 +429,8 @@ public unsafe class WholeEngineTests
         foreach (int program in programs)
         {
             // (with NZCV stored wherever it is set: a block's code otherwise leaves flags that nothing reads as they were)
-            using var m = NewMachine(backend, everyFlag: true);
+            using var m = hot == 0 ? NewMachine(backend, everyFlag: true)
+                : new TestMachine(new CpuEngineOptions { Backend = backend, Complete = true, SvcExits = true, AlwaysSaveFlags = true, NativeHot = hot });
             // (never hot: all of it interpreted)
             using var alone = new TestMachine(new CpuEngineOptions { Backend = CpuBackend.Il, Complete = true, SvcExits = true, IlHot = 60000 });
             foreach (TestMachine machine in new[] { m, alone })

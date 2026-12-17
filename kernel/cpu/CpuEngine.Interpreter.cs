@@ -54,6 +54,7 @@ public sealed unsafe partial class CpuEngine
     }
 
     private bool _own, _whole;
+    private bool _tiered; // code is counted, and its block made when it is hot (CpuEngineOptions.IlHot, NativeHot)
     private long _tlbIndexMask;
     private Left _left;
     private uint _leftWord; // (the instruction that has not run, where the interpreter stopped at one)
@@ -61,12 +62,52 @@ public sealed unsafe partial class CpuEngine
     private long _ownStepped; // (of them, those that blocks do not hold: not the first tier's)
     private int _ownMore; // (the stretches of the last call after its first)
 
+    private delegate Why LoopCode(ulong* x, byte* state, Lap* lap);
+    private static int s_loopsAsked;
+
+    /// <summary>
+    /// The loops are compiled before they first run, on another thread: the runtime's JIT takes some fifteen
+    /// milliseconds for <see cref="Loop"/> and a hundred for <see cref="LoopAlone"/>, which the guest's first
+    /// instruction would otherwise wait for (and, where blocks are machine code, the first instruction that the
+    /// interpreter is asked for). An engine is made while the kernel boots.
+    /// </summary>
+    /// <param name="alone">The engine makes no blocks: the loop of such an engine, and not the other, which it does not run.</param>
+    /// <param name="threaded">That loop is the forms as methods (CpuEngine.Interpreter.Threaded.cs).</param>
+    private static void CompileLoops(bool alone, bool threaded)
+    {
+        if (Interlocked.Exchange(ref s_loopsAsked, 1) != 0) return;
+        ThreadPool.UnsafeQueueUserWorkItem(static which =>
+        {
+            try
+            {
+                if (which == 2) CompileForms();
+                else if (which == 1) RuntimeHelpers.PrepareMethod(new LoopCode(LoopAlone).Method.MethodHandle);
+                if (which != 2) RuntimeHelpers.PrepareMethod(new LoopCode(Loop).Method.MethodHandle);
+            }
+            catch (Exception)
+            {
+                // (a runtime that prepares nothing, or tells nothing of a method: the loops are compiled when they run)
+            }
+        }, threaded ? 2 : alone ? 1 : 0, preferLocal: false);
+    }
+
+    private bool _threaded; // (an engine that makes no blocks) the loop is the forms as methods
+
+    /// <summary>The interpreter of this engine, which makes no blocks, runs its forms as methods that jump to one another.</summary>
+    public bool InterpreterIsThreaded => _threaded;
+
     private void StartOwn()
     {
+        if (sizeof(Lap) > LapBytes) throw new InvalidOperationException("the interpreter's lap has outgrown its place in the engine's state");
+        _threaded = _alone && Opt.OwnJumps && Opt.Threaded && !Opt.FixedOffset && FormsJump();
+        if (!Opt.FixedOffset) CompileLoops(_alone && Opt.OwnJumps, _threaded);
         _own = _il is not null && Opt.IlInterpret && !Opt.FixedOffset;
         _whole = Opt.Complete && !Opt.FixedOffset;
         _tlbIndexMask = (long)(Opt.TlbEntries - 1) << 4;
-        _hotLess1 = (ushort)(Math.Clamp(Opt.IlHot, 1, BlockThere - 1) - 1);
+        // (machine code: made the first time, or once code has been reached so often, CpuEngineOptions.NativeHot)
+        int nativeHot = !_managed && !Arm && _whole && _vm is null ? Opt.NativeHot : 0;
+        _tiered = _il is not null ? Opt.IlHot > 0 : nativeHot > 0;
+        _hotLess1 = (ushort)(Math.Clamp(_il is not null ? Opt.IlHot : nativeHot, 1, BlockThere - 1) - 1);
     }
 
     /// <summary>
@@ -128,7 +169,7 @@ public sealed unsafe partial class CpuEngine
     /// With <see cref="CpuEngineOptions.Complete"/>: up to count instructions from the pc in x by the interpreter,
     /// whatever they are. True: on at the pc it left. False: the way out is exit.
     /// </summary>
-    private bool Step(ulong* x, ref long budget, long count, out CpuExit exit)
+    private bool Step(ulong* x, ref long budget, long count, out CpuExit exit, bool heat = false)
     {
         exit = CpuExit.Stop;
         ulong pc = x[32];
@@ -150,11 +191,11 @@ public sealed unsafe partial class CpuEngine
             return false;
         }
         _stepBudget = budget;
-        int ran = Interpret(x, page, (int)Math.Min(Math.Min(budget, count), int.MaxValue), null, out Left left);
+        int ran = Interpret(x, page, (int)Math.Min(Math.Min(budget, count), int.MaxValue), heat ? page.Heat : null, out Left left);
         budget -= ran;
         _ownInstructions += ran;
         _ownStepped += ran;
-        _ownStretches++;
+        _ownStretches += 1 + (heat ? _ownMore : 0);
         switch (left)
         {
             case Left.Done:
@@ -239,6 +280,14 @@ public sealed unsafe partial class CpuEngine
     }
 
     private static ulong Ones(int n) => n >= 64 ? ulong.MaxValue : (1UL << n) - 1;
+
+    // (UMULH and SMULH. Not a part of the form that calls them: the low half is given through an address, and a
+    // method that has a local's address taken does not end in a jump to the next form, CpuEngine.Interpreter.Threaded.cs)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ulong HighOfProduct(ulong a, ulong b) => Math.BigMul(a, b, out _);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ulong HighOfSignedProduct(ulong a, ulong b) => (ulong)Math.BigMul((long)a, (long)b, out _);
 
     /// <summary>The immediate of AND, ORR, EOR and ANDS (N, immr, imms), or false where the fields are none.</summary>
     private static bool LogicalImmediate(uint w, out ulong imm)
@@ -369,7 +418,9 @@ public sealed unsafe partial class CpuEngine
         _ownMore = 0;
         if (count <= 0) return 0;
         ulong pc = x[32];
-        Lap lap;
+        // (the lap is in the engine's state, where the forms as methods find it: LapOf)
+        Lap* at = (Lap*)(state + SLap);
+        ref Lap lap = ref *at;
         // (NZCV as four bits, N to V: what blocks made as CIL keep; the machine code's form is the host's)
         lap.F = _managed ? *(uint*)(state + SFlags) & 15 : NzcvFromFlags(Flags) >> 28;
         lap.At = source + (pc & 0xFFF);
@@ -398,20 +449,20 @@ public sealed unsafe partial class CpuEngine
             r->Id = page.Id;
         }
         lap.Left = count;
-        bool ownJumps = lap.Plain && Opt.OwnJumps;
+        bool ownJumps = lap.Plain && Opt.OwnJumps, threaded = lap.Plain && _threaded;
         fixed (ushort* reached = heat)
         {
             lap.Heat = reached;
             while (true)
             {
-                // (an engine that makes no blocks: the loop whose forms have their own jumps, CpuEngine.Interpreter.Alone.g.cs)
-                Why why = ownJumps ? LoopAlone(x, state, &lap) : Loop(x, state, &lap);
+                // (an engine that makes no blocks: the forms as methods that jump to one another, CpuEngine.Interpreter.Threaded.cs,
+                // or the loop whose forms have their own jumps, CpuEngine.Interpreter.Alone.g.cs)
+                Why why = threaded ? LoopThreaded(x, state, at) : ownJumps ? LoopAlone(x, state, at) : Loop(x, state, at);
                 if (why == Why.Decode)
                 {
-                    Op* op = (Op*)(lap.ToOp + ((nint)lap.At << 2));
-                    Decode(op, *(uint*)lap.At);
-                    if (op->Kind == (byte)Kind.None) op->Kind = (byte)Kind.Slow;
-                    Decoded(page, lap.Source, lap.At, op->Word);
+                    uint word = *(uint*)lap.At;
+                    Decode((Op*)(lap.ToOp + ((nint)lap.At << 2)), word, _threaded);
+                    Decoded(page, lap.Source, lap.At, word);
                     continue;
                 }
                 if (why == Why.Slow)
@@ -468,6 +519,7 @@ public sealed unsafe partial class CpuEngine
     }
 
     /// <summary>What <see cref="Loop"/> goes by, and where it is when it comes back.</summary>
+    [StructLayout(LayoutKind.Sequential)]
     private struct Lap
     {
         // The instruction that runs is at At, in the host's memory, and Left of them may run, that one with them.
@@ -513,6 +565,13 @@ public sealed unsafe partial class CpuEngine
     /// The interpreter's loop: the instructions from <see cref="Lap.At"/> on, by their decoded forms. It calls
     /// nothing, so that what it goes by stays in registers from one instruction to the next.
     /// </summary>
+    /// <remarks>
+    /// Compiled once, with every optimization, as <see cref="LoopAlone"/> is. Left to the runtime's tiers it ran
+    /// as code that is not optimized until the runtime got round to it, which is seconds into a boot (the runtime
+    /// waits for a pause in methods called for the first time, and a kernel that boots has none), and that is
+    /// when the first tier of blocks made as CIL runs most: every form was then several times as slow.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Loop(ulong* x, byte* state, Lap* lap)
     {
         // The instruction that runs is known by its op, which is where the loop is: the next instruction's is the
@@ -1366,8 +1425,8 @@ public sealed unsafe partial class CpuEngine
             case Kind.Msub32: x[op->A] = (uint)(x[(int)op->Imm] - x[op->B] * x[op->C]); break;
             case Kind.Umaddl: x[op->A] = x[(int)op->Imm] + (ulong)(uint)x[op->B] * (uint)x[op->C]; break;
             case Kind.Smaddl: x[op->A] = x[(int)op->Imm] + (ulong)((long)(int)x[op->B] * (int)x[op->C]); break;
-            case Kind.Umulh: x[op->A] = Math.BigMul(x[op->B], x[op->C], out _); break;
-            case Kind.Smulh: x[op->A] = (ulong)Math.BigMul((long)x[op->B], (long)x[op->C], out _); break;
+            case Kind.Umulh: x[op->A] = HighOfProduct(x[op->B], x[op->C]); break;
+            case Kind.Smulh: x[op->A] = HighOfSignedProduct(x[op->B], x[op->C]); break;
             case Kind.Asrv64: x[op->A] = (ulong)((long)x[op->B] >> (int)x[op->C]); break;
             case Kind.Asrv32: x[op->A] = (uint)((int)x[op->B] >> (int)x[op->C]); break;
             case Kind.Udiv64: { ulong b = x[op->C]; x[op->A] = b == 0 ? 0 : x[op->B] / b; break; }

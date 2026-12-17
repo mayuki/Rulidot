@@ -70,6 +70,9 @@ public sealed unsafe partial class KernelCpu : IDisposable
     // (blocks made as CIL: from 128 to 512 Node.js's session takes the same, a stretch being a tenth of a
     // microsecond of the engine's interpreter, and the JIT's threads a sixth less at 256 than at 128, a third at 512)
     private const int DefaultIlHot = 256;
+    // x64 machine code is made of code that has been reached eight times (docs/guest-cpu-engine.md, Machine code of
+    // hot code only): a third less memory for the host while the .NET SDK builds in the guest, in the same time
+    private const int DefaultNativeHot = 8;
     private const ulong PteV = 1, PteR = 2, PteW = 4, PteX = 8, PteU = 16, PteA = 64, PteD = 128, PpnMask = (1UL << 44) - 1;
     // (diagnostics: RULIDOT_CPU_SYSCALLS=1 counts the guest's system calls by their number, x8; the last count is of
     // every number from this one on)
@@ -177,6 +180,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
             // it has been reached so often, RULIDOT_CPU_IL_HOT; then its block is compiled in the background.
             // 0: at once, before it runs)
             IlHot = Env("RULIDOT_CPU_IL_HOT") is { } hot ? int.Parse(hot) : DefaultIlHot,
+            // (x64 machine code: the same for it, RULIDOT_CPU_HOT; 0: a block is made the first time)
+            NativeHot = Env("RULIDOT_CPU_HOT") is { } nativeHot ? int.Parse(nativeHot) : DefaultNativeHot,
             // The engine runs every instruction itself, behind its blocks by its interpreter
             Complete = true,
             // (generated code in a virtual machine of the host's hypervisor, the Windows Hypervisor Platform or KVM,
@@ -384,7 +389,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         }
         lines.Add($"[host] cpu: {c.NativeInstructions:N0} instructions in blocks, {e.OwnInstructions:N0} interpreted ({100.0 * e.OwnInstructions / Math.Max(1, c.NativeInstructions + e.OwnInstructions):F2}%) in {e.OwnStretches:N0} stretches; {c.Runs:N0} runs, {e.NativeExits:N0} exits from blocks ({e.LinkExits:N0} to link, {e.IndirectMisses:N0} indirect, {e.TlbFills:N0} TLB fills, {e.Faults:N0} faults, {e.HandBacks:N0} handed back, {e.TwoPageAccesses:N0} accesses in two pages)");
         if (e.DecodedPages != 0)
-            lines.Add($"[host] cpu: the interpreter has the decoded form of {e.DecodedPages:N0} pages of code ({e.DecodedPages * 16:N0} KiB)");
+            lines.Add($"[host] cpu: the interpreter has the decoded form of {e.DecodedPages:N0} pages of code ({e.DecodedPages * 20:N0} KiB){(_cores.Any(core => core.Engine.InterpreterIsThreaded) ? ", and runs its forms as methods that jump to one another" : "")}");
         if (c.InRun > TimeSpan.Zero)
             lines.Add($"[host] cpu: {c.InRun.TotalMilliseconds:F0} ms in kw_run, of which {c.InEngine.TotalMilliseconds:F0} ms in the engine ({e.InBlocks.TotalMilliseconds:F0} in blocks made as CIL)");
         if (e.IlBytes > 0)

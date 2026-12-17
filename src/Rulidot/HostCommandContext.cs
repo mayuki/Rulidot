@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
@@ -292,20 +293,32 @@ public sealed class HostCommandContext
         }
     }
 
+    /// <summary>How long the guest process may take to read EXIT and close, before the host closes without it.</summary>
+    private static readonly TimeSpan ExitTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>
     /// Ends the session: after the handler's writes, EXIT with <paramref name="result"/>, then the connection closes.
     /// Nothing is sent once the guest process is gone.
     /// </summary>
+    /// <remarks>
+    /// After EXIT the host says only that it sends no more, and goes on taking what the guest sends until the guest
+    /// has closed its side. kwcmd may be about to answer a STDIN just then: closing both directions at once had that
+    /// write of its fail (the peer no longer receives), and kwcmd left with "lost the connection to the host" and
+    /// 126 before it had read the EXIT that was waiting for it. On a busy host that was one command in a few hundred
+    /// that ended while its stdin was being asked for (a program that fails at once).
+    /// </remarks>
     internal async Task CompleteAsync(HostCommandResult result)
     {
         lock (_lock) _completed = true;
         await _sendLock.WaitAsync().ConfigureAwait(false);
+        bool sent = false;
         try
         {
             if (!_gone)
             {
                 byte[] exit = result.Signal is { } signal ? [1, 0, .. Encoding.ASCII.GetBytes(signal)] : [0, (byte)result.ExitCode];
                 await _connection.WriteAsync(Kwtty.EncodeFrame(Kwtty.Exit, exit)).ConfigureAwait(false);
+                sent = true;
             }
         }
         catch (VsockException)
@@ -315,6 +328,31 @@ public sealed class HostCommandContext
         finally
         {
             _sendLock.Release();
+        }
+        try
+        {
+            if (sent)
+            {
+                _connection.ShutdownSend();
+                // (what it still sends, the answer to a STDIN, is nobody's any more)
+                using var timeout = new CancellationTokenSource(ExitTimeout);
+                byte[] rest = ArrayPool<byte>.Shared.Rent(4096);
+                try
+                {
+                    while (await _connection.ReadAsync(rest, timeout.Token).ConfigureAwait(false) > 0) { }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(rest);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is VsockException or OperationCanceledException)
+        {
+            // reset, or it takes too long to go: closed below as it is
+        }
+        finally
+        {
             _connection.Close();
         }
     }

@@ -74,8 +74,9 @@ host's side kwemu's JIT, which the comparisons are with.
   sees: the shell's workloads, Node.js's script and the SDK's script run without one call of kwemu's interpreter,
   on machine code and on CIL, in the time they took or less. Where a process can have neither machine code of
   the engine's nor dynamic methods the engine makes no blocks and interprets everything: at half the speed of
-  kwemu's interpreter as it was built, and at about that interpreter's speed since it goes by a decoded form
-  (The interpreter on a decoded form, below). What is left of kwemu is its code in the kernel's file, of which
+  kwemu's interpreter as it was built, at about that interpreter's speed since it goes by a decoded form
+  (The interpreter on a decoded form, below), and a fifth faster again since its forms are methods that jump
+  to one another (below, under that name). What is left of kwemu is its code in the kernel's file, of which
   the flushes of its own TLBs still run.
 - **In a virtual machine of the Windows Hypervisor Platform or of KVM on x64** (off unless `--hypervisor` asks:
   Generated code in a virtual machine on x64, below) the engine's code reaches guest memory by the processor's own
@@ -696,6 +697,85 @@ So a second pass over a hot block or loop has little to take away here. What cos
 every pointer followed and one block's worth of bookkeeping for every 20 instructions, and neither depends on
 how well a block is translated.
 
+### Machine code of hot code only
+
+A block was made the first time its code was reached. While the .NET SDK builds a project in the guest (Debian,
+2 GiB; `dotnet new console`, `build`, `build --no-incremental`, `run`: 46 s, 27.7 G guest instructions) that was
+1.2 M blocks of 10 M instructions, 327 MiB of code and 168 MiB of stubs, and the host process peaked at
+1,670 MiB where the guest's own memory was 340 MiB of it. The rest, at the peak:
+
+- **The code cache, 510 MiB.** Not dead code, for the most part: of what had been made, the pages whose slots
+  were filled in the last second held 60 to 130 MiB, in the last ten seconds half. So a smaller cache
+  (`RULIDOT_CPU_CACHE_MB=128`: 1,020 MiB at the peak) makes the same code again and again, 6.2 s of translating
+  for 4.1.
+- **The runtime's heap, 660 MiB**, 380 MiB of it in use after a collection: a record a block (150 bytes, 1.2 M
+  of them), a page's blocks by their pc, the words every block was made from (one array of 64 MiB that had
+  doubled as it grew) and the sites of the jumps that leave (another). The rest was what a collection would have
+  freed, had one come: the heap had seven in the run, for 700 MiB allocated, half of it arrays of bytes, one
+  for every vsock packet of a file read over 9P and one more for the write that the packets were cut from.
+
+Most of what a guest runs, it runs a few times: a runtime starting in one process after another, a method
+before the runtime compiles it again. With `CpuEngineOptions.NativeHot` (`RULIDOT_CPU_HOT`; the kernel's host
+has 8, 0 is a block the first time) code is counted where the engine reaches it and run by the engine's own
+interpreter till it has been reached so often, as for blocks made as CIL (Hot code only, compiled in the
+background, below), and with the same counts of a page. The same script, three runs each in turns:
+
+| `RULIDOT_CPU_HOT` | Blocks | Translating | Interpreted | A run | Host's peak RSS |
+|---|---|---|---|---|---|
+| 0 | 1.24 M | 4.4 s | 0.01% of the instructions | 46.2, 46.6, 42.3 s | 1,669–1,691 MiB |
+| 4 | 0.53 M | 2.3 s | 0.06% | 47.1, 40.9, 41.5 s | 1,234–1,282 MiB |
+| 8 | 0.42 M | 1.9 s | 0.11% | 47.9, 46.0, 41.7 s | 1,125–1,158 MiB |
+| 16 | 0.35 M | 1.6 s | 0.19% | 43.9, 44.4, 45.3 s | 1,081–1,111 MiB |
+
+Two thirds of the blocks were of code reached fewer than eight times. An instruction interpreted so costs some
+40 ns with the way round the run loop and one translated 0.4 µs, so the time is the same within what the runs
+differ by, up to 16; 64 (in a first form, which counted a jump's target twice) was 50 s. A loop of 400 `fork`s
+with `ls`, and `md5sum`, `awk`, `sort` and `gzip` in a row, take 3.0 to 3.4 s with 0, 8 or 16 alike. Not for arm64
+code so far (what the interpreter is given of a stretch comes from the x64 translator's tables) nor in a virtual
+machine. A page's counts are 2 KiB (47 MiB of the heap in this run), which is what the tier costs.
+
+With it, and beside it:
+
+- **The words blocks are made from, and the sites, in chunks** (`CpuEngine.ArenaAdd`, `Chunked`): nothing is
+  copied when they grow, and the large object heap keeps no holes of the arrays before.
+- **A block's record without what only blocks made as CIL have** (their method, the cells linked to them, a
+  region's blocks): beside the block where there is any, 60 bytes less where there is not.
+- **A write to a vsock connection goes out from the caller's memory** as far as the guest's credit allows, and
+  a packet of data is written into an array of the pool's that comes back when the guest has taken it
+  (`VsockHost.SendPooled`): 715 MiB allocated in the run became 230.
+
+Together, against the engine as it was (main, 9e4af00), each workload three times in turns on four cores of a
+Xeon, one guest CPU, `-v`; a run's time with the boot, and the host process's peak RSS:
+
+| | As it was | Now | Now, with `RULIDOT_CPU_HOT=0` |
+|---|---|---|---|
+| The base shell's loop, awk, sort, md5sum and gzip, twice (`os/shell-work.sh`) | 8.9–10.5 s, 190–194 MiB | 9.2–10.2 s, 186–187 MiB | 9.5–10.4 s, 187–190 MiB |
+| Four loops of 1,500 process starts (`os/shell-loops.sh`) | 2.2–2.8 s, 177–179 MiB | 2.2–2.9 s, 173–177 MiB | 2.5–3.8 s, 174–177 MiB |
+| The .NET SDK (`sdk-bench.sh`) | 46.2–50.7 s, 1,782–1,837 MiB | 42.8–47.4 s, 959–987 MiB | 43.5–48.9 s, 1,453–1,491 MiB |
+| Node.js 26 (`node/node-bench.sh`) | 11.2–12.3 s, 706–713 MiB | 11.0–12.2 s, 579 MiB | 11.0–11.7 s, 628–631 MiB |
+| Six pages in headless Chromium 156 (`browser/browser-bench.sh`) | 29.3–32.2 s, 1,353–1,385 MiB | 28.5–31.8 s, 1,092–1,116 MiB | 31.1–33.3 s, 1,220–1,233 MiB |
+| Speedometer 3.1, one iteration (`eng/browser-bench`) | 1.021 (1.016–1.030), 56 s, 2,250 MiB | 1.039 (0.986–1.083), 53 s, 1,639 MiB | 0.990 (two runs), 56 s, 1,980 MiB |
+
+The SDK's blocks are 0.43 M for 1.36 M (210 MiB of code and stubs for 553), the pages' 0.32 M for 0.48 M,
+Node.js's 0.17 M for 0.26 M. The steps take the same within what the runs differ by; the one that came out
+slower three times of three is the first page of plain JavaScript (`js.html`: 3.1 to 3.5 s for 2.5 to 2.9, and
+as much with `RULIDOT_CPU_HOT=0`), and four more runs of each in turns, with the first commit's build among
+them, did not show it again (3.0 to 4.1 s for 2.7 to 3.5; the pages together 29.3 to 35.0 s for 28.2 to 34.7).
+
+The other engines have what is beside the tier only, once or twice each: blocks made as CIL (`--cpu-engine il`)
+take 158 and 176 s for the SDK where they took 151 and 165, 2.5 GiB at the peak as before, 36 s for Node.js's
+34 (1,244 MiB for 1,276), 152 s for the pages' 165 (2,088 MiB for 2,231), and score 0.177 in Speedometer (290 s,
+5.6 GiB); the interpreter alone (`--cpu-engine interpreter`) 152 s for the SDK's 160, with 629 MiB for 687, 93 s
+for the shell's 86, and, measured now only, 48 s and 465 MiB for Node.js and 205 s and 882 MiB for the pages.
+Not run: an arm64 host, Windows and macOS, a virtual machine, several CPUs, Speedometer on the interpreter.
+
+What is left at the SDK's peak: the guest's memory 340–360 MiB (24 MiB of it large pages' rounding:
+`RULIDOT_HUGEPAGES=0`), the heap some 250 MiB with 180 MiB in use (it has one or two collections in the run now,
+so nearly all that was allocated is there), the code cache 210 MiB, and the runtime with the kernel's own code
+150 MiB. `DOTNET_GCgen0size=0x1000000` took 120 MiB off the heap before these changes, at no cost in time; it is
+not among the settings the runtime documents, and `System.GC.ConserveMemory=7`, which is, changed nothing that
+the runs could tell.
+
 ### Tested
 
 - **Against Unicorn, instruction by instruction** (`eng/a64x --fuzz`): tests of one to eight instructions, random
@@ -820,9 +900,9 @@ The desktop app logs the same line, and `LinuxMachine.GuestCodeRunner` is where 
 prints the engine's counters at the end. `RULIDOT_CPU_UNTRANSLATED=file` writes every instruction word the
 interpreter was called for and how often (and `file.handback`: the translated instructions handed back);
 `RULIDOT_CPU_DUMP=prefix` the generated code and its blocks, for a profiler's samples;
-`RULIDOT_CPU_MAP`, `RULIDOT_CPU_TLB`, `RULIDOT_CPU_GROUPS=0`, `RULIDOT_CPU_CACHE_MB` and
-`RULIDOT_CPU_HUGEPAGES=0` try other register maps, TLB sizes, no access groups, another code cache and small
-pages; `RULIDOT_CPU_COUNT=1` has generated code count its host instructions (Counting host instructions,
+`RULIDOT_CPU_MAP`, `RULIDOT_CPU_TLB`, `RULIDOT_CPU_GROUPS=0`, `RULIDOT_CPU_CACHE_MB`, `RULIDOT_CPU_HOT` and
+`RULIDOT_CPU_HUGEPAGES=0` try other register maps, TLB sizes, no access groups, another code cache, another count
+before x64 code is made (0: the first time) and small pages; `RULIDOT_CPU_COUNT=1` has generated code count its host instructions (Counting host instructions,
 above) and `RULIDOT_CPU_COUNT=kinds`, on the arm64 back end, also by what they are for, with the accesses that
 were not at a multiple of their size (`RULIDOT_CPU_ALIGNED=0`: no look assumes that they are),
 `RULIDOT_CPU_ADAPT=0` leaves every address space the first register map, and `RULIDOT_CPU_ADAPT_AFTER`
@@ -1971,7 +2051,8 @@ not an ORR of the zero register); what a form does not cover stays undecoded.
   had no mapping. This was missing when the loop stopped comparing words, and found by reading, for a fault that
   Node.js's script had once in 36 runs (its crypto step ended with 139) and that is not known to be this: in a
   run that counted, no page was met so with other code in it.
-- **How many pages.** A page's ops are 16 KiB from when its code is first interpreted, of
+- **How many pages.** A page's ops are 16 KiB (20 KiB since the words they were made from are kept behind
+  them: The forms as methods that jump to one another, below) from when its code is first interpreted, of
   `CpuEngineOptions.DecodedPages` pages at most (`RULIDOT_CPU_DECODED_PAGES`): 2,048 where the interpreter is
   the whole engine (32 MiB) and 512 behind blocks. One page more takes the ops of the next page in turn that the
   interpreter has not started in since its turn came last. With the word compared at every instruction the
@@ -2115,6 +2196,95 @@ unsteady that day (the same build's js page took 21 and 30 s): the screenshot 17
 and 148.7 after; the script as a whole 395 and 369 s before, 389 and 369 after, which is no difference that
 can be told. The fuzz beside Unicorn has no difference in 1,200,000 tests of the SIMD class and of random
 words, and the tests pass.
+
+### The forms as methods that jump to one another
+
+Where the interpreter is the whole engine, and where it is the first tier of blocks made as CIL, what it took
+was looked at again on another host (a Xeon at 2.3 GHz, four cores, shared; `perf` with the clock alone, no
+counters): the shell's loop, awk, sort and gzip took 3.0 ns an instruction and Debian's Perl, `gzip -9` and
+`sort` 2.9, nine tenths of `kw_run` in `LoopAlone`.
+
+**The loops, compiled before they run.** `Loop`, which the first tier runs by, was left to the runtime's tiers:
+it ran as code that is not optimized for the first seconds of a boot (94% of its samples in a run of process
+starts on Debian, half of them in the shell's workloads), since the runtime waits for a pause in methods called
+for the first time and a kernel that boots has none. It is compiled once, with every optimization, as
+`LoopAlone` is. And the loops are compiled on another thread while the kernel boots (`CompileLoops`): `LoopAlone`
+takes the runtime's JIT a hundred milliseconds and `Loop` fifteen, which the guest's first instruction waited
+for (the attribute alone made a boot on machine code 14 ms longer). `kw_run` of a boot and `true`, medians of
+eight in turns: the interpreter alone 172 ms and 52 ms, blocks as CIL 186 and 130, machine code 115 and 111;
+300 process starts on Debian, three rounds, 1.03 s and 0.90 s for the interpreter alone and 1.69 and 1.22 on CIL.
+
+**Not the instructions, the jumps.** A guest instruction is 22 to 33 of the host's in `LoopAlone`: the form's
+own 5 to 16, five that count what is left, twelve for the jump by the next op's form. Without the count (where
+a stretch ends worked out at the branches that are taken, and the last thousand of a slice by `Loop`) the loop
+took what it took, and the thousand by `Loop` 2% more: not kept. A model of the dispatch alone (the same op, a
+dozen forms) said what it is instead: 1.2 ns an op where the host predicts the jumps and 8 ns where it cannot
+(forms at random, 16,000 of them and more), so that 3 ns is a jump in three or four not predicted. A compare
+that goes on into the B.cond after it without a jump by its form (a tenth of all the jumps) gave 1.5 to 3%,
+inside what two runs differ by, and is not kept either. A `switch` keeps its check of the range whatever is
+written (all 256 values, a mask): the runtime's JIT does not leave it out.
+
+**Each form a method** (`CpuEngine.Interpreter.Threaded.cs`). A form ends in a call of the next op's form, and
+the runtime's JIT makes a jump of a call that a method ends in where the method called takes the same
+arguments: so a form's code is its few instructions and a jump, with nothing of a switch (ADD of an immediate:
+eleven instructions where it was twenty-two), NZCV is in a register from one form to the next, where the one
+method had it on the stack, and the host has a jump of its own to predict at each form's every way on.
+
+- *Made from the loop.* `LoopSourceTests` writes the methods (`CpuEngine.Interpreter.Threaded.g.cs`, 209 of
+  them) from `Loop`'s forms, as it writes `LoopAlone`, and fails when the file is not what the loop makes. What
+  the loop's forms share (`taken`, `other`, `on`, a page's end, the ways back) is methods of its own, `GoOn`
+  first among them, which takes the pc it goes on at in the op's argument, in a register.
+- *Where a form's code is, the op says* (`Op.Form`, the code's distance from a base): one load and an addition
+  before the jump, where a table by the op's kind was two loads. The word an op was made from, which only the
+  comparison with the page asks for, is in its place no more: a page's words are kept behind its ops (20 KiB a
+  page where it was 16).
+- *The code itself.* The address the runtime gives for a method is of a few instructions of its own that jump
+  to the code (it may compile a method again). Through them a jump from form to form was two for the host to
+  predict: 4% of the samples were in those instructions, and in the model a row of forms that the host
+  predicts took a third more (1.07 ns and 0.82). So the engine reads where they jump to once a form is compiled
+  (`CodeOf`: `jmp [rip+d]` on x64; `ldr` and `br` on arm64, which was not run), and an op has that place. The
+  decoder asks for it and has a form compiled then if it is not; nearly always it is, on the other thread.
+- *A jump is the JIT's choice.* Where it is not made every instruction would be a frame on the stack. The
+  engine asks once (`FormsJump`: whether the stack is where it was behind a row of 64 forms) and runs
+  `LoopAlone` where they call. A form whose method has a local's address taken ends in a call (UMULH and SMULH
+  had the product's low half so: they call a method for it now); the JIT's listing has every one of the 209
+  end in a jump. And the forms come back to their caller every 8,192 instructions, which bounds the stack
+  whatever a form does, and is where the runtime can stop the thread: in a row of jumps it has no place to.
+- *The count is the loop's*: each form counts, and a slice ends at its last instruction.
+
+`kw_run` in turns with `LoopAlone` of the same build (`RULIDOT_CPU_THREADED=0`), on a host whose runs of one
+build differed by a tenth that day (the least of four, and of two for Debian):
+
+| | `LoopAlone` | Forms by a table, through the runtime's jumps | by a table | by the op |
+|---|---|---|---|---|
+| The shell's loop, awk, sort and gzip | 14.2 s | 0.95 to 0.97 | 12.1 s (0.85) | 11.3 s (0.80) |
+| Debian's Perl, `gzip -9` and `sort` | 39.4 s | | 0.85 | 31.9 s (0.81) |
+| A boot and `true` (the median of six) | 57 ms | | 50 ms | 49 ms |
+
+What the programs print is the same (each one's digest), with one CPU and with two, and on CIL, whose first
+tier is `Loop` as before.
+
+**Checked.** `EveryLoopOfAnEngineThatMakesNoBlocksRunsWhatTheWordsDo`: the three loops of such an engine (the
+loop, the one whose forms have their own jumps, the forms as methods) leave what the instructions' words
+leave, on 40,000 random tests each of instructions, of any word and of the SIMD class (a form changed by hand
+fails it); `TheFormsJumpToOneAnotherHere`; the engine's tests (386, of which 171 are for hosts that this one is
+not) and the kernel's `GuestCpuTests`.
+
+**Four arguments, for Windows.** The forms took six at first (the op, the guest's registers, NZCV, the count,
+the engine's state and the lap), which are all in registers on Linux and on arm64. Windows on x64 has four
+registers for them, and a report from there (a Ryzen 7 255, Windows 11) was that `sort` alone took longer by
+the forms than by `LoopAlone`. The code that the JIT makes for Windows (its cross-compiling build as the
+runtime's second JIT on Linux, `DOTNET_AltJitName`, which lists what it makes and runs nothing of it) had the
+reason: every form loaded the two arguments on the stack and stored them again before its jump, whether it had
+a use for them or not, and the forms of branches saved three registers besides. So the forms take four: the lap
+is in the engine's state (`SLap`: `Interpret` has it there), and where the guest's registers are is a word of
+the state that a form loads. By that listing no form touches the stack for an argument on Windows now, and the
+forms of loads and stores save one register. On Linux four took what six took (eight rounds in turns: `kw_run`
+9.8 s and 10.3 s in the middle, the shell's loop 0.92 the other way, sort 1.18 this way, gzip the same).
+
+**Not known.** What the forms give on Windows: the listing is what was seen, and nothing ran there. On arm64
+nothing of it ran either: `CodeOf` reads the runtime's instructions there as they are in its source. Node.js
+and a browser, where a twentieth of the instructions are run from their words, were not measured.
 
 ## The guest's clocks without a system call
 
@@ -2452,9 +2622,11 @@ a guest instruction costs in code that stays hot, and 6 the only one that takes 
 between instruction sets. Which to take first depends on what is to be faster: programs that start often
 (builds, short commands) gain by 1 and 2, programs that run long by 5.
 
-The interpreter (`--cpu-engine interpreter`) has its own list, shorter: a compare and the conditional branch
-after it as one op (3 to 4%, and an op that depends on two words), the check of an op's kind against the
-number of kinds (1 to 2%), the look into the TLB (1 to 2%). And one thing not explained: Node.js's script ended
+The interpreter (`--cpu-engine interpreter`) has its own list, shorter (and shorter since its forms are methods
+that jump to one another, above, which took the check of an op's kind with it): a compare and the conditional
+branch after it as one op (1.5 to 3% when it was tried in the loop of one method), the look into the TLB (1 to
+2%), and the way on after a branch into another page or a return (`GoOn`: 7% of the samples, most of them at
+the load of the op that the branch leads to). And one thing not explained: Node.js's script ended
 its crypto step with a fault once in some sixty runs (The interpreter on a decoded form); the guest's kernel
 logs where such a fault was (`dmesg`: the library and the offset), which is what to look at if it comes again.
 
