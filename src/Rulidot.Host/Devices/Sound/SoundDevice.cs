@@ -33,6 +33,8 @@ public sealed class SoundDevice
     private SoundFormat? _playbackFormat;
     private SoundFormat? _captureFormat;
     private bool _captureRunning;
+    // Whether each stream holds the timer's resolution (TimerResolution, Windows)
+    private bool _playbackTimer, _captureTimer;
 
     // Counters (read under _gate by Statistics)
     private long _opens, _starts, _stops, _chunks, _frames;
@@ -131,6 +133,7 @@ public sealed class SoundDevice
         {
             state = _playback = Next(_playback, change, format);
             _playbackFormat = state.Format;
+            HoldTimer(ref _playbackTimer, state.Running);
             if (change == SoundEvent.Start)
             {
                 _startTimestamp = Stopwatch.GetTimestamp();
@@ -157,6 +160,7 @@ public sealed class SoundDevice
             state = _capture = Next(_capture, change, format);
             _captureFormat = state.Format;
             _captureRunning = state.Running;
+            HoldTimer(ref _captureTimer, state.Running);
             if (count)
             {
                 switch (change)
@@ -232,6 +236,24 @@ public sealed class SoundDevice
             _silentFrames += frames - got;
         }
         return (long)got * f.FrameBytes;
+    }
+
+    /// <summary>The kernel has ended: the streams hold the timer's resolution no longer (the sink and source are the application's to dispose).</summary>
+    internal void Close()
+    {
+        lock (_gate)
+        {
+            HoldTimer(ref _playbackTimer, false);
+            HoldTimer(ref _captureTimer, false);
+        }
+    }
+
+    private static void HoldTimer(ref bool holds, bool running)
+    {
+        if (running == holds) return;
+        holds = running;
+        if (running) TimerResolution.Acquire();
+        else TimerResolution.Release();
     }
 
     // ---- Snapshots ----

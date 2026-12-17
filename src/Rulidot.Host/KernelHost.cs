@@ -761,6 +761,7 @@ public sealed class KernelHost : IDisposable
         ManagedDevices?.Stop(result.Reason);
         _net.Close();
         _shm.Close();
+        _sound?.Close();
         _wake.Set();
         HostProfile.Report();
         _exited.TrySetResult(result);
