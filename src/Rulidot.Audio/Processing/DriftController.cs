@@ -26,7 +26,7 @@ internal sealed class DriftController(double targetFrames)
     /// <summary>The smoothed fill, in frames.</summary>
     public double SmoothedFill => double.IsNaN(_smoothed) ? 0 : _smoothed;
 
-    /// <summary>Forgets the history of the fill (a new stream), keeping the drift found so far: the clocks have not changed.</summary>
+    /// <summary>Forgets the history of the fill (a new stream, a cut), keeping the drift found so far: the clocks have not changed.</summary>
     public void Restart() => _smoothed = double.NaN;
 
     /// <summary>Takes the fill now and returns the adjustment: positive when the buffer holds too much (consume faster).</summary>
@@ -34,7 +34,8 @@ internal sealed class DriftController(double targetFrames)
     {
         _smoothed = double.IsNaN(_smoothed) ? fillFrames : _smoothed + Smoothing * (fillFrames - _smoothed);
         double error = (_smoothed - TargetFrames) / TargetFrames;
-        _integral = Math.Clamp(_integral + Ki * error, -MaxAdjust, MaxAdjust);
+        // (only near the target: far from it the fill is a transient, a stall or a burst, and no difference of the clocks)
+        if (Math.Abs(error) < 0.5) _integral = Math.Clamp(_integral + Ki * error, -MaxAdjust, MaxAdjust);
         Adjust = Math.Clamp(Kp * error + _integral, -MaxAdjust, MaxAdjust);
         return Adjust;
     }

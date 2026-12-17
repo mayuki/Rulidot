@@ -262,6 +262,33 @@ public class ProcessingTests
         Assert.True(lowest > 900 && highest < 3000, $"{lowest:F0}..{highest:F0} frames");
     }
 
+    /// <summary>
+    /// A device that takes nothing for a second (it stalled, or took a large block at its start) leaves a second
+    /// queued: that is cut back to the target at once, rather than played a second late for minutes.
+    /// </summary>
+    [Fact]
+    public void AQueueFarAboveItsTargetIsCutBack()
+    {
+        var queue = new PlaybackQueue();
+        var pump = new OutputPump(queue, 48000, 2, TimeSpan.FromMilliseconds(40));
+        var period = new float[480 * 2];
+        queue.WriteFormat(S16Stereo);
+        queue.WriteStart();
+        var chunk = Sine(S16Stereo, 480, 1000);
+        for (int i = 0; i < 100; i++) queue.WritePcm(chunk); // a second, the device away
+        pump.Render(period);
+        double queued = (double)queue.Ring.Used / S16Stereo.FrameBytes + pump.Buffered;
+        Assert.InRange(queued, 1920 - 480, 1920 + 480);
+        Assert.InRange(pump.Cut, 40000, 48000);
+        for (int i = 0; i < 300; i++)
+        {
+            queue.WritePcm(chunk);
+            pump.Render(period);
+        }
+        Assert.InRange(Math.Abs(pump.Adjust * 1e6), 0, 300);
+        Assert.Equal(0, pump.Underruns);
+    }
+
     [Fact]
     public void RecordingIsResampledToTheGuestsFormatAndPaced()
     {

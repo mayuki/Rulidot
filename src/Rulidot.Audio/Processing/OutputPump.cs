@@ -31,7 +31,7 @@ internal sealed class OutputPump
     private float[] _mapped;
 
     // Published for the producer's thread and the statistics
-    private long _underruns;
+    private long _underruns, _cut;
     private double _buffered;
     private double _adjust;
 
@@ -74,6 +74,9 @@ internal sealed class OutputPump
 
     public long Underruns => Interlocked.Read(ref _underruns);
 
+    /// <summary>Guest frames skipped to bring a queue far above its target back to it (the device stalled, or took a large block).</summary>
+    public long Cut => Interlocked.Read(ref _cut);
+
     /// <summary>Guest frames the resampler holds (for the queue's report to the guest).</summary>
     public double Buffered => Volatile.Read(ref _buffered);
 
@@ -87,7 +90,7 @@ internal sealed class OutputPump
         int done = 0;
         if (_queue.TakeClear())
         {
-            _queue.Ring.Clear();
+            _queue.Clear();
             _pcmRemaining = 0;
             Stop();
         }
@@ -136,6 +139,7 @@ internal sealed class OutputPump
         if (volume != 1) foreach (ref float v in output) v *= volume;
         if (_resampler is not null && _mode == Mode.Playing)
         {
+            CutBack();
             double adjust = _drift.Update(QueuedFrames() * _deviceRate / _format!.Value.Rate);
             _resampler.Step = _nominalStep * (1 + adjust);
             Volatile.Write(ref _adjust, adjust);
@@ -143,8 +147,40 @@ internal sealed class OutputPump
         Volatile.Write(ref _buffered, _resampler?.Buffered ?? 0);
     }
 
-    /// <summary>Guest frames queued: in the ring (its bytes, a few of them headers of records) and in the resampler.</summary>
-    private double QueuedFrames() => (double)_queue.Ring.Used / _format!.Value.FrameBytes + _resampler!.Buffered;
+    /// <summary>
+    /// Skips the oldest PCM of a queue that holds four times its target and at least 100 ms more (a device that stalled
+    /// or took a large block at once: the drift control's few hundredths of a percent would take minutes to bring it
+    /// back), down to the target, so that the delay stays bounded. Stops at a change of the stream.
+    /// </summary>
+    private void CutBack()
+    {
+        var f = _format!.Value;
+        double target = _targetSeconds * f.Rate;
+        double excess = QueuedFrames() - target;
+        if (QueuedFrames() < Math.Max(4 * target, target + 0.1 * f.Rate)) return;
+        long skipped = 0;
+        while (excess >= 1)
+        {
+            if (_pcmRemaining == 0)
+            {
+                if (!_queue.Ring.TryPeekType(out var type) || type != RecordType.Pcm) break;
+                _queue.TryReadHeader(out _, out _pcmRemaining);
+            }
+            int bytes = (int)Math.Min(_pcmRemaining, (long)excess * f.FrameBytes);
+            bytes -= bytes % f.FrameBytes;
+            if (bytes == 0) break;
+            _queue.SkipPcm(bytes);
+            _pcmRemaining -= bytes;
+            excess -= bytes / f.FrameBytes;
+            skipped += bytes / f.FrameBytes;
+        }
+        if (skipped == 0) return;
+        Interlocked.Add(ref _cut, skipped);
+        _drift.Restart();
+    }
+
+    /// <summary>Guest frames queued: in the ring and in the resampler.</summary>
+    private double QueuedFrames() => (double)_queue.PcmBytes / _format!.Value.FrameBytes + _resampler!.Buffered;
 
     /// <summary>Converts the next chunk of the current PCM record into the resampler; false if there is no PCM next.</summary>
     private bool Feed()
@@ -156,7 +192,7 @@ internal sealed class OutputPump
             if (_format is null)
             {
                 // (PCM of no known format: not to be played)
-                _queue.Ring.Skip(_pcmRemaining);
+                _queue.SkipPcm(_pcmRemaining);
                 _pcmRemaining = 0;
                 return true;
             }
@@ -165,16 +201,16 @@ internal sealed class OutputPump
         int frames = Math.Min(ChunkFrames, _pcmRemaining / f.FrameBytes);
         if (frames == 0)
         {
-            _queue.Ring.Skip(_pcmRemaining);
+            _queue.SkipPcm(_pcmRemaining);
             _pcmRemaining = 0;
             return true;
         }
         int bytes = frames * f.FrameBytes;
-        _queue.Ring.Read(_bytes.AsSpan(0, bytes));
+        _queue.ReadPcm(_bytes.AsSpan(0, bytes));
         _pcmRemaining -= bytes;
         if (_pcmRemaining < f.FrameBytes && _pcmRemaining > 0)
         {
-            _queue.Ring.Skip(_pcmRemaining);
+            _queue.SkipPcm(_pcmRemaining);
             _pcmRemaining = 0;
         }
         int samples = Pcm.ToFloat(_bytes.AsSpan(0, bytes), f.Sample, _decoded);
@@ -243,7 +279,7 @@ internal sealed class OutputPump
         {
             if (_pcmRemaining > 0)
             {
-                _pcmRemaining -= _queue.Ring.Skip(_pcmRemaining);
+                _pcmRemaining -= _queue.SkipPcm(_pcmRemaining);
                 if (_pcmRemaining > 0) return;
             }
             if (!_queue.Ring.TryPeekType(out var type)) return; // (the drop's record is not there yet)

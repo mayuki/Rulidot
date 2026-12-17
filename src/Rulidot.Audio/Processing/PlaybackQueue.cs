@@ -18,11 +18,16 @@ internal sealed class PlaybackQueue(int capacity = 1 << 18)
     private int _drops;      // drops requested (the producer's count, ahead of the records)
     private int _drains;     // drains written
     private int _clear;      // the consumer is to empty the ring (a drop that did not fit)
+    private long _pcmIn;     // PCM bytes written (the producer's)
+    private long _pcmOut;    // PCM bytes read or skipped (the consumer's)
 
     public ByteRing Ring => _ring;
 
     /// <summary>Drops the producer asked for.</summary>
     public int Drops => Volatile.Read(ref _drops);
+
+    /// <summary>The bytes of PCM in the ring, without the records' headers: what is queued, exactly.</summary>
+    public long PcmBytes => Math.Clamp(Volatile.Read(ref _pcmIn) - Volatile.Read(ref _pcmOut), 0, _ring.Used);
 
     /// <summary>Drains the producer wrote.</summary>
     public int Drains => Volatile.Read(ref _drains);
@@ -38,7 +43,12 @@ internal sealed class PlaybackQueue(int capacity = 1 << 18)
         return Write(RecordType.Format, payload);
     }
 
-    public bool WritePcm(ReadOnlySpan<byte> pcm) => Write(RecordType.Pcm, pcm);
+    public bool WritePcm(ReadOnlySpan<byte> pcm)
+    {
+        if (!Write(RecordType.Pcm, pcm)) return false;
+        Volatile.Write(ref _pcmIn, _pcmIn + pcm.Length);
+        return true;
+    }
 
     public bool WriteStart() => Write(RecordType.Start, default);
 
@@ -70,6 +80,30 @@ internal sealed class PlaybackQueue(int capacity = 1 << 18)
     }
 
     // ---- The consumer's (the device's thread, or the control thread while no device runs) ----
+
+    /// <summary>Reads PCM of the current record.</summary>
+    public int ReadPcm(Span<byte> destination)
+    {
+        int n = _ring.Read(destination);
+        Volatile.Write(ref _pcmOut, _pcmOut + n);
+        return n;
+    }
+
+    /// <summary>Skips PCM of the current record.</summary>
+    public int SkipPcm(int count)
+    {
+        int n = _ring.Skip(count);
+        Volatile.Write(ref _pcmOut, _pcmOut + n);
+        return n;
+    }
+
+    /// <summary>Empties the ring (with no producer writing, or one whose next writes may be lost with it).</summary>
+    public void Clear()
+    {
+        long written = Volatile.Read(ref _pcmIn);
+        _ring.Clear();
+        Volatile.Write(ref _pcmOut, written);
+    }
 
     /// <summary>Takes the request to empty the ring, if there is one.</summary>
     public bool TakeClear() => Interlocked.Exchange(ref _clear, 0) != 0;

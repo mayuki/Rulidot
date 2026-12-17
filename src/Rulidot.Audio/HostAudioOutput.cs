@@ -79,7 +79,7 @@ public sealed class HostAudioOutput : ISoundSink, IAsyncDisposable, IDisposable
             var device = _device;
             var pump = Volatile.Read(ref _pump);
             return new HostAudioStatistics(_backend.Name, Volatile.Read(ref _state) == Running, device?.Format.Rate ?? 0, device?.Format.Channels ?? 0,
-                device?.Latency ?? TimeSpan.Zero, pump?.Underruns ?? 0, Interlocked.Read(ref _dropped), (pump?.Adjust ?? 0) * 1e6,
+                device?.Latency ?? TimeSpan.Zero, pump?.Underruns ?? 0, Interlocked.Read(ref _dropped) + (pump?.Cut ?? 0), (pump?.Adjust ?? 0) * 1e6,
                 Interlocked.Read(ref _deviceErrors));
         }
     }
@@ -135,7 +135,7 @@ public sealed class HostAudioOutput : ISoundSink, IAsyncDisposable, IDisposable
             return 0;
         }
         // What is queued after this chunk, as the guest's delay: the ring, the resampler and the device
-        double queued = (double)_queue.Ring.Used / format.FrameBytes + (Volatile.Read(ref _pump)?.Buffered ?? 0);
+        double queued = (double)_queue.PcmBytes / format.FrameBytes + (Volatile.Read(ref _pump)?.Buffered ?? 0);
         if (_device is { } device) queued += device.Latency.TotalSeconds * format.Rate;
         return (int)Math.Min(int.MaxValue, queued);
     }
@@ -177,7 +177,7 @@ public sealed class HostAudioOutput : ISoundSink, IAsyncDisposable, IDisposable
         // The ring is empty and nothing writes it (the state is Opening) when the pump takes it; the kernel's thread
         // writes from Running on, and the pump begins with the stream as it is after that, so that a change in
         // between is in the ring or in the stream's state, or both (which does no harm)
-        _queue.Ring.Clear();
+        _queue.Clear();
         _queue.TakeClear();
         var pump = new OutputPump(_queue, format.Rate, format.Channels, _options.TargetLatency) { Volume = Volume };
         Volatile.Write(ref _state, Running);
