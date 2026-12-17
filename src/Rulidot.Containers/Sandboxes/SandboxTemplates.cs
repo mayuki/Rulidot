@@ -103,7 +103,8 @@ internal sealed class SandboxTemplates(string directory, Action<string>? log)
         {
             try
             {
-                var loaded = KwsparseImage.Parse(await File.ReadAllBytesAsync(path).ConfigureAwait(false));
+                // (its blocks stay in the file: a new disk is copied from there, file to file)
+                var loaded = KwsparseImage.OpenFile(path);
                 if (loaded.Size == size)
                 {
                     Touch(path);
