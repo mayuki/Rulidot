@@ -498,8 +498,7 @@ internal unsafe sealed partial class Translator : ITranslator
         {
             if (fail != 0) Patch32((byte*)fail, a.P);
             if (!linked) Patch32((byte*)at, a.P);
-            a.MovRI(RAX, (ulong)_e.Sites.Count);
-            _e.Sites.Add(new CpuEngine.Site { PatchAt = at, GuardAt = guard, Target = target });
+            a.MovRI(RAX, (ulong)_e.AddSite(at, guard, target));
             a.JmpTo(_m.ExitLinkCommon);
         }
         foreach (var (jcc, info, at, resume) in _misses)

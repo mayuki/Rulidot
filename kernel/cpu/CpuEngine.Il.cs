@@ -63,24 +63,35 @@ public sealed unsafe partial class CpuEngine
     private static readonly int s_stretch = int.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_IL_STRETCH"), out int n) ? n : 0;
 
     /// <summary>
-    /// In a page's counts (PageCode.Heat): a block of the page starts here. A count is a byte, of which this is
-    /// 0xFF, or two bytes (<see cref="_wideHeat"/>), of which it is all of it. A count that has reached as much as
-    /// makes a block is taken as this is, where there is no block yet (the interpreter goes back to the run loop,
-    /// which makes it): so a byte counts to 255, for a block that is made at the 256th arrival.
+    /// In a page's counts (PageCode.Heat): a block of the page starts here. A count is four bits, a byte or two
+    /// bytes (<see cref="_heatBits"/>), of which this is all of them. A count that has reached as much as makes a
+    /// block is taken as this is, where there is no block yet (the interpreter goes back to the run loop, which
+    /// makes it): so four bits count to 15, for a block that is made at the 16th arrival, and a byte to 255.
     /// </summary>
     private const int BlockThere = 0xFFFF;
     private int _hotLess1; // (a count of BlockThere is past it too)
-    // Whether a page's counts are of two bytes each: where a block is made after more than 256 arrivals (code that
-    // is never to be hot, in tests). A byte each is 1 KiB a page of code: 24 MiB of the heap of a compiler run less.
-    private bool _wideHeat;
+    // The bits of a count: four where a block is made at the 16th arrival or before (machine code, at the
+    // 8th: half a KiB a page of code, which was 2 KiB, 47 MiB of the heap of a compiler run), eight up to the
+    // 256th (blocks made as CIL), else sixteen (code that is never to be hot, in tests).
+    private int _heatBits = 8;
 
     /// <summary>A count of a page's counts.</summary>
-    private int HeatAt(byte[] heat, int i) => _wideHeat ? Unsafe.As<byte, ushort>(ref heat[2 * i]) : heat[i];
+    private int HeatAt(byte[] heat, int i) => _heatBits switch
+    {
+        4 => heat[i >> 1] >> ((i & 1) << 2) & 15,
+        8 => heat[i],
+        _ => Unsafe.As<byte, ushort>(ref heat[2 * i]),
+    };
 
     private void SetHeat(byte[] heat, int i, int count)
     {
-        if (_wideHeat) Unsafe.As<byte, ushort>(ref heat[2 * i]) = (ushort)count;
-        else heat[i] = (byte)count;
+        if (_heatBits == 4)
+        {
+            int shift = (i & 1) << 2;
+            heat[i >> 1] = (byte)(heat[i >> 1] & ~(15 << shift) | (count & 15) << shift);
+        }
+        else if (_heatBits == 8) heat[i] = (byte)count;
+        else Unsafe.As<byte, ushort>(ref heat[2 * i]) = (ushort)count;
     }
 
     /// <summary>
@@ -91,8 +102,13 @@ public sealed unsafe partial class CpuEngine
     {
         byte[] counts = page.Heat ??= NewHeat(page);
         int i = (int)(pc >> 2) & 0x3FF, heat = HeatAt(counts, i);
-        if (heat >= _hotLess1) return Make(pc, page, Form.Grouped);
-        SetHeat(counts, i, heat + 1);
+        return heat >= _hotLess1 ? Make(pc, page, Form.Grouped) : Counted(pc, page, counts, i, heat);
+    }
+
+    /// <summary>Code at pc that is not hot yet, counted once more: a stretch for the interpreter.</summary>
+    private Block Counted(ulong pc, PageCode page, byte[] counts, int at, int heat)
+    {
+        SetHeat(counts, at, heat + 1);
         _ilStretches++;
         _notMade.Pc = pc;
         _notMade.Page = page;
@@ -103,7 +119,7 @@ public sealed unsafe partial class CpuEngine
 
     private byte[] NewHeat(PageCode page)
     {
-        byte[] heat = new byte[_wideHeat ? 0x800 : 0x400];
+        byte[] heat = new byte[0x400 * _heatBits / 8];
         foreach (Block b in page.Blocks)
             if (b.Form == Form.Grouped) SetHeat(heat, (int)(b.Pc >> 2) & 0x3FF, BlockThere);
         return heat;

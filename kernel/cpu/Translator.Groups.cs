@@ -311,8 +311,7 @@ internal unsafe sealed partial class Translator
             a.Lea(true, _rb, _rb, refund); // what the stretch was charged for this instruction and those behind it
             byte* patch = a.Jmp();
             Patch32(patch, a.P);
-            a.MovRI(RAX, (ulong)_e.PlainSites.Count);
-            _e.PlainSites.Add(new CpuEngine.PlainSite { PatchAt = (nint)patch, Pc = pc });
+            a.MovRI(RAX, (ulong)_e.AddPlainSite((nint)patch, pc));
             a.JmpTo(_m.ExitPlainCommon);
         }
     }

@@ -2092,10 +2092,11 @@ public sealed unsafe partial class CpuEngine
             }
             else
             {
-                // (a count is a byte, or two: CpuEngine.BlockThere)
-                int at = (int)(target >> 2) & 0x3FF, reached = lap->WideHeat ? ((ushort*)heat)[at] : heat[at];
+                // (a count is four bits, a byte or two: CpuEngine.BlockThere. One that is counted on is less than its last value)
+                int at = (int)(target >> 2) & 0x3FF, bits = lap->HeatBits, half = (at & 1) << 2;
+                int reached = bits == 4 ? heat[at >> 1] >> half & 15 : bits == 8 ? heat[at] : ((ushort*)heat)[at];
                 if (reached >= lap->Hot || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) goto back;
-                if (lap->WideHeat) ((ushort*)heat)[at] = (ushort)(reached + 1); else heat[at] = (byte)(reached + 1);
+                if (bits == 4) heat[at >> 1] += (byte)(1 << half); else if (bits == 8) heat[at]++; else ((ushort*)heat)[at]++;
             }
             goto on;
         }

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Mayuki Sawatari
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Rulidot.GuestCpu;
 
@@ -260,8 +262,20 @@ public sealed unsafe partial class CpuEngine
     {
         Op* ops = (Op*)of.Ops;
         uint* words = (uint*)source, had = WordsOf(ops);
-        for (int i = 0; i < 1024; i++)
-            if (ops[i].Kind != 0 && had[i] != words[i]) ops[i] = default;
+        // Four words at a time, and an op is looked at only where its word is another: a page that code is stored
+        // into beside its code (a runtime's, with its cells among its stubs) is checked at every start in it, and
+        // op by op that was 24 KiB read for one or two words that had changed. Where a word is no op's, the
+        // page's is taken for it, so that it differs only this once.
+        for (int i = 0; i < 1024; i += 4)
+        {
+            uint differ = Vector128.Equals(Vector128.Load(had + i), Vector128.Load(words + i)).ExtractMostSignificantBits() ^ 0xF;
+            for (; differ != 0; differ &= differ - 1)
+            {
+                int at = i + BitOperations.TrailingZeroCount(differ);
+                if (ops[at].Kind != 0) ops[at] = default;
+                had[at] = words[at];
+            }
+        }
     }
 
     /// <summary>No page of code is what it was (the engine has let go of them all): no ops are any page's.</summary>

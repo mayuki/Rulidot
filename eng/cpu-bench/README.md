@@ -9,6 +9,7 @@ BenchmarkDotNet: how long it takes and what it allocates on the runtime's heap. 
 ```bash
 dotnet run -c Release -- --filter '*'                    # all of them (BenchmarkDotNet's options follow --)
 dotnet run -c Release -- --filter '*MakeBlocks*' --job short
+dotnet run -c Release -- --filter '*FindBlocks*' --disasm --disasmDepth 3   # and the JIT's code for it (DisassemblyDiagnoser)
 ```
 
 The guest is code made by the benchmark (`GuestCode.cs`): pages of blocks of eight instructions, each of which ends
@@ -22,6 +23,16 @@ everything itself, and makes x64 code of code that has been reached eight times.
 | `FindBlocks.FindAll` | A block that is made, found again: what the engine does at every way out of generated code (a page's slot, the block by its pc) |
 | `ChangedCode.ChangeAndBack` | A word of a block changes, the page is checked, the word changes back, the page is checked, the block is made again |
 | `AnnounceCode.CodeChanged` | New code announced on one of several CPUs (IC IVAU): the page checked, and the other engines told (`CpuEnginePeers`) |
+
+`--disasm` writes what the JIT made of a benchmark and of what it calls, to the depth given, into
+`BenchmarkDotNet.Artifacts/results/*-asm.md`: that is how the question for a block was found to store its answer
+by a call of the runtime's write barrier (an `out` parameter), to call a helper of one shift and one mask, and to
+look at the bounds of every probe (docs/guest-cpu-engine.md, A second pass, by a profile).
+
+Where the host's CPUs are in a workload, generated code and the kernel with it, `perf` says: `perf record -e
+cpu-clock -F 1999 -g -- dotnet Rulidot.Cli.dll ...` with `DOTNET_PerfMapEnabled=1` and
+`DOTNET_EnableWriteXorExecute=0` in the environment (the runtime's own mapping of its code hides the methods'
+names from `perf` otherwise); addresses without a name in `[JIT]` are generated code.
 
 What the engine allocates as it runs a guest's workload is better seen in the workload itself: the host's
 `RULIDOT_PROFILE=1` prints the collections and what was allocated, `dotnet-gcdump` shows the heap by type, and an

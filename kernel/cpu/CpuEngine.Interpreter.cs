@@ -108,9 +108,9 @@ public sealed unsafe partial class CpuEngine
         int nativeHot = !_managed && !Arm && _whole && _vm is null ? Opt.NativeHot : 0;
         int hot = _il is not null ? Opt.IlHot : nativeHot;
         _tiered = hot > 0;
-        // (a page's counts are a byte each up to 256 arrivals, the kernel's for blocks made as CIL, and two above)
-        _wideHeat = hot > 0x100;
-        _hotLess1 = Math.Clamp(hot, 1, _wideHeat ? BlockThere - 1 : 0x100) - 1;
+        // (a page's counts are four bits each up to 16 arrivals, a byte up to 256, the kernel's for blocks made as CIL, and two above)
+        _heatBits = hot <= 16 ? 4 : hot <= 0x100 ? 8 : 16;
+        _hotLess1 = Math.Clamp(hot, 1, _heatBits == 16 ? BlockThere - 1 : 1 << _heatBits) - 1;
     }
 
     /// <summary>
@@ -431,7 +431,7 @@ public sealed unsafe partial class CpuEngine
         lap.ToOp = (nint)OpsOf(page) - ((nint)source << 2);
         lap.Mask = (ulong)_tlbIndexMask;
         lap.Hot = (ushort)_hotLess1;
-        lap.WideHeat = _wideHeat;
+        lap.HeatBits = (byte)_heatBits;
         lap.Alone = _alone;
         lap.Shared = Opt.Peers is not null;
         lap.More = 0;
@@ -540,7 +540,7 @@ public sealed unsafe partial class CpuEngine
         public uint F;          // NZCV (N 8, Z 4, C 2, V 1)
         public int More;        // stretches after the first
         public ushort Hot;
-        public bool WideHeat;   // a count of Heat is two bytes (CpuEngine.BlockThere)
+        public byte HeatBits;   // the bits of a count of Heat: 4, 8 or 16 (CpuEngine.BlockThere)
         public bool Plain;      // the engine makes no blocks and counts no code: a branch inside the page is the loop's own
         public bool Alone;      // the engine makes no blocks
         public bool Jump;       // the instruction at At has run, from its word, and branched to Target
@@ -1565,10 +1565,11 @@ public sealed unsafe partial class CpuEngine
             }
             else
             {
-                // (a count is a byte, or two: CpuEngine.BlockThere)
-                int at = (int)(target >> 2) & 0x3FF, reached = lap->WideHeat ? ((ushort*)heat)[at] : heat[at];
+                // (a count is four bits, a byte or two: CpuEngine.BlockThere. One that is counted on is less than its last value)
+                int at = (int)(target >> 2) & 0x3FF, bits = lap->HeatBits, half = (at & 1) << 2;
+                int reached = bits == 4 ? heat[at >> 1] >> half & 15 : bits == 8 ? heat[at] : ((ushort*)heat)[at];
                 if (reached >= lap->Hot || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) goto back;
-                if (lap->WideHeat) ((ushort*)heat)[at] = (ushort)(reached + 1); else heat[at] = (byte)(reached + 1);
+                if (bits == 4) heat[at >> 1] += (byte)(1 << half); else if (bits == 8) heat[at]++; else ((ushort*)heat)[at]++;
             }
             goto on;
         }

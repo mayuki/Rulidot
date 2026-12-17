@@ -504,8 +504,7 @@ internal unsafe sealed class Arm64Translator : ITranslator
             a.AddI12(true, Budget, Budget, (uint)refund); // what the stretch was charged for this instruction and those behind it
             byte* patch = a.Branch(WordB);
             a.Patch(patch, a.P);
-            a.MovI(S0, (ulong)_e.PlainSites.Count);
-            _e.PlainSites.Add(new CpuEngine.PlainSite { PatchAt = (nint)patch, Pc = missPc });
+            a.MovI(S0, (ulong)_e.AddPlainSite((nint)patch, missPc));
             a.B(_x.ExitPlainCommon);
         }
         foreach (var (at, info, backPc) in _handBacks)
@@ -563,8 +562,7 @@ internal unsafe sealed class Arm64Translator : ITranslator
     private byte* Leave(nint patchAt, nint guardAt, ulong target, nint condAt)
     {
         byte* at = a.P;
-        int index = _e.Sites.Count;
-        _e.Sites.Add(new CpuEngine.Site { PatchAt = patchAt != 0 ? patchAt : (nint)at, GuardAt = guardAt, Target = target });
+        int index = _e.AddSite(patchAt != 0 ? patchAt : (nint)at, guardAt, target);
         _e.SiteConds.Add(condAt);
         a.MovI(S0, (ulong)index);
         a.B(_x.ExitLinkCommon);
