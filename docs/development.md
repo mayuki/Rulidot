@@ -50,7 +50,7 @@
 | `samples/Rulidot.Samples.FileSystems` | Managed file system examples (in-memory tree with live log, directory cache, inter-VM wormhole) |
 | `kernel/` | `unkernel.wasm`, saved CIL (`unkernel.cil.dll`, `unkernel.smp.cil.dll`), `cpu/`, `patches/`, `SOURCE.md`, `COPYING` |
 | `upstream/manifest.json` | Pinned upstream `unkernel` commit, release version, and SHA-256 hashes |
-| `eng/` | Tool/packaging targets, `pack.sh`, `publish-binary.sh`, kernel build/update scripts, `build-docker-cli.sh`, `a64x` CPU harness, `start-bench.cs`, and `aot/` (Native AOT spike of `rulidot`) |
+| `eng/` | Tool/packaging targets, `pack.sh`, `publish-binary.sh`, kernel build/update scripts, `build-docker-cli.sh`, `a64x` CPU harness, `cpu-bench` (BenchmarkDotNet micro-benchmarks of the CPU engine's own work), `start-bench.cs`, and `aot/` (Native AOT spike of `rulidot`) |
 
 ## Running Tests
 

@@ -2084,7 +2084,7 @@ public sealed unsafe partial class CpuEngine
         {
             // On with the next where that is in this page, has no block and is not to have one now, and nothing
             // waits for the run loop (which counts as this does: Heat)
-            ushort* heat = lap->Heat;
+            byte* heat = lap->Heat;
             if (heat == null)
             {
                 // (an engine that makes no blocks goes on in the page, unless something waits for the run loop)
@@ -2092,9 +2092,11 @@ public sealed unsafe partial class CpuEngine
             }
             else
             {
-                ushort* reached = heat + ((int)(target >> 2) & 0x3FF);
-                if (*reached >= lap->Hot || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) goto back;
-                ++*reached;
+                // (a count is four bits, a byte or two: CpuEngine.BlockThere. One that is counted on is less than its last value)
+                int at = (int)(target >> 2) & 0x3FF, bits = lap->HeatBits, half = (at & 1) << 2;
+                int reached = bits == 4 ? heat[at >> 1] >> half & 15 : bits == 8 ? heat[at] : ((ushort*)heat)[at];
+                if (reached >= lap->Hot || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) goto back;
+                if (bits == 4) heat[at >> 1] += (byte)(1 << half); else if (bits == 8) heat[at]++; else ((ushort*)heat)[at]++;
             }
             goto on;
         }

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Mayuki Sawatari
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Rulidot.GuestCpu;
 
@@ -228,10 +230,15 @@ public sealed unsafe partial class CpuEngine
     private void LoseOps(SourcePage of)
     {
         of.Ops = 0;
+        // Only the loop that goes on from page to page by what it knew of them holds a page's ops by its slot: an
+        // engine that makes no blocks. With blocks the interpreter asks for a page's ops whenever it starts in it
+        // (OpsOf), and an emptied slot is one that the page's blocks have to leave generated code for, to have it
+        // filled again: two slots in five of a compiler run were filled for nothing but this.
+        if (_reached == null) return;
         foreach (PageCode p in of.Codes)
         {
             int index = (int)(p.Vpage & (SlotCount - 1));
-            if (_slotPage[index] == p) Slot(index) = 0;
+            if (Slot(index) == p.Id) Slot(index) = 0;
             if (_reached != null && _reached[p.Vpage & (ReachedPages - 1)] is { } r && r.Source == p.Source) _reached[p.Vpage & (ReachedPages - 1)].Id = 0;
         }
     }
@@ -260,8 +267,20 @@ public sealed unsafe partial class CpuEngine
     {
         Op* ops = (Op*)of.Ops;
         uint* words = (uint*)source, had = WordsOf(ops);
-        for (int i = 0; i < 1024; i++)
-            if (ops[i].Kind != 0 && had[i] != words[i]) ops[i] = default;
+        // Four words at a time, and an op is looked at only where its word is another: a page that code is stored
+        // into beside its code (a runtime's, with its cells among its stubs) is checked at every start in it, and
+        // op by op that was 24 KiB read for one or two words that had changed. Where a word is no op's, the
+        // page's is taken for it, so that it differs only this once.
+        for (int i = 0; i < 1024; i += 4)
+        {
+            uint differ = Vector128.Equals(Vector128.Load(had + i), Vector128.Load(words + i)).ExtractMostSignificantBits() ^ 0xF;
+            for (; differ != 0; differ &= differ - 1)
+            {
+                int at = i + BitOperations.TrailingZeroCount(differ);
+                if (ops[at].Kind != 0) ops[at] = default;
+                had[at] = words[at];
+            }
+        }
     }
 
     /// <summary>No page of code is what it was (the engine has let go of them all): no ops are any page's.</summary>
@@ -331,17 +350,20 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Decode(Op* op, uint w, bool forms)
     {
-        Op made = default;
-        made.A = (byte)(w & 31);
-        made.B = (byte)((w >> 5) & 31);
-        made.C = (byte)((w >> 16) & 31);
-        Kind kind = KindOf(&made, w);
+        // The op is made where it is, field by field, and its kind last (none till then: not decoded). Made
+        // beside its place and copied there, it was read back by one load of sixteen bytes, which the processor
+        // could not take from the stores of single bytes just before it and waited for: three fifths of the time
+        // here, by the samples of each instruction (perf annotate with the runtime's jitdump).
+        *op = default;
+        op->A = (byte)(w & 31);
+        op->B = (byte)((w >> 5) & 31);
+        op->C = (byte)((w >> 16) & 31);
+        Kind kind = KindOf(op, w);
         if (kind == Kind.None) kind = Kind.Slow;
-        made.Kind = (byte)kind;
-        if (forms) made.Form = FormOf(kind);
+        if (forms) op->Form = FormOf(kind);
         Op* ops = (Op*)((nint)op & ~(nint)0x3FFF);
-        WordsOf(ops)[op - ops] = w;
-        *op = made;
+        WordsOf(ops)[(int)((nuint)op - (nuint)ops) >> 4] = w;
+        op->Kind = (byte)kind;
     }
 
     // (Every test that keeps a word from a form is one of One's, in its order: what that takes for no instruction,

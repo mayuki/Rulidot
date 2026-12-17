@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Fc = Rulidot.GuestCpu.Translator.Fc;
 
@@ -60,9 +61,37 @@ public sealed unsafe partial class CpuEngine
     // (diagnostics: RULIDOT_CPU_IL_STRETCH=n has the interpreter run at least n instructions of code not made yet)
     private static readonly int s_stretch = int.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_IL_STRETCH"), out int n) ? n : 0;
 
-    /// <summary>In a page's counts (PageCode.Heat): a block of the page starts here.</summary>
-    private const ushort BlockThere = 0xFFFF;
-    private ushort _hotLess1; // (a count of BlockThere is past it too)
+    /// <summary>
+    /// In a page's counts (PageCode.Heat): a block of the page starts here. A count is four bits, a byte or two
+    /// bytes (<see cref="_heatBits"/>), of which this is all of them. A count that has reached as much as makes a
+    /// block is taken as this is, where there is no block yet (the interpreter goes back to the run loop, which
+    /// makes it): so four bits count to 15, for a block that is made at the 16th arrival, and a byte to 255.
+    /// </summary>
+    private const int BlockThere = 0xFFFF;
+    private int _hotLess1; // (a count of BlockThere is past it too)
+    // The bits of a count: four where a block is made at the 16th arrival or before (machine code, at the
+    // 8th: half a KiB a page of code, which was 2 KiB, 47 MiB of the heap of a compiler run), eight up to the
+    // 256th (blocks made as CIL), else sixteen (code that is never to be hot, in tests).
+    private int _heatBits = 8;
+
+    /// <summary>A count of a page's counts.</summary>
+    private int HeatAt(byte[] heat, int i) => _heatBits switch
+    {
+        4 => heat[i >> 1] >> ((i & 1) << 2) & 15,
+        8 => heat[i],
+        _ => Unsafe.As<byte, ushort>(ref heat[2 * i]),
+    };
+
+    private void SetHeat(byte[] heat, int i, int count)
+    {
+        if (_heatBits == 4)
+        {
+            int shift = (i & 1) << 2;
+            heat[i >> 1] = (byte)(heat[i >> 1] & ~(15 << shift) | (count & 15) << shift);
+        }
+        else if (_heatBits == 8) heat[i] = (byte)count;
+        else Unsafe.As<byte, ushort>(ref heat[2 * i]) = (ushort)count;
+    }
 
     /// <summary>
     /// Code at pc that no block has been made for: counted, and made once it has been reached so often (to be
@@ -70,22 +99,28 @@ public sealed unsafe partial class CpuEngine
     /// </summary>
     private Block Heat(ulong pc, PageCode page)
     {
-        ref ushort heat = ref (page.Heat ??= NewHeat(page))[(int)(pc >> 2) & 0x3FF];
-        if (heat >= _hotLess1) return Make(pc, page, Form.Grouped);
-        heat++;
+        byte[] counts = page.Heat ??= NewHeat(page);
+        int i = (int)(pc >> 2) & 0x3FF, heat = HeatAt(counts, i);
+        return heat >= _hotLess1 ? Make(pc, page, Form.Grouped) : Counted(pc, page, counts, i, heat);
+    }
+
+    /// <summary>Code at pc that is not hot yet, counted once more: a stretch for the interpreter.</summary>
+    private Block Counted(ulong pc, PageCode page, byte[] counts, int at, int heat)
+    {
+        SetHeat(counts, at, heat + 1);
         _ilStretches++;
         _notMade.Pc = pc;
         _notMade.Page = page;
-        _notMade.InterpCount = 0; // (found when it is asked for: CountOf)
-        _notMade.FirstWord = *(uint*)(page.Source + (pc & 0xFFF));
+        _notMade.InterpCount = 0; // (found when it is asked for: CountOf; so is its first word, FirstWordOf: read here, it was a
+                                  // line of guest code brought into the cache at every start of the interpreter, which mostly has the op)
         return _notMade;
     }
 
-    private static ushort[] NewHeat(PageCode page)
+    private byte[] NewHeat(PageCode page)
     {
-        ushort[] heat = new ushort[0x400];
-        foreach (int key in page.ByPc.Keys)
-            if (key >> 10 == (int)Form.Grouped) heat[key & 0x3FF] = BlockThere;
+        byte[] heat = new byte[0x400 * _heatBits / 8];
+        foreach (Block b in page.Blocks)
+            if (b.Form == Form.Grouped) SetHeat(heat, (int)(b.Pc >> 2) & 0x3FF, BlockThere);
         return heat;
     }
 
@@ -104,6 +139,9 @@ public sealed unsafe partial class CpuEngine
     /// <summary>How many instructions from a block's pc are the interpreter's, of a block without code.</summary>
     private int CountOf(Block b) => b.InterpCount != 0 ? b.InterpCount : b.InterpCount = StretchAt(b.Page.Source, b.Pc);
 
+    /// <summary>A block's first instruction, as it was when the block was made: the first of its words in the arena.</summary>
+    private uint FirstWordOf(Block b) => b == _notMade ? *(uint*)(b.Page.Source + (b.Pc & 0xFFF)) : Arena(b.SourceAt, 1)[0];
+
     /// <summary>
     /// Whether a block of the page at pc is worth a place in another's region: always where blocks are made the first
     /// time; else where it is made already, or its code has been reached a quarter as often as makes a block.
@@ -111,7 +149,7 @@ public sealed unsafe partial class CpuEngine
     internal bool Warm(PageCode page, ulong pc)
     {
         if (Opt.IlHot <= 0) return true;
-        return page.ByPc.ContainsKey(Key(pc)) || page.Heat is { } heat && heat[(int)(pc >> 2) & 0x3FF] >= Opt.IlHot / 4;
+        return page.HasBlock(Key(pc)) || page.Heat is { } heat && HeatAt(heat, (int)(pc >> 2) & 0x3FF) >= Opt.IlHot / 4;
     }
 
     // ---- the second tier: regions of what is entered most ----
@@ -186,7 +224,7 @@ public sealed unsafe partial class CpuEngine
             foreach (var (page, at, count) in shadowed)
             {
                 var shadow = new Block { Page = page, Pc = page.Vpage << 12, Form = b.Form, DepsAt = at, DepsCount = count, Owner = b };
-                page.Blocks.Add(shadow);
+                (page.Shadows ??= []).Add(shadow);
                 (b.Shadows ??= []).Add(shadow);
                 if (AddCodeSource(page)) Protect(page.Source);
             }
@@ -237,7 +275,7 @@ public sealed unsafe partial class CpuEngine
     private CpuExit NotMade(Block b)
     {
         ExitCount = CountOf(b);
-        ExitWord = b.FirstWord;
+        ExitWord = FirstWordOf(b);
         if (b.Pending) { b.PendingHits++; _ilPendingHits++; return CpuExit.Interpret; }
         return b == _notMade ? CpuExit.Interpret : CpuExit.Unsupported;
     }
@@ -315,7 +353,7 @@ public sealed unsafe partial class CpuEngine
 
     /// <summary>The block with code at pc of the page being translated, if there is one (for a jump within the page).</summary>
     internal Block? BlockInPage(PageCode page, ulong pc)
-        => page.ByPc.TryGetValue(Key(pc), out Block? b) && b.Entry != 0 ? b : null;
+        => page.TryGetBlock(Key(pc), out Block? b) && b.Entry != 0 ? b : null;
 
     /// <summary>The block with code at pc of another page and its page's id, if that page's slot is filled now.</summary>
     internal Block? BlockAcross(ulong pc, out uint pageId)
@@ -323,9 +361,9 @@ public sealed unsafe partial class CpuEngine
         pageId = 0;
         ulong vpage = pc >> 12;
         int index = (int)(vpage & (SlotCount - 1));
-        PageCode? page = _slotPage[index];
-        if (page is null || page.Vpage != vpage || Slot(index) == 0 || (pc & 3) != 0) return null;
-        if (!page.ByPc.TryGetValue(Key(pc), out Block? b) || b.Entry == 0) return null;
+        PageCode? page = PageOfId(Slot(index));
+        if (page is null || page.Vpage != vpage || (pc & 3) != 0) return null;
+        if (!page.TryGetBlock(Key(pc), out Block? b) || b.Entry == 0) return null;
         pageId = page.Id;
         return b;
     }
@@ -377,7 +415,7 @@ public sealed unsafe partial class CpuEngine
         if (first == null) return 0;
         PageCode? page = PageAt(pc >> 12);
         if (page is null) return 0;
-        if (!page.ByPc.TryGetValue(Key(pc, Form.Bounced), out Block? block))
+        if (!page.TryGetBlock(Key(pc, Form.Bounced), out Block? block))
         {
             if (CacheFull) return 0;
             block = Make(pc, page, Form.Bounced);
@@ -478,7 +516,7 @@ public sealed unsafe partial class CpuEngine
                 case ExitPromote:
                     {
                         // Entered often enough for its region: asked for, and on in the code as it is
-                        if (PageAt(pc >> 12) is { } p && p.ByPc.TryGetValue(Key(pc), out Block? hot) && hot.Entry != 0)
+                        if (PageAt(pc >> 12) is { } p && p.TryGetBlock(Key(pc), out Block? hot) && hot.Entry != 0)
                         {
                             Promote(hot);
                             host = hot.Entry;

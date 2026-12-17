@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Mayuki Sawatari
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -365,15 +367,18 @@ public sealed class CpuEngineOptions
 public sealed class CpuEnginePeers
 {
     // What the CPUs share is made of the runtime's own types and of nothing of the engine's: each CPU of a machine
-    // has the kernel's assembly, and the engine in it, loaded for itself, and one load's types are not another's
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<Action<nint>, byte> _told;
+    // has the kernel's assembly, and the engine in it, loaded for itself, and one load's types are not another's.
+    // The engines to tell are an array that is made anew, under the box's lock, when one comes or goes: telling
+    // them takes neither a lock nor memory (a ConcurrentDictionary's keys were a copy of them all, made under all
+    // of its locks, at every IC IVAU and kw_flush_icache of a page on a machine of several CPUs).
+    private readonly StrongBox<Action<nint>[]> _told;
     private readonly Lock _pairs;
     private readonly object[] _machine;
 
     /// <param name="shared">Another CPU's <see cref="Shared"/>, of the machine this CPU is one more of; null: the first.</param>
     public CpuEnginePeers(object? shared = null)
     {
-        if (shared is object[] { Length: 3 } parts && parts[0] is System.Collections.Concurrent.ConcurrentDictionary<Action<nint>, byte> told && parts[1] is Lock pairs
+        if (shared is object[] { Length: 3 } parts && parts[0] is StrongBox<Action<nint>[]> told && parts[1] is Lock pairs
             && parts[2] is object[] machine)
         {
             _told = told;
@@ -383,7 +388,7 @@ public sealed class CpuEnginePeers
         else if (shared is not null) throw new ArgumentException("not what a CPU's engine shares with the others of its machine", nameof(shared));
         else
         {
-            _told = new();
+            _told = new([]);
             _pairs = new();
             _machine = [.. GuestCpu.Hypervisor.NewShare(), null!]; // (and at its end, whether the CPUs run the guest's code unchanged)
         }
@@ -430,15 +435,23 @@ public sealed class CpuEnginePeers
     /// </summary>
     internal Lock Pairs => _pairs;
 
-    internal void Add(CpuEngine engine) => _told[engine.Told] = 0;
+    internal void Add(CpuEngine engine)
+    {
+        lock (_told)
+            if (Array.IndexOf(_told.Value!, engine.Told) < 0) Volatile.Write(ref _told.Value, [.. _told.Value!, engine.Told]);
+    }
 
-    internal void Remove(CpuEngine engine) => _told.TryRemove(engine.Told, out _);
+    internal void Remove(CpuEngine engine)
+    {
+        lock (_told) Volatile.Write(ref _told.Value, Array.FindAll(_told.Value!, tell => tell != engine.Told));
+    }
 
     /// <summary>New code in a page of guest memory (its host address), announced on one engine's CPU.</summary>
     internal void Announce(CpuEngine from, nint page)
     {
-        foreach (Action<nint> tell in _told.Keys)
-            if (tell != from.Told) tell(page);
+        Action<nint> self = from.Told;
+        foreach (Action<nint> tell in Volatile.Read(ref _told.Value)!)
+            if (tell != self) tell(page);
     }
 }
 
@@ -572,16 +585,125 @@ public sealed unsafe partial class CpuEngine : IDisposable
         public byte* Source;
         public RegisterMap Map = null!; // the register map its blocks are made for
         public SourcePage Of = null!;
-        public readonly List<Block> Blocks = [];
-        // The page's blocks by where they start and their form, and (rarely there) those that were unlinked: the
-        // engine looks a block up at every exit, and a page's own few are nearer than all of them together
-        public readonly Dictionary<int, Block> ByPc = [];
-        public Dictionary<int, Block>? Dead;
-        // (blocks made as CIL, CpuEngineOptions.IlHot) how often code not made yet was reached, by instruction of the
-        // page; BlockThere where the page has a block (the engine's interpreter goes by it: CpuEngine.Interpreter.cs)
-        public ushort[]? Heat;
+        // The page's blocks, in no order, and the places of the first BlockCount by where they start and their form
+        // (Key: twelve bits): the engine looks a block up at every exit, and a page's own few are nearer than all of
+        // them together. A place is found by the key in a table of open addressing, no more than half full, whose
+        // entries are the key and the place (key << 16 | place + 1; 0: none). (A dictionary and a list of the blocks
+        // were 30 MiB of a compiler run's heap, and as much again in the arrays that they had grown out of.)
+        private Block[] _blocks = [];
+        private uint[] _places = [];
+        private int _shift; // (32 less the bits of the table's size)
+        public int BlockCount;
+        // The blocks that stand for a region of another page (made as CIL: CpuEngine.Install), which no key finds,
+        public List<Block>? Shadows;
+        // and (rarely there) the blocks of a key that were unlinked, every one: their entries jump to the block
+        // that has the key now, which makes the next one's entry theirs again when it goes. The one block, as most
+        // keys have, or a list of them
+        public Dictionary<int, object>? Dead;
+        // (CpuEngineOptions.IlHot and NativeHot) how often code not made yet was reached, by instruction of the page,
+        // in four bits each, eight or sixteen, by how often that is to be (CpuEngine.BlockThere); BlockThere
+        // where the page has a block (the engine's interpreter goes by it: CpuEngine.Interpreter.cs)
+        public byte[]? Heat;
         public byte Life;           // for how many turns of its address space its slot comes back unasked (CpuEngine.Asked),
         public ushort AskedAt;      // and the turn in which it was asked for last
+
+        /// <summary>The blocks that a key finds, in no order (one that goes takes the place of the last).</summary>
+        public ReadOnlySpan<Block> Blocks => new(_blocks, 0, BlockCount);
+
+        /// <summary>All its blocks, those that stand for a region of another page too: what a store into the page is checked against.</summary>
+        public int Count => BlockCount + (Shadows?.Count ?? 0);
+
+        /// <summary>The block that starts at a key's place in its form.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetBlock(int key, [NotNullWhen(true)] out Block? block) => (block = BlockAt(key)) is not null;
+
+        /// <summary>The block that starts at a key's place in its form, or null.</summary>
+        /// <remarks>
+        /// The engine's most frequent question, some ten million times in a compiler run, so: the block is the
+        /// result (given through an out parameter it was stored with a call of the runtime's, which cannot tell
+        /// where the parameter points), and the table's entries are read without their bounds looked at, which the
+        /// table's size and its shift keep them in (<see cref="Grow"/>; a place is one of the first BlockCount).
+        /// </remarks>
+        public Block? BlockAt(int key)
+        {
+            uint[] places = _places;
+            if (places.Length == 0) return null;
+            ref uint first = ref MemoryMarshal.GetArrayDataReference(places);
+            for (int i = Home(key), mask = places.Length - 1; ; i = (i + 1) & mask)
+            {
+                uint entry = Unsafe.Add(ref first, i);
+                if (entry == 0) return null;
+                if (entry >> 16 == (uint)key) return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_blocks), (int)(entry & 0xFFFF) - 1);
+            }
+        }
+
+        public bool HasBlock(int key) => BlockAt(key) is not null;
+
+        /// <summary>A block at a key that has none.</summary>
+        public void AddBlock(int key, Block block)
+        {
+            if ((BlockCount + 1) * 2 > _places.Length) Grow();
+            if (BlockCount == _blocks.Length) Array.Resize(ref _blocks, Math.Max(4, BlockCount * 2));
+            int i = Home(key);
+            for (; _places[i] != 0; i = (i + 1) & (_places.Length - 1))
+                if (_places[i] >> 16 == (uint)key) throw new InvalidOperationException($"the page has a block at {key:x} already");
+            _blocks[BlockCount] = block;
+            _places[i] = (uint)key << 16 | (uint)++BlockCount;
+        }
+
+        /// <summary>A block goes, by its key, where that is the block's: the last block takes its place.</summary>
+        public bool RemoveBlock(Block block)
+        {
+            int key = block.Key, i = Find(key);
+            if (i < 0 || _blocks[(int)(_places[i] & 0xFFFF) - 1] != block) return false;
+            int place = (int)(_places[i] & 0xFFFF) - 1, last = --BlockCount;
+            // (open addressing: what comes after the empty entry and belongs before it moves up)
+            int mask = _places.Length - 1;
+            for (int j = (i + 1) & mask; _places[j] != 0; j = (j + 1) & mask)
+            {
+                int home = Home((int)(_places[j] >> 16));
+                if (((j - home) & mask) >= ((j - i) & mask))
+                {
+                    _places[i] = _places[j];
+                    i = j;
+                }
+            }
+            _places[i] = 0;
+            if (place != last)
+            {
+                Block moved = _blocks[last];
+                _blocks[place] = moved;
+                int other = moved.Key;
+                _places[Find(other)] = (uint)other << 16 | (uint)(place + 1);
+            }
+            _blocks[last] = null!;
+            return true;
+        }
+
+        private int Home(int key) => (int)((uint)key * 0x9E3779B1u >> _shift);
+
+        private int Find(int key)
+        {
+            if (_places.Length != 0)
+                for (int i = Home(key); _places[i] != 0; i = (i + 1) & (_places.Length - 1))
+                    if (_places[i] >> 16 == (uint)key) return i;
+            return -1;
+        }
+
+        private void Grow()
+        {
+            uint[] old = _places;
+            int size = Math.Max(8, old.Length * 2);
+            _places = new uint[size];
+            _shift = 32 - BitOperations.Log2((uint)size);
+            foreach (uint entry in old)
+            {
+                if (entry == 0) continue;
+                int i = Home((int)(entry >> 16));
+                while (_places[i] != 0) i = (i + 1) & (size - 1);
+                _places[i] = entry;
+            }
+        }
     }
 
     /// <summary>
@@ -613,18 +735,31 @@ public sealed unsafe partial class CpuEngine : IDisposable
     internal sealed class Block
     {
         public PageCode Page = null!;
-        public ulong Pc;
         public nint Entry;            // 0: no code, InterpCount instructions from Pc are the interpreter's
-        public int Count, InterpCount;
-        public uint FirstWord;
-        public Form Form;
-        public int SourceAt, DepsAt, DepsCount; // in the arena: Count words, then DepsCount pairs of (offset in the page, word)
+        // in the arena: Count words (InterpCount, without code), the first of which is the block's first
+        // instruction (CpuEngine.FirstWordOf), then DepsCount pairs of (offset in the page, word)
+        public int SourceAt, DepsAt;
         public ulong Refers;          // how often its code refers to each guest register: two bits each, 3 for three and more
-        public Block? Dead;           // a block of this pc before, whose entry jumps to this one's
-        public bool Pending, Gone;    // (made as CIL) compiled in the background yet, and unlinked meanwhile
+        // Where it starts in its page and its form (the key its page finds it by: Key), and whether it is pending
+        // and gone, in sixteen bits; its counts in sixteen each. All written by the engine's own thread only (the
+        // JIT's threads read whether a block is gone). A block is 64 bytes so, and a compiler run has half a
+        // million of them: it was 96 while its pc, its first word and the block of its pc before it were its own
+        // (those are in its page, the arena, and its page's Dead) and its counts had 32 bits each.
+        private ushort _bits, _count, _interpCount, _depsCount;
+        private const int PendingBit = 1 << 12, GoneBit = 1 << 13;
+        /// <summary>The key its page finds it by: its form, and its instruction in the page.</summary>
+        public int Key => _bits & 0xFFF;
+        public ulong Pc { get => Page.Vpage << 12 | (ulong)(_bits & 0x3FF) << 2; set => _bits = (ushort)(_bits & ~0x3FF | (int)(value >> 2) & 0x3FF); }
+        public Form Form { get => (Form)(_bits >> 10 & 3); set => _bits = (ushort)(_bits & ~0xC00 | (int)value << 10); }
+        /// <summary>(made as CIL) Not compiled yet: with the JIT, in the background,</summary>
+        public bool Pending { get => (_bits & PendingBit) != 0; set => _bits = (ushort)(value ? _bits | PendingBit : _bits & ~PendingBit); }
+        /// <summary>and unlinked meanwhile.</summary>
+        public bool Gone { get => (_bits & GoneBit) != 0; set => _bits = (ushort)(value ? _bits | GoneBit : _bits & ~GoneBit); }
+        public int Count { get => _count; set => _count = checked((ushort)value); }
+        public int InterpCount { get => _interpCount; set => _interpCount = checked((ushort)value); }
+        public int DepsCount { get => _depsCount; set => _depsCount = checked((ushort)value); }
         // What only blocks made as CIL have, and of those the few that are compiled in the background, are regions
-        // or stand for one: beside the block, where there is any of it. A block of machine code has none, and a
-        // compiler run has a million of them: sixty bytes each.
+        // or stand for one: beside the block, where there is any of it. A block of machine code has none.
         private Rare? _rare;
         private sealed class Rare
         {
@@ -663,7 +798,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// </summary>
     internal sealed class Chunked<T> where T : struct
     {
-        private const int Bits = 11; // (a chunk of sites is 64 KiB: not of the large object heap)
+        private const int Bits = 11; // (a chunk of sites is 32 KiB: not of the large object heap)
         private T[][] _chunks = new T[16][];
         public int Count { get; private set; }
 
@@ -684,18 +819,43 @@ public sealed unsafe partial class CpuEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// A jump that leaves for a block of another page, or one that is not made yet: the jump to patch and the
+    /// word that says which page it was linked for (or 0: none), both by where they are in the code cache
+    /// (<see cref="AddSite"/>, <see cref="InCode"/>), and where the jump leads. 16 bytes, of which a compiler run
+    /// has two thirds of a million: as addresses the two were 24.
+    /// </summary>
     internal struct Site
     {
-        public nint PatchAt, GuardAt;
+        public uint Patch, Guard;
         public ulong Target;
-        public nint CondAt; // (arm64: the conditional branch that leads to the site's jump, which reaches less far, or 0)
     }
 
-    /// <summary>Where a block leaves for its plain form (Translator.Groups.cs): the jump to patch, and the pc to go on at.</summary>
+    /// <summary>Where a block leaves for its plain form (Translator.Groups.cs): the jump to patch, by where it is in the code cache, and the pc to go on at.</summary>
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
     internal struct PlainSite
     {
-        public nint PatchAt;
+        public uint Patch;
         public ulong Pc;
+    }
+
+    /// <summary>A place in the code cache, by how far in it is (0: none).</summary>
+    private byte* InCode(uint at) => at != 0 ? _code + at : null;
+
+    private uint CodeAt(nint address) => address != 0 ? checked((uint)((byte*)address - _code)) : 0;
+
+    /// <summary>A site for a jump that leaves (the jump to patch, the word of its guard or 0, its target): its index, which generated code names it by.</summary>
+    internal int AddSite(nint patchAt, nint guardAt, ulong target)
+    {
+        Sites.Add(new Site { Patch = CodeAt(patchAt), Guard = CodeAt(guardAt), Target = target });
+        return Sites.Count - 1;
+    }
+
+    /// <summary>A site where a block leaves for its plain form: its index.</summary>
+    internal int AddPlainSite(nint patchAt, ulong pc)
+    {
+        PlainSites.Add(new PlainSite { Patch = CodeAt(patchAt), Pc = pc });
+        return PlainSites.Count - 1;
     }
 
     internal readonly CpuEngineOptions Opt;
@@ -726,6 +886,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
     internal readonly Asm A = new();
     internal byte* ColdP;
     internal readonly Chunked<Site> Sites = new();
+    // (arm64: by a site's index, the conditional branch that leads to its jump, which reaches less far, or 0. Not
+    // in the site itself: x64 has none, and a compiler run two million sites)
+    internal readonly Chunked<nint> SiteConds = new();
     internal readonly Chunked<PlainSite> PlainSites = new();
     internal PageCode? Translating;
 
@@ -740,43 +903,19 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private readonly bool _managed, _alone; // no machine code of the engine's own: blocks made as CIL, or no blocks at all
     private readonly ITranslator _translator;
     private readonly Translator? _classes; // (the x64 translator, for what it knows of every instruction: not on arm64)
-    private readonly SlotPages _slotPage = new();
+    // The page that each slot holds, or held last (an emptied slot is mostly given its page again): by the page's
+    // id, which is the slot's own while it is filled. Address space whose words are touched where a slot is used,
+    // a few pages of it (an array of the pages was 8 MiB of every CPU's heap, all of it in use once FlushCode had
+    // cleared it). The pages by their ids, from _firstPageId on: FlushCode lets those before go.
+    private readonly uint* _slotWas;
+    private PageCode[] _byId = new PageCode[256];
+    private int _byIdCount;
+    private uint _firstPageId = 1;
 
-    /// <summary>
-    /// A page of code for each slot, in parts that are made when a slot of theirs is first filled. As one array
-    /// it was 8 MiB of the large object heap for every engine, of which a boot fills some thousands of entries;
-    /// with the engine's other large arrays it was more than a new process may allocate there before the garbage
-    /// collector runs, which it then did in the middle of the kernel's boot, with all the kernel's threads to stop
-    /// and their stacks to walk (2 to 6 ms of a start).
-    /// </summary>
-    private sealed class SlotPages
-    {
-        private const int Bits = 12; // (a part is 32 KiB: not of the large object heap)
-        private readonly PageCode?[]?[] _parts = new PageCode?[]?[SlotCount >> Bits];
+    private PageCode? PageOfId(uint id) => id >= _firstPageId ? _byId[(int)(id - _firstPageId)] : null;
 
-        public PageCode? this[uint index]
-        {
-            get => _parts[index >> Bits]?[index & ((1 << Bits) - 1)];
-            set
-            {
-                PageCode?[]? part = _parts[index >> Bits];
-                if (part is null)
-                {
-                    if (value is null) return;
-                    part = _parts[index >> Bits] = new PageCode?[1 << Bits];
-                }
-                part[index & ((1 << Bits) - 1)] = value;
-            }
-        }
-
-        public PageCode? this[int index]
-        {
-            get => this[(uint)index];
-            set => this[(uint)index] = value;
-        }
-
-        public void Clear() => Array.Clear(_parts);
-    }
+    /// <summary>The page that a slot holds, or held last.</summary>
+    private PageCode? SlotPage(int index) => PageOfId(_slotWas[index]);
     private readonly Dictionary<(ulong Vpage, nint Source, int Map), PageCode> _pageCodes = [];
     private readonly Dictionary<nint, SourcePage> _bySource = [];
     // The blocks' source words (ArenaAdd), in chunks: a place in it is its chunk's number and the place in the chunk.
@@ -909,6 +1048,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         _ageRead = new byte[Opt.TlbEntries]; _ageWrite = new byte[Opt.TlbEntries];
         _lifeRead = new byte[Opt.TlbEntries]; _lifeWrite = new byte[Opt.TlbEntries];
         _writeNext = new int[Opt.TlbEntries]; _writeOn = new int[Opt.TlbEntries];
+        _slotWas = (uint*)MapMemory(SlotCount * 4, exec: false, commit: true, large: false);
         if (_managed)
         {
             // Blocks made as CIL: no machine code of the engine's own, so no cache for it and no ways in and out,
@@ -1016,7 +1156,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (_managed) return; // (blocks made as CIL: the runtime has their code)
         File.WriteAllBytes(path + ".hot", new ReadOnlySpan<byte>(_code, (int)(HotP - _code)));
         File.WriteAllBytes(path + ".cold", new ReadOnlySpan<byte>(_hotEnd, (int)(ColdP - _hotEnd)));
-        File.WriteAllLines(path + ".blocks", _pageCodes.Values.SelectMany(p => p.Blocks).Where(b => b.Entry != 0).OrderBy(b => b.Entry)
+        File.WriteAllLines(path + ".blocks", _pageCodes.Values.SelectMany(p => p.Blocks.ToArray()).Where(b => b.Entry != 0).OrderBy(b => b.Entry)
             .Select(b => $"{b.Entry:x} {b.Pc:x} {b.Count} {string.Join(",", Arena(b.SourceAt, b.Count).ToArray().Select(w => w.ToString("x8")))}"));
     }
 
@@ -1499,7 +1639,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
                     continue;
                 }
                 ExitCount = block.InterpCount;
-                ExitWord = block.FirstWord;
+                ExitWord = FirstWordOf(block);
                 return CpuExit.Unsupported;
             }
             nint host = block.Entry;
@@ -1517,25 +1657,28 @@ public sealed unsafe partial class CpuEngine : IDisposable
                 case ExitLink:
                     {
                         _linkExits++;
-                        Site site = Sites[*(int*)(_state + SInfo)];
+                        int siteAt = *(int*)(_state + SInfo);
+                        Site site = Sites[siteAt];
                         pc = site.Target;
                         if (Opt.NoChain) return CpuExit.Block;
                         // A jump into another page that was linked leaves again when that page's slot is empty (the
                         // address space has had its turn again, say), and is right as it is once the slot holds
                         // the page it was linked for: it goes on where it leads, with nothing looked up or written.
                         // (A block that is gone meanwhile has a jump out at its entry.)
-                        if (site.GuardAt != 0 && *(uint*)site.GuardAt != 0 && PageAt(site.Target >> 12) is { } there && there.Id == *(uint*)site.GuardAt)
+                        byte* patchAt = InCode(site.Patch);
+                        uint* guardAt = (uint*)InCode(site.Guard);
+                        if (guardAt != null && *guardAt != 0 && PageAt(site.Target >> 12) is { } there && there.Id == *guardAt)
                         {
-                            host = (nint)(Arm ? Arm64Asm.Target((byte*)site.PatchAt) : Asm.Target((byte*)site.PatchAt));
+                            host = (nint)(Arm ? Arm64Asm.Target(patchAt) : Asm.Target(patchAt));
                             goto enter;
                         }
                         // (code counted till it is hot is counted where the loop starts, once)
                         if ((_tiered ? Lookup(site.Target) : LookupOrMake(site.Target)) is { Entry: not 0 } target)
                         {
                             // (arm64: a jump that cannot be linked now, for want of a veneer, is not said to be)
-                            bool linked = !Arm || LinkArm64(site, (byte*)target.Entry);
-                            if (linked && site.GuardAt != 0) *Writable((uint*)site.GuardAt) = target.Page.Id;
-                            if (!Arm) Asm.Patch32((byte*)site.PatchAt, (byte*)target.Entry);
+                            bool linked = !Arm || LinkArm64(patchAt, SiteConds[siteAt], (byte*)target.Entry);
+                            if (linked && guardAt != null) *Writable(guardAt) = target.Page.Id;
+                            if (!Arm) Asm.Patch32(patchAt, (byte*)target.Entry);
                             host = target.Entry;
                             goto enter;
                         }
@@ -1635,8 +1778,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
                         pc = site.Pc;
                         host = EnterPlain(pc);
                         if (host == 0) continue;
-                        if (Arm) BranchArm64((byte*)site.PatchAt, (byte*)host);
-                        else Asm.Patch32((byte*)site.PatchAt, (byte*)host);
+                        if (Arm) BranchArm64(InCode(site.Patch), (byte*)host);
+                        else Asm.Patch32(InCode(site.Patch), (byte*)host);
                         goto enter;
                     }
                 case ExitCode:
@@ -1728,7 +1871,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (first == null || second == null) return 0;
         PageCode? page = PageAt(pc >> 12);
         if (page is null) return 0;
-        if (!page.ByPc.TryGetValue(Key(pc, Form.Bounced), out Block? block))
+        if (!page.TryGetBlock(Key(pc, Form.Bounced), out Block? block))
         {
             if (CacheFull) return 0; // (the interpreter this once: the next block made empties the cache)
             block = Make(pc, page, Form.Bounced);
@@ -1768,6 +1911,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
 
     // ---- code by page ----
 
+    // (inlined wherever it is asked: in the run loop, a method too large for the JIT to inline anything into unasked, it was a call)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int Key(ulong pc, Form form = Form.Grouped) => (int)form << 10 | (int)(pc >> 2) & 0x3FF;
 
     /// <summary>The block at pc if its page may run now; fills the page's slot when it is empty.</summary>
@@ -1775,7 +1920,10 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         if ((pc & 3) != 0) return null;
         PageCode? page = PageAt(pc >> 12);
-        return page is not null && page.ByPc.TryGetValue(Key(pc), out Block? block) ? block : null;
+        if (page is null) return null;
+        // (code that is counted: where its count says that no block starts, none is looked for)
+        if (page.Heat is { } counts && HeatAt(counts, (int)(pc >> 2) & 0x3FF) < _hotLess1) return null;
+        return page.BlockAt(Key(pc));
     }
 
     /// <summary>
@@ -1790,7 +1938,15 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (_il is not null && Volatile.Read(ref _ilMadeCount) != 0) TakeMade();
         PageCode? page = PageAt(pc >> 12);
         if (page is null) return null;
-        if (page.ByPc.TryGetValue(Key(pc), out Block? block)) return block;
+        // Code that is counted, which is most of what is asked for here while a program starts: where its count
+        // says that no block starts and none is to be made yet, it is counted once more, with no look for a block
+        // (a block's place in the counts says so: BlockThere)
+        if (page.Heat is { } counts)
+        {
+            int at = (int)(pc >> 2) & 0x3FF, heat = HeatAt(counts, at);
+            if (heat < _hotLess1) return Counted(pc, page, counts, at, heat);
+        }
+        if (page.BlockAt(Key(pc)) is { } block) return block;
         if (CacheFull) return null;
         return _tiered ? Heat(pc, page) : Make(pc, page, Form.Grouped);
     }
@@ -1799,15 +1955,14 @@ public sealed unsafe partial class CpuEngine : IDisposable
     internal PageCode? CurrentPage(ulong vpage)
     {
         int index = (int)(vpage & (SlotCount - 1));
-        PageCode? page = _slotPage[index];
-        return page is not null && page.Vpage == vpage && Slot(index) != 0 ? page : null;
+        return PageOfId(Slot(index)) is { } page && page.Vpage == vpage ? page : null;
     }
 
     private PageCode? PageAt(ulong vpage)
     {
         int index = (int)(vpage & (SlotCount - 1));
-        PageCode? page = _slotPage[index];
-        if (page is not null && page.Vpage == vpage && Slot(index) != 0) return page;
+        uint id = Slot(index);
+        if (id != 0 && _byId[(int)(id - _firstPageId)] is var page && page.Vpage == vpage) return page;
         return Refill(vpage, index);
     }
 
@@ -1826,7 +1981,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         _pages.Accessing = false;
         if (source == null) return null;
         // (the slot's own page of before, nearly every time: an address space that had its turn again)
-        PageCode? page = _slotPage[index];
+        PageCode? page = SlotPage(index);
         if ((page is null || page.Vpage != vpage || page.Source != source || page.Map != Map) && !_pageCodes.TryGetValue((vpage, (nint)source, Map.Id), out page))
         {
             if (!_bySource.TryGetValue((nint)source, out SourcePage? of)) _bySource[(nint)source] = of = new SourcePage();
@@ -1839,6 +1994,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
                 of.OpsOfSnapshot = false; // (compared with the page as it is, which its snapshot need not be)
             }
             page = new PageCode { Id = _nextPageId++, Vpage = vpage, Source = source, Of = of, Map = Map };
+            if (_byIdCount == _byId.Length) Array.Resize(ref _byId, _byIdCount * 2);
+            _byId[_byIdCount++] = page;
             _pageCodes.Add((vpage, (nint)source, Map.Id), page);
             of.Codes.Add(page);
         }
@@ -1853,12 +2010,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
             if (!of.Compared || (Opt.FlushesTellContents && (of.ComparedAt < _flushedAllAt || of.ComparedAt < _flushedAt[vpage & 0xFFFF])))
             {
                 Validate(of, source);
-                if ((page.Blocks.Count != 0 || of.Ops != 0) && AddCodeSource(page)) Protect(source);
+                if ((page.Count != 0 || of.Ops != 0) && AddCodeSource(page)) Protect(source);
                 of.Compared = of.Protected;
             }
         }
-        _slotPage[index] = page;
-        Slot(index) = page.Id;
+        Slot(index) = _slotWas[index] = page.Id;
         _ageSlot[index] = 0;
         page.Life = Asked(page.Life, (ushort)(_lives.Turn - page.AskedAt), Math.Max(SpaceTurnsFirst, 4), CodeTurnsWorth);
         page.AskedAt = (ushort)_lives.Turn;
@@ -1913,8 +2069,13 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// <summary>Unlinks the blocks of a page whose code, or what they read beside it, is not what the page (as it is at from) holds.</summary>
     private void Check(PageCode page, byte* from)
     {
-        for (int i = page.Blocks.Count - 1; i >= 0; i--)
-            if (!Same(page.Blocks[i], from)) Invalidate(page.Blocks[i], i);
+        // (a block that goes is the last one's place: that one has been looked at. One that goes with another, a
+        // region's across pages, is of another page)
+        for (int i = page.BlockCount - 1; i >= 0; i--)
+            if (i < page.BlockCount && page.Blocks[i] is var b && !Same(b, from)) Invalidate(b);
+        if (page.Shadows is { } shadows)
+            for (int i = shadows.Count - 1; i >= 0; i--)
+                if (i < shadows.Count && !Same(shadows[i], from)) Invalidate(shadows[i]);
     }
 
     /// <summary>Whether a block's source words, and what it read beside them, are what a page (as it is at from) holds.</summary>
@@ -1928,21 +2089,21 @@ public sealed unsafe partial class CpuEngine : IDisposable
         return true;
     }
 
-    private void Invalidate(Block b, int index)
+    private void Invalidate(Block b)
     {
         _invalidated++;
         PageCode page = b.Page;
-        page.Blocks.RemoveAt(index);
         if (b.Owner is null)
         {
-            page.ByPc.Remove(Key(b.Pc, b.Form));
-            if (b.Form == Form.Grouped && page.Heat is { } heat) heat[(int)(b.Pc >> 2) & 0x3FF] = 0;
+            page.RemoveBlock(b);
+            if (b.Form == Form.Grouped && page.Heat is { } heat) SetHeat(heat, (int)(b.Pc >> 2) & 0x3FF, 0);
         }
+        else page.Shadows!.Remove(b);
         // (a region across pages goes with what it read of another page, and its shadows there with it)
-        if (b.Owner is { Gone: false } owner && owner.Page.Blocks.IndexOf(owner) is int at and >= 0) Invalidate(owner, at);
+        if (b.Owner is { Gone: false } owner && owner.Page.TryGetBlock(Key(owner.Pc, owner.Form), out Block? there) && there == owner) Invalidate(owner);
         if (b.Shadows is { } shadows)
             foreach (Block shadow in shadows)
-                if (shadow.Page.Blocks.IndexOf(shadow) is int i and >= 0) { shadow.Page.Blocks.RemoveAt(i); shadow.Gone = true; }
+                if (shadow.Page.Shadows?.Remove(shadow) == true) shadow.Gone = true;
         if (_il is not null) b.Gone = true;
         if (b.Entry != 0 && _il is not null) UnlinkIl(b);
         else if (b.Entry != 0)
@@ -1964,9 +2125,12 @@ public sealed unsafe partial class CpuEngine : IDisposable
                 A.JmpTo(gone);
                 A.P = hot;
             }
-            (page.Dead ??= [])[Key(b.Pc, b.Form)] = b;
+            int key = Key(b.Pc, b.Form);
+            if (!(page.Dead ??= []).TryGetValue(key, out object? before)) page.Dead[key] = b;
+            else if (before is Block one) page.Dead[key] = new List<Block> { one, b };
+            else ((List<Block>)before).Add(b);
         }
-        if (page.Blocks.Count == 0 && page.Of.Ops == 0 && !HasBlocks((nint)page.Source))
+        if (page.Count == 0 && page.Of.Ops == 0 && !HasBlocks((nint)page.Source))
         {
             _codeSources.Remove((nint)page.Source);
             page.Of.Protected = page.Of.Compared = false;
@@ -1976,14 +2140,14 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private static bool HasOtherBlocks(PageCode page)
     {
         foreach (PageCode p in page.Of.Codes)
-            if (p.Blocks.Count > (p == page ? 1 : 0)) return true;
+            if (p.Count > (p == page ? 1 : 0)) return true;
         return false;
     }
 
     private bool HasBlocks(nint source)
     {
         if (_bySource.TryGetValue(source, out SourcePage? of))
-            foreach (PageCode p in of.Codes) if (p.Blocks.Count != 0) return true;
+            foreach (PageCode p in of.Codes) if (p.Count != 0) return true;
         return false;
     }
 
@@ -2002,7 +2166,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             foreach (PageCode p in of.Codes)
             {
                 int index = (int)(p.Vpage & (SlotCount - 1));
-                if (_slotPage[index] == p) Slot(index) = 0;
+                if (Slot(index) == p.Id) Slot(index) = 0;
             }
         }
         _codeSources.Remove((nint)source);
@@ -2050,12 +2214,12 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if ((pc & 3) != 0) return TranslateResult.NotExecutable;
         PageCode? page = PageAt(pc >> 12);
         if (page is null) return TranslateResult.NotExecutable;
-        if (page.ByPc.TryGetValue(Key(pc), out Block? block))
+        if (page.TryGetBlock(Key(pc), out Block? block))
         {
             // (a block with code, whose page another CPU has mapped since the run loop found it missing: it has no
             // instructions of the interpreter's to count, and on arm64 nothing to count them by, _classes)
             if (block.Entry != 0) return TranslateResult.Native;
-            ExitCount = CountOf(block); ExitWord = block.FirstWord;
+            ExitCount = CountOf(block); ExitWord = FirstWordOf(block);
             return TranslateResult.Interpreted;
         }
         if (CacheFull)
@@ -2067,7 +2231,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         block = _tiered ? Heat(pc, page) : Make(pc, page, Form.Grouped);
         if (block.Entry == 0)
         {
-            ExitCount = CountOf(block); ExitWord = block.FirstWord;
+            ExitCount = CountOf(block); ExitWord = FirstWordOf(block);
             return TranslateResult.Interpreted;
         }
         return TranslateResult.Native;
@@ -2097,6 +2261,14 @@ public sealed unsafe partial class CpuEngine : IDisposable
         }
     }
 
+    /// <summary>The entry of a block that was unlinked jumps to the block of its pc now.</summary>
+    private void JumpOn(Block dead, Block block)
+    {
+        // (arm64: out of reach and without a veneer, the old entry stays the way out it is)
+        if (Arm) BranchArm64((byte*)dead.Entry, (byte*)block.Entry);
+        else Asm.Patch32((byte*)dead.Entry + 1, (byte*)block.Entry);
+    }
+
     private Block Make(ulong pc, PageCode page, Form form)
     {
         if (_il is null)
@@ -2119,9 +2291,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
         block.Form = form;
         // (made from something else than the page's snapshot holds: the page has changed, and its blocks need a look)
         if (page.Of.SnapshotValid && !Same(block, page.Of.Snapshot)) page.Of.SnapshotValid = false;
-        page.ByPc.Add(Key(pc, form), block);
-        if (form == Form.Grouped && page.Heat is { } heat) heat[(int)(pc >> 2) & 0x3FF] = BlockThere;
-        page.Blocks.Add(block);
+        page.AddBlock(Key(pc, form), block);
+        if (form == Form.Grouped && page.Heat is { } heat) SetHeat(heat, (int)(pc >> 2) & 0x3FF, BlockThere);
         if (block.Entry == 0 && !block.Pending) return block;
         _translatedBlocks++;
         _translatedInsns += block.Count;
@@ -2144,15 +2315,10 @@ public sealed unsafe partial class CpuEngine : IDisposable
                 else if (seen.Blocks >= Opt.AdaptBlocks * 256) seen.Voted = true; // (a program of its own)
             }
         }
-        if (page.Dead is not null && page.Dead.Remove(Key(pc, form), out Block? dead))
+        if (page.Dead is not null && page.Dead.TryGetValue(Key(pc, form), out object? dead))
         {
-            block.Dead = dead;
-            for (Block? d = dead; d is not null; d = d.Dead)
-            {
-                // (arm64: out of reach and without a veneer, the old entry stays the way out it is)
-                if (Arm) BranchArm64((byte*)d.Entry, (byte*)block.Entry);
-                else Asm.Patch32((byte*)d.Entry + 1, (byte*)block.Entry);
-            }
+            if (dead is Block one) JumpOn(one, block);
+            else foreach (Block d in (List<Block>)dead) JumpOn(d, block);
         }
         // From now on a store into this page must come by the engine: no write-TLB entry may map it.
         if (AddCodeSource(page))
@@ -2259,7 +2425,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         PageCode? page = PageAt(pc >> 12);
         if (page is null) return 0;
-        if (page.ByPc.TryGetValue(Key(pc, Form.Plain), out Block? block)) return block.Entry;
+        if (page.TryGetBlock(Key(pc, Form.Plain), out Block? block)) return block.Entry;
         if (CacheFull) { FlushCode(); return 0; }
         return Make(pc, page, Form.Plain).Entry;
     }
@@ -2349,7 +2515,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
 
     /// <summary>The code of a block of the page being translated, if there is one (for a jump within the page).</summary>
     internal nint EntryInPage(PageCode page, ulong pc)
-        => page.ByPc.TryGetValue(Key(pc), out Block? b) ? b.Entry : 0;
+        => page.TryGetBlock(Key(pc), out Block? b) ? b.Entry : 0;
 
     /// <summary>The code of a block of another page and its page's id, if that page's slot is filled now.</summary>
     internal nint EntryAcross(ulong pc, out uint pageId)
@@ -2357,9 +2523,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
         pageId = 0;
         ulong vpage = pc >> 12;
         int index = (int)(vpage & (SlotCount - 1));
-        PageCode? page = _slotPage[index];
-        if (page is null || page.Vpage != vpage || Slot(index) == 0 || (pc & 3) != 0) return 0;
-        if (!page.ByPc.TryGetValue(Key(pc), out Block? b) || b.Entry == 0) return 0;
+        PageCode? page = PageOfId(Slot(index));
+        if (page is null || page.Vpage != vpage || (pc & 3) != 0) return 0;
+        if (!page.TryGetBlock(Key(pc), out Block? b) || b.Entry == 0) return 0;
         pageId = page.Id;
         return b.Entry;
     }
@@ -2385,12 +2551,14 @@ public sealed unsafe partial class CpuEngine : IDisposable
         ForgetSpaces();
         _lives.Made.Clear();
         foreach (Space space in _spaces.Values) space.Lives.Made.Clear();
-        Sites.Clear(); PlainSites.Clear();
+        Sites.Clear(); SiteConds.Clear(); PlainSites.Clear();
         _arena.RemoveRange(1, _arena.Count - 1);
         _arenaUsed = 0;
-        _slotPage.Clear();
-        new Span<byte>(_state + SSlots, SlotCount * 4).Clear();
-        _filledSlots.Clear();
+        // (the pages go, and a slot's page of before is none: the ids go on from where they are)
+        Array.Clear(_byId, 0, _byIdCount);
+        _byIdCount = 0;
+        _firstPageId = _nextPageId;
+        ClearSlots();
         new Span<byte>(_state + SJc, JcSize * JcEntry).Fill(0xFF);
         ClearTlb();
         if (_il is not null) FlushIl();
@@ -2740,10 +2908,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
         Take(STlbW, _filledWrite, _ageWrite, _lifeWrite, space?.Write);
         foreach (int index in _filledSlots)
         {
-            if (Slot(index) == 0) continue; // (emptied since, or listed twice)
+            uint id = Slot(index);
+            if (id == 0) continue; // (emptied since, or listed twice)
             Slot(index) = 0;
             byte turns = _ageSlot[index];
-            if (space is null || space.Code.Count >= SpaceEntries || _slotPage[index] is not { } page || turns >= page.Life) continue;
+            if (space is null || space.Code.Count >= SpaceEntries || PageOfId(id) is not { } page || turns >= page.Life) continue;
             space.Code.Add((page, turns));
         }
         _filledSlots.Clear();
@@ -2803,9 +2972,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
             if (page.Map != Map || Slot(index) != 0 || _pages.ResolveExec(page.Vpage) != page.Source) continue;
             // Compared with its blocks, and no store by the engine since: or the slot stays empty, and whoever
             // enters the page fills it as ever
-            if (page.Blocks.Count != 0 && !page.Of.Compared) continue;
-            _slotPage[index] = page;
-            Slot(index) = page.Id;
+            if (page.Count != 0 && !page.Of.Compared) continue;
+            Slot(index) = _slotWas[index] = page.Id;
             _ageSlot[index] = (byte)(turns + 1);
             _filledSlots.Add(index);
             _broughtBack++;
@@ -2845,7 +3013,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             if (*(ulong*)(_state + STlbW + i * 16) == vpage << 12) *(ulong*)(_state + STlbW + i * 16) = ulong.MaxValue;
             _vm?.UnmapGuest(vpage);
             int index = (int)(vpage & (SlotCount - 1));
-            if (_slotPage[index] is { } page && page.Vpage == vpage) Slot(index) = 0;
+            if (SlotPage(index) is { } page && page.Vpage == vpage) Slot(index) = 0;
         }
     }
 
@@ -2867,7 +3035,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             Opt.Peers?.Announce(this, (nint)page);
         }
         int index = (int)(vpage & (SlotCount - 1));
-        if (_slotPage[index] is { } p && p.Vpage == vpage && p.Source != page) Slot(index) = 0;
+        if (SlotPage(index) is { } p && p.Vpage == vpage && p.Source != page) Slot(index) = 0;
     }
 
     /// <summary>
@@ -2894,7 +3062,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             foreach (PageCode p in of.Codes)
             {
                 int index = (int)(p.Vpage & (SlotCount - 1));
-                if (_slotPage[index] == p) Slot(index) = 0;
+                if (Slot(index) == p.Id) Slot(index) = 0;
             }
         }
         Opt.Peers?.Announce(this, (nint)page);
@@ -2926,6 +3094,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             _vm.Dispose();
             UnmapMemory((nint)_vmStack, VmStackBytes);
         }
+        UnmapMemory((nint)_slotWas, SlotCount * 4);
         if (_managed) { NativeMemory.AlignedFree(_state); return; }
         UnmapMemory((nint)_state, StateSize);
         UnmapMemory((nint)_code, (nuint)_codeBytes);
@@ -2940,8 +3109,10 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// Memory of the host's that reads as zero. Without commit it is address space only, to be committed in parts
     /// (Windows; elsewhere memory is there once it is touched, and nothing is to be done). Own: memory that a virtual
     /// machine maps at its own address, which on Linux goes where the guest's pages do not (Hypervisor.AllocateOwn).
+    /// Large: in large pages where Linux has them (memory that is used all over); else in pages of 4 KiB, of which
+    /// only those touched are there.
     /// </summary>
-    private static nint MapMemory(nuint size, bool exec, bool commit, bool own = false)
+    private static nint MapMemory(nuint size, bool exec, bool commit, bool own = false, bool large = true)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -2953,6 +3124,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (OperatingSystem.IsMacOS()) return MapMemoryMacOS(size); // (never to run: that is MapCodeMacOS)
         const int PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4, MAP_PRIVATE = 2, MAP_ANONYMOUS = 0x20, MAP_NORESERVE = 0x4000;
         const int MADV_HUGEPAGE = 14;
+        if (!large)
+        {
+            nint small = mmap(0, size, PROT_READ | PROT_WRITE | (exec ? PROT_EXEC : 0), MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            return small != -1 ? small : throw new OutOfMemoryException($"mmap of {size} bytes failed ({Marshal.GetLastPInvokeError()})");
+        }
         nint aligned = own ? (nint)GuestCpu.Hypervisor.AllocateOwn(size, exec) : 0;
         if (aligned == 0)
         {

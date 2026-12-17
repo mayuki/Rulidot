@@ -388,10 +388,10 @@ public sealed unsafe partial class CpuEngine
     /// block itself where it reaches that far. False where the block is out of reach and no veneer is to be had:
     /// the jump then goes on leaving for the engine.
     /// </summary>
-    private bool LinkArm64(Site site, byte* target)
+    private bool LinkArm64(byte* patchAt, nint condAt, byte* target)
     {
-        if (!BranchArm64((byte*)site.PatchAt, target)) return false;
-        byte* cond = (byte*)site.CondAt;
+        if (!BranchArm64(patchAt, target)) return false;
+        byte* cond = (byte*)condAt;
         if (cond != null && Arm64Asm.Reaches(cond, target))
         {
             A64.Patch(cond, target);
