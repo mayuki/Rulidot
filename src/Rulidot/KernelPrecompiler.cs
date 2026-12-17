@@ -100,11 +100,14 @@ public static class KernelPrecompiler
     public static string? RuntimeIdentifier { get; } = GetRuntimeIdentifier();
 
     /// <summary>Where the precompiled image of <paramref name="kernel"/> is (or would be) cached.</summary>
-    public static string GetImagePath(WasmModule kernel, KernelPrecompilerOptions? options = null)
+    public static string GetImagePath(WasmModule kernel, KernelPrecompilerOptions? options = null) => GetImagePath(WasmCompiler.GetCompilationId(kernel), options);
+
+    // (by the kernel's compilation ID, which is all of the kernel that names its image)
+    internal static string GetImagePath(string compilationId, KernelPrecompilerOptions? options)
     {
         var key = new StringBuilder()
             .Append("format=").Append(Format).Append('\n')
-            .Append("compilation=").Append(WasmCompiler.GetCompilationId(kernel)).Append('\n')
+            .Append("compilation=").Append(compilationId).Append('\n')
             // The image inlines Rulidot.Runtime's helpers (--opt-cross-module): it is for this very build of it
             .Append("runtimeBuild=").Append(typeof(WasmCompiler).Module.ModuleVersionId.ToString("N")).Append('\n')
             .Append("runtime=").Append(RuntimeVersion).Append('\n')
@@ -112,7 +115,7 @@ public static class KernelPrecompiler
             .Append("codegen=").AppendJoin(' ', s_codegenOptions).Append('\n')
             .Append("memory=").Append(Guarded(options) ? "guarded" : "checked").Append('\n')
             // (made of the saved assembly that holds the kernel's CPU for guest code, and of which sources' CPU: FromSaved)
-            .Append("cpu=").Append(FromSaved(kernel, options) is { } saved ? KernelAssembly.CpuSources(saved) : null).Append('\n');
+            .Append("cpu=").Append(FromSaved(compilationId, options) is { } saved ? KernelAssembly.CpuSources(saved) : null).Append('\n');
         string id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToString())))[..32];
         return Path.Combine(CacheRoot(options), "kernels", $"kernel-{id}.dll");
     }
@@ -123,9 +126,11 @@ public static class KernelPrecompiler
     /// kernel's CPU for guest code (eng/update-kernel), although its functions are split: the image then has the
     /// CPU in it as the saved assembly has, and the kernel's code calls it there. Null: compiled from the module.
     /// </summary>
-    private static string? FromSaved(WasmModule kernel, KernelPrecompilerOptions? options)
+    private static string? FromSaved(WasmModule kernel, KernelPrecompilerOptions? options) => FromSaved(WasmCompiler.GetCompilationId(kernel), options);
+
+    internal static string? FromSaved(string compilationId, KernelPrecompilerOptions? options)
     {
-        if (options?.KernelAssemblyPath is not { } saved || KernelAssembly.Check(kernel, saved, Guarded(options)) != KernelAssemblyStatus.Current) return null;
+        if (options?.KernelAssemblyPath is not { } saved || KernelAssembly.Check(compilationId, saved, Guarded(options)) != KernelAssemblyStatus.Current) return null;
         return !KernelAssembly.IsSplit(saved) || KernelAssembly.CpuSources(saved) is not null ? saved : null;
     }
 
@@ -133,6 +138,12 @@ public static class KernelPrecompiler
     public static string? FindCached(WasmModule kernel, KernelPrecompilerOptions? options = null)
     {
         string path = GetImagePath(kernel, options);
+        return File.Exists(path) ? path : null;
+    }
+
+    internal static string? FindCached(string compilationId, KernelPrecompilerOptions? options)
+    {
+        string path = GetImagePath(compilationId, options);
         return File.Exists(path) ? path : null;
     }
 

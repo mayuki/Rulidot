@@ -11,7 +11,9 @@ var opts = CliOptions.Parse(args, out int usageExit);
 if (opts is null) return usageExit;
 
 string? kernelPath = opts.KernelPath ?? LinuxMachine.FindKernel();
-if (kernelPath is null || !File.Exists(kernelPath))
+// (a process that has the kernel linked into it with its module needs no file, nor does a kernel whose saved assembly is beside where the file would be)
+kernelPath ??= Rulidot.Host.KernelHost.LinkedModule() is not null ? Path.Combine(AppContext.BaseDirectory, "kernel", "unkernel.wasm") : null;
+if (kernelPath is null || !LinuxMachine.IsKernelThere(kernelPath))
 {
     Console.Error.WriteLine("[host] kernel not found: pass --kernel PATH (unkernel.wasm or vmlinux32.wasm), set RULIDOT_KERNEL, or run from the repository (kernel/unkernel.wasm)");
     return 2;

@@ -507,6 +507,18 @@ public sealed class KernelHost : IDisposable
     /// <summary>The module that the kernel linked into the application keeps, when it was saved from the kernel of this length and these digests (<see cref="LinkedKernel.KeptModule"/>).</summary>
     public static WasmModule? LinkedModule(long length, string pieceDigests) => LinkedKernel.KeptModule(length, pieceDigests);
 
+    /// <summary>The module that the kernel linked into the application keeps, for a process that has no kernel file (<see cref="LinkedKernel.KeptModule()"/>).</summary>
+    public static WasmModule? LinkedModule() => LinkedKernel.KeptModule();
+
+    /// <summary>
+    /// The module that the kernel assembly at <paramref name="kernelAssemblyPath"/> keeps
+    /// (<see cref="WasmCompilerOptions.KeepModule"/>): the assembly is loaded for it and kept for the machine's
+    /// start, as <see cref="PreloadAsync"/> keeps one. Null for an assembly that keeps none, and in a process
+    /// that loads no assemblies.
+    /// </summary>
+    public static WasmModule? KeptModule(string kernelAssemblyPath)
+        => LinkedKernel.IsTheOnlyWay ? null : KernelLoadContext.KeptModuleOf(kernelAssemblyPath);
+
     /// <summary>The bundled data disk template (a gzipped kwsparse image), if the kernel has one.</summary>
     public static byte[]? GetBundledDataDiskTemplate(WasmModule module)
         => module.GetCustomSection("unkernel.datadisk")?.Data.ToArray();
@@ -589,6 +601,9 @@ public sealed class KernelHost : IDisposable
             }
         }
         bool precompiled = compiled is not null;
+        // (a module that an assembly keeps has no code to compile: the kernel file has it, where there is one)
+        if (!precompiled && !_module.HasCode)
+            throw new FileNotFoundException("the kernel's code would have to be compiled for this machine (its saved assembly is not what the machine's options run, or cannot be used), and the kernel's module is the one an assembly keeps, without its code: the kernel file is needed");
         // The other CPUs' instances. An SMP kernel's code takes its state as an object (StateModeOf), and every
         // CPU runs CPU 0's compiled module. Code that keeps its state in static fields backs one instance (an
         // SMP kernel's assembly saved so, by another's hand): every CPU then needs its own copy, another load of

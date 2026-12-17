@@ -53,15 +53,17 @@ internal static class KernelFile
     }
 
     /// <summary>
-    /// The digests of the kernel's bytes (<see cref="ModuleIdentity.PieceDigests"/>) that a note in
-    /// <paramref name="directory"/> has for <paramref name="key"/>, whichever build of the compiler left it; null without one.
+    /// What a note in <paramref name="directory"/> has for <paramref name="key"/>: the digests of the kernel's
+    /// bytes (<see cref="ModuleIdentity.PieceDigests"/>), whichever build of the compiler left the note, and the
+    /// compilation ID where this build did (else null). Null without a note.
     /// </summary>
-    internal static string? NotedDigests(string key, string directory)
+    internal static (string Digests, string? CompilationId)? Noted(string key, string directory)
     {
         try
         {
             string note = Path.Combine(directory, $"file-{NameOf(key):x16}.txt");
-            return File.Exists(note) && File.ReadAllLines(note) is [NoteVersion, var noted, var digests, _, _] && noted == key ? digests : null;
+            return File.Exists(note) && File.ReadAllLines(note) is [NoteVersion, var noted, var digests, var compiler, var id] && noted == key
+                ? (digests, compiler == WasmCompiler.CompilerSourceHash ? id : null) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

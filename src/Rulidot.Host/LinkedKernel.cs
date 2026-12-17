@@ -61,6 +61,10 @@ internal static class LinkedKernel
     /// in, it keeps no module, or it is another's.
     /// </summary>
     public static WasmModule? KeptModule(long length, string pieceDigests)
+        => KeptModule() is { } kept && s_keptOf == length && WasmCompiler.GetIdentity(kept).PieceDigests == pieceDigests ? kept : null;
+
+    /// <summary>The module that the linked kernel keeps, whatever kernel file there is: for a process that has none. Null where no kernel is linked in or it keeps no module.</summary>
+    public static WasmModule? KeptModule()
     {
         if (!IsTheOnlyWay) return null;
         lock (s_lock)
@@ -71,7 +75,7 @@ internal static class LinkedKernel
                 try { s_kept = WasmCompiler.OpenKeptModule(Linked(), out s_keptOf); }
                 catch (PlatformNotSupportedException) { }
             }
-            return s_kept is { } kept && s_keptOf == length && WasmCompiler.GetIdentity(kept).PieceDigests == pieceDigests ? kept : null;
+            return s_kept;
         }
     }
 

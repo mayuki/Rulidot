@@ -271,9 +271,28 @@ was saved from, the digests of its mebibytes and the compiler's source hash in l
 is linked into: nothing is read or copied) and knows it for the module it was saved from, so that `WasmCompiler.Load`
 takes it as that module; its ID is the assembly's own where this build of the compiler saved it, and nothing is
 hashed for it. The SMP kernel's patch is left out (`KernelPatch.SmpPatchSection`: 2 MB that only the making of the
-SMP kernel reads, from the file). The UP assembly is 15.6 MB with it where it was 12.1. So far the kept module is
-used by a process that has the kernel linked into it (Start-up, The kernel file is not read); one that loads the
-assembly still opens the kernel file.
+SMP kernel reads, from the file). The UP assembly is 15.6 MB with it where it was 12.1.
+
+A machine takes the kept module in place of the kernel file's in two cases (`LinuxMachine`'s `ParsedKernel`):
+
+- **The kernel file is noted as the one the assembly was saved from** (Start-up, The kernel file is not read): a
+  process that has the kernel linked into it, and one that runs the precompiled kernel (`Precompile`), which keep
+  such notes. The assembly a start would load without building anything is found by the kernel's compilation ID
+  alone (`KernelToLoad`: the cached image, or the saved assembly an image is yet to be made of), loaded then
+  (`KernelLoadContext.KeptModuleOf`, which keeps it for the start as a load ahead of it does), and its module
+  taken when its digests are the note's. The SMP kernel is found the same way, by its own assembly, and the
+  kernel file is neither read nor patched for it.
+- **There is no kernel file.** `LinuxMachine.FindKernel` gives the kernel file's name where only its saved
+  assembly is there (a file is preferred, wherever one is found), `LinuxMachine.IsKernelThere` says whether a
+  machine can be made of a path, and a machine of a path without a file runs with the assembly beside it alone
+  (`FromAssemblyAlone`; `unkernel.smp.cil.dll` for more CPUs than one), or with the kernel that is linked into
+  the application, which then needs no file anywhere. What cannot be without the file is whatever compiles the
+  kernel's code: an assembly of another build of the compiler, a kernel with its functions whole where the
+  assembly has them split, a machine without `UseKernelAssembly`. Such a machine's start says that the kernel file
+  is needed (`AMachineRunsWithItsSavedAssemblyAloneWhereThereIsNoKernelFile`).
+
+A process that neither precompiles nor has the kernel linked in keeps no notes, and opens the kernel file when
+there is one.
 
 The SMP kernel that the kernel file carries as a patch (see Several CPUs) is another module, so it has an assembly
 of its own beside the UP kernel's: `kernel/unkernel.smp.cil.dll` (`KernelAssembly.GetSmpPath`; `eng/update-kernel`
@@ -1534,8 +1553,12 @@ file), and the digests and length the assembly has (`LinkedKernel.KeptModule`). 
 nothing hashed: a first version made the kept module's ID anew, and loading the system's cryptography library for
 one SHA-256 took the 3 ms that not reading the file had gained. The kernel file is found and its length and time
 are looked at, and no more; without a note it is read and hashed once, as before. The initramfs is given to the
-kernel where the module has it (`WasiHost`'s files are memory, not arrays). Not yet: a process that loads the
-assembly (it still opens the file), and a start with no kernel file at all.
+kernel where the module has it (`WasiHost`'s files are memory, not arrays). A process that runs the precompiled
+kernel does the same with the image it loads, for one CPU and for several (strace: no `unkernel.wasm` opened from
+the second start on), and a machine runs with no kernel file at all (The saved kernel assembly, above). Such a
+process's start is 0.5 s of which the runtime's own compiling is most, and is no shorter for it that could be
+told (`--precompile --distro none`: 484 to 550 ms where it was 454 to 562; with two CPUs, where the file was read
+whole and patched, medians of 717 and 937 ms in two rounds of seven where they were 899 and 1,080).
 
 That alone gained nothing. By the marks of a start the kernel was entered 3 ms sooner (20.4 ms after the command's
 start, then 17.3), and the process took as long as before, because of the one garbage collection a start has. The
