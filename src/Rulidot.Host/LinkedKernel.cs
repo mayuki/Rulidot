@@ -32,6 +32,48 @@ internal static class LinkedKernel
     /// <summary>Whether this process can run only a kernel that is linked into it: it has no way to load or compile one.</summary>
     public static bool IsTheOnlyWay => !RuntimeFeature.IsDynamicCodeSupported;
 
+    private static Assembly? s_assembly;
+    private static WasmModule? s_kept;
+    private static bool s_asked;
+    private static int s_keptOf;
+
+    private static Assembly Linked()
+    {
+        if (s_assembly is { } linked) return linked;
+        const string how = $"the application references the kernel's saved assembly, keeps all of it (TrimmerRootAssembly) and names it in its assembly metadata ({MetadataKey})";
+        string name = Assembly.GetEntryAssembly()?.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == MetadataKey)?.Value
+            ?? throw new PlatformNotSupportedException($"this process can neither load nor compile a kernel (Native AOT), and names none that is linked into it: {how}");
+        try
+        {
+            return s_assembly = Assembly.Load(new AssemblyName(name));
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or FileLoadException or BadImageFormatException)
+        {
+            throw new PlatformNotSupportedException($"this process can neither load nor compile a kernel (Native AOT), and the kernel it names, {name}, is not linked into it: {how}", ex);
+        }
+    }
+
+    /// <summary>
+    /// The module that the linked kernel keeps (<see cref="WasmCompilerOptions.KeepModule"/>), when the kernel it
+    /// was saved from is the one of this length and these digests (<see cref="ModuleIdentity.PieceDigests"/>: a
+    /// kernel file's, as somebody noted them): the kernel file is then not read. Null where no kernel is linked
+    /// in, it keeps no module, or it is another's.
+    /// </summary>
+    public static WasmModule? KeptModule(long length, string pieceDigests)
+    {
+        if (!IsTheOnlyWay) return null;
+        lock (s_lock)
+        {
+            if (!s_asked)
+            {
+                s_asked = true;
+                try { s_kept = WasmCompiler.OpenKeptModule(Linked(), out s_keptOf); }
+                catch (PlatformNotSupportedException) { }
+            }
+            return s_kept is { } kept && s_keptOf == length && WasmCompiler.GetIdentity(kept).PieceDigests == pieceDigests ? kept : null;
+        }
+    }
+
     /// <summary>The linked kernel for a machine of <paramref name="module"/>, until <see cref="Return"/> gives it back.</summary>
     /// <exception cref="PlatformNotSupportedException">No kernel is linked into the application.</exception>
     /// <exception cref="InvalidOperationException">Another machine of the process has it.</exception>
@@ -43,19 +85,7 @@ internal static class LinkedKernel
             if (s_taken) throw new InvalidOperationException("this application has its kernel linked in, of which there is one instance: it runs one machine at a time");
             if (s_bound is null || !ReferenceEquals(s_bound.Module, module))
             {
-                const string how = $"the application references the kernel's saved assembly, keeps all of it (TrimmerRootAssembly) and names it in its assembly metadata ({MetadataKey})";
-                string name = Assembly.GetEntryAssembly()?.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == MetadataKey)?.Value
-                    ?? throw new PlatformNotSupportedException($"this process can neither load nor compile a kernel (Native AOT), and names none that is linked into it: {how}");
-                Assembly assembly;
-                try
-                {
-                    assembly = Assembly.Load(new AssemblyName(name));
-                }
-                catch (Exception ex) when (ex is FileNotFoundException or FileLoadException or BadImageFormatException)
-                {
-                    throw new PlatformNotSupportedException($"this process can neither load nor compile a kernel (Native AOT), and the kernel it names, {name}, is not linked into it: {how}", ex);
-                }
-                s_bound = WasmCompiler.Load(module, assembly);
+                s_bound = WasmCompiler.Load(module, Linked());
             }
             s_taken = true;
             return s_bound;

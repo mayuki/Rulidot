@@ -37,6 +37,8 @@ public sealed class WasmModule
     // What is parsed when it is asked for: the code sections' contents, and the name sections'
     private readonly List<(int Start, int End)> _codeAt = [], _namesAt = [], _customAt = [];
     private volatile List<FunctionBody>? _bodies;
+    // A module that was written without its code (WithoutCode): what somebody keeps who has the code compiled
+    private bool _withoutCode;
     private volatile bool _named;
     private readonly List<CustomSection> _customSections = [];
     private readonly Dictionary<int, string> _functionNames = [], _globalNames = [];
@@ -197,6 +199,50 @@ public sealed class WasmModule
     }
 
     /// <summary>
+    /// Opens what <see cref="WithoutCode"/> wrote of a module: everything but the functions' code, for somebody who
+    /// has that compiled (<see cref="Compilation.WasmCompiler.Save"/> keeps it in the assembly). <see cref="Bodies"/>
+    /// has nothing to give then, and says so.
+    /// </summary>
+    public static WasmModule OpenWithoutCode(ReadOnlyMemory<byte> bytes)
+    {
+        var module = new WasmModule(bytes) { _withoutCode = true };
+        module.ParseSections();
+        return module;
+    }
+
+    /// <summary>False for a module that was opened without its code (<see cref="OpenWithoutCode"/>).</summary>
+    public bool HasCode => !_withoutCode;
+
+    /// <summary>
+    /// The module's bytes without its code section, and without the custom sections that
+    /// <paramref name="keepCustomSection"/> says no to (all are kept without it): a module again, of which
+    /// <see cref="OpenWithoutCode"/> gives everything that running compiled code of it takes.
+    /// </summary>
+    public byte[] WithoutCode(Func<string, bool>? keepCustomSection = null)
+    {
+        var bytes = Bytes.Span;
+        var output = new System.IO.MemoryStream(bytes.Length / 2);
+        output.Write(bytes[..8]);
+        var r = new WasmReader(bytes) { Position = 8 };
+        while (!r.EndOfData)
+        {
+            int at = r.Position;
+            byte id = r.ReadByte();
+            int size = checked((int)r.ReadU32());
+            int start = r.Position, end = start + size;
+            bool keep = id != 10;
+            if (id == 0 && keepCustomSection is not null)
+            {
+                var sr = new WasmReader(bytes[..end], start);
+                keep = keepCustomSection(sr.ReadName());
+            }
+            if (keep) output.Write(bytes[at..end]);
+            r.Position = end;
+        }
+        return output.ToArray();
+    }
+
+    /// <summary>
     /// A module of <paramref name="length"/> bytes that <paramref name="read"/> reads, parsed as
     /// <see cref="Open(ReadOnlyMemory{byte})"/> parses one, and with its bytes read as they are asked for: the
     /// sections that are parsed here now, the code when <see cref="Bodies"/> is asked for, the names when they are,
@@ -322,6 +368,7 @@ public sealed class WasmModule
         lock (_parsing)
         {
             if (_bodies is { } parsed) return parsed;
+            if (_withoutCode) throw new InvalidOperationException("this module was kept without its code (WasmModule.OpenWithoutCode): the code is what was compiled of it");
             var bodies = new List<FunctionBody>(FunctionTypeIndices.Count);
             foreach (var (start, end) in _codeAt)
             {

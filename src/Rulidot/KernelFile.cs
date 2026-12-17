@@ -52,6 +52,23 @@ internal static class KernelFile
         }
     }
 
+    /// <summary>
+    /// The digests of the kernel's bytes (<see cref="ModuleIdentity.PieceDigests"/>) that a note in
+    /// <paramref name="directory"/> has for <paramref name="key"/>, whichever build of the compiler left it; null without one.
+    /// </summary>
+    internal static string? NotedDigests(string key, string directory)
+    {
+        try
+        {
+            string note = Path.Combine(directory, $"file-{NameOf(key):x16}.txt");
+            return File.Exists(note) && File.ReadAllLines(note) is [NoteVersion, var noted, var digests, _, _] && noted == key ? digests : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     // (FNV-1a: a name for the note's file, which holds the key in full)
     private static ulong NameOf(string key)
     {

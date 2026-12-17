@@ -247,7 +247,9 @@ public sealed class LinuxMachine : IAsyncDisposable
             throw new ArgumentException($"two host commands are named {twice.Key}", nameof(options));
         // A restored machine runs on the snapshot's CPUs (each task is held on the CPU it ran on)
         int cpus = options.Restore?.Cpus ?? options.Cpus;
+        StartTrace.Mark("machine: to be made");
         var kernel = ParsedKernel.For(kernelPath, options);
+        StartTrace.Mark("machine: kernel parsed");
         _patched = kernel.Patched;
         foreach (string message in kernel.Traces) options.Trace?.Invoke(message);
         foreach (string message in kernel.Logs) options.Log?.Invoke(message);
@@ -696,7 +698,14 @@ public sealed class LinuxMachine : IAsyncDisposable
                 else traces.Add($"[host] {file.FullName} carries no SMP kernel");
                 module = WasmModule.Open(kernel);
             }
-            else module = WasmModule.OpenFile(file.FullName, file.Length, file.LastWriteTimeUtc);
+            else
+            {
+                // The kernel that is linked into the application keeps its module: when the file is noted as the
+                // one it was saved from, nothing of the file is read
+                if (notes is not null && KernelFile.NotedDigests(key, notes) is { } noted && KernelHost.LinkedModule(file.Length, noted) is { } kept)
+                    return new ParsedKernel(kept, patched, [.. traces], []);
+                module = WasmModule.OpenFile(file.FullName, file.Length, file.LastWriteTimeUtc);
+            }
             if (notes is not null) KernelFile.Identify(module, key, notes);
             return new ParsedKernel(module, patched, [.. traces], []);
         }

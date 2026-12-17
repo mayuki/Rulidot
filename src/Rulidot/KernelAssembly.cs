@@ -223,6 +223,9 @@ public static class KernelAssembly
                     StaticImports = staticImports,
                     // (an SMP kernel's code is one for all its CPUs)
                     StateMode = Host.KernelHost.StateModeOf(kernel),
+                    // (the assembly is all a start takes of the kernel; the SMP kernel's patch is of no use to it)
+                    KeepModule = true,
+                    KeepCustomSection = static name => name != Host.KernelPatch.SmpPatchSection,
                 });
             }, cancellationToken).ConfigureAwait(false);
             File.Move(temp, full, overwrite: true);
