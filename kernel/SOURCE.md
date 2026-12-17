@@ -169,12 +169,11 @@ another than that of a kernel with kwemu from the same commit, and the same in e
 SMP kernel's included (its banner differs in the word SMP, which is what the bundler checks before it makes the
 patch).
 
-The kernel's release (`uname -r`, and the banner's `Linux version ...`) names Rulidot's version and the commit of
-this repository the kernel was built from, where upstream's has a `+`: `7.3.8-rulidot-<version>` when the commit
-has a tag `v<version>`, else `7.3.8-rulidot-<VersionPrefix>-g<12 hex digits of the commit>` (`VersionPrefix` of
-`Directory.Build.props`), with `-dirty` when `patches/`, `cpu/kw_emu.c` or `eng/build-kernel.sh` differ from that
-commit. So a build of the same sources at another commit of this repository differs from the committed file in that
-string. `LOCALVERSION` in the environment takes precedence (empty for `7.3.8` alone).
+The kernel's release (`uname -r`, and the banner's `Linux version ...`) names the commit of this repository the
+kernel was built from, where upstream's has a `+`: `7.3.8-rulidot-g<12 hex digits of the commit>`, with `-dirty`
+when `patches/`, `cpu/kw_emu.c` or `eng/build-kernel.sh` differ from that commit. It does not name Rulidot's
+version, which is decided when a release is made, after the kernel was built, and which a kernel outlives. So a
+build of the same sources at another commit of this repository differs from the committed file in that string. `LOCALVERSION` in the environment takes precedence (empty for `7.3.8` alone).
 
 ## Updating
 
