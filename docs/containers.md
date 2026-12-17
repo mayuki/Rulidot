@@ -269,6 +269,18 @@ machine boots on a disk in memory that holds the template, its init mounts and g
 and what the disk holds is saved, `templates/disk-KEY.kwsparse`, 9 MiB, by the kernel file and the size; the
 four last used are kept), and new disks and new volumes are made of that.
 
+That image is copied into a new disk file to file. Every start read its 9 MB into memory, of a helper process
+that has just started (8 ms for the read, and as much again for the memory's pages and for writing it out), and
+the machine is not made before its disks are: the template's load ran beside it and ended sooner, so a start
+waited for this. `KwsparseImage.OpenFile` reads the image's header and the blocks' indices and leaves the blocks
+in the file, and `WriteImageFile` copies each run of them with the system's own copy between files (Linux's
+`copy_file_range`: nothing of the data comes into the process), or reads and writes them where there is none
+(`RULIDOT_KWSPARSE_COPY=0` asks for that). By the marks of a helper's start, 15 runs of each in turns in the
+container tool's Native AOT spike: the grown image is there 0 ms after the start is asked for where it was 12,
+the disks are made after 15 ms where it took 24, and the machine is resumed 10 ms sooner. `run --rm` of
+`alpine:3.21` with `cat /etc/alpine-release`, process start to exit, 25 runs of each in turns: 168.8 ms (154 to
+209) where it was 176.1 (160 to 209). What is left of making the disk is 12 ms, of which 7 are the file's sync.
+
 Measured (4 cores, Release, the precompiled kernel, `alpine:3.21` with `cat /etc/alpine-release`; medians):
 
 | | Before | Templates off | Templates |
