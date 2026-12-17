@@ -49,7 +49,9 @@ public class PrecompiledKernelTests
 
     /// <summary>
     /// crossgen2 compiles no method that asks for aggressive optimization, and a saved assembly asks for it on the
-    /// functions it splits for the JIT: the copy that is precompiled asks for none, and is otherwise the same file.
+    /// functions it splits for the JIT: the copy that is precompiled asks for it on none of them, and is otherwise
+    /// the same file. It still asks for it on the methods that say they are the JIT's alone (the interpreter's forms,
+    /// whose code in an image is slower and stays: KernelPrecompiler.JitOnly), which are then not in the image.
     /// </summary>
     [Fact]
     public void TheCopyThatIsPrecompiledAsksForNoAggressiveOptimization()
@@ -70,18 +72,35 @@ public class PrecompiledKernelTests
                     .Where(m => (m.ImplAttributes & MethodImplAttributes.AggressiveOptimization) != 0)
                     .Select(m => md.GetString(m.Name))];
             }
+            // (the methods that say they are the JIT's alone: the interpreter's forms, which the kernel's CPU in the
+            // saved assembly has, and what they share)
+            static string[] JitOnly(string path)
+            {
+                using var pe = new PEReader(File.OpenRead(path));
+                var md = pe.GetMetadataReader();
+                return [.. md.MethodDefinitions.Select(md.GetMethodDefinition)
+                    .Where(m => m.GetCustomAttributes().Any(a => md.GetCustomAttribute(a).Constructor is { Kind: HandleKind.MethodDefinition } c
+                        && md.GetTypeDefinition(md.GetMethodDefinition((MethodDefinitionHandle)c).GetDeclaringType()) is var t
+                        && $"{md.GetString(t.Namespace)}.{md.GetString(t.Name)}" == KernelPrecompiler.JitOnly))
+                    .Select(m => md.GetString(m.Name))];
+            }
             var before = Asking(copy);
+            var kept = JitOnly(copy);
             // (the kernel's entry and process creation are split, whatever else is)
             Assert.Contains("_start", before);
             Assert.Contains("kernel_clone", before);
-            Assert.Equal(before.Length, KernelPrecompiler.ClearAggressiveOptimization(copy));
-            Assert.Empty(Asking(copy));
+            // (the repository's saved assembly holds the kernel's CPU, and its interpreter's forms)
+            Assert.Contains("Form_Ld64", kept);
+            Assert.Contains("GoOn", kept);
+            Assert.All(kept, name => Assert.Contains(name, before));
+            Assert.Equal(before.Length - kept.Length, KernelPrecompiler.ClearAggressiveOptimization(copy));
+            Assert.Equal(kept.Order(), Asking(copy).Order());
             Assert.Equal(new FileInfo(saved).Length, new FileInfo(copy).Length);
             // Nothing else of the file changed: the flag is one bit of each of those methods' rows
             byte[] a = File.ReadAllBytes(saved), b = File.ReadAllBytes(copy);
             int bits = 0;
             for (int at = 0; at < a.Length; at++) bits += int.PopCount(a[at] ^ b[at]);
-            Assert.Equal(before.Length, bits);
+            Assert.Equal(before.Length - kept.Length, bits);
             Assert.Equal(0, KernelPrecompiler.ClearAggressiveOptimization(copy));
         }
         finally
