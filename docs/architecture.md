@@ -1477,22 +1477,41 @@ library is loaded then, and the kernel's first request for random bytes is that 
 In one process (`eng/start-bench.cs machines --precompile`, four runs of each in turns) the first machine took
 357, 320, 348 and 292 ms before and 327, 280, 282 and 288 ms now, and a machine after it as long as before.
 
+**A new CPU's engine is not emptied again.** `kw_cpu_init` made the CPU's engine and then reset it, as the contract
+asks, and the reset forgot the engine's code: it emptied and filled again tables that the new engine had just filled or
+had not touched yet, a table of the host's of a page's code by slot (8 MiB of references), the slots (4 MiB) and the
+jump cache (8 MiB). By probes in the Native AOT executable `kw_cpu_init` took 9.5 ms of a boot, 5.4 of them that reset
+(3.6 the first touch of the 8 MiB table). A reset of a CPU whose engine is made for it there leaves the engine as it
+is, since a new engine's tables are what forgetting its code leaves (`KernelCpu.Seat.ResetCore`); a CPU that has run
+forgets its code as before. It is the same for `kw_host_reset`, which a restored kernel's `kw_resume` calls for a CPU
+whose engine it makes, and for every CPU of an SMP kernel.
+
+The same commands, main against this, 21 runs of each in turns (medians):
+
+| | Before | Now |
+|---|---|---|
+| Native AOT, base shell, process start to exit | 97.7 ms | 90.6 ms |
+| Native AOT, the default machine | 135.2 ms | 130.6 ms |
+| By the kernel's log: from the root file system mounted to the CPU ready | 10.6 ms | 5.0 ms |
+| By the kernel's log: `/init` | 19.6 ms | 13.7 ms |
+| By the kernel's log: the first program | 64.0 ms | 59.3 ms |
+
+In one process (`eng/start-bench.cs machines --precompile`, three rounds in turns) a machine after the first took 86,
+92 and 81 ms before and 84, 86 and 79 now, and a restore 30, 30 and 30 ms before and 25, 28 and 25 now.
+
 **What is left**, by what it would gain:
 
 - The code that a start runs once. A third of a boot's time in user space is translating blocks that run a few
   times, and a restored machine translates again what the saved one had. Translations kept across the machines
   of a process (the base's BusyBox is the same pages in each) or with a snapshot would take most of that; the
   engine's code is made for one engine's tables and addresses today (guest-cpu-engine.md).
-- The CPU engine's tables: its jump cache and data TLBs are 10 MiB that every engine fills with ones when it
-  starts (an entry that is all ones matches no address), and its table of slots 4 MiB that it clears. By the
-  kernel's own log the CPU is ready 8 to 10 ms after the root file system is mounted, in the Native AOT
-  executable: the engine is made, which fills the tables, and then reset as `kw_cpu_init` asks, which empties
-  its code and fills them again (`FlushCode`; samples of a start at that moment are in the engine's making or
-  in that reset, in a fill). Filling once is the first thing to try. Zero would do as well as ones
-  for every entry but the first of each table (no address that selects another entry is zero), and would leave
-  the memory untouched until an entry is filled; the places that tell an empty entry by its ones (the lists of
-  filled entries that a flush walks) would have to learn it. The memory asks for huge pages, so the first entry
-  that is filled brings 2 MiB with it either way (without them the same start has its CPU ready 2 to 4 ms later).
+- The CPU engine's tables: its jump cache and data TLBs are 10 MiB that every engine fills with ones when it is
+  made (an entry that is all ones matches no address), 2.8 ms of `kw_cpu_init`'s 3.4 in the Native AOT
+  executable, most of it the memory's first touch. Zero would do as well as ones for every entry but the first of
+  each table (no address that selects another entry is zero), and would leave the memory untouched until an entry
+  is filled; the places that tell an empty entry by its ones (the lists of filled entries that a flush walks)
+  would have to learn it. The memory asks for huge pages, so the first entry that is filled brings 2 MiB with it
+  either way (without them the same start has its CPU ready 2 to 4 ms later).
 - What a Native AOT process does before the kernel runs, 17 ms now: 5 are the runtime's start and the command
   line; 3 the instance (the data copied, the function table filled); 2 the imports, where the stubs of the
   imports nobody answers are expression trees, which such a process interprets; and the first call of a

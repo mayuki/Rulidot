@@ -1842,7 +1842,9 @@ functions call the imports themselves.
 **The engine's end** (`KernelCpu.Seat.Imports`) is the whole contract:
 
 - `kw_cpu_init` clears the block and leaves the CPU as new: nothing known of any address space, no code, every
-  optional part of the instruction set. A kernel built with another version of the contract is refused there.
+  optional part of the instruction set. A kernel built with another version of the contract is refused there. A
+  CPU whose engine is made there (or in `kw_host_reset`) is as new already, and its engine's tables are not emptied
+  again.
 - `kw_run` is what the rewritten run loop was. `kw_set_pgd` stores the page table's root and takes the address
   space (what the engine knew of the one that leaves is kept, as before); `kw_flush_tlb_all` and
   `kw_flush_tlb_range` drop what they name; `kw_clear_reservation` closes the monitor (which every entry of a run
