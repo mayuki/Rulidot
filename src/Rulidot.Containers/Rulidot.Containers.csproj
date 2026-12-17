@@ -13,6 +13,8 @@
   <ItemGroup>
     <!-- The guest agent's shell scripts (LF line ends whatever the checkout has; the loader drops CRs too) -->
     <EmbeddedResource Include="Sandboxes\Agent\*.sh" LogicalName="agent/%(Filename)%(Extension)" />
+    <!-- The agent's program of the guest's, as eng/build-rulidoc.sh builds it from Sandboxes/Agent/rulidoc.c -->
+    <EmbeddedResource Include="Sandboxes\Agent\rulidoc" LogicalName="agent/rulidoc" />
   </ItemGroup>
 
   <ItemGroup>

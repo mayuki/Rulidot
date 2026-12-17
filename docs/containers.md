@@ -206,8 +206,9 @@ A sandbox is a `LinuxMachine` built for one container:
 
 **As built in milestone 2** (`Sandboxes/Sandbox.cs`), simpler than the above until the erofs layers come:
 
-- The bundled initramfs as it is, with `kw.root=base`; the agent's two scripts (`Sandboxes/Agent/agent.sh` and
-  `exec.sh`, embedded resources) are written to `/run/kw-ctr/` over kwtty after the boot, not appended as a cpio.
+- The bundled initramfs as it is, with `kw.root=base`; the agent (`Sandboxes/Agent/rulidoc`, a program of the
+  guest's built from `rulidoc.c`, and `agent.sh` for what goes by tar; embedded resources) is written to
+  `/run/kw-ctr/` over kwtty after the boot, not appended as a cpio (The guest agent, below).
 - One disk, the container's `rw.img`: the data disk template (ext4, label `kwdata`) made 16 GiB sparse. The base
   `init` mounts it on `/data` and grows the file system to the file (`kwbox growfs`). The image's layers are
   unpacked into `/data/rootfs` at the first start: the host decompresses each layer and streams the plain tar into
@@ -241,7 +242,7 @@ container of that shape resumes the saved machine instead of booting:
   of a machine with a placeholder always does), so the resumed kernel holds no page of the disk and reads the
   other's content when it first asks. The disk of an image's layers has one size for every image (1 TiB, of which
   the layers take the start and the rest reads as zeros), so that images share a template.
-- **What is in it**: the machine as it is once the agent's scripts are in `/run/kw-ctr`, with its network up (the
+- **What is in it**: the machine as it is once the agent is in `/run/kw-ctr`, with its network up (the
   address is the same in every sandbox, and so is the MAC). The container's disk is not mounted in it: the base's
   init found no disk labelled `kwdata` in the placeholder. After the restore the agent mounts it (`agent data DEV`:
   the init's own steps, `noatime,commit=1`, the file system grown to the disk, the dirty expiry), and everything
@@ -408,29 +409,58 @@ the numbers.
 
 ### The guest agent
 
-The first agent is shell, on the base initramfs's BusyBox, in `/kw/ctr/`, run over kwtty as root. The pieces it uses
-are the ones verified above.
+The agent is `rulidoc`, rulidot-container (the c is runc's): the low-level part of Rulidot's container runtime, in
+the guest, where `Rulidot.Containers` on the host is the high-level part. It is `Sandboxes/Agent/rulidoc.c`, run
+over kwtty as root on the base initramfs: a static AArch64 program without a C library, built by a compiler alone
+(`eng/build-rulidoc.sh`, clang with ld.lld or gcc for AArch64; 28 KiB), which the repository carries built and
+`Rulidot.Containers` embeds. It does with system
+calls what a container runtime's low-level part does (mounts, namespaces, the root, the user), in one process. The
+binary holds the hash of the source it was built from (`rulidoc version`), and `TheRepositorysRulidocIsBuiltFromItsSource`
+says when it is stale; a template's key has the binary's hash, so a new build makes new templates. What goes by tar
+(a root unpacked from layers that are not erofs images, and copying into and out of a container that is not
+running) stays shell, on the base's BusyBox (`agent.sh`). Its commands:
 
-- **`start`** is the container's main process. kwtty's OPEN carries the arguments (entrypoint and command, so no
-  shell quoting) and the environment exactly; the spec (user, working directory, hostname, mounts, rlimits) is in
-  files of the generated initramfs. It assembles the root (loop devices, erofs, ext4, overlay), mounts the volumes
-  and the bind mounts (`kwbox 9p` for host directories) and `tmpfs` mounts into it, fills an empty new volume from
-  the image's content at its path (Docker's copy-up), writes `/etc/hosts`, `/etc/hostname` and
-  `/etc/resolv.conf`, extracts the archives that were copied in before the start, then
-  `exec unshare -m -u -i -p -f /kw/ctr/init "$@"`.
-- **`init`** (PID 1 of the new PID namespace until it execs) mounts `proc`, `sysfs`, a `tmpfs` `/dev` with the
-  standard device nodes, `devpts`, `/dev/shm` and `mqueue` in the root, moves the root onto `/`
-  (`mount --rbind R R; cd R; mount --move . /`), raises `RLIMIT_NOFILE` to 1,048,576, and execs the entrypoint
-  under `chroot` in the working directory, as the image's or the request's user. The entrypoint is then PID 1, as
-  in Docker. The user is set from inside the new root with the base's BusyBox, copied into the container's `/dev`
-  tmpfs (`/dev/.kw/busybox`, so the image needs no shell of its own): `exec.sh` resolves `USER[:GROUP]` or
-  `UID[:GID]` against the image's `/etc/passwd` and `/etc/group` as Docker does (exit code 126 and Docker's message
-  for an unknown user, 127 for a command not in `PATH`), sets `HOME` from the user, then runs
-  `nsenter -F -S UID -G GID -- CMD` under `env -i` with exactly the container's environment. (BusyBox `setpriv`
-  lacks `--reuid`.) Supplementary groups are cleared, not set from `/etc/group` (milestone 7).
-- **Exec** is `nsenter -t PID -m -u -i -p -r -- /dev/.kw/busybox sh /dev/.kw/exec.sh ...` over a kwtty session of
-  its own: the same `exec.sh` as the main process, so the user, working directory and environment follow the same
-  rules.
+- **`prepare`**: what a container's machine needs before the container's process runs, in one call. The host
+  collects it as it is asked for (`Sandbox.SetupAsync`, `MountAsync`, the disks of `BootAsync`) and sends it with
+  the root's step when the root is asked for (`PrepareRootAsync`), a step a line on stdin: the container's disk on
+  `/data` where the machine was resumed from a template (as the base's init mounts it at a boot: `noatime,commit=1`,
+  discard if the device has it, the file system grown to the disk with `EXT4_IOC_RESIZE_FS`, the dirty expiry), the
+  volumes' disks (a new one emptied and marked for copy-up), the hosts, hostname and resolv.conf (and the
+  container's address on the machine's loopback, by rtnetlink), the mounts' list, and the root: kept when it is
+  the image's from before, else the image's layers on loop devices (`LOOP_CONFIGURE`), erofs, and the overlay. It
+  says what became of the root; a step that fails ends it with the step's exit code and a message the host words.
+- **`start`** is the container's main process (kwtty's OPEN carries the arguments, so no shell quoting, and the
+  environment exactly). It makes the mount, UTS, IPC and PID namespaces and forks the container's init, which
+  mounts `proc`, `sysfs`, a `tmpfs` `/dev` with the standard device nodes, the machine's `devpts`, `/dev/shm` and
+  `mqueue` in the root, binds the hosts files and the container's mounts in (a new volume first gets what the
+  image has at its path, Docker's copy-up, by the base's `cp -a`), raises `RLIMIT_NOFILE` to 1,048,576, moves the
+  root onto `/` (`mount --rbind R R; cd R; mount --move . /; chroot .`) and execs the command in its working
+  directory as the user: `USER[:GROUP]` or `UID[:GID]` resolved against the image's `/etc/passwd` and `/etc/group`
+  as Docker does (exit code 126 and Docker's message for an unknown user, 127 for a command not in `PATH`),
+  `HOME` from the user, no supplementary groups, exactly the container's environment. The command is then PID 1 of
+  its namespace, as in Docker; `start` waits for it and ends as it ends (by the same signal, or with its exit code).
+- **`init-pid`**: the host's `docker start` returns once the container's command runs. `start` learns that from a
+  pipe whose end the init's exec closes, and puts the init's PID in `/run/kw-ctr`, where `init-pid` is woken by
+  inotify (it was a shell loop that looked every 5 ms).
+- **Exec** (`rulidoc exec PID ...`, over a kwtty session of its own) enters the namespaces of the container's init
+  and its root, forks into its PID namespace, and runs the command as `start` does.
+- The base's BusyBox is still copied into the container's `/dev` tmpfs (`/dev/.kw/busybox`): the host runs it in
+  the container for `docker cp` into and out of a running container and for `top`.
+
+Before it the agent was shell on the base's BusyBox (`agent.sh` and `exec.sh`): every `mount`, `mknod`, `ln`,
+`cp` and `awk` a process, some 65 for a container's start, and every call of the agent a shell that reads the
+script. In a machine resumed from a template the guest's code is not translated yet, and a process takes 1.9 ms
+there whatever its program (a static program of 7.8 KB and BusyBox of 1.1 MB alike): the agent's calls were 68 ms
+of the guest's time from its first to the container's command, and a spike that did `start`'s work in one process
+took 3.4 ms where the shell took 39 (15 runs of each in a restored machine). By the marks of a helper's start
+(21 runs), the agent's part of a container's start is now the `prepare` call, 19 ms, and 14 ms from the main
+process's spawn to its init running the command. In the container tool's Native AOT spike, before and after in
+turns, medians: `run --rm alpine:3.21 cat /etc/alpine-release` 114.3 ms (101 to 150, 31 runs) where it was 189.0
+(162 to 233), redis:7-alpine's first PONG 187.2 ms (158 to 234, 15 runs) where it was 263.8 (239 to 320), and
+`exec` of `true` in a running container 23.1 ms (18 to 26, 21 runs) where it was 30.1 (23 to 38). C without a C
+library was chosen over the other ways to have a program in the guest because what costs is a process's start,
+not its size: a runtime that starts with the program (Go's, .NET's, also with Native AOT) is paid at every call.
+
 - **Signals.** `docker stop` sends the image's `StopSignal` (SIGTERM by default) to the container's PID 1
   (`kill -SIG PID` over kwtty), waits the timeout, sends SIGKILL, and if the main process still has not ended the
   host powers the machine off. When the main process ends, kwtty reports its exit status (or signal: exit code
@@ -443,18 +473,16 @@ are the ones verified above.
   architecture.md, vsock and guest programs): the size from `ConsoleSize` (80x24 without one), `TERM=xterm` added
   as Docker adds it unless the environment sets `TERM`. `init` bind-mounts the machine's `/dev/pts` into the root
   (Docker's options there too: `gid=5,mode=620,ptmxmode=666`), so the terminal kwtty opened is the container's
-  `/dev/pts/0`; a new devpts instance (the fallback) would not show it. kwtty's session leader is the agent's
-  shell, so `exec.sh` runs the program under `setsid -c` when its stdin is a terminal: the program leads a session
-  of its own with the terminal as its controlling one, and Ctrl-C reaches it (and not the agent's shell, which
-  would otherwise end the session with exit code 4).
+  `/dev/pts/0`; a new devpts instance (the fallback) would not show it. kwtty's session leader is the agent, so
+  the agent runs the program in a session of its own when its stdin is a terminal (`setsid`, `TIOCSCTTY`): the
+  program leads it with the terminal as its controlling one, and Ctrl-C reaches it (and not the agent, which
+  would otherwise end the session).
 
-What shell cannot do well: supplementary groups and capability sets for the user (`nsenter -S/-G` would set uid and
-gid only; Docker also sets the user's groups from the image's `/etc/group` and a default capability set), seccomp
-profiles, and anything that needs a long-lived process watching the container (health checks run from the host,
-so this is not urgent). Two candidates replace it later, behind the same host interface: crun with an OCI runtime
-spec generated on the host (not yet run in the guest), or an agent of our own in C#, built with Native AOT for
-linux-arm64 (`eng/build-guest-aot.sh` already cross-builds one; such a program starts in well under a second in the
-guest).
+What the agent does not do yet: supplementary groups and capability sets for the user (Docker also sets the
+user's groups from the image's `/etc/group` and a default capability set), seccomp profiles, and anything that
+needs a long-lived process watching the container (health checks run from the host, so this is not urgent). Each
+is a few system calls in `rulidoc` now where it was out of a shell's reach; crun with an OCI runtime spec generated
+on the host remains the other way (not yet run in the guest).
 
 ### Networking
 
