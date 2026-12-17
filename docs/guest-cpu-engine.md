@@ -925,6 +925,38 @@ misses: a pc found by a call's return address and a shorter record might take a 
 with shadow stacks and arm64 have their own forms of, which were not run here); *the words of a block and what it read beside them* (the arena, 28 MB: needed to compare a block with its
 page).
 
+**The interpreter of code that is not hot yet, counted.** In the SDK's script it runs 34 M instructions in 4.8 M
+stretches, and the run loop starts it 3.4 M times: 2.3 M times where a block has left for code that has none yet,
+with a block again behind the stretch (every block that is made was reached seven times so before), and 1.2 M
+times behind another stretch, in another page. It decodes 14 M instructions, where 6 M are all there are: it keeps
+the decoded form of 512 pages (10 MiB), which the script's 14,700 pages of code take from one another 161,000
+times. With 2,048 pages kept it decodes 9.8 M, with 8,192 the 6 M: for 40 and 160 MiB more at the peak.
+
+- **A page whose decoded form is taken keeps its slot** (`LoseOps`), where the engine makes blocks: only the loop
+  of an engine that makes none goes on into a page by what it knew of its ops. Emptied, the slot was one that the
+  page's blocks left generated code for, to have it filled again: 148,000 times in the script, 123,000 of them
+  for a page with blocks. Slots filled: 371,000 to 250,000 in the script, 134,000 to 102,000 in Node.js's, 1.03 M
+  to 0.92 M in the browser's; `Refill` and `LoseOps` 0.15 s of CPU to 0.05.
+
+Tried, measured and not kept:
+
+- *What was hot at another address of its page is hot at once* (a bit an instruction of the page of guest memory,
+  set where a block is made; a program started again has its libraries elsewhere and counts from nothing): 17%
+  fewer instructions interpreted and 15% fewer stretches, but 6 to 9% more blocks, and 20 to 27 MiB more at the
+  peak for a time that the runs cannot tell apart. The time is as flat here as it is across the thresholds
+  (Machine code of hot code only, above).
+- *The ops made last, by their words* (16,384 of them: three decodes in four are of a word that it has, two in
+  three in Node.js's script): the decoder's 0.60 s became 0.25, and the look into the memo cost 0.63. What is
+  interpreted is code that the host's caches do not hold, and neither do they hold a table that is asked about it.
+- *Decoding on to the next branch* when the loop comes to an instruction without its op, for which it leaves once
+  an instruction: the loop, its caller and the decoder together 1.71 to 1.79 s before and 1.80 with it.
+- *The loop going on into another page*, as the engine that makes no blocks has it: not tried. It would save the
+  run loop's part of 1.2 M starts, some 0.1 to 0.2 s, and wants the counts of a page where the loop finds them
+  without the engine.
+
+So what the tier costs is what it does: 0.8 to 0.9 s to run instructions that are new to the host's caches and
+its branch predictor (26 ns each), 0.6 s to decode them, and 0.8 s around the 3.4 M starts.
+
 ### Tested
 
 - **Against Unicorn, instruction by instruction** (`eng/a64x --fuzz`): tests of one to eight instructions, random

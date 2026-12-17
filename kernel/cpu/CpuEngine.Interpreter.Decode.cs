@@ -230,6 +230,11 @@ public sealed unsafe partial class CpuEngine
     private void LoseOps(SourcePage of)
     {
         of.Ops = 0;
+        // Only the loop that goes on from page to page by what it knew of them holds a page's ops by its slot: an
+        // engine that makes no blocks. With blocks the interpreter asks for a page's ops whenever it starts in it
+        // (OpsOf), and an emptied slot is one that the page's blocks have to leave generated code for, to have it
+        // filled again: two slots in five of a compiler run were filled for nothing but this.
+        if (_reached == null) return;
         foreach (PageCode p in of.Codes)
         {
             int index = (int)(p.Vpage & (SlotCount - 1));
