@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Micro-benchmarks of the guest CPU engine's own work (BenchmarkDotNet): making blocks, finding them, checking
+    them, telling other CPUs of new code; their time and what they allocate. Not part of the solution, as eng/a64x
+    is not: see README.md.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <RootNamespace>CpuBench</RootNamespace>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\kernel\cpu\Rulidot.Kernel.Cpu.csproj" />
+  </ItemGroup>
+</Project>

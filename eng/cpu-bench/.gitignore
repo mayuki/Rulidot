@@ -1,0 +1,4 @@
+bin/
+obj/
+.bdn/
+BenchmarkDotNet.Artifacts/

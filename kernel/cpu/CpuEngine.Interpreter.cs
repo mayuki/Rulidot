@@ -106,8 +106,11 @@ public sealed unsafe partial class CpuEngine
         _tlbIndexMask = (long)(Opt.TlbEntries - 1) << 4;
         // (machine code: made the first time, or once code has been reached so often, CpuEngineOptions.NativeHot)
         int nativeHot = !_managed && !Arm && _whole && _vm is null ? Opt.NativeHot : 0;
-        _tiered = _il is not null ? Opt.IlHot > 0 : nativeHot > 0;
-        _hotLess1 = (ushort)(Math.Clamp(_il is not null ? Opt.IlHot : nativeHot, 1, BlockThere - 1) - 1);
+        int hot = _il is not null ? Opt.IlHot : nativeHot;
+        _tiered = hot > 0;
+        // (a page's counts are a byte each up to 256 arrivals, the kernel's for blocks made as CIL, and two above)
+        _wideHeat = hot > 0x100;
+        _hotLess1 = Math.Clamp(hot, 1, _wideHeat ? BlockThere - 1 : 0x100) - 1;
     }
 
     /// <summary>
@@ -411,7 +414,7 @@ public sealed unsafe partial class CpuEngine
     /// that is run from its word (<see cref="One"/>): the instructions without a form of the loop's, and every load
     /// or store that finds no entry of the TLB for its bytes, which One fills, or finds to be a fault.
     /// </remarks>
-    private int Interpret(ulong* x, PageCode page, int count, ushort[]? heat, out Left left)
+    private int Interpret(ulong* x, PageCode page, int count, byte[]? heat, out Left left)
     {
         byte* state = _state, source = page.Source;
         left = Left.Done;
@@ -427,7 +430,8 @@ public sealed unsafe partial class CpuEngine
         lap.ToPc = (nint)(pc & ~0xFFFUL) - (nint)source;
         lap.ToOp = (nint)OpsOf(page) - ((nint)source << 2);
         lap.Mask = (ulong)_tlbIndexMask;
-        lap.Hot = _hotLess1;
+        lap.Hot = (ushort)_hotLess1;
+        lap.WideHeat = _wideHeat;
         lap.Alone = _alone;
         lap.Shared = Opt.Peers is not null;
         lap.More = 0;
@@ -450,7 +454,7 @@ public sealed unsafe partial class CpuEngine
         }
         lap.Left = count;
         bool ownJumps = lap.Plain && Opt.OwnJumps, threaded = lap.Plain && _threaded;
-        fixed (ushort* reached = heat)
+        fixed (byte* reached = heat)
         {
             lap.Heat = reached;
             while (true)
@@ -530,12 +534,13 @@ public sealed unsafe partial class CpuEngine
         public nint ToPc, ToOp;
         public ulong Mask;      // the TLB's index, in an address shifted by 8
         public ulong Target;    // where a branch was taken to, and the pc when the loop is done
-        public ushort* Heat;    // PageCode.Heat, or null
+        public byte* Heat;      // PageCode.Heat, or null
         public Reached* Pages;  // (an engine that makes no blocks) the pages of code the loop may go on in, or null
         public int Left;
         public uint F;          // NZCV (N 8, Z 4, C 2, V 1)
         public int More;        // stretches after the first
         public ushort Hot;
+        public bool WideHeat;   // a count of Heat is two bytes (CpuEngine.BlockThere)
         public bool Plain;      // the engine makes no blocks and counts no code: a branch inside the page is the loop's own
         public bool Alone;      // the engine makes no blocks
         public bool Jump;       // the instruction at At has run, from its word, and branched to Target
@@ -1552,7 +1557,7 @@ public sealed unsafe partial class CpuEngine
         {
             // On with the next where that is in this page, has no block and is not to have one now, and nothing
             // waits for the run loop (which counts as this does: Heat)
-            ushort* heat = lap->Heat;
+            byte* heat = lap->Heat;
             if (heat == null)
             {
                 // (an engine that makes no blocks goes on in the page, unless something waits for the run loop)
@@ -1560,9 +1565,10 @@ public sealed unsafe partial class CpuEngine
             }
             else
             {
-                ushort* reached = heat + ((int)(target >> 2) & 0x3FF);
-                if (*reached >= lap->Hot || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) goto back;
-                ++*reached;
+                // (a count is a byte, or two: CpuEngine.BlockThere)
+                int at = (int)(target >> 2) & 0x3FF, reached = lap->WideHeat ? ((ushort*)heat)[at] : heat[at];
+                if (reached >= lap->Hot || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) goto back;
+                if (lap->WideHeat) ((ushort*)heat)[at] = (ushort)(reached + 1); else heat[at] = (byte)(reached + 1);
             }
             goto on;
         }

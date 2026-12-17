@@ -340,7 +340,7 @@ internal unsafe sealed class Arm64Translator : ITranslator
             }
             return new CpuEngine.Block
             {
-                InterpCount = run, FirstWord = *(uint*)(_source + (pc & 0xFFF)),
+                InterpCount = run,
                 SourceAt = _e.ArenaAdd(new ReadOnlySpan<uint>(_source + (pc & 0xFFF), run)),
             };
         }
@@ -410,7 +410,7 @@ internal unsafe sealed class Arm64Translator : ITranslator
         a.Kind = Own;
         Behind(pc, charged);
 
-        var block = new CpuEngine.Block { Entry = (nint)_entry, Count = _count, FirstWord = _insn[0] };
+        var block = new CpuEngine.Block { Entry = (nint)_entry, Count = _count };
         for (int g = 0; g < 32; g++) block.Refers |= (ulong)Math.Min(_refers[g], 3) << 2 * g;
         block.SourceAt = _e.ArenaAdd(_insn.AsSpan(0, _count));
         block.DepsAt = _e.ArenaAdd([]);
@@ -564,7 +564,8 @@ internal unsafe sealed class Arm64Translator : ITranslator
     {
         byte* at = a.P;
         int index = _e.Sites.Count;
-        _e.Sites.Add(new CpuEngine.Site { PatchAt = patchAt != 0 ? patchAt : (nint)at, GuardAt = guardAt, Target = target, CondAt = condAt });
+        _e.Sites.Add(new CpuEngine.Site { PatchAt = patchAt != 0 ? patchAt : (nint)at, GuardAt = guardAt, Target = target });
+        _e.SiteConds.Add(condAt);
         a.MovI(S0, (ulong)index);
         a.B(_x.ExitLinkCommon);
         return at;

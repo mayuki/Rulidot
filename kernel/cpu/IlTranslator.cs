@@ -642,7 +642,7 @@ internal sealed unsafe partial class IlTranslator
             }
             return new CpuEngine.Block
             {
-                InterpCount = run, FirstWord = *(uint*)(_source + (pc & 0xFFF)),
+                InterpCount = run,
                 SourceAt = _e.ArenaAdd(new ReadOnlySpan<uint>(_source + (pc & 0xFFF), run)),
             };
         }
@@ -743,7 +743,7 @@ internal sealed unsafe partial class IlTranslator
         EmitTicks += Stopwatch.GetTimestamp() - t0;
         RegionBodies += _bodies.Count;
 
-        var block = new CpuEngine.Block { Count = head.Count, FirstWord = head.Words[0], Method = dm };
+        var block = new CpuEngine.Block { Count = head.Count, Method = dm };
         if (compile)
         {
             nint entry = block.Entry = Compile(dm);

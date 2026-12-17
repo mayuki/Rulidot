@@ -401,7 +401,7 @@ internal unsafe sealed partial class Translator : ITranslator
             }
             return new CpuEngine.Block
             {
-                InterpCount = run, FirstWord = *(uint*)(_source + (pc & 0xFFF)),
+                InterpCount = run,
                 SourceAt = _e.ArenaAdd(new ReadOnlySpan<uint>(_source + (pc & 0xFFF), run)),
             };
         }
@@ -522,7 +522,7 @@ internal unsafe sealed partial class Translator : ITranslator
         }
         ToHot(hot);
 
-        var block = new CpuEngine.Block { Entry = (nint)_entry, Count = _count, FirstWord = _insn[0] };
+        var block = new CpuEngine.Block { Entry = (nint)_entry, Count = _count };
         for (int g = 0; g < 32; g++) block.Refers |= (ulong)Math.Min(Refers[g], 3) << 2 * g;
         block.SourceAt = _e.ArenaAdd(_insn.AsSpan(0, _count));
         block.DepsCount = _deps.Count / 2;

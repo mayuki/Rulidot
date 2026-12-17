@@ -231,7 +231,7 @@ public sealed unsafe partial class CpuEngine
         foreach (PageCode p in of.Codes)
         {
             int index = (int)(p.Vpage & (SlotCount - 1));
-            if (_slotPage[index] == p) Slot(index) = 0;
+            if (Slot(index) == p.Id) Slot(index) = 0;
             if (_reached != null && _reached[p.Vpage & (ReachedPages - 1)] is { } r && r.Source == p.Source) _reached[p.Vpage & (ReachedPages - 1)].Id = 0;
         }
     }

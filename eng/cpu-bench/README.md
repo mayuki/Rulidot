@@ -1,0 +1,30 @@
+# cpu-bench: micro-benchmarks of the guest CPU engine
+
+`kernel/cpu` translates AArch64 user code to the host's machine code
+([docs/guest-cpu-engine.md](../../docs/guest-cpu-engine.md)). What it costs to run that code is measured with a guest
+(`eng/a64x`, the workloads in `eng/a64x/bench`); this project measures the engine's own work around it with
+BenchmarkDotNet: how long it takes and what it allocates on the runtime's heap. Not part of the solution, as
+`eng/a64x` is not. The engine makes machine code on x64 (Linux, Windows) and arm64 (Linux, Windows, macOS).
+
+```bash
+dotnet run -c Release -- --filter '*'                    # all of them (BenchmarkDotNet's options follow --)
+dotnet run -c Release -- --filter '*MakeBlocks*' --job short
+```
+
+The guest is code made by the benchmark (`GuestCode.cs`): pages of blocks of eight instructions, each of which ends
+in a branch to the next, 128 to a page. The engine is made as the kernel's host makes it (`KernelCpu`): it runs
+everything itself, and makes x64 code of code that has been reached eight times.
+
+| Benchmark | What it measures |
+|---|---|
+| `NewEngine.MakeAndDispose` | An engine made and let go, before it has made anything |
+| `MakeBlocks.MakeAll` | Every block of 1,024 pages made (131,072 blocks); `Hot=8` asks for each eight times, as code is counted till it is hot (`CpuEngineOptions.NativeHot`) |
+| `FindBlocks.FindAll` | A block that is made, found again: what the engine does at every way out of generated code (a page's slot, the block by its pc) |
+| `ChangedCode.ChangeAndBack` | A word of a block changes, the page is checked, the word changes back, the page is checked, the block is made again |
+| `AnnounceCode.CodeChanged` | New code announced on one of several CPUs (IC IVAU): the page checked, and the other engines told (`CpuEnginePeers`) |
+
+What the engine allocates as it runs a guest's workload is better seen in the workload itself: the host's
+`RULIDOT_PROFILE=1` prints the collections and what was allocated, `dotnet-gcdump` shows the heap by type, and an
+EventPipe trace with the runtime's GC events at the verbose level (`DOTNET_EnableEventPipe=1`,
+`DOTNET_EventPipeConfig=Microsoft-Windows-DotNETRuntime:0x1:5`) has what was allocated by type, in samples of
+100 KB, and why each collection came.

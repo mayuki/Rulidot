@@ -732,7 +732,8 @@ Two thirds of the blocks were of code reached fewer than eight times. An instruc
 differ by, up to 16; 64 (in a first form, which counted a jump's target twice) was 50 s. A loop of 400 `fork`s
 with `ls`, and `md5sum`, `awk`, `sort` and `gzip` in a row, take 3.0 to 3.4 s with 0, 8 or 16 alike. Not for arm64
 code so far (what the interpreter is given of a stretch comes from the x64 translator's tables) nor in a virtual
-machine. A page's counts are 2 KiB (47 MiB of the heap in this run), which is what the tier costs.
+machine. A page's counts were 2 KiB (47 MiB of the heap in this run), which is what the tier costs; they are a
+byte each now, 1 KiB (The engine's records, smaller, below).
 
 With it, and beside it:
 
@@ -775,6 +776,81 @@ so nearly all that was allocated is there), the code cache 210 MiB, and the runt
 150 MiB. `DOTNET_GCgen0size=0x1000000` took 120 MiB off the heap before these changes, at no cost in time; it is
 not among the settings the runtime documents, and `System.GC.ConserveMemory=7`, which is, changed nothing that
 the runs could tell.
+
+### The engine's records, smaller
+
+Of the runtime's heap at the end of the SDK's script (as `dotnet-gcdump` has it, after a collection: 224 MB) the
+engine's records of the code it had made were nearly 200 MB, and the arrays that they had grown out of were most
+of what the script allocated besides. Generated code, the run loop, the TLBs and the jumps between blocks allocate
+nothing, and the engine's translators reuse what they work in: what is allocated is a block's record and the
+places it is kept in, as code is made. Those are smaller now:
+
+- **A page's blocks by their pc** are an array of the blocks and a table of their places by the key of twelve bits
+  (a block's form and its instruction in the page), of open addressing and no more than half full
+  (`PageCode.TryGetBlock`). A dictionary and a list were 32 MB at the end of the script, with the dictionaries'
+  buckets and key collections, and 50 MB had been allocated for them; these are 10 and 25. A block that goes is
+  taken out of the array by the last one, which takes its place; the blocks that stand for a region of another
+  page (blocks made as CIL) are in a list of their own, and no key finds them.
+- **The blocks that a pc had before** (each unlinked one's entry jumps to the block that the pc has now, and is
+  made to jump to the next one when that is made) are the page's, by the key: the one block, as nearly every key
+  has, or a list. They were a chain through the blocks themselves, a field of every block for the one in forty
+  that has one; walking the list is faster too (`ChangedCode` below).
+- **A page's counts are a byte each** (`PageCode.Heat`), 1 KiB a page of code where they were 2: 55 MB at the end of
+  the script, 30 now. A count stops at the byte's last value, which also says that a block starts there, and the
+  interpreter goes back to the run loop at either, which makes the block where there is none: so a byte counts to a
+  block made at the 256th arrival, the kernel's threshold for blocks made as CIL. A block made after more arrivals
+  than that (the tests that want none made at all) has counts of two bytes.
+- **A block's record is 80 bytes**, for 96: its first instruction is the first of its words in the arena, and the
+  blocks that its pc had before it are the page's.
+- **The page that a slot holds, or held last**, is its id, in 4 MiB of address space of which the words of the slots
+  in use are touched, and the pages by their ids are an array as long as there are pages. It was an array of the
+  pages, 8 MiB on every CPU's heap, all of it in use from the first time the code cache was emptied on: in every
+  boot, when the vDSO's clock comes (`FlushCode`, which does not clear all slots any more either).
+- **A jump's site is 24 bytes** (`CpuEngine.Site`): the conditional branch that leads to it is arm64's alone, in a
+  list of its own. 17 MB of the heap where it was 22.
+- **The blocks' words are in chunks of 64 KiB**, for 1 MiB: as the sites' are, not of the large object heap, whose
+  allocations had the script end in a collection of the whole heap (its last one, at 40 s).
+- **The other CPUs are told of new code** (`CpuEnginePeers.Announce`, at every IC IVAU and `kw_flush_icache` with
+  `--cpus 2` and more) by an array that is made anew when an engine comes or goes: the keys of a
+  `ConcurrentDictionary` were a copy of them all, made under all of its locks, 96 bytes with two CPUs and 144
+  with eight.
+
+The SDK's script (`eng/a64x/bench/sdk-bench.sh`, Debian, `--mem 2048`, `-v`), the engine as it was (main, f63e38f)
+and as it is, three or four times each on four cores of a Xeon; both with the kernel compiled at the start (a copy
+of `unkernel.wasm` without its saved assembly, as for a CPU of other sources than the saved one), which allocates
+some 100 MiB of its own. On two CPUs (`--cpus 2`) two runs of each in turns:
+
+| | As it was | Now |
+|---|---|---|
+| The heap at the end of the script, after a collection | 224–235 MB, 0.74–0.78 M objects | 157–161 MB, 0.64–0.66 M objects |
+| Allocated in the run (`RULIDOT_PROFILE=1`) | 381–396 MiB | 311–315 MiB |
+| Collections in the run (an EventPipe trace) | 4, two of the whole heap, 210 ms | 3, one of the whole heap (at the start), 195 ms |
+| The host process's peak RSS | 994–1,075 MiB | 952–985 MiB |
+| The script's time | 47.7–56.2 s | 44.0–47.9 s |
+| Blocks made | 0.45–0.47 M | 0.45–0.46 M |
+| On two CPUs: the heap at the end | 327–339 MB | 235–240 MB |
+| On two CPUs: allocated, the peak RSS, the time | 615–626 MiB, 1,357–1,370 MiB, 54.0–55.5 s | 457–461 MiB, 1,344–1,350 MiB, 53.2–56.6 s |
+
+On two CPUs the engines made 0.62 to 0.66 M blocks, 319 to 338 MiB of code and stubs, which is much of the peak;
+the time is the same within what the runs differ by, and so are the shell's workloads (`os/shell-work.sh`,
+`os/shell-loops.sh` by `ab.py`, six and eight rounds: the medians a tenth either way, the least times alike).
+
+`eng/cpu-bench` has the engine's own work as micro-benchmarks (BenchmarkDotNet, 15 iterations, the same host):
+
+| | As it was | Now |
+|---|---|---|
+| `MakeBlocks`: 131,072 blocks made | 137.9 ms, 60.3 MB allocated | 111.9 ms, 40.4 MB |
+| The same, each asked for eight times (code counted till it is hot) | 180.7 ms, 62.3 MB | 168.6 ms, 41.4 MB |
+| `NewEngine`: an engine made and let go | 4.4 ms, 12.6 MB | 1.8 ms, 3.7 MB |
+| `AnnounceCode`: IC IVAU on one of two CPUs, of eight | 236 ns and 96 B, 348 ns and 144 B | 108 ns, 192 ns, nothing allocated |
+| `ChangedCode`: a block unlinked and made again | 22.0 µs, 256 B | 13.7 µs, 231 B |
+| `FindBlocks`: a block found by its pc | 9.9 ns | 9.3 ns |
+
+Not changed, since what they allocate does not come to much: the closures by which a virtual machine of KVM or the
+Windows Hypervisor Platform finds a range of its memory, when a CPU's engine is let go of; the copy of the address
+spaces' tables when macOS's virtual machine drops them all; and the methods and arrays that a block made as CIL
+allocates, which the JIT's 0.4 ms a block leaves unseen. Not run: an arm64 host but on an emulated CPU (the unit
+tests, `RULIDOT_CPU_HOST=arm64`), Windows and macOS, a virtual machine, Node.js and the browser.
 
 ### Tested
 
