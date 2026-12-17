@@ -135,10 +135,12 @@ first unconditional transfer, within a page), with no intermediate representatio
   page's slot first (below). A guest call is a host call and a guest return a host return, so the host predicts
   returns; other indirect branches go through a jump cache of 262,144 entries.
 - A load or store looks its page up in a software TLB inline (65,536 entries for reads and as many for writes; an
-  entry is the page's address and what to add). Accesses through one base register at small offsets, which is most
-  of them (a frame, an object), are checked once for their whole range by the first of them, for stores if one
-  of them is a store; the others only add (`Translator.Groups.cs`). A miss leaves generated code; the engine fills
-  the entry and comes back, or finds that the guest may not make the access and has the host raise the fault.
+  entry is the page's address and what to add, and an empty one is all ones, or the zero of the engine's new memory
+  where zero is no page that is looked up there: `CpuEngine.EmptyAtZero`, as for the jump cache). Accesses through
+  one base register at small offsets, which is most of them (a frame, an object), are checked once for their whole
+  range by the first of them, for stores if one of them is a store; the others only add (`Translator.Groups.cs`). A
+  miss leaves generated code; the engine fills the entry and comes back, or finds that the guest may not make the
+  access and has the host raise the fault.
 - A load or store whose bytes lie in two pages has no host address. Such an instruction runs alone, on a window
   of the engine's into which the bytes around the page boundary were copied; what it changed there goes to the two
   pages afterwards, byte by byte (`CpuEngine.Bounce`).
