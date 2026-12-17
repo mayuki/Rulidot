@@ -42,6 +42,7 @@
   <ItemGroup>
     <Compile Include="../../src/Rulidot.Cli/Program.cs" Link="Program.cs" />
     <ProjectReference Include="../../src/Rulidot/Rulidot.csproj" />
+    <ProjectReference Include="../../src/Rulidot.Audio/Rulidot.Audio.csproj" />
     <!-- The kernel's saved assembly: kept whole, and named for the host to find it (LinkedKernel) -->
     <Reference Include="$(_RulidotLinkedKernelName)" HintPath="$(_RulidotLinkedKernel)" />
     <TrimmerRootAssembly Include="$(_RulidotLinkedKernelName)" />

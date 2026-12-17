@@ -78,7 +78,7 @@ public class HostAudioTests
     {
         var backend = new FakeBackend();
         var log = new ConcurrentQueue<string>();
-        using var output = new HostAudioOutput(backend, new HostAudioOptions { Log = log.Enqueue }) { IdleClose = TimeSpan.FromMilliseconds(200) };
+        using var output = new HostAudioOutput(backend, new HostAudioOptions { Log = log.Enqueue, Trace = log.Enqueue }) { IdleClose = TimeSpan.FromMilliseconds(200) };
         ISoundSink sink = output;
         Assert.Equal(44100, sink.PreferredRate);
         Assert.Empty(backend.Opened);

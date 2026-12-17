@@ -21,7 +21,7 @@ public sealed class HostAudioOutput : ISoundSink, IAsyncDisposable, IDisposable
 
     private readonly IAudioBackend _backend;
     private readonly HostAudioOptions _options;
-    private readonly Action<string> _log;
+    private readonly Action<string> _log, _trace;
     private readonly PlaybackQueue _queue = new();
     private readonly ControlThread _control;
     private int _state; // Closed, Opening, Running, Failed
@@ -48,6 +48,7 @@ public sealed class HostAudioOutput : ISoundSink, IAsyncDisposable, IDisposable
         _backend = backend;
         _options = options;
         _log = options.Log ?? (_ => { });
+        _trace = options.Trace ?? (_ => { });
         _control = new ControlThread("rulidot-audio-output", _log);
     }
 
@@ -187,7 +188,7 @@ public sealed class HostAudioOutput : ISoundSink, IAsyncDisposable, IDisposable
         Volatile.Write(ref _pump, pump);
         _device = new DeviceInfo(format, stream.Latency);
         stream.Start(new RenderHandler(pump.Render));
-        _log($"[audio] {_backend.Name}: output {format.Rate} Hz, {format.Channels} ch, {stream.Latency.TotalMilliseconds:F0} ms");
+        _trace($"[audio] {_backend.Name}: output {format.Rate} Hz, {format.Channels} ch, {stream.Latency.TotalMilliseconds:F0} ms");
     }
 
     private void OnDeviceError(Exception ex)

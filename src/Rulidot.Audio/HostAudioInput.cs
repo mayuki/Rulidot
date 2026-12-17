@@ -19,7 +19,7 @@ public sealed class HostAudioInput : ISoundSource, IAsyncDisposable, IDisposable
 
     private readonly IAudioBackend _backend;
     private readonly HostAudioOptions _options;
-    private readonly Action<string> _log;
+    private readonly Action<string> _log, _trace;
     private readonly ControlThread _control;
     private SoundFormat? _format;              // the kernel's thread's
     private volatile CaptureReader? _reader;   // the running stream's, read on the kernel's thread
@@ -39,6 +39,7 @@ public sealed class HostAudioInput : ISoundSource, IAsyncDisposable, IDisposable
         _backend = backend;
         _options = options;
         _log = options.Log ?? (_ => { });
+        _trace = options.Trace ?? (_ => { });
         _control = new ControlThread("rulidot-audio-input", _log);
     }
 
@@ -106,7 +107,7 @@ public sealed class HostAudioInput : ISoundSource, IAsyncDisposable, IDisposable
         Volatile.Write(ref _pump, pump);
         _device = new DeviceInfo(device, stream.Latency);
         stream.Start(new CaptureHandler(pump.Capture));
-        _log($"[audio] {_backend.Name}: input {device.Rate} Hz, {device.Channels} ch, for the guest's {format}");
+        _trace($"[audio] {_backend.Name}: input {device.Rate} Hz, {device.Channels} ch, for the guest's {format}");
     }
 
     private void Close(long generation)

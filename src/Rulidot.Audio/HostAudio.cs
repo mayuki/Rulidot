@@ -58,6 +58,9 @@ public sealed record HostAudioOptions
     /// </summary>
     public TimeSpan TargetLatency { get; init; } = TimeSpan.FromMilliseconds(40);
 
-    /// <summary>The devices opened and closed, and what failed.</summary>
+    /// <summary>What failed: a device that cannot be opened, or one that went away.</summary>
     public Action<string>? Log { get; init; }
+
+    /// <summary>The devices opened, with their formats.</summary>
+    public Action<string>? Trace { get; init; }
 }
