@@ -80,10 +80,17 @@ internal sealed unsafe class X64Machine : IDisposable
     private int _faultedFor;
 
     private static readonly bool s_trace = Environment.GetEnvironmentVariable("RULIDOT_X64_TRACE") == "1";
+    // (diagnostics: RULIDOT_X64_PROFILE=1 counts where the guest's code was at the end of each slice, for the report)
+    private static readonly bool s_profile = Environment.GetEnvironmentVariable("RULIDOT_X64_PROFILE") == "1";
+    private readonly Dictionary<ulong, long> _samples = [];
+    // (diagnostics: RULIDOT_X64_SLICE=4 makes a slice four nanoseconds an instruction of the budget)
+    private static readonly double s_sliceFactor = Environment.GetEnvironmentVariable("RULIDOT_X64_SLICE") is { Length: > 0 } f ? double.Parse(f, CultureInfo.InvariantCulture) : 1;
 
     // (counters)
     public long Runs, SystemCalls, Answered, Faults, Fills, Mapped, GuestFaults, Kicks, Signals, Rechecks, StubsStarted;
     public long TicksInGuest;
+    private long OpsWaitTicks, OpsRuns, OpsCount;
+    private long WaitTicks, HereTicks, _lastEvent, RecheckTicks, StartTicks, RechecksPages;
 
     /// <summary>The state of the processor of a task of x86-64's that struct kw_regs has no room for: the FP state (XSAVE's).</summary>
     private sealed class TaskState
@@ -276,7 +283,9 @@ internal sealed unsafe class X64Machine : IDisposable
         {
             if (_stubs.Count < _most)
             {
+                long t0 = Stopwatch.GetTimestamp();
                 s = X64Stub.Start(_memoryFd, _spinUs);
+                StartTicks += Stopwatch.GetTimestamp() - t0;
                 StubsStarted++;
                 _stubs.Add(s);
                 _cleanFp ??= new ReadOnlySpan<byte>(FpArea(s, out int size), size).ToArray();
@@ -313,38 +322,45 @@ internal sealed unsafe class X64Machine : IDisposable
     /// <summary>The mappings of the address space that is the CPU's may all have changed.</summary>
     public void FlushAll()
     {
-        if (_active is { } s && s.Mapped.Count != 0) s.UnmapAll();
+        if (_active is { } s && s.Mapped.Count != 0) { s.UnmapAll(); AllUnmaps++; }
     }
 
-    /// <summary>The mappings of [start, end) may have changed.</summary>
+    /// <summary>The mappings of [start, end) may have changed: one munmap of the range, whatever the stub has in it (one system call of the host's is what such an operation costs most of all).</summary>
     public void FlushRange(ulong start, ulong end)
     {
         if (_active is not { } s || s.Mapped.Count == 0 || end <= start) return;
-        ulong first = start >> 12, last = (end - 1) >> 12;
-        if (last - first >= 4096 || !s.HasRoom(64))
+        ulong first = start >> 12, last = (Math.Min(end, X64Stub.AddressEnd) - 1) >> 12;
+        if (first > last) return;
+        if (last - first >= 4096 || !s.HasRoom(4))
         {
             s.UnmapAll();
             return;
         }
-        ulong runFrom = 0, runTo = 0;
-        bool run = false;
-        for (ulong v = first; v <= last; v++)
+        bool any = false;
+        for (ulong v = first; v <= last; v++) any |= s.Mapped.Remove(v);
+        if (!any) return;
+        // (around the stub's own range)
+        ulong from = first << 12, to = (last + 1) << 12;
+        if (from < X64Stub.RangeBase + X64Stub.RangeSize && to > X64Stub.RangeBase)
         {
-            if (s.Mapped.Remove(v))
-            {
-                if (run && v == runTo) { runTo++; continue; }
-                if (run) s.Operation(X64Stub.OpUnmap, runFrom << 12, (runTo - runFrom) << 12);
-                runFrom = v; runTo = v + 1; run = true;
-                if (!s.HasRoom(2)) { s.UnmapAll(); return; }
-            }
+            if (from < X64Stub.RangeBase) s.Operation(X64Stub.OpUnmap, from, X64Stub.RangeBase - from);
+            if (to > X64Stub.RangeBase + X64Stub.RangeSize) s.Operation(X64Stub.OpUnmap, X64Stub.RangeBase + X64Stub.RangeSize, to - (X64Stub.RangeBase + X64Stub.RangeSize));
         }
-        if (run) s.Operation(X64Stub.OpUnmap, runFrom << 12, (runTo - runFrom) << 12);
+        else s.Operation(X64Stub.OpUnmap, from, to - from);
+        FlushUnmaps++;
     }
 
     /// <summary>Every page that the stub has, as the guest's tables have it now: what has changed goes (or is mapped as it is now).</summary>
     private void Recheck(X64Stub s)
     {
         Rechecks++;
+        long t0 = s_profile ? Stopwatch.GetTimestamp() : 0;
+        try { RecheckCore(s); }
+        finally { if (s_profile) RecheckTicks += Stopwatch.GetTimestamp() - t0; }
+    }
+
+    private void RecheckCore(X64Stub s)
+    {
         if (s.Mapped.Count == 0) return;
         if (s.Mapped.Count > 4 * 1920)
         {
@@ -352,30 +368,46 @@ internal sealed unsafe class X64Machine : IDisposable
             return;
         }
         List<ulong>? gone = null;
+        RechecksPages += s.Mapped.Count;
         foreach ((ulong vpage, ulong entry) in s.Mapped)
         {
             byte* page = _pages.Resolve(vpage, out PageRights rights);
             ulong now = page == null ? ulong.MaxValue : (ulong)(page - _mem) | (uint)Protection(rights);
             if (now == entry) continue;
+            if (s_trace && (gone?.Count ?? 0) < 6) Trace($"recheck {s.Space:x}: page {vpage:x} was {entry:x}, is {now:x}");
             (gone ??= []).Add(vpage);
         }
         if (gone is null) return;
-        if (!s.HasRoom(gone.Count))
+        // (the root table of an address space that has ended may be another's now: everything is other then, and
+        // goes at once, as runs of pages do; what is still the same comes back as it is used)
+        gone.Sort();
+        int runs = 1;
+        for (int i = 1; i < gone.Count; i++) if (gone[i] != gone[i - 1] + 1) runs++;
+        if (runs > 8 || gone.Count * 4 > s.Mapped.Count * 3 || !s.HasRoom(runs))
         {
             s.UnmapAll();
+            AllUnmaps++;
             return;
         }
-        foreach (ulong vpage in gone)
+        for (int i = 0; i < gone.Count;)
         {
-            s.Mapped.Remove(vpage);
-            s.Operation(X64Stub.OpUnmap, vpage << 12, 4096);
+            int j = i + 1;
+            while (j < gone.Count && gone[j] == gone[j - 1] + 1) j++;
+            foreach (ulong vpage in gone.GetRange(i, j - i)) s.Mapped.Remove(vpage);
+            s.Operation(X64Stub.OpUnmap, gone[i] << 12, (ulong)(j - i) << 12);
+            RecheckUnmaps++;
+            i = j;
         }
     }
 
     private static int Protection(PageRights rights)
         => ((rights & PageRights.Read) != 0 ? X64Stub.ProtRead : 0) | ((rights & PageRights.Write) != 0 ? X64Stub.ProtWrite : 0) | ((rights & PageRights.Execute) != 0 ? X64Stub.ProtExec : 0);
 
-    private const int AroundPages = 16;
+    // (RULIDOT_X64_AROUND: how many pages a fault maps, the aligned group that has its page: 1, 4, 16...;
+    // RULIDOT_X64_CONTIGUOUS=1: of them only those next to it in the kernel's memory too, which one mapping has)
+    private static readonly int AroundPages = Environment.GetEnvironmentVariable("RULIDOT_X64_AROUND") is { Length: > 0 } around ? int.Parse(around, CultureInfo.InvariantCulture) : 16;
+    private static readonly bool s_contiguousOnly = Environment.GetEnvironmentVariable("RULIDOT_X64_CONTIGUOUS") == "1";
+    public long MapOps, RecheckUnmaps, FlushUnmaps, AllUnmaps;
 
     /// <summary>
     /// The page of an access that the stub has no mapping for, if the guest's tables allow the access (whose
@@ -395,7 +427,7 @@ internal sealed unsafe class X64Machine : IDisposable
         // The page and those around it that are not mapped yet, in runs of pages that are next to each other in the memory too
         ulong from = vpage & ~(ulong)(AroundPages - 1), runV = 0, runOffset = 0, runPages = 0;
         int runProt = 0;
-        for (ulong v = from; v < from + AroundPages; v++)
+        for (ulong v = from; v < from + (ulong)AroundPages; v++)
         {
             ulong offset = 0;
             int prot = -1;
@@ -415,23 +447,26 @@ internal sealed unsafe class X64Machine : IDisposable
                 runPages++;
                 continue;
             }
-            if (runPages != 0)
-            {
-                s.Operation(X64Stub.OpMap, runV << 12, runPages << 12, runProt, runOffset);
-                s.Mappings++;
-            }
+            if (runPages != 0 && (!s_contiguousOnly || (vpage >= runV && vpage < runV + runPages))) Map(s, runV, runPages, runProt, runOffset);
+            else if (runPages != 0) foreach (ulong p in Unmapped(runV, runPages)) s.Mapped.Remove(p);
             runPages = 0;
             if (prot >= 0) { runV = v; runOffset = offset; runProt = prot; runPages = 1; }
         }
-        if (runPages != 0)
-        {
-            s.Operation(X64Stub.OpMap, runV << 12, runPages << 12, runProt, runOffset);
-            s.Mappings++;
-        }
+        if (runPages != 0 && (!s_contiguousOnly || (vpage >= runV && vpage < runV + runPages))) Map(s, runV, runPages, runProt, runOffset);
+        else if (runPages != 0) foreach (ulong p in Unmapped(runV, runPages)) s.Mapped.Remove(p);
         return true;
+
+        static IEnumerable<ulong> Unmapped(ulong from, ulong pages) { for (ulong p = 0; p < pages; p++) yield return from + p; }
     }
 
     // ---- running ----
+
+    private void Map(X64Stub s, ulong vpage, ulong pages, int prot, ulong offset)
+    {
+        s.Operation(X64Stub.OpMap, vpage << 12, pages << 12, prot, offset);
+        s.Mappings++;
+        MapOps++;
+    }
 
     /// <summary>kw_run of a task of x86-64's: its code runs in its address space's stub until an event of the kernel's, which is the result.</summary>
     public int Run(byte* cpu, ulong* regs, long regsAddress)
@@ -500,14 +535,23 @@ internal sealed unsafe class X64Machine : IDisposable
         uint* interrupt = *(ulong*)(cpu + CpuIrqPending) is var irq and not 0 ? (uint*)(_mem + irq) : null;
         long budget = *(long*)(cpu + CpuBudget);
         long start = Stopwatch.GetTimestamp();
-        long deadline = start + (long)(budget * (Stopwatch.Frequency / 1e9));
+        long deadline = start + (long)(budget * s_sliceFactor * (Stopwatch.Frequency / 1e9));
         int kind;
         bool failedBefore = false;
         while (true)
         {
             WriteFrame(s, regs);
+            long posted = s_profile ? Stopwatch.GetTimestamp() : 0;
+            int ops = s.Pending;
             s.Run();
             s.Wait(deadline, interrupt, _spinTicks);
+            if (s_profile)
+            {
+                long now = Stopwatch.GetTimestamp();
+                WaitTicks += now - posted;
+                _lastEvent = now;
+                if (ops > 0) { OpsWaitTicks += now - posted; OpsRuns++; OpsCount += ops; }
+            }
             ReadFrame(s, regs);
             int ev = s.Event;
             byte* uc = s.Context;
@@ -522,7 +566,20 @@ internal sealed unsafe class X64Machine : IDisposable
                     kind = Event(cpu, EventSyscall);
                     break;
                 }
+                if (result == ScratchFault)
+                {
+                    // (the syscall instruction again, once the kernel has brought the page)
+                    regs[Pc] -= 2;
+                    regs[SlotStopped] = regs[Pc];
+                    ulong page = _scratchFault;
+                    _scratchFault = ulong.MaxValue;
+                    _faultedAt = page;
+                    _faultedFor = AccessWrite;
+                    kind = Event(cpu, EventFault, AccessWrite, page);
+                    break;
+                }
                 Answered++;
+                if (s_profile) HereTicks += Stopwatch.GetTimestamp() - _lastEvent;
                 if (s_trace) Trace($"  = {result} (here)");
                 SetHome(regs, Rax, (ulong)result);
                 SetHome(regs, Rcx, regs[Pc]);
@@ -546,6 +603,7 @@ internal sealed unsafe class X64Machine : IDisposable
             if (ev == X64Stub.SigKick)
             {
                 Kicks++;
+                if (s_profile) _samples[regs[Pc]] = _samples.GetValueOrDefault(regs[Pc]) + 1;
                 if (interrupt != null && Volatile.Read(ref *interrupt) != 0) { regs[SlotStopped] = regs[Pc]; kind = Event(cpu, EventInterrupt); break; }
                 if (Stopwatch.GetTimestamp() >= deadline) { regs[SlotStopped] = regs[Pc]; kind = Event(cpu, EventBudget); break; }
                 continue;
@@ -614,14 +672,22 @@ internal sealed unsafe class X64Machine : IDisposable
 
     private static void WriteFrame(X64Stub s, ulong* regs)
     {
+        // (only what differs: the frame is in memory that the stub's processor has in its caches, and each line
+        // written here is one that goes over to it and back)
         ulong* g = (ulong*)(s.Context + UcGregs);
         ReadOnlySpan<byte> of = GregOfHome;
-        for (int i = 0; i < 15; i++) g[of[i]] = regs[HomeBase + i];
-        g[GRsp] = regs[Sp];
-        g[GRip] = regs[Pc];
-        g[GEfl] = regs[SlotFlags];
-        s.FsBase = regs[Tpidr];
-        s.GsBase = regs[SlotGs];
+        for (int i = 0; i < 15; i++) Put(ref g[of[i]], regs[HomeBase + i]);
+        Put(ref g[GRsp], regs[Sp]);
+        Put(ref g[GRip], regs[Pc]);
+        Put(ref g[GEfl], regs[SlotFlags]);
+        Put(ref s.FsBase, regs[Tpidr]);
+        Put(ref s.GsBase, regs[SlotGs]);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void Put(ref ulong at, ulong value)
+        {
+            if (at != value) at = value;
+        }
     }
 
     private static void ReadFrame(X64Stub s, ulong* regs)
@@ -658,6 +724,21 @@ internal sealed unsafe class X64Machine : IDisposable
     /// signal's frame would be (4 KiB at most; the same place for the same stack pointer, on the way back too).
     /// </summary>
     public ulong Scratch(ulong* regs, ulong bytes) => (regs[Sp] - 128 - 4096) & ~63UL;
+
+    /// <summary>A sentinel result: the scratch place is not in memory yet (the stack has not grown there).</summary>
+    public const long ScratchFault = long.MinValue;
+    private ulong _scratchFault = ulong.MaxValue;
+
+    /// <summary>
+    /// What a system call answers when it found no page for its scratch place: the kernel is to bring the page (a
+    /// fault, for a write), and the syscall instruction runs again (<see cref="Run"/>).
+    /// </summary>
+    public long ScratchMissing(ulong* regs)
+    {
+        ulong at = Scratch(regs, 0);
+        _scratchFault = DataPage(at >> 12, write: true) == null ? at & ~4095UL : (at + 4095) & ~4095UL;
+        return ScratchFault;
+    }
 
     private byte* DataPage(ulong vpage, bool write)
     {
@@ -906,6 +987,6 @@ internal sealed unsafe class X64Machine : IDisposable
     }
 
     public string Report()
-        => $"[host] cpu: x86-64 code unchanged in {StubsStarted} processes: {TicksInGuest / 1e6:N0} ms in {Runs:N0} runs; {SystemCalls:N0} system calls ({Answered:N0} answered here), "
-            + $"{Faults:N0} page faults ({Fills:N0} filled, {Mapped:N0} pages mapped; {GuestFaults:N0} the guest's), {Signals:N0} signals, {Kicks:N0} kicks, {Rechecks:N0} address spaces looked up again";
+        => (s_profile ? $"[host] cpu: x86-64: {WaitTicks * 1e9 / Stopwatch.Frequency / Math.Max(1, SystemCalls + Faults + Kicks):F0} ns from a command to the event, {HereTicks * 1e9 / Stopwatch.Frequency / Math.Max(1, Answered):F0} ns to answer a call here; {RecheckTicks * 1e3 / Stopwatch.Frequency:F0} ms looking address spaces up again ({RechecksPages:N0} pages), {StartTicks * 1e3 / Stopwatch.Frequency:F0} ms starting processes; {OpsRuns:N0} runs with {OpsCount:N0} operations of the stub's first, {OpsWaitTicks * 1e3 / Stopwatch.Frequency:F0} ms to their next event, {_stubs.Sum(x => (double)x.OperationTicks) / 2.3e6:F0} ms of them in the stubs' operations (at 2.3 GHz); unmaps: {RecheckUnmaps:N0} by looking up again, {FlushUnmaps:N0} by flushes of ranges, {AllUnmaps:N0} flushes of all\n" : "") + (s_profile ? string.Join("", _samples.OrderByDescending(p => p.Value).Take(30).Select(p => $"[host] cpu: x86-64 at {p.Key:x}: {p.Value} slices\n")) : "") + $"[host] cpu: x86-64 code unchanged in {StubsStarted} processes: {TicksInGuest / 1e6:N0} ms in {Runs:N0} runs; {SystemCalls:N0} system calls ({Answered:N0} answered here), "
+            + $"{Faults:N0} page faults ({Fills:N0} filled, {Mapped:N0} pages mapped by {MapOps:N0} mappings; {GuestFaults:N0} the guest's), {Signals:N0} signals, {Kicks:N0} kicks, {Rechecks:N0} address spaces looked up again";
 }

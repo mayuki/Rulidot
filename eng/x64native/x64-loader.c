@@ -57,6 +57,7 @@ typedef long s64;
 #define MAP_ANONYMOUS 0x20
 #define MAP_NORESERVE 0x4000
 #define MAP_FIXED_NOREPLACE 0x100000
+#define MAP_POPULATE 0x8000
 
 static inline s64 sys6(s64 n, s64 a, s64 b, s64 c, s64 d, s64 e, s64 f)
 {
@@ -164,11 +165,14 @@ static void map_image(int fd, u64 hint, struct image *im, char *interp, u64 inte
 		u64 start = page_down(bias + p->vaddr), file_end = bias + p->vaddr + p->filesz, end = page_up(bias + p->vaddr + p->memsz);
 		if (!im->phdr && e.phoff >= p->offset && e.phoff < p->offset + p->filesz) im->phdr = bias + p->vaddr + (e.phoff - p->offset);
 		if (p->filesz) {
-			s64 r = sys6(SYS_mmap, (s64)start, (s64)(page_up(file_end) - start), prot | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, (s64)page_down(p->offset));
+			/* (a segment that is only read is mapped whole at once: each page that the program would fault on is a
+			   trip through the kernel's CPU for x86-64 code, and through the kernel) */
+			int populate = (prot & PROT_WRITE) || p->memsz > p->filesz ? 0 : MAP_POPULATE;
+			s64 r = sys6(SYS_mmap, (s64)start, (s64)(page_up(file_end) - start), populate ? prot : prot | PROT_WRITE, MAP_PRIVATE | MAP_FIXED | populate, fd, (s64)page_down(p->offset));
 			if (r != (s64)start) fail("a segment could not be mapped", r);
 			/* (the rest of the last page of the file's part is the start of the zeroed part) */
 			if (p->memsz > p->filesz) zero((void *)file_end, page_up(file_end) - file_end);
-			if (!(prot & PROT_WRITE)) sys(SYS_mprotect, start, page_up(file_end) - start, prot);
+			if (!populate && !(prot & PROT_WRITE)) sys(SYS_mprotect, start, page_up(file_end) - start, prot);
 		}
 		u64 zero_from = p->filesz ? page_up(file_end) : start;
 		if (end > zero_from) {
@@ -202,12 +206,28 @@ static void reserve(u64 from, u64 to)
 	sys6(SYS_mmap, (s64)from, (s64)(to - from), 0, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
 }
 
+/* Without /proc (a chroot): what is free of a range, found by halves around what is mapped */
+static void reserve_halves(u64 from, u64 to)
+{
+	if (to <= from) return;
+	s64 r = sys6(SYS_mmap, (s64)from, (s64)(to - from), 0, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+	if (r == (s64)from || to - from <= 4096) return;
+	if (r >= 0 || r < -4095) sys(SYS_munmap, r, to - from, 0); /* (a kernel that took it for a hint) */
+	u64 mid = page_down(from + (to - from) / 2);
+	if (mid == from) mid = from + 4096;
+	reserve_halves(from, mid);
+	reserve_halves(mid, to);
+}
+
 static void keep_above(void)
 {
 	s64 r = sys6(SYS_mmap, STUB_BASE, STUB_SIZE, 0, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
 	if (r != (s64)STUB_BASE) fail("the addresses of the CPU's process are taken", r);
 	int fd = (int)sys6(SYS_openat, AT_FDCWD, (s64)"/proc/self/maps", 0, 0, 0, 0);
-	if (fd < 0) fail("/proc/self/maps", fd);
+	if (fd < 0) {
+		reserve_halves(X64_END, TASK_END);
+		return;
+	}
 	u64 n = 0;
 	for (;;) {
 		s64 got = sys(SYS_read, fd, maps + n, sizeof maps - 1 - n);

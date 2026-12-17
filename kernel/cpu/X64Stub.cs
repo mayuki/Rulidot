@@ -78,6 +78,8 @@ internal sealed unsafe class X64Stub : IDisposable
     public int Failed => *(int*)(_control + CFailed);
     public ref ulong FsBase => ref *(ulong*)(_control + CFsBase);
     public ref ulong GsBase => ref *(ulong*)(_control + CGsBase);
+    /// <summary>The time-stamp counter's ticks that the stub spent in operations (diagnostics).</summary>
+    public ulong OperationTicks => *(ulong*)(_control + 96);
 
     /// <summary>How many operations wait for the next <see cref="Run"/>.</summary>
     public int Pending => _ops;
@@ -104,6 +106,8 @@ internal sealed unsafe class X64Stub : IDisposable
             mapped = (byte*)Native.mmap(0, ControlSize, ProtRead | ProtWrite, Native.MapShared, control, 0);
             if ((nint)mapped == -1) throw new InvalidOperationException($"mmap: {Marshal.GetLastPInvokeError()}");
             *(uint*)(mapped + CSpinUs) = (uint)spinMicroseconds;
+            // (RULIDOT_X64_CPU=n: the stubs run on that CPU of the host's alone, to try)
+            if (Environment.GetEnvironmentVariable("RULIDOT_X64_CPU") is { Length: > 0 } only) *(ulong*)(mapped + 112) = 1UL << int.Parse(only);
             int pid;
             lock (s_spawn)
             {
@@ -242,6 +246,12 @@ internal sealed unsafe class X64Stub : IDisposable
     public void Wait(long deadline, uint* interrupt, long spinTicks)
     {
         uint* word = (uint*)(_control + CToCpu);
+        // (the event mostly comes within a few microseconds: looked for at once, the clock only now and then)
+        for (int i = 0; i < 256; i++)
+        {
+            if (Volatile.Read(ref *word) != _seen) { _seen = Volatile.Read(ref *word); return; }
+            if (System.Runtime.Intrinsics.X86.X86Base.IsSupported) System.Runtime.Intrinsics.X86.X86Base.Pause();
+        }
         long* timeout = stackalloc long[2];
         bool kicked = false;
         long start = Stopwatch.GetTimestamp();
@@ -255,7 +265,8 @@ internal sealed unsafe class X64Stub : IDisposable
             }
             if (now - start < spinTicks)
             {
-                Thread.SpinWait(8);
+                for (int i = 0; i < 64 && Volatile.Read(ref *word) == _seen; i++)
+                    if (System.Runtime.Intrinsics.X86.X86Base.IsSupported) System.Runtime.Intrinsics.X86.X86Base.Pause();
                 continue;
             }
             // Asleep: until the event, or the end of the slice, or a while (an interrupt is looked for then)

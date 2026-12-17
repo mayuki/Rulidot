@@ -115,7 +115,7 @@ internal static unsafe partial class X64Syscalls
                     return false;
                 }
                 ulong copy = m.Scratch(regs, 24);
-                if (!m.Write(copy, (ulong)ToKernelFlags((long)how0)) || !m.Write(copy + 8, how1) || !m.Write(copy + 16, how2)) { result = Enomem; return false; }
+                if (!m.Write(copy, (ulong)ToKernelFlags((long)how0)) || !m.Write(copy + 8, how1) || !m.Write(copy + 16, how2)) { result = m.ScratchMissing(regs); return false; }
                 k = KOpenat2; (a2, a3) = ((long)copy, 24); break;
             }
             case XStat:
@@ -184,7 +184,7 @@ internal static unsafe partial class X64Syscalls
                 if (a2 >= 0)
                 {
                     ulong ts = m.Scratch(regs, 16);
-                    if (!m.Write(ts, (ulong)(a2 / 1000)) || !m.Write(ts + 8, (ulong)(a2 % 1000 * 1_000_000))) { result = Enomem; return false; }
+                    if (!m.Write(ts, (ulong)(a2 / 1000)) || !m.Write(ts + 8, (ulong)(a2 % 1000 * 1_000_000))) { result = m.ScratchMissing(regs); return false; }
                     timeout = (long)ts;
                 }
                 k = KPpoll; (a2, a3, a4) = (timeout, 0, 0); break;
@@ -197,7 +197,7 @@ internal static unsafe partial class X64Syscalls
                 {
                     if (!m.Read((ulong)a4, out ulong sec) || !m.Read((ulong)a4 + 8, out ulong usec)) { result = Efault; return false; }
                     ulong ts = m.Scratch(regs, 16);
-                    if (!m.Write(ts, sec) || !m.Write(ts + 8, usec * 1000)) { result = Enomem; return false; }
+                    if (!m.Write(ts, sec) || !m.Write(ts + 8, usec * 1000)) { result = m.ScratchMissing(regs); return false; }
                     timeout = (long)ts;
                 }
                 k = KPselect6; (a4, a5) = (timeout, 0); made = MadeSelect; break;
@@ -206,7 +206,7 @@ internal static unsafe partial class X64Syscalls
             {
                 // setitimer(ITIMER_REAL), and what was left of the old one, in seconds rounded up
                 ulong timers = m.Scratch(regs, 64);
-                if (!m.Write(timers, 0UL) || !m.Write(timers + 8, 0UL) || !m.Write(timers + 16, (ulong)(uint)a0) || !m.Write(timers + 24, 0UL)) { result = Enomem; return false; }
+                if (!m.Write(timers, 0UL) || !m.Write(timers + 8, 0UL) || !m.Write(timers + 16, (ulong)(uint)a0) || !m.Write(timers + 24, 0UL)) { result = m.ScratchMissing(regs); return false; }
                 k = KSetitimer; (a0, a1, a2) = (0, (long)timers, (long)timers + 32); made = MadeAlarm; break;
             }
             case XTime:
@@ -230,7 +230,7 @@ internal static unsafe partial class X64Syscalls
                         bool ok = nr == XUtime ? m.Read((ulong)times + (ulong)i * 8, out sec)
                             : m.Read((ulong)times + (ulong)i * 16, out sec) && m.Read((ulong)times + (ulong)i * 16 + 8, out frac);
                         if (!ok) { result = Efault; return false; }
-                        if (!m.Write(ts + (ulong)i * 16, sec) || !m.Write(ts + (ulong)i * 16 + 8, frac * 1000)) { result = Enomem; return false; }
+                        if (!m.Write(ts + (ulong)i * 16, sec) || !m.Write(ts + (ulong)i * 16 + 8, frac * 1000)) { result = m.ScratchMissing(regs); return false; }
                     }
                     converted = (long)ts;
                 }
@@ -266,7 +266,7 @@ internal static unsafe partial class X64Syscalls
                 {
                     if (!m.Read((ulong)a3, out uint events) || !m.Read((ulong)a3 + 4, out ulong data)) { result = Efault; return false; }
                     ulong e = m.Scratch(regs, 16);
-                    if (!m.Write(e, events) || !m.Write(e + 8, data)) { result = Enomem; return false; }
+                    if (!m.Write(e, events) || !m.Write(e + 8, data)) { result = m.ScratchMissing(regs); return false; }
                     eventAt = (long)e;
                 }
                 k = KEpollCtl; a3 = eventAt; break;
