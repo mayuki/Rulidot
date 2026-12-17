@@ -37,6 +37,11 @@ public sealed unsafe class LinearMemory : IDisposable
     // RULIDOT_HUGEPAGES=0: a guarded memory does not ask for large pages (VirtualMemory.PreferLargePages)
     private static readonly bool s_largePages = Environment.GetEnvironmentVariable("RULIDOT_HUGEPAGES") != "0";
 
+    // RULIDOT_X64_NATIVE=1 (Linux): a guarded memory is a file in memory that other processes can map too
+    // (VirtualMemory.CommitShared): the kernel's CPU maps the guest's pages from it into the processes that run the
+    // guest's x86-64 code unchanged (kernel/cpu/X64Stub.cs, docs/x64-native.md)
+    private static readonly bool s_shared = Environment.GetEnvironmentVariable("RULIDOT_X64_NATIVE") == "1" && OperatingSystem.IsLinux();
+
     private byte* _base;
     private readonly ulong _reserved; // of a guarded memory; 0: allocated with NativeMemory
 
@@ -72,7 +77,7 @@ public sealed unsafe class LinearMemory : IDisposable
         if (nint.Size < 8 || size > 1UL << 32) return null;
         byte* p = VirtualMemory.Reserve(GuardedReservation);
         if (p == null) return null;
-        if (size != 0 && !VirtualMemory.Commit(p, size))
+        if (size != 0 && !(s_shared ? VirtualMemory.CommitShared(p, size) : VirtualMemory.Commit(p, size)))
         {
             VirtualMemory.Release(p, GuardedReservation);
             return null;

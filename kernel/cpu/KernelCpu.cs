@@ -410,6 +410,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
         if (SystemCallLine() is { } calls) lines.Add(calls);
         foreach (Core core in _cores)
             if (core.Engine.HypervisorReport is { } vm) lines.Add(vm);
+        foreach (Core core in _cores)
+            if (core.X64Report is { } x64) lines.Add(x64);
         return [.. lines];
     }
 
@@ -722,11 +724,15 @@ public sealed unsafe partial class KernelCpu : IDisposable
     {
         // (RULIDOT_CPU_DUMP=file: the first CPU's code, before the engines go)
         if (Environment.GetEnvironmentVariable("RULIDOT_CPU_DUMP") is { Length: > 0 } dump && _cores.Length > 0) _cores[0].Engine.DumpCode(dump);
-        foreach (Core c in _cores) c.Engine.Dispose();
+        foreach (Core c in _cores)
+        {
+            c.Engine.Dispose();
+            c.DisposeX64();
+        }
     }
 
     /// <summary>One guest CPU: its engine, and what the engine knows of that CPU's address space.</summary>
-    private sealed class Core : IGuestPages
+    private sealed partial class Core : IGuestPages
     {
         public readonly KernelCpu Host;
         public readonly Seat Seat;
@@ -798,13 +804,18 @@ public sealed unsafe partial class KernelCpu : IDisposable
         public void FlushAll()
         {
             ForgetWalks();
-            if (!TakeSpace()) Engine.FlushAll();
+            if (!TakeSpace())
+            {
+                Engine.FlushAll();
+                _x64?.FlushAll();
+            }
         }
 
         public void FlushRange(ulong end)
         {
             ForgetWalks();
             Engine.FlushRange(FlushFrom, end);
+            _x64?.FlushRange(FlushFrom, end);
         }
 
         /// <summary>
@@ -833,6 +844,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             _pgd = pgd;
             _physBase = *(ulong*)(cpu + CpuPhysBase);
             Engine.SwitchSpace(pgd);
+            _x64?.Leave();
             return true;
         }
 
@@ -863,6 +875,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
             // As the contract has it: an interrupt that waits first, then a slice with nothing left; nothing has run
             if (irq != 0 && *(uint*)(_mem + irq) != 0) return Event(cpu, EventInterrupt);
             if (budget <= 0) return Event(cpu, EventBudget);
+            // A task of x86-64's: its code runs unchanged, in a process of the host's (KernelCpu.X64.cs)
+            if (X64Machine.IsX64(regs)) return RunX64(cpu, regs, regsAddress);
             // (with several CPUs generated code reads the word at every block, and leaves as for the end of a slice)
             Engine.InterruptWord = irq != 0 ? (uint*)(_mem + irq) : null;
 
@@ -908,6 +922,10 @@ public sealed unsafe partial class KernelCpu : IDisposable
                     case CpuExit.Fault:
                         // An access to a page that is not there for it: pc at the instruction
                         return Event(cpu, EventFault, Engine.FaultExec ? AccessExec : Engine.FaultWrite ? AccessWrite : AccessRead, Engine.FaultAddress);
+                    case CpuExit.Illegal when Engine.ExitWord == X64Machine.SwitchWord && X64() is { } x64:
+                        // The loader of an x86-64 program: the task is one of x86-64 from here (KernelCpu.X64.cs)
+                        x64.Begin(regs, regsAddress);
+                        return RunX64(cpu, regs, regsAddress);
                     case CpuExit.Illegal or CpuExit.Breakpoint:
                         // No instruction of the guest's CPU, or one EL0 may not run; a BRK: pc at it, and its word
                         return Event(cpu, exit == CpuExit.Illegal ? EventIllegal : EventBreakpoint, 0, regs[32], Engine.ExitWord);
