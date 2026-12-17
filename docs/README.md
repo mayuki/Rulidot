@@ -26,5 +26,6 @@ Deep-dive technical notes, design rationale, and performance studies:
 | [Managed Devices](managed-devices.md) | Serving guest `/dev/*` character devices from C# via the `rlcdev` virtio driver |
 | [.NET Guest Performance Study](dotnet-guest-performance.md) | Profiling and performance investigation of .NET workloads inside the guest |
 | [Process Starts & System Calls](process-start-performance.md) | Profiling and optimizing short process starts, system calls, and task hand-overs on the CPU engine |
+| [x86-64 Guest Code Unchanged (prototype)](x64-native.md) | Running linux/amd64 programs on an x64 host's own processor under the unchanged kernel, without a hypervisor: the stub process, ABI translation, signals, and what it costs |
 | [Kernel Source & Build](../kernel/SOURCE.md) | Upstream `unkernel` pinning, patches, GPL-2.0 corresponding source, and kernel build/update instructions |
 | [Third-Party Software & Licenses](../THIRD-PARTY.md) | Full license breakdown for Rulidot, the Linux kernel, and downloaded components |

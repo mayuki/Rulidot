@@ -31,4 +31,6 @@ if [ ! -f "$out/alpine.tar.gz" ]; then
     name="$(curl -fsSL "$rel/latest-releases.yaml" | awk '/file: alpine-minirootfs-.*-x86_64.tar.gz/ { print $2; exit }')"
     curl -fsSL -o "$out/alpine.tar.gz" "$rel/$name"
 fi
+# The scripts that the guest runs them with (/x64 is where they are mounted)
+cp "$here/setup.sh" "$here/alpine-chroot.sh" "$here/tests/workloads.sh" "$out/"
 ls -la "$out"
