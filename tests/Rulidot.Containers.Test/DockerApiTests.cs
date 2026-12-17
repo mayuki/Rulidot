@@ -362,14 +362,22 @@ public sealed class DockerApiTests(DockerApiFixture fixture) : IClassFixture<Doc
         Assert.Equal(2, inspect["State"]!["ExitCode"]!.GetValue<int>());
         Assert.Equal("unhealthy", inspect["State"]!["Health"]!["Status"]!.GetValue<string>());
 
-        long until = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1;
-        using var events = await _client.GetAsync($"events?since={since}&until={until}&filters={Uri.EscapeDataString($"{{\"container\":[\"{id}\"]}}")}", Token);
-        var actions = (await events.Content.ReadAsStringAsync(Token)).Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(line => JsonNode.Parse(line)!["Action"]!.GetValue<string>()).ToList();
+        // The die of a run that its restart policy started is told once the container's watch sees the run's end (it
+        // looks every 100 ms), which may be after the state says exited: the events so far are read until it is there
         string[] expected = ["create", "start", "health_status: unhealthy", "health_status: healthy", "die", "start", "die"];
-        int at = 0;
-        foreach (string action in actions) if (at < expected.Length && action == expected[at]) at++;
-        Assert.True(at == expected.Length, string.Join(", ", actions));
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (true)
+        {
+            string until = (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000m).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var events = await _client.GetAsync($"events?since={since}&until={until}&filters={Uri.EscapeDataString($"{{\"container\":[\"{id}\"]}}")}", Token);
+            var actions = (await events.Content.ReadAsStringAsync(Token)).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => JsonNode.Parse(line)!["Action"]!.GetValue<string>()).ToList();
+            int at = 0;
+            foreach (string action in actions) if (at < expected.Length && action == expected[at]) at++;
+            if (at == expected.Length) break;
+            Assert.True(DateTime.UtcNow < deadline, string.Join(", ", actions));
+            await Task.Delay(100, Token);
+        }
 
         // docker update --restart: the zeros the CLI sends for the resources are not changes
         var (updateStatus, updated) = await SendAsync(HttpMethod.Post, $"containers/{id}/update", new JsonObject
