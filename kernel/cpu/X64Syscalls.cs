@@ -34,7 +34,7 @@ internal static unsafe partial class X64Syscalls
         XReadlink = 89, XChmod = 90, XChown = 92, XLchown = 94, XGetpgrp = 111, XUtime = 132, XMknod = 133, XUname = 63,
         XArchPrctl = 158, XTime = 201, XEpollCreate = 213, XEpollWait = 232, XEpollCtl = 233, XUtimes = 235, XInotifyInit = 253,
         XOpenat = 257, XFutimesat = 261, XNewfstatat = 262, XEpollPwait = 281, XSignalfd = 282, XEventfd = 284, XOpenat2 = 437,
-        XEpollPwait2 = 441, XRestartSyscall = 219;
+        XEpollPwait2 = 441, XRestartSyscall = 219, XClone3 = 435;
 
     /// <summary>The x86-64 number of restart_syscall: what a call that the kernel restarts so (x8) is again.</summary>
     public const int RestartSyscall = XRestartSyscall;
@@ -298,6 +298,15 @@ internal static unsafe partial class X64Syscalls
         regs[0] = (ulong)a0; regs[1] = (ulong)a1; regs[2] = (ulong)a2; regs[3] = (ulong)a3; regs[4] = (ulong)a4; regs[5] = (ulong)a5;
         regs[X64Machine.SlotCall] = (ulong)nr | made << 32;
         return true;
+    }
+
+    /// <summary>Whether a call that made a task (clone, clone3) gave it a stack of its own, which the kernel's sp of the child is.</summary>
+    public static bool HadStack(X64Machine m, ulong* regs, ulong call)
+    {
+        long nr = (long)(uint)call;
+        if (nr == XClone) return X64Machine.Home(regs, X64Machine.Rsi) != 0;
+        if (nr == XClone3) return m.Read(X64Machine.Home(regs, X64Machine.Rdi) + 40, out ulong stack) && stack != 0;
+        return false;
     }
 
     /// <summary>The kernel has made the call (its result in x0): what x86-64 has of it, in rax.</summary>

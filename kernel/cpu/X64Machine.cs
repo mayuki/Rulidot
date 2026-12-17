@@ -43,6 +43,11 @@ internal sealed unsafe class X64Machine : IDisposable
     private const int HomeBase = 9;
     public const int SlotScratch = 24, SlotCall = 25, SlotStopped = 26, SlotFlags = 27, SlotGs = 28;
     public const ulong NoCall = ulong.MaxValue;
+    /// <summary>
+    /// What the kernel's sp is below rsp: x86-64's red zone, which code may use below its stack pointer and which a
+    /// signal's frame does not overwrite. The kernel puts its frame right below sp, as arm64 has none.
+    /// </summary>
+    public const ulong RedZone = 128;
     public const int Rax = 0, Rcx = 1, Rdx = 2, Rbx = 3, Rbp = 4, Rsi = 5, Rdi = 6, R8 = 7, R9 = 8, R10 = 9, R11 = 10, R12 = 11, R13 = 12, R14 = 13, R15 = 14;
     private static ReadOnlySpan<byte> GregOfHome => [13, 14, 12, 11, 10, 9, 8, 0, 1, 2, 3, 4, 5, 6, 7];
 
@@ -193,7 +198,7 @@ internal sealed unsafe class X64Machine : IDisposable
     {
         ulong rip = regs[0], rsp = regs[1];
         for (int i = 0; i < 31; i++) regs[i] = 0;
-        regs[Sp] = rsp;
+        regs[Sp] = rsp - RedZone;
         regs[Pc] = rip;
         regs[Tpidr] = 0;
         regs[SlotCall] = NoCall;
@@ -218,14 +223,16 @@ internal sealed unsafe class X64Machine : IDisposable
     }
 
     /// <summary>The task of these registers: the one of its number, or (a fork's child, a new thread) a new one with a copy of that one's state.</summary>
-    private uint TaskOf(ulong* regs, long regsAddress, out TaskState task)
+    private uint TaskOf(ulong* regs, long regsAddress, out TaskState task, out bool created)
     {
         uint key = Pad(regs) >> 1;
+        created = false;
         if (_tasks.TryGetValue(key, out TaskState? known) && known.Regs == regsAddress)
         {
             task = known;
             return key;
         }
+        created = true;
         byte[]? fp = known is null ? null : FpOf(key, known);
         uint made = NewTask(regsAddress, fp);
         Pad(regs) = 1 | made << 1;
@@ -472,23 +479,43 @@ internal sealed unsafe class X64Machine : IDisposable
     public int Run(byte* cpu, ulong* regs, long regsAddress)
     {
         Runs++;
-        uint key = TaskOf(regs, regsAddress, out TaskState task);
+        uint key = TaskOf(regs, regsAddress, out TaskState task, out bool newTask);
         // What the kernel did since: a system call's result, a restart, a signal's handler
         ulong pc = regs[Pc], call = regs[SlotCall];
         if (call != NoCall)
         {
             if ((call >> 32) == RaiseCall)
             {
-                // (a signal of an exception's that the kernel does not raise itself: gettid, then tkill, then on)
+                // (a signal of an exception's that the kernel does not raise itself, with the si_code the host gave
+                // it: getpid, gettid, then rt_tgsigqueueinfo of a siginfo in the scratch place; then on)
                 regs[SlotCall] = NoCall;
-                if (pc == regs[SlotStopped] && (uint)call < 0x100)
+                uint stage = (uint)call >> 24;
+                if (pc == regs[SlotStopped] && stage < 3)
                 {
-                    regs[1] = (uint)call;
-                    regs[8] = 130; // tkill(tid, signal)
-                    regs[SlotCall] = (ulong)RaiseCall << 32 | ((uint)call + 0x100);
+                    if (stage == 1)
+                    {
+                        regs[SlotScratch] = regs[0]; // (the tgid)
+                        regs[8] = 178; // gettid
+                    }
+                    else
+                    {
+                        ulong info = Scratch(regs, 128);
+                        Span<byte> si = stackalloc byte[128];
+                        si.Clear();
+                        MemoryMarshal.Write(si, (int)(call & 0xFF));
+                        MemoryMarshal.Write(si[8..], (int)(sbyte)(call >> 8));
+                        MemoryMarshal.Write(si[16..], _raisedAt);
+                        if (!WriteBytes(info, si)) { ScratchMissing(regs); regs[SlotCall] = call; return HandlerFault(cpu); }
+                        regs[1] = regs[0]; // (the tid)
+                        regs[0] = regs[SlotScratch];
+                        regs[2] = call & 0xFF;
+                        regs[3] = info;
+                        regs[8] = 240; // rt_tgsigqueueinfo
+                    }
+                    regs[SlotCall] = (ulong)RaiseCall << 32 | (call & 0xFFFF) | (ulong)(stage + 1) << 24;
                     return Event(cpu, EventSyscall);
                 }
-                if (pc != regs[SlotStopped]) EnterHandler(regs, NoCall);
+                if (pc != regs[SlotStopped] && !EnterHandler(regs)) return HandlerFault(cpu);
             }
             else if (pc == regs[SlotStopped])
             {
@@ -507,21 +534,23 @@ internal sealed unsafe class X64Machine : IDisposable
                 SetHome(regs, Rax, regs[8] == X64Syscalls.KernelRestartSyscall ? X64Syscalls.RestartSyscall : (uint)call);
                 if (s_trace) Trace("  restarted");
             }
+            else if (!EnterHandler(regs))
+            {
+                return HandlerFault(cpu);
+            }
             else
             {
-                EnterHandler(regs, call);
+                regs[SlotCall] = NoCall;
             }
         }
-        else if (pc != regs[SlotStopped])
+        else if (pc != regs[SlotStopped] && !EnterHandler(regs))
         {
-            EnterHandler(regs, NoCall);
+            return HandlerFault(cpu);
         }
-        if (_handlerFault != ulong.MaxValue)
+        if (newTask && regs[0] == 0 && call != NoCall && X64Syscalls.HadStack(this, regs, call))
         {
-            // (the pages of the handler's frame are not there yet: the kernel's to bring)
-            ulong at = _handlerFault;
-            _handlerFault = ulong.MaxValue;
-            return Event(cpu, EventFault, AccessWrite, at);
+            // (a child of clone on a stack of its own: the kernel's sp is that stack, which is rsp)
+            regs[Sp] -= RedZone;
         }
 
         X64Stub s = StubFor(*(ulong*)(cpu + CpuPgd));
@@ -638,14 +667,12 @@ internal sealed unsafe class X64Machine : IDisposable
                     kind = Event(cpu, EventMisaligned, 0, s.Address);
                     break;
                 case X64Stub.SigFpe:
-                    // The kernel raises no SIGFPE of its own: the task raises it, as tkill(gettid(), SIGFPE)
-                    regs[8] = 178;
-                    regs[SlotCall] = (ulong)RaiseCall << 32 | 8;
-                    kind = Event(cpu, EventSyscall);
+                    // The kernel raises no SIGFPE of its own: the task raises it, with the host's si_code (FPE_INTDIV...)
+                    kind = Raise(cpu, regs, 8, s.Code, regs[Pc]);
                     break;
                 default:
-                    // #GP and the like: SIGSEGV, as a fault where the guest has no address
-                    kind = Event(cpu, EventFault, AccessRead, 0xFFFF_FFFF_FFFF_F000);
+                    // #GP and the like: SIGSEGV, as x86-64's kernel has it (SI_KERNEL, no address)
+                    kind = Raise(cpu, regs, 11, 0x80, 0);
                     break;
             }
             break;
@@ -659,6 +686,25 @@ internal sealed unsafe class X64Machine : IDisposable
     }
 
     private const uint RaiseCall = 11;
+    private ulong _raisedAt;
+
+    /// <summary>A signal that the task raises for itself, as the processor's exception would have it: getpid first (<see cref="Run"/> goes on with it).</summary>
+    private int Raise(byte* cpu, ulong* regs, int signal, int code, ulong address)
+    {
+        _raisedAt = address;
+        regs[SlotScratch] = address == 0 ? 0UL : 1UL;
+        regs[8] = 172; // getpid
+        regs[SlotCall] = (ulong)RaiseCall << 32 | (uint)(signal & 0xFF) | (uint)(byte)code << 8 | 1u << 24;
+        return Event(cpu, EventSyscall);
+    }
+
+    /// <summary>A page of a signal's frame is not in memory yet: the kernel is to bring it, and the frame is made again (the registers stay the handler's).</summary>
+    private int HandlerFault(byte* cpu)
+    {
+        ulong at = _scratchFault;
+        _scratchFault = ulong.MaxValue;
+        return Event(cpu, EventFault, AccessWrite, at);
+    }
     private const ulong SigreturnCall = 0xFFFF_FFFF_0000_0000;
 
     private static int Event(byte* cpu, int kind, int access = 0, ulong address = 0, ulong word = 0)
@@ -677,7 +723,7 @@ internal sealed unsafe class X64Machine : IDisposable
         ulong* g = (ulong*)(s.Context + UcGregs);
         ReadOnlySpan<byte> of = GregOfHome;
         for (int i = 0; i < 15; i++) Put(ref g[of[i]], regs[HomeBase + i]);
-        Put(ref g[GRsp], regs[Sp]);
+        Put(ref g[GRsp], regs[Sp] + RedZone);
         Put(ref g[GRip], regs[Pc]);
         Put(ref g[GEfl], regs[SlotFlags]);
         Put(ref s.FsBase, regs[Tpidr]);
@@ -695,7 +741,7 @@ internal sealed unsafe class X64Machine : IDisposable
         ulong* g = (ulong*)(s.Context + UcGregs);
         ReadOnlySpan<byte> of = GregOfHome;
         for (int i = 0; i < 15; i++) regs[HomeBase + i] = g[of[i]];
-        regs[Sp] = g[GRsp];
+        regs[Sp] = g[GRsp] - RedZone;
         regs[Pc] = g[GRip];
         regs[SlotFlags] = g[GEfl];
         regs[Tpidr] = s.FsBase;
@@ -723,7 +769,7 @@ internal sealed unsafe class X64Machine : IDisposable
     /// A place for what a system call needs in the guest's memory for the kernel: below the stack's red zone, as a
     /// signal's frame would be (4 KiB at most; the same place for the same stack pointer, on the way back too).
     /// </summary>
-    public ulong Scratch(ulong* regs, ulong bytes) => (regs[Sp] - 128 - 4096) & ~63UL;
+    public ulong Scratch(ulong* regs, ulong bytes) => (regs[Sp] - 4096) & ~63UL;
 
     /// <summary>A sentinel result: the scratch place is not in memory yet (the stack has not grown there).</summary>
     public const long ScratchFault = long.MinValue;
@@ -736,7 +782,12 @@ internal sealed unsafe class X64Machine : IDisposable
     public long ScratchMissing(ulong* regs)
     {
         ulong at = Scratch(regs, 0);
-        _scratchFault = DataPage(at >> 12, write: true) == null ? at & ~4095UL : (at + 4095) & ~4095UL;
+        return ScratchMissingAt(DataPage(at >> 12, write: true) == null ? at & ~4095UL : (at + 4095) & ~4095UL);
+    }
+
+    private long ScratchMissingAt(ulong page)
+    {
+        _scratchFault = page;
         return ScratchFault;
     }
 
@@ -798,32 +849,40 @@ internal sealed unsafe class X64Machine : IDisposable
     // ---- signals ----
 
     // The kernel's arm64 frame (arch/wasm/kernel/signal.c): siginfo, then the ucontext, whose sigcontext has
-    // fault_address, x0..x30, sp, pc, pstate
-    private const int A64Uc = 128, A64UcStack = A64Uc + 16, A64UcSigmask = A64Uc + 40, A64Fault = A64Uc + 176, A64Regs = A64Uc + 184, A64Sp = A64Uc + 432, A64Pc = A64Uc + 440;
-    // The x86-64 frame: pretcode, the ucontext, the siginfo; the FP state above it. The arm64 frame's address is kept in
-    // the reserved words of its sigcontext, for the way back.
+    // fault_address, x0..x30, sp, pc, pstate and in __reserved an FPSIMD record and a terminator; 4,688 bytes, and a
+    // frame record of 16 above it
+    private const int A64Uc = 128, A64UcStack = A64Uc + 16, A64UcSigmask = A64Uc + 40, A64Fault = A64Uc + 176, A64Regs = A64Uc + 184,
+        A64Sp = A64Uc + 432, A64Pc = A64Uc + 440, A64Pstate = A64Uc + 448, A64Reserved = A64Uc + 464, A64FrameSize = 4688, A64Above = 16;
+    private const uint FpsimdMagic = 0x46508001;
+    private const int FpsimdSize = 528;
+    // The x86-64 frame: pretcode, the ucontext, the siginfo; the FP state above it (64-byte aligned). The reserved
+    // words of its sigcontext keep a mark and the GS base, which an x86-64 frame has no place for.
     private const int XFrameUc = 8, XFrameInfo = 8 + UcSize, XFrameSize = XFrameInfo + 128;
     private const ulong FrameMark = 0x5844_4C52_3436_5838; // "8X64RLDX"
-    private ulong _handlerFault = ulong.MaxValue;
 
     /// <summary>
     /// The kernel has delivered a signal: the registers are its handler's, arm64's (x0 the signal, x30 the
     /// restorer, sp the frame, pc the handler), and the arm64 frame has the task's registers as they were (whose
-    /// system call, if it was in one, is made what it came to: a result, or a restart). An x86-64 frame is made below
-    /// it of those and of the task's FP state, and the handler is entered as x86-64's is. The task's x86-64 sigreturn
-    /// comes back to the arm64 one (<see cref="SignalReturn"/>).
+    /// system call, if it was in one, is made what it came to: a result, or a restart). An x86-64 frame of those and
+    /// of the task's FP state takes the arm64 frame's place, where x86-64's kernel would have put it (no more of a
+    /// signal stack is taken than there), and the handler is entered as x86-64's is. The task's x86-64 sigreturn makes
+    /// an arm64 frame again for the kernel's (<see cref="SignalReturn"/>).
     /// </summary>
-    private void EnterHandler(ulong* regs, ulong call)
+    /// <returns>False: a page of the frame is not in memory yet (<see cref="_scratchFault"/>): the kernel's to bring, then this again.</returns>
+    private bool EnterHandler(ulong* regs)
     {
-        Signals++;
         ulong frame = regs[Sp];
         Span<ulong> saved = stackalloc ulong[36];
-        if (!ReadBytes(frame + A64Regs, MemoryMarshal.AsBytes(saved[..31])) || !Read(frame + A64Sp, out saved[Sp]) || !Read(frame + A64Pc, out saved[Pc]))
+        Span<byte> info = stackalloc byte[128];
+        Span<byte> stack = stackalloc byte[24];
+        if (!ReadBytes(frame + A64Regs, MemoryMarshal.AsBytes(saved[..31])) || !Read(frame + A64Sp, out saved[Sp]) || !Read(frame + A64Pc, out saved[Pc])
+            || !ReadBytes(frame, info) || !ReadBytes(frame + A64UcStack, stack) || !Read(frame + A64UcSigmask, out ulong mask) || !Read(frame + A64Fault, out ulong faultAddress))
         {
             if (s_trace) Trace($"no arm64 frame at {frame:x} for the handler at {regs[Pc]:x}");
-            _handlerFault = frame;
-            return;
+            _scratchFault = frame & ~4095UL;
+            return false;
         }
+        Signals++;
         // The task as it was: a system call it was in made what it came to (as on the way out of the kernel)
         fixed (ulong* was = saved)
         {
@@ -843,73 +902,60 @@ internal sealed unsafe class X64Machine : IDisposable
                     SetHome(was, Rax, was[8] == X64Syscalls.KernelRestartSyscall ? X64Syscalls.RestartSyscall : (uint)wasCall);
                 }
             }
-            was[SlotCall] = NoCall;
-            was[SlotStopped] = was[Pc];
         }
 
-        // The x86-64 frame, below the arm64 one: FP state (64-byte aligned), then the frame (rsp + 8 16-byte aligned)
-        X64Stub? live = _active;
+        // Where the arm64 frame and its frame record were, from the top: the FP state (64-byte aligned), then the
+        // frame (with rsp + 8 16-byte aligned, as after a call)
         uint key = Pad(regs) >> 1;
         _tasks.TryGetValue(key, out TaskState? task);
         byte[] fp = (task is null ? null : FpOf(key, task)) ?? _cleanFp ?? new byte[512];
         int fpSize = fp.Length;
         int extended = fpSize >= 512 && BitConverter.ToUInt32(fp, FpMagicAt) == FpMagic1 ? (int)BitConverter.ToUInt32(fp, FpExtendedAt) : fpSize;
-        ulong fpAt = (frame - (ulong)extended) & ~63UL;
+        ulong top = frame + A64FrameSize + A64Above;
+        ulong fpAt = (top - (ulong)extended) & ~63UL;
         ulong xframe = ((fpAt - XFrameSize) & ~15UL) - 8;
-        // (every page of it must be there for the writes: the kernel's to bring, then this again)
-        for (ulong p = xframe & ~4095UL; p < frame; p += 4096)
+        for (ulong p = xframe & ~4095UL; p < top; p += 4096)
         {
             if (DataPage(p >> 12, write: true) == null)
             {
-                _handlerFault = p;
-                return;
+                _scratchFault = p;
+                return false;
             }
         }
 
         Span<byte> uc = stackalloc byte[UcSize];
         uc.Clear();
-        ulong* gregs = (ulong*)Unsafe.AsPointer(ref uc[UcGregs]);
-        fixed (ulong* was = saved)
-        {
-            ReadOnlySpan<byte> of = GregOfHome;
-            for (int i = 0; i < 15; i++) gregs[of[i]] = was[HomeBase + i];
-            gregs[GRsp] = was[Sp];
-            gregs[GRip] = was[Pc];
-            gregs[GEfl] = was[SlotFlags];
-        }
+        Span<ulong> gregs = MemoryMarshal.Cast<byte, ulong>(uc[UcGregs..(UcGregs + 23 * 8)]);
+        ReadOnlySpan<byte> of = GregOfHome;
+        for (int i = 0; i < 15; i++) gregs[of[i]] = saved[HomeBase + i];
+        gregs[GRsp] = saved[Sp] + RedZone;
+        gregs[GRip] = saved[Pc];
+        gregs[GEfl] = saved[SlotFlags];
         gregs[GCsgsfs] = 0x2B_0000_0000_0033; // (cs 0x33, ss 0x2b: what Linux has for user code)
-        Read(frame + A64Fault, out ulong faultAddress);
         int signal = (int)regs[0];
         if (signal is 11 or 7) { gregs[GTrapno] = 14; gregs[GErr] = 4; gregs[GCr2] = faultAddress; }
-        *(ulong*)Unsafe.AsPointer(ref uc[UcFpstate]) = fpAt;
-        *(ulong*)Unsafe.AsPointer(ref uc[UcReserved]) = frame;
-        *(ulong*)Unsafe.AsPointer(ref uc[UcReserved + 8]) = FrameMark;
-        *(ulong*)Unsafe.AsPointer(ref uc[UcFlags]) = 0x7; // UC_FP_XSTATE | UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS
-        Span<byte> stack = stackalloc byte[24];
-        Span<byte> info = stackalloc byte[128];
-        ReadBytes(frame + A64UcStack, stack);
+        MemoryMarshal.Write(uc[UcFlags..], 0x7UL); // UC_FP_XSTATE | UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS
         stack.CopyTo(uc[UcStack..]);
-        Read(frame + A64UcSigmask, out ulong mask);
-        *(ulong*)Unsafe.AsPointer(ref uc[UcSigmask]) = mask;
-        ReadBytes(frame, info);
+        MemoryMarshal.Write(uc[UcFpstate..], fpAt);
+        MemoryMarshal.Write(uc[UcReserved..], saved[SlotGs]);
+        MemoryMarshal.Write(uc[(UcReserved + 8)..], FrameMark);
+        MemoryMarshal.Write(uc[UcSigmask..], mask);
 
+        ulong restorer = regs[30], handler = regs[Pc];
         WriteBytes(fpAt, fp.AsSpan(0, Math.Min(fpSize, extended)));
         if (extended > fpSize) Write(fpAt + (ulong)fpSize, FpMagic2);
-        Write(xframe, regs[30]); // pretcode: sa_restorer
+        Write(xframe, restorer); // pretcode: sa_restorer
         WriteBytes(xframe + XFrameUc, uc);
         WriteBytes(xframe + XFrameInfo, info);
-        // (and the arm64 frame has the task as it is now, for the way back)
-        WriteBytes(frame + A64Regs, MemoryMarshal.AsBytes(saved[..31]));
-        Write(frame + A64Pc, saved[Pc]);
 
         // The handler: rdi the signal, rsi the siginfo, rdx the ucontext, a new FP state, DF and TF clear
-        ulong handler = regs[Pc];
         for (int i = 0; i < 15; i++) regs[HomeBase + i] = 0;
         SetHome(regs, Rdi, (ulong)signal);
         SetHome(regs, Rsi, xframe + XFrameInfo);
         SetHome(regs, Rdx, xframe + XFrameUc);
-        regs[Sp] = xframe;
+        regs[Sp] = xframe - RedZone;
         regs[SlotFlags] = saved[SlotFlags] & ~0x10500UL;
+        regs[SlotGs] = saved[SlotGs];
         regs[SlotCall] = NoCall;
         regs[SlotStopped] = handler;
         if (task is not null)
@@ -918,52 +964,69 @@ internal sealed unsafe class X64Machine : IDisposable
             if (task.LiveOn is { } s && s.Task == key) s.Task = 0;
             task.LiveOn = null;
         }
-        if (s_trace) Trace($"signal {signal}: handler {handler:x}, frame {xframe:x} (arm64's {frame:x}), from {saved[Pc]:x}");
-        _ = live;
+        if (s_trace) Trace($"signal {signal}: handler {handler:x}, frame {xframe:x} (arm64's was {frame:x}), from {saved[Pc]:x}");
+        return true;
     }
 
     /// <summary>
     /// x86-64's rt_sigreturn: the registers of the frame (the handler's changes too) and its FP state are the task's
-    /// again, through the arm64 frame above it, which the kernel's rt_sigreturn takes back (the signal mask, the
-    /// alternate stack). True: the kernel's call (x8, sp) is set.
+    /// again. An arm64 frame of them is made below the stack for the kernel's rt_sigreturn, which takes the signal
+    /// mask and the alternate stack from it. True: the kernel's call (x8, sp) is set; false and
+    /// <see cref="ScratchFault"/>: a page for the frame is not in memory yet.
     /// </summary>
     public bool SignalReturn(ulong* regs, out long result)
     {
         result = 0;
-        ulong ucAt = regs[Sp]; // (the handler's ret took pretcode)
+        ulong ucAt = regs[Sp] + RedZone; // (the handler's ret took pretcode)
         Span<byte> uc = stackalloc byte[UcSize];
-        if (!ReadBytes(ucAt, uc) || BitConverter.ToUInt64(uc[(UcReserved + 8)..]) != FrameMark)
+        if (!ReadBytes(ucAt, uc) || MemoryMarshal.Read<ulong>(uc[(UcReserved + 8)..]) != FrameMark)
         {
             if (s_trace) Trace($"rt_sigreturn: no frame at {ucAt:x}");
             result = -14;
             return false;
         }
-        ulong frame = BitConverter.ToUInt64(uc[UcReserved..]), fpAt = BitConverter.ToUInt64(uc[UcFpstate..]);
+        ulong fpAt = MemoryMarshal.Read<ulong>(uc[UcFpstate..]);
         ReadOnlySpan<ulong> gregs = MemoryMarshal.Cast<byte, ulong>(uc[UcGregs..(UcGregs + 23 * 8)]);
-        Span<ulong> was = stackalloc ulong[31];
-        if (!ReadBytes(frame + A64Regs, MemoryMarshal.AsBytes(was))) { result = -14; return false; }
+
+        // The arm64 frame, below what is left of the stack
+        ulong frame = (ucAt - 8 - RedZone - A64Above - A64FrameSize) & ~15UL;
+        for (ulong p = frame & ~4095UL; p < frame + A64FrameSize; p += 4096)
+        {
+            if (DataPage(p >> 12, write: true) == null)
+            {
+                result = ScratchMissingAt(p);
+                return false;
+            }
+        }
+        Span<byte> a64 = stackalloc byte[A64Reserved + FpsimdSize + 8];
+        a64.Clear();
+        Span<ulong> x = MemoryMarshal.Cast<byte, ulong>(a64[A64Regs..(A64Regs + 31 * 8)]);
         ReadOnlySpan<byte> of = GregOfHome;
-        for (int i = 0; i < 15; i++) was[HomeBase + i] = gregs[of[i]];
+        for (int i = 0; i < 15; i++) x[HomeBase + i] = gregs[of[i]];
         // (the flags that user code may change)
-        was[SlotFlags] = (was[SlotFlags] & ~0x40DD5UL) | (gregs[GEfl] & 0x40DD5UL);
-        was[SlotCall] = NoCall;
-        was[SlotStopped] = gregs[GRip];
-        WriteBytes(frame + A64Regs, MemoryMarshal.AsBytes(was));
-        Write(frame + A64Sp, gregs[GRsp]);
-        Write(frame + A64Pc, gregs[GRip]);
-        Write(frame + A64UcSigmask, BitConverter.ToUInt64(uc[UcSigmask..]));
-        WriteBytes(frame + A64UcStack, uc.Slice(UcStack, 24));
+        x[SlotFlags] = (regs[SlotFlags] & ~0x40DD5UL) | (gregs[GEfl] & 0x40DD5UL) | 0x202;
+        x[SlotCall] = NoCall;
+        x[SlotStopped] = gregs[GRip];
+        x[SlotGs] = MemoryMarshal.Read<ulong>(uc[UcReserved..]);
+        MemoryMarshal.Write(a64[A64Sp..], gregs[GRsp] - RedZone);
+        MemoryMarshal.Write(a64[A64Pc..], gregs[GRip]);
+        uc.Slice(UcStack, 24).CopyTo(a64[A64UcStack..]);
+        MemoryMarshal.Write(a64[A64UcSigmask..], MemoryMarshal.Read<ulong>(uc[UcSigmask..]));
+        MemoryMarshal.Write(a64[A64Reserved..], FpsimdMagic);
+        MemoryMarshal.Write(a64[(A64Reserved + 4)..], (uint)FpsimdSize);
+        WriteBytes(frame, a64);
+
         // The FP state of the frame is the task's again
         uint key = Pad(regs) >> 1;
         if (fpAt != 0 && _tasks.TryGetValue(key, out TaskState? task) && Read(fpAt + FpMagicAt, out uint magic))
         {
             int size = magic == FpMagic1 && Read(fpAt + FpXstateAt, out uint xsize) ? (int)xsize : 512;
-            byte[] fp = new byte[Math.Max(size, _cleanFp?.Length ?? 512)];
-            (_cleanFp ?? fp).AsSpan(0, Math.Min(fp.Length, _cleanFp?.Length ?? fp.Length)).CopyTo(fp);
-            if (size <= 4096 && ReadBytes(fpAt, fp.AsSpan(0, size)))
+            byte[] clean = _cleanFp ?? new byte[512];
+            byte[] fp = (byte[])clean.Clone();
+            if (size <= clean.Length && ReadBytes(fpAt, fp.AsSpan(0, size)))
             {
                 // (the software bytes as this host's frames have them)
-                if (_cleanFp is { Length: >= 512 }) _cleanFp.AsSpan(FpMagicAt, 48).CopyTo(fp.AsSpan(FpMagicAt));
+                if (clean.Length >= 512) clean.AsSpan(FpMagicAt, 48).CopyTo(fp.AsSpan(FpMagicAt));
                 task.Fp = fp;
                 if (task.LiveOn is { } s && s.Task == key) s.Task = 0;
                 task.LiveOn = null;
