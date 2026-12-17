@@ -1,0 +1,1104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 17:40:47 +0000
+Subject: [PATCH] kernel: a vDSO, on a counter that is the kernel's clock
+ (contract version 6)
+
+Rulidot's change to unkernel's contract with the kernel's CPU and to its
+Linux patches, for the kernel Rulidot carries.
+
+User mode had no vDSO, since the counter that EL0 reads (CNTVCT_EL0)
+counts kwemu's instructions and is no clock: every clock_gettime() of
+the guest was a system call. Rulidot's CPU can make that counter the
+kernel's own monotonic clock, which it has from the kernel's host.
+
+Version 6 of the contract: kw_counter_is_clock(cpu) says whether the
+counter is the clock that the kernel's clocksource reads, in nanoseconds
+and the same on every CPU. The Linux patch added to the series
+(wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch) gives user
+mode arm64's vDSO, the generic one, built as AArch64 code in the Wasm
+kernel's build, and has it read the time from the counter where the CPU
+says that it may; elsewhere its functions make the system call.
+
+kwemu does not answer this version: the kernel is for a CPU that does
+(Rulidot's kernel/cpu, through kernel/cpu/kw_emu.c).
+---
+ include/kw_emu.h                              |   26 +-
+ kernel/patches/linux/series                   |    1 +
+ ...guest-s-clocks-without-a-system-call.patch | 1014 +++++++++++++++++
+ 3 files changed, 1040 insertions(+), 1 deletion(-)
+ create mode 100644 kernel/patches/linux/wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
+
+diff --git a/include/kw_emu.h b/include/kw_emu.h
+index 273cf65..4171f95 100644
+--- a/include/kw_emu.h
++++ b/include/kw_emu.h
+@@ -84,7 +84,7 @@
+ extern "C" {
+ #endif
+ 
+-#define KW_ABI_VERSION 5
++#define KW_ABI_VERSION 6
+ 
+ /*
+  * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
+@@ -249,6 +249,30 @@ uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa);
+  */
+ void kw_host_reset(struct kw_cpu *cpu);
+ 
++/*
++ * The counter that EL0 reads (MRS CNTVCT_EL0; CNTFRQ_EL0 says 1 GHz).
++ *
++ * Nonzero: the counter is the kernel's monotonic clock in nanoseconds, the
++ * clock that the kernel's clocksource reads from its host (WASI's
++ * clock_time_get of CLOCK_MONOTONIC). It is one clock for all CPUs and goes
++ * on while no guest code runs: a read of the counter on any CPU and a read
++ * of that clock by the kernel are in the order they were made in, to the
++ * nanosecond. The kernel may then let user space compute the time from the
++ * counter without a system call (arch/wasm: the vDSO, whose data the
++ * kernel's timekeeping writes for its clocksource).
++ *
++ * 0: the counter counts the retired instructions of its CPU, as kwemu's
++ * does (one tick an instruction, each CPU its own: neither time nor the
++ * same on two CPUs), and the kernel must build no clock on it.
++ *
++ * How the CPU comes to have the kernel's clock is between it and the
++ * kernel's host, of which the kernel knows nothing; so a new instance of
++ * the kernel (a snapshot restored) may answer otherwise than the one the
++ * snapshot was taken in. The kernel asks after kw_cpu_init() on its first
++ * CPU, and again after kw_host_reset(); the answer holds for all CPUs.
++ */
++uint32_t kw_counter_is_clock(struct kw_cpu *cpu);
++
+ /*
+  * Optional JIT tier (-Dkwemu-jit; not part of the ABI version): hot decoded
+  * blocks are compiled to wasm (src/a64/jit on the ISA-neutral core in
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+index ac9a109..698e6ce 100644
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -44,3 +44,4 @@ wasm-add-kw_defconfig.patch
+ wasm-rlcdev-character-devices-served-by-the-host.patch
+ wasm-free-page-reporting-through-virtio_balloon.patch
+ wasm-tell-the-CPU-which-pages-hold-other-code.patch
++wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
+diff --git a/kernel/patches/linux/wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch b/kernel/patches/linux/wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
+new file mode 100644
+index 0000000..3fcde2e
+--- /dev/null
++++ b/kernel/patches/linux/wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
+@@ -0,0 +1,1014 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Wed, 16 Dec 2026 17:40:28 +0000
++Subject: [PATCH] wasm: a vDSO, the guest's clocks without a system call
++
++User mode had no vDSO: every clock_gettime(), gettimeofday() and
++clock_getres() of a C library was a system call, which leaves the CPU
++for guest code, enters the kernel, reads the host's clock and goes back.
++
++Give it arm64's: the generic vDSO (lib/vdso, GENERIC_GETTIMEOFDAY), whose
++data the kernel's timekeeping writes, with __kernel_clock_gettime,
++__kernel_gettimeofday and __kernel_clock_getres of the version
++LINUX_2.6.39, the names that musl and glibc look up on AArch64. Its code
++is the guest's, AArch64, in a kernel that is Wasm: arch/wasm/kernel/vdso
++builds it with the same clang called for aarch64 (as arch/arm64 builds
++its vdso32 with a second compiler) from the kernel's own headers, and the
++image is data of the kernel, which vdso_init() copies into pages. The
++data's pages and the code's are mapped into every process at exec with
++the signal trampoline, and AT_SYSINFO_EHDR says where. The headers that
++both sides read (asm/barrier.h, asm/vdso/processor.h) have arm64's
++instructions for the vDSO's side. Time namespaces need nothing more: the
++generic data store has their page.
++
++The time comes from the counter of the guest's CPU, MRS CNTVCT_EL0, as on
++arm64. That holds only where the counter is the kernel's clocksource,
++which it was not: kwemu's counts instructions. The contract's version 6
++(asm/kw_emu.h) has the CPU say whether its counter is the clock that
++wasm_clocksource reads, kw_counter_is_clock(), and the clocksource's
++vdso_clock_mode follows the answer, at boot and in every new instance of a
++snapshot. Where it is not, the vDSO's functions make the system call
++themselves.
++
++GENERIC_VDSO_OVERFLOW_PROTECT, because a host may hold the kernel for any
++time and the guest's code reads the clock before the kernel has run again.
++kw.vdso=0 on the command line leaves the vDSO out, to compare.
++---
++ arch/wasm/Kconfig                         |   6 +
++ arch/wasm/include/asm/barrier.h           |  13 ++-
++ arch/wasm/include/asm/clocksource.h       |   8 ++
++ arch/wasm/include/asm/elf.h               |  10 +-
++ arch/wasm/include/asm/mmu.h               |   1 +
++ arch/wasm/include/asm/time.h              |   3 +
++ arch/wasm/include/asm/vdso.h              |  26 +++++
++ arch/wasm/include/asm/vdso/clocksource.h  |  13 +++
++ arch/wasm/include/asm/vdso/gettimeofday.h | 103 ++++++++++++++++
++ arch/wasm/include/asm/vdso/processor.h    |  24 ++++
++ arch/wasm/include/asm/vdso/vsyscall.h     |  18 +++
++ arch/wasm/kernel/Makefile                 |   1 +
++ arch/wasm/kernel/kwemu_stub.c             |   5 +
++ arch/wasm/kernel/park.c                   |   3 +
++ arch/wasm/kernel/time.c                   |  17 +++
++ arch/wasm/kernel/vdso.c                   | 136 ++++++++++++++++++++++
++ arch/wasm/kernel/vdso/Makefile            | 110 +++++++++++++++++
++ arch/wasm/kernel/vdso/note.S              |  21 ++++
++ arch/wasm/kernel/vdso/vdso-image.S        |  23 ++++
++ arch/wasm/kernel/vdso/vdso.lds.S          | 100 ++++++++++++++++
++ arch/wasm/kernel/vdso/vgettimeofday.c     |  43 +++++++
++ arch/wasm/mm/sigpage.c                    |  10 +-
++ arch/wasm/mm/tlb.c                        |   2 +
++ 23 files changed, 690 insertions(+), 6 deletions(-)
++ create mode 100644 arch/wasm/include/asm/clocksource.h
++ create mode 100644 arch/wasm/include/asm/vdso.h
++ create mode 100644 arch/wasm/include/asm/vdso/clocksource.h
++ create mode 100644 arch/wasm/include/asm/vdso/gettimeofday.h
++ create mode 100644 arch/wasm/include/asm/vdso/processor.h
++ create mode 100644 arch/wasm/include/asm/vdso/vsyscall.h
++ create mode 100644 arch/wasm/kernel/vdso.c
++ create mode 100644 arch/wasm/kernel/vdso/Makefile
++ create mode 100644 arch/wasm/kernel/vdso/note.S
++ create mode 100644 arch/wasm/kernel/vdso/vdso-image.S
++ create mode 100644 arch/wasm/kernel/vdso/vdso.lds.S
++ create mode 100644 arch/wasm/kernel/vdso/vgettimeofday.c
++
++diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
++index ec1eda88f..92bfc9051 100644
++--- a/arch/wasm/Kconfig
+++++ b/arch/wasm/Kconfig
++@@ -32,6 +32,12 @@ config WASM
++ 	select GENERIC_IRQ_SHOW
++ 	select GENERIC_CLOCKEVENTS
++ 	select GENERIC_SCHED_CLOCK
+++	# The vDSO (kernel/vdso.c): AArch64 code, on the counter of the guest's
+++	# CPU. A host can hold the kernel for any time (a snapshot's commit, a
+++	# process that is stopped), and the guest reads the time before the
+++	# kernel's timekeeping has caught up: hence the overflow protection.
+++	select GENERIC_GETTIMEOFDAY
+++	select GENERIC_VDSO_OVERFLOW_PROTECT
++ 	select HAVE_SYSCALL_TRACEPOINTS
++ 	select ARCH_HAVE_PANIC_NOTIFY
++ 	select ARCH_USE_BUILTIN_BSWAP
++diff --git a/arch/wasm/include/asm/barrier.h b/arch/wasm/include/asm/barrier.h
++index fa1f387a9..f62819da9 100644
++--- a/arch/wasm/include/asm/barrier.h
+++++ b/arch/wasm/include/asm/barrier.h
++@@ -7,11 +7,22 @@
++  * Inspired by:
++  * https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2020/p0124r7.html
++  */
+++#ifdef __aarch64__
+++/*
+++ * The vDSO (kernel/vdso), which is code of the guest's CPU: arm64's
+++ * barriers, of which a CPU makes less than of a fence (a load barrier is
+++ * nothing on a host that orders loads itself).
+++ */
+++#define __mb()	asm volatile("dmb ish" : : : "memory")
+++#define __rmb()	asm volatile("dmb ishld" : : : "memory")
+++#define __wmb()	asm volatile("dmb ishst" : : : "memory")
+++#else
++ #define __mb()	__atomic_thread_fence(__ATOMIC_SEQ_CST)
++ #define __rmb()	__atomic_thread_fence(__ATOMIC_ACQ_REL)
++ #define __wmb()	__atomic_thread_fence(__ATOMIC_ACQ_REL)
+++#endif
++ 
++-#if defined(CONFIG_SMP) && !defined(__ASSEMBLER__)
+++#if defined(CONFIG_SMP) && !defined(__ASSEMBLER__) && !defined(__aarch64__)
++ /*
++  * SMP: a spin until another CPU changes memory (try_to_wake_up() waiting
++  * for a task to leave the other CPU, qrwlock, csd waits) steps through
++diff --git a/arch/wasm/include/asm/clocksource.h b/arch/wasm/include/asm/clocksource.h
++new file mode 100644
++index 000000000..96628ece2
++--- /dev/null
+++++ b/arch/wasm/include/asm/clocksource.h
++@@ -0,0 +1,8 @@
+++/* SPDX-License-Identifier: GPL-2.0-only */
+++
+++#ifndef _ASM_WASM_CLOCKSOURCE_H
+++#define _ASM_WASM_CLOCKSOURCE_H
+++
+++#include <asm/vdso/clocksource.h>
+++
+++#endif /* _ASM_WASM_CLOCKSOURCE_H */
++diff --git a/arch/wasm/include/asm/elf.h b/arch/wasm/include/asm/elf.h
++index fc3631e5a..1e7ebe0cd 100644
++--- a/arch/wasm/include/asm/elf.h
+++++ b/arch/wasm/include/asm/elf.h
++@@ -5,7 +5,7 @@
++ 
++ /*
++  * User mode is arm64 (AArch64, little-endian, LP64): this mirrors
++- * arch/arm64/include/asm/elf.h without compat (AArch32) and without a vDSO.
+++ * arch/arm64/include/asm/elf.h without compat (AArch32).
++  */
++ 
++ #include <uapi/linux/elf.h>
++@@ -39,9 +39,15 @@ typedef struct user_fpsimd_state elf_fpregset_t;
++ #define ELF_HWCAP2		(0UL)
++ #define ELF_HWCAP3		(0UL)
++ 
++-/* No vDSO, so no AT_SYSINFO_EHDR: musl and glibc fall back to syscalls. */
+++/*
+++ * AT_SYSINFO_EHDR: the vDSO (kernel/vdso.c), where musl and glibc find
+++ * clock_gettime() and its like; 0 without one (kw.vdso=0), and they make
+++ * system calls.
+++ */
++ #define ARCH_DLINFO						\
++ do {								\
+++	NEW_AUX_ENT(AT_SYSINFO_EHDR,				\
+++		    (elf_addr_t)current->mm->context.vdso);	\
++ 	NEW_AUX_ENT(AT_MINSIGSTKSZ, signal_minsigstksz);	\
++ } while (0)
++ 
++diff --git a/arch/wasm/include/asm/mmu.h b/arch/wasm/include/asm/mmu.h
++index 75a439b98..61a34d53f 100644
++--- a/arch/wasm/include/asm/mmu.h
+++++ b/arch/wasm/include/asm/mmu.h
++@@ -5,6 +5,7 @@
++ 
++ typedef struct {
++ 	unsigned long sigpage;	/* user address of the rt_sigreturn trampoline */
+++	unsigned long vdso;	/* user address of the vDSO's code, or 0 */
++ } mm_context_t;
++ 
++ #endif /* _ASM_WASM_MMU_H */
++diff --git a/arch/wasm/include/asm/time.h b/arch/wasm/include/asm/time.h
++index 3845ef11a..62daeeea2 100644
++--- a/arch/wasm/include/asm/time.h
+++++ b/arch/wasm/include/asm/time.h
++@@ -16,4 +16,7 @@ void kw_timer_start_cpu(void);
++ extern long long wasm_timer_expiry;
++ #endif
++ 
+++/* Whether the vDSO may read the clock from the CPU's counter: asks the CPU (time.c). */
+++void kw_counter_clock_update(void);
+++
++ #endif /* _ASM_WASM_TIME_H */
++diff --git a/arch/wasm/include/asm/vdso.h b/arch/wasm/include/asm/vdso.h
++new file mode 100644
++index 000000000..ab5a5eb72
++--- /dev/null
+++++ b/arch/wasm/include/asm/vdso.h
++@@ -0,0 +1,26 @@
+++/* SPDX-License-Identifier: GPL-2.0-only */
+++
+++#ifndef _ASM_WASM_VDSO_H
+++#define _ASM_WASM_VDSO_H
+++
+++/* The pages of the vDSO's data, before its code (VDSO_NR_PAGES, vdso/datapage.h). */
+++#define __VDSO_PAGES	4
+++
+++#ifndef __ASSEMBLER__
+++
+++struct mm_struct;
+++
+++/* The vDSO's image, an AArch64 ELF shared object (kernel/vdso/vdso-image.S). */
+++extern const char kw_vdso_start[];
+++extern const unsigned long kw_vdso_size;
+++
+++/*
+++ * Maps the vDSO's data and code into a new address space and notes where
+++ * (mm->context.vdso), for arch_setup_additional_pages(): the caller holds
+++ * the mmap lock for writing.
+++ */
+++int kw_vdso_map(struct mm_struct *mm);
+++
+++#endif /* !__ASSEMBLER__ */
+++
+++#endif /* _ASM_WASM_VDSO_H */
++diff --git a/arch/wasm/include/asm/vdso/clocksource.h b/arch/wasm/include/asm/vdso/clocksource.h
++new file mode 100644
++index 000000000..b2d5a7b73
++--- /dev/null
+++++ b/arch/wasm/include/asm/vdso/clocksource.h
++@@ -0,0 +1,13 @@
+++/* SPDX-License-Identifier: GPL-2.0-only */
+++
+++#ifndef _ASM_WASM_VDSO_CLOCKSOURCE_H
+++#define _ASM_WASM_VDSO_CLOCKSOURCE_H
+++
+++/*
+++ * The vDSO reads the time from the counter of the guest's CPU (MRS
+++ * CNTVCT_EL0), where that counter is the kernel's clocksource
+++ * (kw_counter_is_clock(), time.c).
+++ */
+++#define VDSO_ARCH_CLOCKMODES	VDSO_CLOCKMODE_COUNTER
+++
+++#endif /* _ASM_WASM_VDSO_CLOCKSOURCE_H */
++diff --git a/arch/wasm/include/asm/vdso/gettimeofday.h b/arch/wasm/include/asm/vdso/gettimeofday.h
++new file mode 100644
++index 000000000..33e2469ef
++--- /dev/null
+++++ b/arch/wasm/include/asm/vdso/gettimeofday.h
++@@ -0,0 +1,103 @@
+++/* SPDX-License-Identifier: GPL-2.0-only */
+++/*
+++ * What the generic vDSO (lib/vdso/gettimeofday.c) asks of the architecture,
+++ * for the guest's CPU: this is read by the vDSO alone, which is AArch64
+++ * code (arch/wasm/kernel/vdso), and mirrors arch/arm64's.
+++ *
+++ * Based on arch/arm64/include/asm/vdso/gettimeofday.h:
+++ * Copyright (C) 2018 ARM Limited
+++ */
+++#ifndef _ASM_WASM_VDSO_GETTIMEOFDAY_H
+++#define _ASM_WASM_VDSO_GETTIMEOFDAY_H
+++
+++#ifndef __aarch64__
+++#error "the vDSO is code of the guest's CPU: build it for aarch64"
+++#endif
+++
+++#ifndef __ASSEMBLER__
+++
+++#include <vdso/clocksource.h>
+++
+++#include <asm/barrier.h>
+++#include <asm/unistd.h>
+++
+++#define VDSO_HAS_CLOCK_GETRES		1
+++
+++static __always_inline
+++int gettimeofday_fallback(struct __kernel_old_timeval *_tv,
+++			  struct timezone *_tz)
+++{
+++	register struct timezone *tz asm("x1") = _tz;
+++	register struct __kernel_old_timeval *tv asm("x0") = _tv;
+++	register long ret asm ("x0");
+++	register long nr asm("x8") = __NR_gettimeofday;
+++
+++	asm volatile(
+++	"       svc #0\n"
+++	: "=r" (ret)
+++	: "r" (tv), "r" (tz), "r" (nr)
+++	: "memory");
+++
+++	return ret;
+++}
+++
+++static __always_inline
+++long clock_gettime_fallback(clockid_t _clkid, struct __kernel_timespec *_ts)
+++{
+++	register struct __kernel_timespec *ts asm("x1") = _ts;
+++	register clockid_t clkid asm("x0") = _clkid;
+++	register long ret asm ("x0");
+++	register long nr asm("x8") = __NR_clock_gettime;
+++
+++	asm volatile(
+++	"       svc #0\n"
+++	: "=r" (ret)
+++	: "r" (clkid), "r" (ts), "r" (nr)
+++	: "memory");
+++
+++	return ret;
+++}
+++
+++static __always_inline
+++int clock_getres_fallback(clockid_t _clkid, struct __kernel_timespec *_ts)
+++{
+++	register struct __kernel_timespec *ts asm("x1") = _ts;
+++	register clockid_t clkid asm("x0") = _clkid;
+++	register long ret asm ("x0");
+++	register long nr asm("x8") = __NR_clock_getres;
+++
+++	asm volatile(
+++	"       svc #0\n"
+++	: "=r" (ret)
+++	: "r" (clkid), "r" (ts), "r" (nr)
+++	: "memory");
+++
+++	return ret;
+++}
+++
+++/*
+++ * The counter of the guest's CPU, where the kernel has said that it is its
+++ * clocksource (VDSO_CLOCKMODE_COUNTER: nanoseconds of the clock that
+++ * wasm_clocksource reads, the same on every CPU). The ISB is arm64's: the
+++ * read is not made before the sequence count has been read.
+++ */
+++static __always_inline u64 __arch_get_hw_counter(s32 clock_mode,
+++						 const struct vdso_time_data *vd)
+++{
+++	u64 counter;
+++
+++	/*
+++	 * Core checks for mode already, so this raced against a concurrent
+++	 * update. Return something. Core will do another round and then
+++	 * see the mode change and fallback to the syscall.
+++	 */
+++	if (clock_mode == VDSO_CLOCKMODE_NONE)
+++		return 0;
+++
+++	asm volatile("isb\n\tmrs %0, cntvct_el0" : "=r" (counter));
+++	return counter;
+++}
+++
+++#endif /* !__ASSEMBLER__ */
+++
+++#endif /* _ASM_WASM_VDSO_GETTIMEOFDAY_H */
++diff --git a/arch/wasm/include/asm/vdso/processor.h b/arch/wasm/include/asm/vdso/processor.h
++new file mode 100644
++index 000000000..8d49921e6
++--- /dev/null
+++++ b/arch/wasm/include/asm/vdso/processor.h
++@@ -0,0 +1,24 @@
+++/* SPDX-License-Identifier: GPL-2.0-only */
+++/*
+++ * The vDSO's part is arch/arm64/include/asm/vdso/processor.h's:
+++ * Copyright (C) 2020 ARM Ltd.
+++ */
+++
+++#ifndef _ASM_WASM_VDSO_PROCESSOR_H
+++#define _ASM_WASM_VDSO_PROCESSOR_H
+++
+++#ifndef __ASSEMBLER__
+++
+++#ifdef __aarch64__
+++/* The vDSO: code of the guest's CPU, as arm64's. */
+++static inline void cpu_relax(void)
+++{
+++	asm volatile("yield" ::: "memory");
+++}
+++#else
+++#include <asm/processor.h>
+++#endif
+++
+++#endif /* __ASSEMBLER__ */
+++
+++#endif /* _ASM_WASM_VDSO_PROCESSOR_H */
++diff --git a/arch/wasm/include/asm/vdso/vsyscall.h b/arch/wasm/include/asm/vdso/vsyscall.h
++new file mode 100644
++index 000000000..97ac18549
++--- /dev/null
+++++ b/arch/wasm/include/asm/vdso/vsyscall.h
++@@ -0,0 +1,18 @@
+++/* SPDX-License-Identifier: GPL-2.0-only */
+++
+++#ifndef _ASM_WASM_VDSO_VSYSCALL_H
+++#define _ASM_WASM_VDSO_VSYSCALL_H
+++
+++#ifndef __ASSEMBLER__
+++
+++#include <vdso/datapage.h>
+++
+++/*
+++ * Nothing of the architecture's in the vDSO's data: the counter is 64 bits
+++ * of nanoseconds, and the generic update is all there is.
+++ */
+++#include <asm-generic/vdso/vsyscall.h>
+++
+++#endif /* !__ASSEMBLER__ */
+++
+++#endif /* _ASM_WASM_VDSO_VSYSCALL_H */
++diff --git a/arch/wasm/kernel/Makefile b/arch/wasm/kernel/Makefile
++index b772b6c7a..58b80c62d 100644
++--- a/arch/wasm/kernel/Makefile
+++++ b/arch/wasm/kernel/Makefile
++@@ -21,6 +21,7 @@ obj-y += sys.o
++ obj-y += syscall_table.o
++ obj-y += time.o
++ obj-y += traps.o
+++obj-y += vdso.o vdso/
++ obj-y += wasi.o
++ 
++ # The kwemu guest CPU: linked from the unkernel Zig build when KWEMU= is
++diff --git a/arch/wasm/kernel/kwemu_stub.c b/arch/wasm/kernel/kwemu_stub.c
++index 13db83121..7f938ac56 100644
++--- a/arch/wasm/kernel/kwemu_stub.c
+++++ b/arch/wasm/kernel/kwemu_stub.c
++@@ -45,6 +45,11 @@ uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa)
++ 
++ void kw_host_reset(struct kw_cpu *cpu) { }
++ 
+++uint32_t kw_counter_is_clock(struct kw_cpu *cpu)
+++{
+++	return 0;
+++}
+++
++ u32 kw_debug_last_stop(struct kw_cpu *cpu, u64 *block)
++ {
++ 	*block = 0;
++diff --git a/arch/wasm/kernel/park.c b/arch/wasm/kernel/park.c
++index 93e254a3f..bc620b816 100644
++--- a/arch/wasm/kernel/park.c
+++++ b/arch/wasm/kernel/park.c
++@@ -131,6 +131,7 @@
++ #include <asm/kwcpu.h>
++ #include <asm/park.h>
++ #include <asm/smp.h>
+++#include <asm/time.h>
++ #include <asm/wasi.h>
++ #include <asm/wasm.h>
++ 
++@@ -1022,6 +1023,7 @@ asmlinkage void __noreturn __kw_resume(void)
++ 	int cpu, err;
++ 
++ 	kw_host_reset(wasm_kw_cpu);
+++	kw_counter_clock_update();
++ 	kw_irq_words_reset();
++ 	kw_stack_drops_reset();
++ 	memset(kw_park_slots, 0, sizeof(kw_park_slots));
++@@ -1065,6 +1067,7 @@ static void kw_park_wait_cpus(void)
++ asmlinkage void __noreturn __kw_resume(void)
++ {
++ 	kw_host_reset(wasm_kw_cpu);
+++	kw_counter_clock_update();
++ 	kw_park_mark_restored();
++ 	WRITE_ONCE(kw_park_restored, 1);
++ 	kw_unpark(kw_parkd);
++diff --git a/arch/wasm/kernel/time.c b/arch/wasm/kernel/time.c
++index dc8e6f8c3..d034dd6ca 100644
++--- a/arch/wasm/kernel/time.c
+++++ b/arch/wasm/kernel/time.c
++@@ -7,6 +7,7 @@
++ #include <linux/sched_clock.h>
++ 
++ #include <asm/irq.h>
+++#include <asm/kwcpu.h>
++ #include <asm/time.h>
++ #include <asm/wasm.h>
++ 
++@@ -34,6 +35,22 @@ static struct clocksource wasm_clocksource = {
++ 	.mask	= CLOCKSOURCE_MASK(64),
++ };
++ 
+++/*
+++ * The vDSO computes the time from the counter of the guest's CPU
+++ * (asm/vdso/gettimeofday.h), which it may where that counter is this
+++ * clock: the CPU says so (asm/kw_emu.h, kw_counter_is_clock()). Asked when
+++ * the boot CPU's is made, before the clocksource is chosen, and again in a
+++ * new instance of the kernel (a snapshot restored: park.c), whose host and
+++ * CPU may be others. The next update of the vDSO's data tells user space;
+++ * after a restore that is the step of the realtime clock, before any task
+++ * runs. Where the counter is not the clock, the vDSO makes system calls.
+++ */
+++void kw_counter_clock_update(void)
+++{
+++	wasm_clocksource.vdso_clock_mode = kw_counter_is_clock(wasm_kw_cpu) ?
+++		VDSO_CLOCKMODE_COUNTER : VDSO_CLOCKMODE_NONE;
+++}
+++
++ static int wasm_clockevent_set_next_event(unsigned long delta,
++ 					  struct clock_event_device *dev)
++ {
++diff --git a/arch/wasm/kernel/vdso.c b/arch/wasm/kernel/vdso.c
++new file mode 100644
++index 000000000..7eae89a25
++--- /dev/null
+++++ b/arch/wasm/kernel/vdso.c
++@@ -0,0 +1,136 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * The vDSO: the guest's clock_gettime(), gettimeofday() and clock_getres()
+++ * without a system call, as arch/arm64 has them (the generic vDSO,
+++ * lib/vdso). Its code is the guest's, AArch64, built in vdso/ and kept as
+++ * data until vdso_init() has copied it into pages; its data (the [vvar]
+++ * pages) is the generic data store's, which timekeeping updates. Both are
+++ * mapped into every process at exec, behind the signal trampoline
+++ * (arch/wasm/mm/sigpage.c), and AT_SYSINFO_EHDR tells the C library where.
+++ *
+++ * The time is read from the counter of the guest's CPU (MRS CNTVCT_EL0),
+++ * which works where that counter is the kernel's clocksource: the kernel's
+++ * CPU says whether it is (kw_counter_is_clock(), time.c). Where it is not,
+++ * the vDSO is mapped all the same, and its functions make the system call.
+++ *
+++ * kw.vdso=0 on the command line leaves it out: no mapping and no
+++ * AT_SYSINFO_EHDR, and the C libraries make system calls as before.
+++ *
+++ * The mapping is arch/arm64/kernel/vdso.c's:
+++ * Copyright (C) 2012 ARM Limited
+++ * Author: Will Deacon <will.deacon@arm.com>
+++ */
+++
+++#include <linux/binfmts.h>
+++#include <linux/elf.h>
+++#include <linux/err.h>
+++#include <linux/init.h>
+++#include <linux/kernel.h>
+++#include <linux/mm.h>
+++#include <linux/sched.h>
+++#include <linux/slab.h>
+++#include <linux/string.h>
+++#include <linux/vdso_datastore.h>
+++#include <vdso/datapage.h>
+++
+++#include <asm/vdso.h>
+++
+++/*
+++ * The vDSO's data is written here, by Wasm code, and read by AArch64 code
+++ * (vdso/vgettimeofday.c, which asserts the same of its side).
+++ */
+++static_assert(sizeof(long) == 8 && sizeof(void *) == 8 &&
+++	      __alignof__(u64) == 8);
+++
+++static bool vdso_enabled __ro_after_init = true;
+++static unsigned long vdso_text_pages __ro_after_init;
+++
+++static int __init vdso_param(char *arg)
+++{
+++	return arg ? kstrtobool(arg, &vdso_enabled) : -EINVAL;
+++}
+++early_param("kw.vdso", vdso_param);
+++
+++static int vdso_mremap(const struct vm_special_mapping *sm,
+++		       struct vm_area_struct *new_vma)
+++{
+++	current->mm->context.vdso = new_vma->vm_start;
+++	return 0;
+++}
+++
+++static struct vm_special_mapping vdso_text_mapping __ro_after_init = {
+++	.name	= "[vdso]",
+++	.mremap	= vdso_mremap,
+++};
+++
+++/*
+++ * The image into pages of its own: the kernel's image has no pages that a
+++ * process could map, and the copy of it there is init data.
+++ */
+++static int __init vdso_init(void)
+++{
+++	unsigned long size = kw_vdso_size, pages = PFN_UP(size), i;
+++	struct page **pagelist;
+++
+++	if (!vdso_enabled)
+++		return 0;
+++	if (size < SELFMAG || memcmp(kw_vdso_start, ELFMAG, SELFMAG)) {
+++		pr_err("vDSO is not a valid ELF object!\n");
+++		return -EINVAL;
+++	}
+++
+++	pagelist = kzalloc_objs(struct page *, pages);
+++	if (!pagelist)
+++		return -ENOMEM;
+++	for (i = 0; i < pages; i++) {
+++		pagelist[i] = alloc_page(GFP_KERNEL | __GFP_ZERO);
+++		if (!pagelist[i])
+++			goto no_memory;
+++		memcpy(page_address(pagelist[i]), kw_vdso_start + i * PAGE_SIZE,
+++		       min(size - i * PAGE_SIZE, PAGE_SIZE));
+++	}
+++	vdso_text_mapping.pages = pagelist;
+++	vdso_text_pages = pages;
+++	return 0;
+++
+++no_memory:
+++	while (i--)
+++		__free_page(pagelist[i]);
+++	kfree(pagelist);
+++	return -ENOMEM;
+++}
+++arch_initcall(vdso_init);
+++
+++int kw_vdso_map(struct mm_struct *mm)
+++{
+++	unsigned long base, text_len = vdso_text_pages << PAGE_SHIFT;
+++	void *ret;
+++
+++	BUILD_BUG_ON(VDSO_NR_PAGES != __VDSO_PAGES);
+++
+++	mm->context.vdso = 0;
+++	if (!vdso_text_pages)
+++		return 0;
+++
+++	/* The data's pages, and behind them the code's, as the vDSO is linked. */
+++	base = get_unmapped_area(NULL, 0, VDSO_NR_PAGES * PAGE_SIZE + text_len,
+++				 0, 0);
+++	if (IS_ERR_VALUE(base))
+++		return base;
+++
+++	ret = vdso_install_vvar_mapping(mm, base);
+++	if (IS_ERR(ret))
+++		return PTR_ERR(ret);
+++
+++	base += VDSO_NR_PAGES * PAGE_SIZE;
+++	ret = _install_special_mapping(mm, base, text_len,
+++				       VM_READ | VM_EXEC |
+++				       VM_MAYREAD | VM_MAYWRITE | VM_MAYEXEC |
+++				       VM_SEALED_SYSMAP,
+++				       &vdso_text_mapping);
+++	if (IS_ERR(ret))
+++		return PTR_ERR(ret);
+++
+++	mm->context.vdso = base;
+++	return 0;
+++}
++diff --git a/arch/wasm/kernel/vdso/Makefile b/arch/wasm/kernel/vdso/Makefile
++new file mode 100644
++index 000000000..1ffc0961c
++--- /dev/null
+++++ b/arch/wasm/kernel/vdso/Makefile
++@@ -0,0 +1,110 @@
+++# SPDX-License-Identifier: GPL-2.0-only
+++#
+++# The vDSO: code of the guest's CPU (AArch64) in a kernel that is Wasm.
+++#
+++# It is not built by the kernel's compiler as Kbuild calls it, nor with the
+++# kernel's flags: both are for Wasm. As arch/arm64/kernel/vdso32 calls a
+++# second compiler for its vDSO, with flags of its own, this calls clang for
+++# aarch64, and clang's driver links the objects with ld.lld. unkernel's build
+++# gives make the directory of the real tools as REAL_LLVM (its wrapper for
+++# Kbuild's tools, which makes every target Wasm, runs them from there);
+++# without it, clang is the one on PATH. The headers are the kernel's own: the
+++# vDSO reads the data that this kernel's timekeeping writes.
+++#
+++# The image (vdso.so) is data of the kernel (vdso-image.S).
+++#
+++# Based on arch/arm64/kernel/vdso/Makefile (Author: Will Deacon
+++# <will.deacon@arm.com>) and arch/arm64/kernel/vdso32/Makefile.
+++
+++# Include the generic Makefile to check the built vdso.
+++include $(srctree)/lib/vdso/Makefile.include
+++
+++VDSO_CC := $(REAL_LLVM)clang --target=aarch64-linux-gnu
+++
+++# KBUILD_CPPFLAGS, NOSTDINC_FLAGS and c_flags, as Kbuild has them
+++VDSO_CPPFLAGS := -DBUILD_VDSO -D__KERNEL__ -nostdinc
+++VDSO_CPPFLAGS += -isystem $(shell $(VDSO_CC) -print-file-name=include 2>/dev/null)
+++VDSO_CPPFLAGS += $(LINUXINCLUDE)
+++
+++# What arch/arm64 builds its kernel and its vDSO with, as far as it is for
+++# code that runs at EL0 of a CPU of ARMv8.0: no FP or SIMD, nothing of a C
+++# library, no tables for an unwinder, position-independent without a GOT.
+++VDSO_CAFLAGS := $(VDSO_CPPFLAGS)
+++VDSO_CAFLAGS += -mlittle-endian -march=armv8-a -mgeneral-regs-only
+++VDSO_CAFLAGS += -fno-PIE -mcmodel=tiny
+++VDSO_CAFLAGS += -fno-common -fno-builtin -fno-stack-protector -ffixed-x18
+++VDSO_CAFLAGS += -fno-asynchronous-unwind-tables -fno-unwind-tables
+++VDSO_CAFLAGS += -DDISABLE_BRANCH_PROFILING
+++
+++VDSO_CFLAGS := $(VDSO_CAFLAGS)
+++VDSO_CFLAGS += -include $(srctree)/include/linux/compiler_types.h
+++# KBUILD_CFLAGS from the top-level Makefile
+++VDSO_CFLAGS += -Wall -Wundef -Wstrict-prototypes -Wno-trigraphs \
+++	       -fno-strict-aliasing -fno-strict-overflow \
+++	       -fno-delete-null-pointer-checks \
+++	       -Werror-implicit-function-declaration \
+++	       -Werror=strict-prototypes -Werror=date-time \
+++	       -Werror=incompatible-pointer-types \
+++	       -Wno-format-security -Wno-pointer-sign \
+++	       -Wno-address-of-packed-member -Wno-gnu \
+++	       $(CC_FLAGS_DIALECT)
+++VDSO_CFLAGS += -O2
+++
+++VDSO_AFLAGS := $(VDSO_CAFLAGS)
+++VDSO_AFLAGS += -D__ASSEMBLY__
+++
+++# -Bsymbolic and the rest as arch/arm64's vDSO; both hash tables, since musl
+++# reads the one of System V and nothing else.
+++VDSO_LDFLAGS := -nostdlib -shared -fuse-ld=lld
+++VDSO_LDFLAGS += -Wl,-soname=linux-vdso.so.1 -Wl,-Bsymbolic -Wl,--no-undefined
+++VDSO_LDFLAGS += -Wl,--hash-style=both -Wl,--build-id=sha1 -Wl,-n
+++VDSO_LDFLAGS += -Wl,-z,noexecstack
+++
+++c-obj-vdso-gettimeofday := vgettimeofday.o
+++asm-obj-vdso := note.o
+++
+++ifneq ($(c-gettimeofday-y),)
+++VDSO_CFLAGS_gettimeofday_o += -include $(c-gettimeofday-y)
+++endif
+++
+++# Build rules
+++targets := $(c-obj-vdso-gettimeofday) $(asm-obj-vdso) vdso.so vdso.so.dbg
+++c-obj-vdso-gettimeofday := $(addprefix $(obj)/, $(c-obj-vdso-gettimeofday))
+++asm-obj-vdso := $(addprefix $(obj)/, $(asm-obj-vdso))
+++obj-vdso := $(c-obj-vdso-gettimeofday) $(asm-obj-vdso)
+++
+++targets += vdso.lds
+++CPPFLAGS_vdso.lds += -P -C -U$(ARCH)
+++
+++# The image as the kernel's data
+++obj-y += vdso-image.o
+++
+++# Force dependency (vdso-image.S includes vdso.so through incbin)
+++$(obj)/vdso-image.o: $(obj)/vdso.so
+++
+++# Strip rule for the .so file
+++$(obj)/%.so: OBJCOPYFLAGS := -S
+++$(obj)/%.so: $(obj)/%.so.dbg FORCE
+++	$(call if_changed,objcopy)
+++
+++# Link rule for the .so file, .lds has to be first
+++$(obj)/vdso.so.dbg: $(obj)/vdso.lds $(obj-vdso) FORCE
+++	$(call if_changed,vdsold_and_vdso_check)
+++
+++# Compilation rules for the vDSO sources
+++$(c-obj-vdso-gettimeofday): %.o: %.c FORCE
+++	$(call if_changed_dep,vdsocc_gettimeofday)
+++$(asm-obj-vdso): %.o: %.S FORCE
+++	$(call if_changed_dep,vdsoas)
+++
+++# Actual build commands
+++quiet_cmd_vdsold_and_vdso_check = VDSOLD  $@
+++      cmd_vdsold_and_vdso_check = $(cmd_vdsold); $(cmd_vdso_check)
+++
+++quiet_cmd_vdsold = VDSOLD  $@
+++      cmd_vdsold = $(VDSO_CC) $(VDSO_LDFLAGS) \
+++		   -Wl,-T,$(filter %.lds,$^) $(filter %.o,$^) -o $@
+++quiet_cmd_vdsocc_gettimeofday = VDSOCC  $@
+++      cmd_vdsocc_gettimeofday = $(VDSO_CC) -Wp,-MD,$(depfile) $(VDSO_CFLAGS) $(VDSO_CFLAGS_gettimeofday_o) -c -o $@ $<
+++quiet_cmd_vdsoas = VDSOAS  $@
+++      cmd_vdsoas = $(VDSO_CC) -Wp,-MD,$(depfile) $(VDSO_AFLAGS) -c -o $@ $<
++diff --git a/arch/wasm/kernel/vdso/note.S b/arch/wasm/kernel/vdso/note.S
++new file mode 100644
++index 000000000..616dd9cc3
++--- /dev/null
+++++ b/arch/wasm/kernel/vdso/note.S
++@@ -0,0 +1,21 @@
+++/* SPDX-License-Identifier: GPL-2.0-only */
+++/*
+++ * The .note.* sections of the vDSO's PT_NOTE, as arch/arm64's vDSO has
+++ * them: the kernel's version, for user space to read. AArch64 assembly
+++ * (the Makefile).
+++ *
+++ * Based on arch/arm64/kernel/vdso/note.S:
+++ * Copyright (C) 2012 ARM Limited
+++ * Author: Will Deacon <will.deacon@arm.com>
+++ */
+++
+++#include <linux/uts.h>
+++#include <linux/version.h>
+++#include <linux/elfnote.h>
+++#include <linux/build-salt.h>
+++
+++ELFNOTE_START(Linux, 0, "a")
+++	.long LINUX_VERSION_CODE
+++ELFNOTE_END
+++
+++BUILD_SALT
++diff --git a/arch/wasm/kernel/vdso/vdso-image.S b/arch/wasm/kernel/vdso/vdso-image.S
++new file mode 100644
++index 000000000..c4770744d
++--- /dev/null
+++++ b/arch/wasm/kernel/vdso/vdso-image.S
++@@ -0,0 +1,23 @@
+++/* SPDX-License-Identifier: GPL-2.0-only */
+++/*
+++ * The vDSO's image as data of the kernel, for vdso_init() to copy into
+++ * pages of its own (../vdso.c) before the kernel's init data is freed. In
+++ * the section syntax that stock LLVM's WasmAsmParser takes, as
+++ * usr/initramfs_data.S.
+++ */
+++
+++	.section .init.rodata.kw_vdso,"",@
+++	.globl kw_vdso_start
+++	.balign 16
+++kw_vdso_start:
+++	.incbin "arch/wasm/kernel/vdso/vdso.so"
+++kw_vdso_end:
+++	.size kw_vdso_start, kw_vdso_end - kw_vdso_start
+++	.size kw_vdso_end, 0
+++
+++	.section .init.rodata.kw_vdso_size,"",@
+++	.globl kw_vdso_size
+++	.balign 8
+++kw_vdso_size:
+++	.quad kw_vdso_end - kw_vdso_start
+++	.size kw_vdso_size, 8
++diff --git a/arch/wasm/kernel/vdso/vdso.lds.S b/arch/wasm/kernel/vdso/vdso.lds.S
++new file mode 100644
++index 000000000..5c4b4248d
++--- /dev/null
+++++ b/arch/wasm/kernel/vdso/vdso.lds.S
++@@ -0,0 +1,100 @@
+++/* SPDX-License-Identifier: GPL-2.0-only */
+++/*
+++ * GNU linker script for the vDSO, an AArch64 ELF shared object: as
+++ * arch/arm64/kernel/vdso/vdso.lds.S, without the parts of what arm64's vDSO
+++ * has more (alternatives, the signal return, getrandom).
+++ *
+++ * Based on arch/arm64/kernel/vdso/vdso.lds.S:
+++ * Copyright (C) 2012 ARM Limited
+++ * Author: Will Deacon <will.deacon@arm.com>
+++ * Heavily based on the vDSO linker scripts for other archs.
+++ */
+++
+++#include <linux/const.h>
+++#include <asm/page.h>
+++#include <asm/vdso.h>
+++#include <asm-generic/vmlinux.lds.h>
+++#include <vdso/datapage.h>
+++
+++OUTPUT_FORMAT("elf64-littleaarch64", "elf64-bigaarch64", "elf64-littleaarch64")
+++OUTPUT_ARCH(aarch64)
+++
+++SECTIONS
+++{
+++	VDSO_VVAR_SYMS
+++
+++	. = SIZEOF_HEADERS;
+++
+++	.hash		: { *(.hash) }			:text
+++	.gnu.hash	: { *(.gnu.hash) }
+++	.dynsym		: { *(.dynsym) }
+++	.dynstr		: { *(.dynstr) }
+++	.gnu.version	: { *(.gnu.version) }
+++	.gnu.version_d	: { *(.gnu.version_d) }
+++	.gnu.version_r	: { *(.gnu.version_r) }
+++
+++	/DISCARD/	: {
+++		*(.note.GNU-stack .note.gnu.property)
+++		*(.ARM.attributes)
+++	}
+++	.note		: { *(.note.*) }		:text	:note
+++
+++	. = ALIGN(16);
+++
+++	.text		: { *(.text*) }			:text	=0xd503201f
+++	PROVIDE (__etext = .);
+++	PROVIDE (_etext = .);
+++	PROVIDE (etext = .);
+++
+++	.dynamic	: { *(.dynamic) }		:text	:dynamic
+++
+++	.rela.dyn	: ALIGN(8) { *(.rela .rela*) }
+++
+++	.rodata		: {
+++		*(.rodata*)
+++		*(.got)
+++		*(.got.plt)
+++		*(.plt)
+++		*(.plt.*)
+++		*(.iplt)
+++		*(.igot .igot.plt)
+++	}						:text
+++
+++	_end = .;
+++	PROVIDE(end = .);
+++
+++	DWARF_DEBUG
+++	ELF_DETAILS
+++
+++	/DISCARD/	: {
+++		*(.data .data.* .gnu.linkonce.d.* .sdata*)
+++		*(.bss .sbss .dynbss .dynsbss)
+++		*(.eh_frame .eh_frame_hdr)
+++	}
+++}
+++
+++/*
+++ * We must supply the ELF program headers explicitly to get just one
+++ * PT_LOAD segment, and set the flags explicitly to make segments read-only.
+++ */
+++PHDRS
+++{
+++	text		PT_LOAD		FLAGS(5) FILEHDR PHDRS; /* PF_R|PF_X */
+++	dynamic		PT_DYNAMIC	FLAGS(4);		/* PF_R */
+++	note		PT_NOTE		FLAGS(4);		/* PF_R */
+++}
+++
+++/*
+++ * This controls what symbols we export from the DSO: arm64's names and
+++ * version, which the C libraries of AArch64 look up.
+++ */
+++VERSION
+++{
+++	LINUX_2.6.39 {
+++	global:
+++		__kernel_gettimeofday;
+++		__kernel_clock_gettime;
+++		__kernel_clock_getres;
+++	local: *;
+++	};
+++}
++diff --git a/arch/wasm/kernel/vdso/vgettimeofday.c b/arch/wasm/kernel/vdso/vgettimeofday.c
++new file mode 100644
++index 000000000..1abf9353f
++--- /dev/null
+++++ b/arch/wasm/kernel/vdso/vgettimeofday.c
++@@ -0,0 +1,43 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * The guest's gettimeofday() and its like without a system call, as
+++ * arch/arm64's vDSO has them: AArch64 code (the Makefile), by the generic
+++ * implementation (lib/vdso/gettimeofday.c, which the Makefile includes
+++ * before this) on the counter of the guest's CPU.
+++ *
+++ * Based on arch/arm64/kernel/vdso/vgettimeofday.c:
+++ * Copyright (C) 2018 ARM Limited
+++ */
+++
+++/*
+++ * The data is written by the kernel, which is Wasm, and read here: both
+++ * are little-endian with 64-bit longs and pointers and 64-bit integers
+++ * aligned to 8 bytes, so a structure is laid out the same for both
+++ * (arch/wasm/kernel/vdso.c asserts the same of the kernel's side).
+++ */
+++_Static_assert(sizeof(long) == 8 && sizeof(void *) == 8 &&
+++	       __alignof__(unsigned long long) == 8 &&
+++	       __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
+++	       "the vDSO's data is not laid out as the kernel writes it");
+++
+++int __kernel_clock_gettime(clockid_t clock, struct __kernel_timespec *ts);
+++int __kernel_gettimeofday(struct __kernel_old_timeval *tv, struct timezone *tz);
+++int __kernel_clock_getres(clockid_t clock_id, struct __kernel_timespec *res);
+++
+++int __kernel_clock_gettime(clockid_t clock,
+++			   struct __kernel_timespec *ts)
+++{
+++	return __cvdso_clock_gettime(clock, ts);
+++}
+++
+++int __kernel_gettimeofday(struct __kernel_old_timeval *tv,
+++			  struct timezone *tz)
+++{
+++	return __cvdso_gettimeofday(tv, tz);
+++}
+++
+++int __kernel_clock_getres(clockid_t clock_id,
+++			  struct __kernel_timespec *res)
+++{
+++	return __cvdso_clock_getres(clock_id, res);
+++}
++diff --git a/arch/wasm/mm/sigpage.c b/arch/wasm/mm/sigpage.c
++index 09c4dc249..700b9b61e 100644
++--- a/arch/wasm/mm/sigpage.c
+++++ b/arch/wasm/mm/sigpage.c
++@@ -1,8 +1,9 @@
++ // SPDX-License-Identifier: GPL-2.0-only
++ /*
++- * The signal return trampoline page (there is no vDSO). Mapped read+exec
++- * into every process at exec; a handler whose sigaction has no
++- * SA_RESTORER returns to it through x30 (signal.c).
+++ * The signal return trampoline page (the vDSO has none: kernel/vdso.c).
+++ * Mapped read+exec into every process at exec; a handler whose sigaction
+++ * has no SA_RESTORER returns to it through x30 (signal.c). The vDSO is
+++ * mapped with it.
++  */
++ 
++ #include <linux/binfmts.h>
++@@ -12,6 +13,8 @@
++ #include <linux/mm.h>
++ #include <linux/mman.h>
++ 
+++#include <asm/vdso.h>
+++
++ static struct page *sigpage;
++ 
++ static const struct vm_special_mapping sigpage_mapping = {
++@@ -57,6 +60,7 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
++ 		goto out;
++ 	}
++ 	mm->context.sigpage = addr;
+++	ret = kw_vdso_map(mm);
++ out:
++ 	mmap_write_unlock(mm);
++ 	return ret;
++diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
++index 7df51b3fe..7504f79a4 100644
++--- a/arch/wasm/mm/tlb.c
+++++ b/arch/wasm/mm/tlb.c
++@@ -25,6 +25,7 @@
++ #include <asm/irq.h>
++ #include <asm/kwcpu.h>
++ #include <asm/mmu_context.h>
+++#include <asm/time.h>
++ #include <asm/tlbflush.h>
++ #include <asm/wasm.h>
++ 
++@@ -52,6 +53,7 @@ static int __init kw_cpu_setup(void)
++ 		      kw_abi_version(), KW_ABI_VERSION);
++ 	kw_cpu_init(cpu);
++ 	kw_isa_init(cpu);
+++	kw_counter_clock_update();
++ 	cpu->phys_base = 0;
++ 	cpu->irq_pending = &wasm_host_irqs;
++ 	kw_set_pgd(cpu, __pa(swapper_pg_dir));

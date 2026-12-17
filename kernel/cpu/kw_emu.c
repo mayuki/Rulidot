@@ -27,6 +27,8 @@ KW_EMU(kw_clear_reservation) void kw_emu_clear_reservation(struct kw_cpu *cpu);
 KW_EMU(kw_isa_supported) uint64_t kw_emu_isa_supported(void);
 KW_EMU(kw_set_isa) uint64_t kw_emu_set_isa(struct kw_cpu *cpu, uint64_t isa);
 KW_EMU(kw_host_reset) void kw_emu_host_reset(struct kw_cpu *cpu);
+KW_EMU(kw_counter_is_clock) uint32_t kw_emu_counter_is_clock(struct kw_cpu *cpu);
+KW_EMU(kw_crc32c) uint32_t kw_emu_crc32c(uint32_t crc, const void *p, uint64_t len);
 
 void kw_cpu_init(struct kw_cpu *cpu)
 {
@@ -83,6 +85,16 @@ void kw_host_reset(struct kw_cpu *cpu)
 	kw_emu_host_reset(cpu);
 }
 
+uint32_t kw_counter_is_clock(struct kw_cpu *cpu)
+{
+	return kw_emu_counter_is_clock(cpu);
+}
+
+uint32_t kw_crc32c(uint32_t crc, const void *p, uint64_t len)
+{
+	return kw_emu_crc32c(crc, p, len);
+}
+
 /*
  * What the kernel's host and the kernel's CPU have to say to each other, as exports of the kernel: the host of a
  * kernel knows the kernel by its imports and exports, and the CPU is a part of the kernel. The words go through
@@ -91,8 +103,10 @@ void kw_host_reset(struct kw_cpu *cpu)
  * with the same page).
  *
  * kw_emu_option: the host has written "name=value", something the machine was asked for (which engine the CPU
- * is, how many instances of the kernel there may come to be), before the kernel runs. 0: taken, or a name that
- * this CPU has no use for; -1: not a value of that name, and the page has why.
+ * is, how many instances of the kernel there may come to be) or something of the host's that the CPU must know
+ * (its monotonic clock, which is the kernel's: the counter that the guest reads is then that clock,
+ * kw_counter_is_clock), before the kernel runs. 0: taken, or a name that this CPU has no use for; -1: not a value
+ * of that name, and the page has why.
  *
  * kw_emu_text: the CPU writes the index-th line of a kind into the page, and its length is returned; -1: the
  * kind has no such line. The lines of a kind are made when its line 0 is asked for. Kinds: 0, what the CPU is,

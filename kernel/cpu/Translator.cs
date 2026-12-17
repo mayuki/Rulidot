@@ -126,6 +126,8 @@ internal unsafe sealed partial class Translator : ITranslator
                 if ((w & 0xFF9FFC1F) == 0xD61F0000 && ((w >> 21) & 3) != 3) return Fc.End;
                 if ((w & 0xFFE0001F) == 0xD4000001) return _opt.SvcExits ? Fc.End : Fc.Unknown;
                 if ((w & 0xFFFFFFE0) == 0xD50B7520) return Fc.End;                                      // IC IVAU: the engine's to see
+                if ((w & CpuEngine.MrsCounterMask) == CpuEngine.MrsCounter && _e.CounterCalls) return Fc.Clob; // MRS of CNTVCT_EL0, a clock: read by a call
+                if ((w & CpuEngine.MrsCounterMask) == CpuEngine.MrsCounter && _e.CounterLeaves) return Fc.End; // or the engine's to read
                 if ((w & 0xFFFFF01F) == 0xD503201F) return Fc.None;                                     // hints
                 if ((w & 0xFFFFF01F) == 0xD503301F) return ((w >> 5) & 7) is 4 or 5 or 6 ? Fc.None : Fc.Unknown; // DSB, DMB, ISB
                 if ((w & 0xFFDFFFE0) == 0xD51BD040) return Fc.None;                                     // MSR and MRS of TPIDR_EL0
@@ -192,6 +194,12 @@ internal unsafe sealed partial class Translator : ITranslator
 
     public bool Supported(uint w) => (Classify(w) & Fc.Unknown) == 0;
 
+    /// <summary>
+    /// Of the instructions that end a block for the engine's sake, those that the guest's code goes on behind with
+    /// NZCV as it was, whatever is assumed of calls and returns: SVC, and MRS of the counter.
+    /// </summary>
+    internal static bool GoesOn(uint w) => (w & 0xFFE0001F) == 0xD4000001 || (w & CpuEngine.MrsCounterMask) == CpuEngine.MrsCounter;
+
     /// <summary>What an instruction does to NZCV and to control (for the IL translator's look-ahead): what its classification says.</summary>
     internal Fc ClassOf(uint w) => Classify(w);
 
@@ -226,7 +234,7 @@ internal unsafe sealed partial class Translator : ITranslator
                 if ((c & Fc.Reads) != 0) return true;
                 if ((c & Fc.Sets) != 0) return false;
                 if ((c & Fc.Unknown) != 0) return true;
-                if ((c & Fc.End) != 0) return !_opt.AbiFlags || (w & 0xFFE0001F) == 0xD4000001;
+                if ((c & Fc.End) != 0) return !_opt.AbiFlags || GoesOn(w);
                 if ((c & Fc.Jump) != 0)
                 {
                     if (_opt.AbiFlags && (w >> 31) != 0) return false; // BL
@@ -261,7 +269,7 @@ internal unsafe sealed partial class Translator : ITranslator
                 if (_opt.AbiFlags && (_insn[j] >> 31) != 0) return false;
                 return FlagsLiveAt(BranchTarget(pc, _insn[j]));
             }
-            if ((c & Fc.End) != 0) return !_opt.AbiFlags || (_insn[j] & 0xFFE0001F) == 0xD4000001;
+            if ((c & Fc.End) != 0) return !_opt.AbiFlags || GoesOn(_insn[j]);
         }
         return FlagsLiveAt(pc); // the block ends by falling through
     }
@@ -939,6 +947,14 @@ internal unsafe sealed partial class Translator : ITranslator
         {
             MovPc(pc + 4);
             a.MovRI(RAX, CpuEngine.ExitSyscall);
+            a.JmpTo(_m.ExitCommon);
+        }
+        else if ((w & CpuEngine.MrsCounterMask) == CpuEngine.MrsCounter && _e.CounterLeaves)
+        {
+            // MRS of CNTVCT_EL0, a clock: the engine reads it into the register, whose number it is told
+            a.MovMI32(false, R13, CpuEngine.SInfo, (int)w & 31);
+            MovPc(pc + 4);
+            a.MovRI(RAX, CpuEngine.ExitCounter);
             a.JmpTo(_m.ExitCommon);
         }
         else SystemOp(w, pc); // or a hint: nothing

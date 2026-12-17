@@ -154,6 +154,17 @@ internal unsafe sealed partial class Translator
             a.MovRM(false, d, R14, CpuEngine.OffFpcr);
             Commit(rt, d);
         }
+        else if ((w & CpuEngine.MrsCounterMask) == CpuEngine.MrsCounter)
+        {
+            // MRS of CNTVCT_EL0, a clock that generated code reads itself (CpuEngine.CounterCalls): the engine's
+            // stub calls the runtime's function and gives nanoseconds in RAX, with the host's flags gone
+            if (rt == 31) return;
+            a.CallTo(_m.CounterCall);
+            a.FlagsDirty = true;
+            int d = Dst(rt, RAX);
+            if (d != RAX) a.MovRR(true, d, RAX);
+            Commit(rt, d);
+        }
         else if ((w & 0xFFFFFFE0) is 0xD53B00E0 or 0xD53B0020)
         {
             // What kwemu's CPU says of itself: DC ZVA of 64 bytes; cache lines of 64 bytes, IC IVAU needed

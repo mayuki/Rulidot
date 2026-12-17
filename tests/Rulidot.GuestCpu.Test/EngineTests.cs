@@ -651,6 +651,90 @@ public unsafe class EngineTests
         Assert.Equal(77UL, m.X(0));
     }
 
+    /// <summary>
+    /// Code that is made from a page takes the page out of the write TLB, whichever entries hold it: the page at
+    /// forty addresses, among as many entries of another page, in places of the TLB that were another page's
+    /// before, after an entry was flushed by itself, after the TLB was emptied, and after the address space was
+    /// away. A store by any of the addresses afterwards comes by the engine, so the code that runs is what the
+    /// store left.
+    /// </summary>
+    [Theory]
+    [InlineData(65536)]
+    [InlineData(16)] // few places: each is filled for one page after another
+    public void CodeMadeFromAPageTakesThePageOutOfTheWriteTlbWhereverItIsThere(int tlbEntries)
+    {
+        using var m = NewMachine(new CpuEngineOptions { TlbEntries = tlbEntries });
+        const ulong Stores = 0x51_0000, Same = 0x60_0000, Other = 0x70_0000;
+        const int Addresses = 40;
+        // A program that stores x5 at x3, x4 times, each a page further
+        ReadOnlySpan<uint> stores = [0xF9000065, 0x91400463, 0xF1000484, 0x54FFFFA1, 0]; // str x5, [x3]; add x3, x3, #1, lsl #12; subs x4, x4, #1; b.ne .-12; udf #0
+        stores.CopyTo(new Span<uint>(m.Page(TestMachine.SparePage + 1), stores.Length));
+        m.Map(Stores, TestMachine.SparePage + 1, execute: true);
+        // The page of the code at forty other addresses, as data; and a page of data at forty
+        for (ulong i = 0; i < Addresses; i++)
+        {
+            m.Map(Same + i * 4096, TestMachine.CodePage, write: true);
+            m.Map(Other + i * 4096, TestMachine.DataPage, write: true);
+        }
+
+        void Store(ulong at, ulong value, int times)
+        {
+            m.X(3) = at; m.X(5) = value; m.X(4) = (ulong)times;
+            m.Pc = Stores;
+            Assert.Equal(CpuExit.Unsupported, m.Run(out _));
+            Assert.Equal(0u, m.Engine.ExitWord);
+        }
+        // (the program One as "mov x0, #n" and the word it ends in, stored by the page's address number i)
+        void Write(int i, int n, int times = 1) => Store(Same + (ulong)i * 4096 + Programs.One, 0xD2800000 | (ulong)n << 5, times);
+        void Runs(int n) { m.X(0) = 0; m.RunToEnd(Programs.One); Assert.Equal((ulong)n, m.X(0)); }
+
+        // The write TLB gets the page by every address, then the other page (in a small TLB: in the same places),
+        // then the first again; and code is made from the page
+        Write(0, 1, Addresses);
+        Store(Other + 0x100, 7, Addresses);
+        Write(0, 2, Addresses);
+        Runs(2);
+        // None of the entries is left: a store by any of the addresses is seen
+        for (int i = 0; i < Addresses; i++)
+        {
+            Write(i, 3 + i);
+            Runs(3 + i);
+        }
+
+        // An entry that was flushed by itself and filled again
+        Write(0, 50, Addresses);
+        m.Engine.FlushRange(Same + 7 * 4096, Same + 8 * 4096);
+        Write(7, 51);
+        Runs(51);
+        Write(7, 52);
+        Runs(52);
+        Write(Addresses - 1, 53);
+        Runs(53);
+
+        // After the TLB was emptied
+        Write(0, 60, Addresses);
+        m.Engine.FlushAll();
+        Store(Other + 0x100, 8, Addresses);
+        Write(0, 61, Addresses);
+        Runs(61);
+        Write(20, 62);
+        Runs(62);
+
+        // And after another address space had the CPU: what this one had in the write TLB may come back with it
+        m.Engine.SwitchSpace(1);
+        Write(0, 70, Addresses);
+        m.Engine.SwitchSpace(2);
+        Store(Other + 0x100, 9, Addresses);
+        m.Engine.SwitchSpace(1);
+        Write(3, 71);
+        Runs(71);
+        Write(3, 72);
+        Runs(72);
+        Write(Addresses - 1, 73);
+        Runs(73);
+        Assert.Equal(9UL, *(ulong*)(m.Page(TestMachine.DataPage) + 0x100));
+    }
+
     [Theory]
     [InlineData(0x100, 0)]  // every access at a multiple of its size
     [InlineData(0x101, 7)]  // none of them

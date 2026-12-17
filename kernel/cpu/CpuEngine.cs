@@ -100,6 +100,52 @@ public enum CpuExit
     Misaligned,
 }
 
+/// <summary>
+/// A clock for the guest's counter (<see cref="CpuEngine.Clock"/>), by the runtime's <see cref="System.Diagnostics.Stopwatch"/>:
+/// at any moment it reads floor((Stopwatch.GetTimestamp() - Start) × 10⁹ / Stopwatch.Frequency) + Offset nanoseconds.
+/// Whoever reads the same Stopwatch by the same two numbers reads the same clock, to the nanosecond: a kernel's
+/// host does, for the clock it gives the kernel, and tells the kernel's CPU the numbers.
+/// </summary>
+/// <param name="Start">A value of Stopwatch.GetTimestamp(): the clock counts from there.</param>
+/// <param name="Offset">What the clock read then, in nanoseconds.</param>
+public readonly record struct GuestClock(long Start, long Offset)
+{
+    private const long Second = 1_000_000_000;
+
+    /// <summary>
+    /// Stopwatch ticks as nanoseconds, rounded down, in 64-bit arithmetic (whole seconds and the rest apart, so that
+    /// nothing overflows). The frequency is a constant to the JIT, and where a tick is a nanosecond nothing is left
+    /// to compute.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long Nanoseconds(long ticks) => Nanoseconds(ticks, System.Diagnostics.Stopwatch.Frequency);
+
+    /// <summary>
+    /// Ticks of a frequency as nanoseconds, rounded down: what a kernel's host computes for its clock too, which
+    /// is why the two read the same clock (each is checked against the exact quotient by its own tests).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long Nanoseconds(long ticks, long frequency)
+    {
+        if (frequency == Second) return ticks;
+        (long seconds, long rest) = Math.DivRem(ticks, frequency);
+        // (rest < frequency: the product fits below 9.2e9 ticks a second)
+        return seconds * Second + (frequency <= long.MaxValue / Second ? rest * Second / frequency : (long)((Int128)rest * Second / frequency));
+    }
+
+    /// <summary>What the clock reads now.</summary>
+    public long Now => Nanoseconds(System.Diagnostics.Stopwatch.GetTimestamp() - Start) + Offset;
+
+    /// <summary>The two numbers as a host says them to a kernel's CPU, "start,offset" in decimal; null: not that.</summary>
+    public static GuestClock? Parse(string text)
+    {
+        int comma = text.IndexOf(',');
+        const System.Globalization.NumberStyles signed = System.Globalization.NumberStyles.AllowLeadingSign;
+        return comma > 0 && long.TryParse(text.AsSpan(0, comma), signed, System.Globalization.CultureInfo.InvariantCulture, out long start)
+            && long.TryParse(text.AsSpan(comma + 1), signed, System.Globalization.CultureInfo.InvariantCulture, out long offset) ? new(start, offset) : null;
+    }
+}
+
 /// <summary>What <see cref="CpuEngine.Translate"/> made of a pc.</summary>
 public enum TranslateResult
 {
@@ -485,15 +531,19 @@ public sealed unsafe partial class CpuEngine : IDisposable
     internal const int SHost = SSpFloor + 8;    // the host instructions that generated code has counted itself running
     // Blocks made as CIL: the return addresses of the guest calls that are calls of the host (IlTranslator.CallTo)
     internal const int SRetDepth = SHost + 8, SRetStack = SRetDepth + 8, RetDepth = 512;
+    // The clock that the guest's counter is (CpuEngine.Clock): where it starts, in the stopwatch's ticks, and what it
+    // reads there, in nanoseconds; generated code that reads the counter itself computes with them (EmitStubs)
+    internal const int SClock = SRetStack + RetDepth * 8;
     // (the interpreter's lap, CpuEngine.Interpreter.cs: here so that the forms as methods find it by the state)
-    internal const int SLap = SRetStack + RetDepth * 8, LapBytes = 128;
+    internal const int SLap = SClock + 16, LapBytes = 128;
     internal const int StateSize = SLap + LapBytes;
 
     internal const int ExitLink = 1, ExitIndirect = 2, ExitSyscall = 3, ExitBudget = 4, ExitUnsupported = 5, ExitTlbMiss = 6, ExitGone = 7, ExitHandBack = 8, ExitPlain = 9, ExitCode = 10, ExitBounce = 11,
         ExitNotKept = 12, // (from the entry that tests the Windows convention elsewhere: a register it keeps came back changed)
         ExitReturn = 13,  // (blocks made as CIL: a guest return to the block that called, IlTranslator.Return)
         ExitPromote = 14, // (blocks made as CIL: entered so often that its region is made, CpuEngine.Promote)
-        ExitFault = 15;   // (in a virtual machine: a guest page fault, the instruction's record says where, CpuEngine.Hypervisor.cs)
+        ExitFault = 15,   // (in a virtual machine: a guest page fault, the instruction's record says where, CpuEngine.Hypervisor.cs)
+        ExitCounter = 16; // (MRS CNTVCT_EL0 where the counter is a clock: the engine reads it, CpuEngine.CounterRead)
     internal const int MissOfGroup = 1 << 13;
     // A group's check for stores, made by a load: where the page may not be written, that is no fault of the
     // load's. The block goes on in its plain form then; from bit 24 of the site's word, how often that was so
@@ -660,6 +710,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         public uint Guests;                        // the guest registers held, as bits
         public readonly int[] Host = new int[32];  // by guest register: its host register, or -1 (in the register file)
         public byte* ExitCommon, ExitLinkCommon, ExitPlainCommon, IndirectMiss, TlbMiss, TlbMissJumped, FaultExit;
+        public byte* CounterCall; // (x64: the counter by a call, where generated code reads it itself, CpuEngine.CounterCalls)
         // (arm64: the ways out are made once for each region of the cache, as a region's blocks come to need them)
         public Arm64Exits[] Exits = [];
         public bool[] HasExits = [];
@@ -821,6 +872,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (options.TlbEntries is < 16 or > TlbSize || (options.TlbEntries & (options.TlbEntries - 1)) != 0) throw new ArgumentException("the TLB's entries: a power of two from 16 to 65536");
         _ageRead = new byte[Opt.TlbEntries]; _ageWrite = new byte[Opt.TlbEntries];
         _lifeRead = new byte[Opt.TlbEntries]; _lifeWrite = new byte[Opt.TlbEntries];
+        _writeNext = new int[Opt.TlbEntries]; _writeOn = new int[Opt.TlbEntries];
         if (_managed)
         {
             // Blocks made as CIL: no machine code of the engine's own, so no cache for it and no ways in and out,
@@ -835,6 +887,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
         {
             // (generated code in a virtual machine: the machine first, since what is made, the ways in and out too, is made for it)
             if (options.Hypervisor && !UnchangedHost) MakeHypervisor();
+            // (x64 code that is not in a virtual machine can call the runtime's function for the stopwatch's ticks, where
+            // there is one to call by System V's convention and generated code makes calls at all)
+            _counterCall = !Arm && _vm is null && CallRet && !Opt.WindowsAbi && s_counterHelper != 0;
             _state = (byte*)MapMemory(StateSize, exec: false, commit: true, own: _vm is not null);
             _codeBytes = options.CodeCacheBytes;
             _code = OperatingSystem.IsMacOS() ? MapCodeMacOS((nuint)_codeBytes, out _toWritable) : (byte*)MapMemory((nuint)_codeBytes, exec: true, commit: !OperatingSystem.IsWindows(), own: _vm is not null);
@@ -1206,6 +1261,26 @@ public sealed unsafe partial class CpuEngine : IDisposable
             a.JmpTo(ExitCommon);
         }
 
+        if (_counterCall)
+        {
+            // The counter, where it is a clock (CounterCalls): called by a block at MRS CNTVCT_EL0, RAX = what it reads;
+            // the flags are gone. The runtime's own function for the stopwatch's ticks is called, by System V's
+            // convention, which keeps RBX, RBP and R12 to R15 for its caller: the other registers that hold the
+            // guest's are put by on the stack, which is at a multiple of 16 for the call with them, the return
+            // address and eight bytes more. A tick is a nanosecond here (CounterHelper).
+            ReadOnlySpan<int> changed = [Asm.RSI, Asm.RDI, Asm.R8, Asm.R9, Asm.R10, Asm.R11];
+            map.CounterCall = a.P;
+            foreach (int r in changed) a.Push(r);
+            a.AluI(Asm.SUB, true, Asm.RSP, 8);
+            a.MovRI(Asm.RAX, (ulong)s_counterHelper);
+            a.CallReg(Asm.RAX);
+            a.AluI(Asm.ADD, true, Asm.RSP, 8);
+            for (int i = changed.Length - 1; i >= 0; i--) a.Pop(changed[i]);
+            a.AluRM(Asm.SUB, true, Asm.RAX, Asm.R13, SClock);
+            a.AluRM(Asm.ADD, true, Asm.RAX, Asm.R13, SClock + 8);
+            a.Ret();
+        }
+
         // The register file + bias, the engine's state, the code to run, the memory's base: in RDI, RSI, RDX and RCX,
         // or, in Windows' convention, in RCX, RDX, R8 and R9
         byte* enter = a.P;
@@ -1532,6 +1607,10 @@ public sealed unsafe partial class CpuEngine : IDisposable
                     // IC IVAU has retired: the guest announces new code at the address
                     CodeChanged(*(ulong*)(_state + SInfo2));
                     _codeAnnounced = true;
+                    if (Opt.NoChain) return CpuExit.Block;
+                    continue;
+                case ExitCounter:
+                    CounterRead(x, budget);
                     if (Opt.NoChain) return CpuExit.Block;
                     continue;
                 case ExitHandBack:
@@ -1937,8 +2016,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (page is null) return TranslateResult.NotExecutable;
         if (page.ByPc.TryGetValue(Key(pc), out Block? block))
         {
+            // (a block with code, whose page another CPU has mapped since the run loop found it missing: it has no
+            // instructions of the interpreter's to count, and on arm64 nothing to count them by, _classes)
+            if (block.Entry != 0) return TranslateResult.Native;
             ExitCount = CountOf(block); ExitWord = block.FirstWord;
-            return block.Entry != 0 ? TranslateResult.Native : TranslateResult.Interpreted;
+            return TranslateResult.Interpreted;
         }
         if (CacheFull)
         {
@@ -2312,15 +2394,61 @@ public sealed unsafe partial class CpuEngine : IDisposable
         entry[1] = (ulong)page - (vpage << 12);
         (write ? _ageWrite : _ageRead)[i] = age;
         (write ? _lifeWrite : _lifeRead)[i] = life;
-        if (write) _writeHas[Bit(page) >> 6] |= 1UL << (Bit(page) & 63);
+        if (write) Chain((int)i, Bit(page));
         Emulated?.Touch(page);
         if (_vm is not null) VmMap(vpage, page, write);
     }
 
-    // Two sets of pages of guest memory, each a bit by the page's number (so a set bit says "maybe"): those the
-    // write TLB has got an entry for since it was empty, and those that have been among _codeSources. A fill asks
-    // the second before it asks _codeSources itself, which nearly every time spares the question.
-    private readonly ulong[] _writeHas = new ulong[1 << 10], _codeHas = new ulong[1 << 10];
+    // The pages of guest memory that have been among _codeSources, a bit each by the page's number (so a set bit
+    // says "maybe"): a fill asks it before it asks _codeSources itself, which nearly every time spares the question.
+    private readonly ulong[] _codeHas = new ulong[1 << 10];
+
+    // The write TLB's entries by the page each is for, so that Protect finds a page's without looking at them all:
+    // a chain for every value of the same bits of a page's number (pages that share them share a chain, and
+    // Protect compares). An entry is put on its page's chain when it is filled and stays there, also after it is
+    // flushed by itself, until its place is filled for a page of another chain or the write TLB is emptied; so
+    // every entry that holds a page is on that page's chain. Each is an entry's index plus one, 0 for none.
+    private readonly int[] _writeFirst = new int[1 << 16]; // by the page's bits: the chain's first entry
+    private readonly int[] _writeNext;                     // by entry: the one after it on its chain
+    private readonly int[] _writeOn;                       // by entry: the chain it is on, as the page's bits plus one
+
+    private void Chain(int index, int bit)
+    {
+        int on = _writeOn[index] - 1;
+        if (on == bit) return;
+        if (on >= 0)
+        {
+            // (off the chain of the page that the place held before: found from the chain's start, which is a few
+            // entries at most)
+            ref int link = ref _writeFirst[on];
+            while (link != index + 1) link = ref _writeNext[link - 1];
+            link = _writeNext[index];
+        }
+        _writeNext[index] = _writeFirst[bit];
+        _writeFirst[bit] = index + 1;
+        _writeOn[index] = bit + 1;
+    }
+
+    /// <summary>The write TLB is being emptied (its filled entries are still listed): no entry is on a chain.</summary>
+    private void Unchain()
+    {
+        if (_filledWrite.Count < Opt.TlbEntries / 8)
+        {
+            // (every entry on a chain is listed: it was filled since the TLB was last empty)
+            foreach (int i in _filledWrite)
+            {
+                int on = _writeOn[i];
+                if (on == 0) continue;
+                _writeFirst[on - 1] = 0;
+                _writeOn[i] = 0;
+            }
+        }
+        else
+        {
+            Array.Clear(_writeFirst);
+            Array.Clear(_writeOn);
+        }
+    }
 
     private static int Bit(byte* page) => (int)((nuint)page >> 12) & 0xFFFF;
 
@@ -2340,10 +2468,10 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         // (the machine's page tables keep what the write TLB has let go of since: they are asked whatever it says)
         _vm?.WriteProtect(source);
-        if ((_writeHas[Bit(source) >> 6] & 1UL << (Bit(source) & 63)) == 0) return;
-        foreach (int i in _filledWrite)
+        // (the entries on the page's chain, which are the few for pages with the same bits in their numbers)
+        for (int at = _writeFirst[Bit(source)]; at != 0; at = _writeNext[at - 1])
         {
-            ulong* entry = (ulong*)(_state + STlbW + (long)i * 16);
+            ulong* entry = (ulong*)(_state + STlbW + (long)(at - 1) * 16);
             if (entry[0] != ulong.MaxValue && entry[0] + entry[1] == (ulong)source) entry[0] = ulong.MaxValue;
         }
     }
@@ -2351,8 +2479,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private void ClearTlb(bool read = true)
     {
         if (read) Clear(STlbR, _filledRead);
+        Unchain();
         Clear(STlbW, _filledWrite);
-        Array.Clear(_writeHas);
 
         void Clear(int tlb, List<int> filled)
         {
@@ -2570,8 +2698,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
             _spaces[_space] = space;
         }
         Take(STlbR, _filledRead, _ageRead, _lifeRead, space?.Read);
+        Unchain();
         Take(STlbW, _filledWrite, _ageWrite, _lifeWrite, space?.Write);
-        Array.Clear(_writeHas);
         foreach (int index in _filledSlots)
         {
             if (Slot(index) == 0) continue; // (emptied since, or listed twice)

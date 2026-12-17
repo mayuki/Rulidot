@@ -444,6 +444,7 @@ public sealed unsafe partial class CpuEngine
         (Kind.StLr8, Form_StLr8),
     ];
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_None(Op* op, byte* state, uint f, int left)
     {
@@ -452,6 +453,7 @@ public sealed unsafe partial class CpuEngine
         }
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_End(Op* op, byte* state, uint f, int left)
     {
@@ -460,6 +462,7 @@ public sealed unsafe partial class CpuEngine
         }
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Nop(Op* op, byte* state, uint f, int left)
     {
@@ -474,6 +477,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_MovImm(Op* op, byte* state, uint f, int left)
     {
@@ -486,6 +490,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Mov64(Op* op, byte* state, uint f, int left)
     {
@@ -498,6 +503,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Mov32(Op* op, byte* state, uint f, int left)
     {
@@ -510,6 +516,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Movk64(Op* op, byte* state, uint f, int left)
     {
@@ -522,6 +529,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Movk32(Op* op, byte* state, uint f, int left)
     {
@@ -534,6 +542,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Adr(Op* op, byte* state, uint f, int left)
     {
@@ -546,6 +555,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Adrp(Op* op, byte* state, uint f, int left)
     {
@@ -560,6 +570,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_AddImm64(Op* op, byte* state, uint f, int left)
     {
@@ -572,6 +583,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_AddImm32(Op* op, byte* state, uint f, int left)
     {
@@ -584,6 +596,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_AddsImm64(Op* op, byte* state, uint f, int left)
     {
@@ -596,6 +609,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_AddsImm32(Op* op, byte* state, uint f, int left)
     {
@@ -608,6 +622,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_SubsImm64(Op* op, byte* state, uint f, int left)
     {
@@ -620,6 +635,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_SubsImm32(Op* op, byte* state, uint f, int left)
     {
@@ -632,6 +648,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CmnImm64(Op* op, byte* state, uint f, int left)
     {
@@ -644,6 +661,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CmnImm32(Op* op, byte* state, uint f, int left)
     {
@@ -656,6 +674,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CmpImm64(Op* op, byte* state, uint f, int left)
     {
@@ -668,6 +687,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CmpImm32(Op* op, byte* state, uint f, int left)
     {
@@ -680,6 +700,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_AndImm(Op* op, byte* state, uint f, int left)
     {
@@ -692,6 +713,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_OrrImm64(Op* op, byte* state, uint f, int left)
     {
@@ -704,6 +726,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_OrrImm32(Op* op, byte* state, uint f, int left)
     {
@@ -716,6 +739,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_EorImm64(Op* op, byte* state, uint f, int left)
     {
@@ -728,6 +752,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_EorImm32(Op* op, byte* state, uint f, int left)
     {
@@ -740,6 +765,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_AndsImm64(Op* op, byte* state, uint f, int left)
     {
@@ -752,6 +778,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_AndsImm32(Op* op, byte* state, uint f, int left)
     {
@@ -764,6 +791,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_TstImm64(Op* op, byte* state, uint f, int left)
     {
@@ -776,6 +804,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_TstImm32(Op* op, byte* state, uint f, int left)
     {
@@ -790,6 +819,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Ubfm(Op* op, byte* state, uint f, int left)
     {
@@ -802,6 +832,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Sbfm64(Op* op, byte* state, uint f, int left)
     {
@@ -814,6 +845,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Sbfm32(Op* op, byte* state, uint f, int left)
     {
@@ -826,6 +858,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Bfm64(Op* op, byte* state, uint f, int left)
     {
@@ -838,6 +871,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Bfm32(Op* op, byte* state, uint f, int left)
     {
@@ -850,6 +884,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Extr64(Op* op, byte* state, uint f, int left)
     {
@@ -862,6 +897,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Extr32(Op* op, byte* state, uint f, int left)
     {
@@ -876,6 +912,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Add64(Op* op, byte* state, uint f, int left)
     {
@@ -888,6 +925,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Add32(Op* op, byte* state, uint f, int left)
     {
@@ -900,6 +938,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Sub64(Op* op, byte* state, uint f, int left)
     {
@@ -912,6 +951,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Sub32(Op* op, byte* state, uint f, int left)
     {
@@ -924,6 +964,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Neg64(Op* op, byte* state, uint f, int left)
     {
@@ -936,6 +977,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Neg32(Op* op, byte* state, uint f, int left)
     {
@@ -948,6 +990,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Adds64(Op* op, byte* state, uint f, int left)
     {
@@ -960,6 +1003,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Adds32(Op* op, byte* state, uint f, int left)
     {
@@ -972,6 +1016,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Subs64(Op* op, byte* state, uint f, int left)
     {
@@ -984,6 +1029,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Subs32(Op* op, byte* state, uint f, int left)
     {
@@ -996,6 +1042,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cmp64(Op* op, byte* state, uint f, int left)
     {
@@ -1008,6 +1055,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cmp32(Op* op, byte* state, uint f, int left)
     {
@@ -1020,6 +1068,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_AddExt64(Op* op, byte* state, uint f, int left)
     {
@@ -1032,6 +1081,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_SubExt64(Op* op, byte* state, uint f, int left)
     {
@@ -1044,6 +1094,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CmpExt64(Op* op, byte* state, uint f, int left)
     {
@@ -1056,6 +1107,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_And64(Op* op, byte* state, uint f, int left)
     {
@@ -1068,6 +1120,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_And32(Op* op, byte* state, uint f, int left)
     {
@@ -1080,6 +1133,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Orr64(Op* op, byte* state, uint f, int left)
     {
@@ -1092,6 +1146,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Orr32(Op* op, byte* state, uint f, int left)
     {
@@ -1104,6 +1159,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Eor64(Op* op, byte* state, uint f, int left)
     {
@@ -1116,6 +1172,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Eor32(Op* op, byte* state, uint f, int left)
     {
@@ -1128,6 +1185,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Ands64(Op* op, byte* state, uint f, int left)
     {
@@ -1140,6 +1198,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Ands32(Op* op, byte* state, uint f, int left)
     {
@@ -1152,6 +1211,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Tst64(Op* op, byte* state, uint f, int left)
     {
@@ -1164,6 +1224,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Tst32(Op* op, byte* state, uint f, int left)
     {
@@ -1178,6 +1239,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Csel64(Op* op, byte* state, uint f, int left)
     {
@@ -1190,6 +1252,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Csel32(Op* op, byte* state, uint f, int left)
     {
@@ -1202,6 +1265,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Csinc64(Op* op, byte* state, uint f, int left)
     {
@@ -1214,6 +1278,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Csinc32(Op* op, byte* state, uint f, int left)
     {
@@ -1226,6 +1291,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cset(Op* op, byte* state, uint f, int left)
     {
@@ -1238,6 +1304,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CcmpImm64(Op* op, byte* state, uint f, int left)
     {
@@ -1256,6 +1323,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CcmpImm32(Op* op, byte* state, uint f, int left)
     {
@@ -1274,6 +1342,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CcmpReg64(Op* op, byte* state, uint f, int left)
     {
@@ -1292,6 +1361,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CcmpReg32(Op* op, byte* state, uint f, int left)
     {
@@ -1312,6 +1382,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Mul64(Op* op, byte* state, uint f, int left)
     {
@@ -1324,6 +1395,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Mul32(Op* op, byte* state, uint f, int left)
     {
@@ -1336,6 +1408,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Madd64(Op* op, byte* state, uint f, int left)
     {
@@ -1348,6 +1421,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Madd32(Op* op, byte* state, uint f, int left)
     {
@@ -1360,6 +1434,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Umull(Op* op, byte* state, uint f, int left)
     {
@@ -1372,6 +1447,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Smull(Op* op, byte* state, uint f, int left)
     {
@@ -1384,6 +1460,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Lslv64(Op* op, byte* state, uint f, int left)
     {
@@ -1396,6 +1473,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Lslv32(Op* op, byte* state, uint f, int left)
     {
@@ -1408,6 +1486,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Lsrv64(Op* op, byte* state, uint f, int left)
     {
@@ -1420,6 +1499,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Lsrv32(Op* op, byte* state, uint f, int left)
     {
@@ -1432,6 +1512,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Clz64(Op* op, byte* state, uint f, int left)
     {
@@ -1444,6 +1525,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Clz32(Op* op, byte* state, uint f, int left)
     {
@@ -1458,6 +1540,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Ld64(Op* op, byte* state, uint f, int left)
     {
@@ -1477,6 +1560,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Ld32(Op* op, byte* state, uint f, int left)
     {
@@ -1496,6 +1580,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Ld16(Op* op, byte* state, uint f, int left)
     {
@@ -1515,6 +1600,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Ld8(Op* op, byte* state, uint f, int left)
     {
@@ -1534,6 +1620,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdS32(Op* op, byte* state, uint f, int left)
     {
@@ -1553,6 +1640,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_St64(Op* op, byte* state, uint f, int left)
     {
@@ -1572,6 +1660,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_St32(Op* op, byte* state, uint f, int left)
     {
@@ -1591,6 +1680,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_St16(Op* op, byte* state, uint f, int left)
     {
@@ -1610,6 +1700,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_St8(Op* op, byte* state, uint f, int left)
     {
@@ -1629,6 +1720,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StZ64(Op* op, byte* state, uint f, int left)
     {
@@ -1648,6 +1740,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StZ32(Op* op, byte* state, uint f, int left)
     {
@@ -1667,6 +1760,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StZ16(Op* op, byte* state, uint f, int left)
     {
@@ -1686,6 +1780,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StZ8(Op* op, byte* state, uint f, int left)
     {
@@ -1705,6 +1800,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdR64(Op* op, byte* state, uint f, int left)
     {
@@ -1724,6 +1820,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdR32(Op* op, byte* state, uint f, int left)
     {
@@ -1743,6 +1840,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdR16(Op* op, byte* state, uint f, int left)
     {
@@ -1762,6 +1860,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdR8(Op* op, byte* state, uint f, int left)
     {
@@ -1781,6 +1880,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StR64(Op* op, byte* state, uint f, int left)
     {
@@ -1800,6 +1900,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StR32(Op* op, byte* state, uint f, int left)
     {
@@ -1819,6 +1920,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StR16(Op* op, byte* state, uint f, int left)
     {
@@ -1838,6 +1940,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StR8(Op* op, byte* state, uint f, int left)
     {
@@ -1859,6 +1962,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdWb64(Op* op, byte* state, uint f, int left)
     {
@@ -1879,6 +1983,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdWb32(Op* op, byte* state, uint f, int left)
     {
@@ -1899,6 +2004,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdWb16(Op* op, byte* state, uint f, int left)
     {
@@ -1919,6 +2025,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdWb8(Op* op, byte* state, uint f, int left)
     {
@@ -1939,6 +2046,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StWb64(Op* op, byte* state, uint f, int left)
     {
@@ -1959,6 +2067,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StWb32(Op* op, byte* state, uint f, int left)
     {
@@ -1979,6 +2088,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StWb16(Op* op, byte* state, uint f, int left)
     {
@@ -1999,6 +2109,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StWb8(Op* op, byte* state, uint f, int left)
     {
@@ -2021,6 +2132,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Ldp64(Op* op, byte* state, uint f, int left)
     {
@@ -2043,6 +2155,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Stp64(Op* op, byte* state, uint f, int left)
     {
@@ -2064,6 +2177,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StpZ64(Op* op, byte* state, uint f, int left)
     {
@@ -2085,6 +2199,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdpPost64(Op* op, byte* state, uint f, int left)
     {
@@ -2108,6 +2223,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StpPost64(Op* op, byte* state, uint f, int left)
     {
@@ -2130,6 +2246,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdpPre64(Op* op, byte* state, uint f, int left)
     {
@@ -2153,6 +2270,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StpPre64(Op* op, byte* state, uint f, int left)
     {
@@ -2177,6 +2295,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdV32(Op* op, byte* state, uint f, int left)
     {
@@ -2198,6 +2317,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdV64(Op* op, byte* state, uint f, int left)
     {
@@ -2219,6 +2339,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdV128(Op* op, byte* state, uint f, int left)
     {
@@ -2241,6 +2362,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StV32(Op* op, byte* state, uint f, int left)
     {
@@ -2260,6 +2382,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StV64(Op* op, byte* state, uint f, int left)
     {
@@ -2279,6 +2402,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StV128(Op* op, byte* state, uint f, int left)
     {
@@ -2300,6 +2424,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdpV64(Op* op, byte* state, uint f, int left)
     {
@@ -2324,6 +2449,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StpV64(Op* op, byte* state, uint f, int left)
     {
@@ -2345,6 +2471,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdpV128(Op* op, byte* state, uint f, int left)
     {
@@ -2369,6 +2496,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StpV128(Op* op, byte* state, uint f, int left)
     {
@@ -2396,6 +2524,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_B(Op* op, byte* state, uint f, int left)
     {
@@ -2423,6 +2552,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Bl(Op* op, byte* state, uint f, int left)
     {
@@ -2452,6 +2582,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Bcond(Op* op, byte* state, uint f, int left)
     {
@@ -2479,6 +2610,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cbz64(Op* op, byte* state, uint f, int left)
     {
@@ -2504,6 +2636,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cbz32(Op* op, byte* state, uint f, int left)
     {
@@ -2529,6 +2662,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cbnz64(Op* op, byte* state, uint f, int left)
     {
@@ -2554,6 +2688,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cbnz32(Op* op, byte* state, uint f, int left)
     {
@@ -2579,6 +2714,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Tbz(Op* op, byte* state, uint f, int left)
     {
@@ -2604,6 +2740,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Tbnz(Op* op, byte* state, uint f, int left)
     {
@@ -2629,6 +2766,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Br(Op* op, byte* state, uint f, int left)
     {
@@ -2640,6 +2778,7 @@ public sealed unsafe partial class CpuEngine
         }
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Blr(Op* op, byte* state, uint f, int left)
     {
@@ -2652,6 +2791,7 @@ public sealed unsafe partial class CpuEngine
         }
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_MrsTpidr(Op* op, byte* state, uint f, int left)
     {
@@ -2664,6 +2804,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_MsrTpidr(Op* op, byte* state, uint f, int left)
     {
@@ -2676,6 +2817,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_MrsFpcr(Op* op, byte* state, uint f, int left)
     {
@@ -2690,6 +2832,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_FmovXD(Op* op, byte* state, uint f, int left)
     {
@@ -2702,6 +2845,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_FmovWS(Op* op, byte* state, uint f, int left)
     {
@@ -2714,6 +2858,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_FmovDX(Op* op, byte* state, uint f, int left)
     {
@@ -2726,6 +2871,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_FmovSW(Op* op, byte* state, uint f, int left)
     {
@@ -2738,6 +2884,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdLit64(Op* op, byte* state, uint f, int left)
     {
@@ -2758,6 +2905,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdLit32(Op* op, byte* state, uint f, int left)
     {
@@ -2778,6 +2926,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdLitS32(Op* op, byte* state, uint f, int left)
     {
@@ -2798,6 +2947,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdS16(Op* op, byte* state, uint f, int left)
     {
@@ -2818,6 +2968,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdS8(Op* op, byte* state, uint f, int left)
     {
@@ -2838,6 +2989,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdS16W(Op* op, byte* state, uint f, int left)
     {
@@ -2858,6 +3010,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdS8W(Op* op, byte* state, uint f, int left)
     {
@@ -2878,6 +3031,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdRS32(Op* op, byte* state, uint f, int left)
     {
@@ -2898,6 +3052,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdRS16(Op* op, byte* state, uint f, int left)
     {
@@ -2918,6 +3073,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdRS8(Op* op, byte* state, uint f, int left)
     {
@@ -2938,6 +3094,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdRS16W(Op* op, byte* state, uint f, int left)
     {
@@ -2958,6 +3115,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdRS8W(Op* op, byte* state, uint f, int left)
     {
@@ -2978,6 +3136,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Ldp32(Op* op, byte* state, uint f, int left)
     {
@@ -2998,6 +3157,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Stp32(Op* op, byte* state, uint f, int left)
     {
@@ -3018,6 +3178,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdRV32(Op* op, byte* state, uint f, int left)
     {
@@ -3038,6 +3199,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdRV64(Op* op, byte* state, uint f, int left)
     {
@@ -3058,6 +3220,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdRV128(Op* op, byte* state, uint f, int left)
     {
@@ -3078,6 +3241,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StRV32(Op* op, byte* state, uint f, int left)
     {
@@ -3098,6 +3262,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StRV64(Op* op, byte* state, uint f, int left)
     {
@@ -3118,6 +3283,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StRV128(Op* op, byte* state, uint f, int left)
     {
@@ -3138,6 +3304,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_MovOp64(Op* op, byte* state, uint f, int left)
     {
@@ -3150,6 +3317,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_MovOp32(Op* op, byte* state, uint f, int left)
     {
@@ -3162,6 +3330,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_AddOp64(Op* op, byte* state, uint f, int left)
     {
@@ -3174,6 +3343,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_AddOp32(Op* op, byte* state, uint f, int left)
     {
@@ -3186,6 +3356,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_SubOp64(Op* op, byte* state, uint f, int left)
     {
@@ -3198,6 +3369,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_SubOp32(Op* op, byte* state, uint f, int left)
     {
@@ -3210,6 +3382,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CmpOp64(Op* op, byte* state, uint f, int left)
     {
@@ -3222,6 +3395,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CmpOp32(Op* op, byte* state, uint f, int left)
     {
@@ -3234,6 +3408,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cmn64(Op* op, byte* state, uint f, int left)
     {
@@ -3246,6 +3421,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cmn32(Op* op, byte* state, uint f, int left)
     {
@@ -3258,6 +3434,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_AddExt32(Op* op, byte* state, uint f, int left)
     {
@@ -3270,6 +3447,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_SubExt32(Op* op, byte* state, uint f, int left)
     {
@@ -3282,6 +3460,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CmpExt32(Op* op, byte* state, uint f, int left)
     {
@@ -3294,6 +3473,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CselG64(Op* op, byte* state, uint f, int left)
     {
@@ -3318,6 +3498,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CselG32(Op* op, byte* state, uint f, int left)
     {
@@ -3342,6 +3523,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CcmnImm64(Op* op, byte* state, uint f, int left)
     {
@@ -3360,6 +3542,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CcmnImm32(Op* op, byte* state, uint f, int left)
     {
@@ -3378,6 +3561,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CcmnReg64(Op* op, byte* state, uint f, int left)
     {
@@ -3396,6 +3580,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_CcmnReg32(Op* op, byte* state, uint f, int left)
     {
@@ -3414,6 +3599,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Msub64(Op* op, byte* state, uint f, int left)
     {
@@ -3426,6 +3612,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Msub32(Op* op, byte* state, uint f, int left)
     {
@@ -3438,6 +3625,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Umaddl(Op* op, byte* state, uint f, int left)
     {
@@ -3450,6 +3638,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Smaddl(Op* op, byte* state, uint f, int left)
     {
@@ -3462,6 +3651,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Umulh(Op* op, byte* state, uint f, int left)
     {
@@ -3474,6 +3664,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Smulh(Op* op, byte* state, uint f, int left)
     {
@@ -3486,6 +3677,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Asrv64(Op* op, byte* state, uint f, int left)
     {
@@ -3498,6 +3690,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Asrv32(Op* op, byte* state, uint f, int left)
     {
@@ -3510,6 +3703,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Udiv64(Op* op, byte* state, uint f, int left)
     {
@@ -3522,6 +3716,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Udiv32(Op* op, byte* state, uint f, int left)
     {
@@ -3534,6 +3729,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Sdiv64(Op* op, byte* state, uint f, int left)
     {
@@ -3546,6 +3742,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Sdiv32(Op* op, byte* state, uint f, int left)
     {
@@ -3558,6 +3755,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Rbit64(Op* op, byte* state, uint f, int left)
     {
@@ -3570,6 +3768,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Rbit32(Op* op, byte* state, uint f, int left)
     {
@@ -3582,6 +3781,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Rev64(Op* op, byte* state, uint f, int left)
     {
@@ -3594,6 +3794,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Rev32(Op* op, byte* state, uint f, int left)
     {
@@ -3606,6 +3807,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdAr64(Op* op, byte* state, uint f, int left)
     {
@@ -3625,6 +3827,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdAr32(Op* op, byte* state, uint f, int left)
     {
@@ -3644,6 +3847,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdAr16(Op* op, byte* state, uint f, int left)
     {
@@ -3663,6 +3867,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdAr8(Op* op, byte* state, uint f, int left)
     {
@@ -3682,6 +3887,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StLr64(Op* op, byte* state, uint f, int left)
     {
@@ -3701,6 +3907,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StLr32(Op* op, byte* state, uint f, int left)
     {
@@ -3720,6 +3927,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StLr16(Op* op, byte* state, uint f, int left)
     {
@@ -3739,6 +3947,7 @@ public sealed unsafe partial class CpuEngine
         return NextForm(op, state, f, left);
     }
 
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StLr8(Op* op, byte* state, uint f, int left)
     {
