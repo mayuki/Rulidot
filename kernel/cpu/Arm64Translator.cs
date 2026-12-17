@@ -134,7 +134,8 @@ internal unsafe sealed class Arm64Translator : ITranslator
 
     private static bool IsJump(uint w) => (w & 0x7C000000) == 0x14000000;
     private static bool IsCondBranch(uint w) => (w & 0xFF000010) == 0x54000000 || (w & 0x7E000000) == 0x34000000 || (w & 0x7E000000) == 0x36000000;
-    private static bool IsEnd(uint w) => ((w & 0xFF9FFC1F) == 0xD61F0000 && ((w >> 21) & 3) != 3) || (w & 0xFFE0001F) == 0xD4000001 || (w & 0xFFFFFFE0) == 0xD50B7520;
+    private bool IsEnd(uint w) => ((w & 0xFF9FFC1F) == 0xD61F0000 && ((w >> 21) & 3) != 3) || (w & 0xFFE0001F) == 0xD4000001 || (w & 0xFFFFFFE0) == 0xD50B7520
+        || ((w & CpuEngine.MrsCounterMask) == CpuEngine.MrsCounter && _e.CounterLeaves);
 
     private static long Sext(uint v, int bits) => (long)((ulong)v << (64 - bits)) >> (64 - bits);
 
@@ -789,6 +790,14 @@ internal unsafe sealed class Arm64Translator : ITranslator
             Exit(CpuEngine.ExitCode, pc + 4);
         }
         else if ((w & 0xFFE0001F) == 0xD4000001) Exit(CpuEngine.ExitSyscall, pc + 4);
+        else if ((w & CpuEngine.MrsCounterMask) == CpuEngine.MrsCounter && _e.CounterLeaves)
+        {
+            // MRS of CNTVCT_EL0, a clock: the engine reads it into the register, whose number it is told
+            a.Kind = Transfer;
+            a.MovI(S0, w & 31);
+            a.Str(2, S0, State, CpuEngine.SInfo);
+            Exit(CpuEngine.ExitCounter, pc + 4);
+        }
         else SystemOp(w, pc);
     }
 

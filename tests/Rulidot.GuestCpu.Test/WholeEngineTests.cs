@@ -260,6 +260,57 @@ public unsafe class WholeEngineTests
         Assert.Equal(0x11UL, m.X(5));
     }
 
+    [Theory]
+    [MemberData(nameof(Backends))]
+    public void TheCounterIsTheClockThatTheEngineIsGiven(CpuBackend backend)
+    {
+        // CMP X9, X9 (Z and C); MRS X3, CNTVCT_EL0; B.NE to the UDF, which is not taken if NZCV is kept; MOVZ X0, #7;
+        // MRS X4, CNTVCT_EL0; MRS XZR, CNTVCT_EL0; MRS X5, CNTFRQ_EL0; UDF
+        using var m = NewMachine(backend, 0xEB09013F, 0xD53BE043, 0x540000A1, 0xD28000E0, 0xD53BE044, 0xD53BE05F, 0xD53BE005, Udf);
+        // A clock that reads a day and some when the stopwatch was started an hour ago
+        const long day = 86_400_000_000_000;
+        var clock = new GuestClock(System.Diagnostics.Stopwatch.GetTimestamp() - 3600 * System.Diagnostics.Stopwatch.Frequency, day);
+        m.Engine.Clock = clock;
+        m.Engine.CounterBase = 1000;
+        for (int round = 0; round < 3; round++)
+        {
+            m.Pc = At;
+            m.X(3) = m.X(4) = 0;
+            long before = clock.Now;
+            Assert.Equal(CpuExit.Illegal, m.Run(out long used));
+            long after = clock.Now;
+            Assert.Equal(7, used);
+            Assert.Equal(At + 28, m.Pc);
+            Assert.Equal(7UL, m.X(0));
+            // Nanoseconds of the clock, in the order they were read in; a gigahertz
+            Assert.InRange((long)m.X(3), before, after);
+            Assert.InRange((long)m.X(4), (long)m.X(3), after);
+            Assert.InRange(before, day + 3_600_000_000_000, day + 3_700_000_000_000);
+            Assert.Equal(1_000_000_000UL, m.X(5));
+        }
+        // And without the clock again: the instructions that had retired before each read, in code that was made with it
+        m.Engine.Clock = null;
+        m.Pc = At;
+        Assert.Equal(CpuExit.Illegal, m.Run(out _));
+        Assert.Equal((1001UL, 1004UL), (m.X(3), m.X(4)));
+    }
+
+    [Fact]
+    public void AClockIsTwoNumbersOfTheStopwatch()
+    {
+        Assert.Equal(new GuestClock(123456789012, -5), GuestClock.Parse("123456789012,-5"));
+        Assert.Equal(new GuestClock(-1, 0), GuestClock.Parse("-1,0"));
+        foreach (string not in (string[])["", "1", "1,", ",1", "1,2,3", "a,b", "1.5,2", " 1,2"]) Assert.Null(GuestClock.Parse(not));
+        // Ticks as nanoseconds, rounded down, whatever the frequency (a nanosecond on Linux and macOS, 100 ns on
+        // Windows, and others): the exact quotient, which is what the kernel's host computes for the kernel's clock
+        foreach (long frequency in (long[])[1_000_000_000, 10_000_000, 24_000_000, 3_579_545])
+        {
+            foreach (long ticks in (long[])[0, 1, frequency - 1, frequency, frequency + 1, 12_345_678_901, frequency * 86_400 * 365 * 50 + 7])
+                Assert.Equal((long)((Int128)ticks * 1_000_000_000 / frequency), GuestClock.Nanoseconds(ticks, frequency));
+        }
+        Assert.Equal(GuestClock.Nanoseconds(12_345_678_901, System.Diagnostics.Stopwatch.Frequency), GuestClock.Nanoseconds(12_345_678_901));
+    }
+
     // An instruction of each optional part of the instruction set (the contract's KW_ISA bits), and one of the
     // same class that is of no part: left out, the first is no instruction and the second runs as before
     public static TheoryData<CpuBackend, ulong, uint, uint> OptionalParts

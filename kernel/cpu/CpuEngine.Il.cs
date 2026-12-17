@@ -564,6 +564,10 @@ public sealed unsafe partial class CpuEngine
                     _codeAnnounced = true;
                     if (Opt.NoChain) return CpuExit.Block;
                     continue;
+                case ExitCounter:
+                    CounterRead(x, budget);
+                    if (Opt.NoChain) return CpuExit.Block;
+                    continue;
                 case ExitHandBack:
                     budget += *(int*)(_state + SInfo) >> 8;
                     _handBacks++;

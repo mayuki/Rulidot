@@ -74,6 +74,13 @@ public sealed unsafe partial class KernelCpu : IDisposable
     // hot code only): a third less memory for the host while the .NET SDK builds in the guest, in the same time
     private const int DefaultNativeHot = 8;
     private const ulong PteV = 1, PteR = 2, PteW = 4, PteX = 8, PteU = 16, PteA = 64, PteD = 128, PpnMask = (1UL << 44) - 1;
+    // (diagnostics: RULIDOT_CPU_SYSCALLS=1 counts the guest's system calls by their number, x8; the last count is of
+    // every number from this one on)
+    private const int SystemCallNumbers = 512;
+    private static readonly bool s_countSystemCalls = Environment.GetEnvironmentVariable("RULIDOT_CPU_SYSCALLS") == "1";
+    // (diagnostics: RULIDOT_CPU_CLOCK=0 leaves the guest's counter no clock, whatever the kernel's host tells: it counts
+    // instructions as kwemu's, and the kernel's vDSO makes system calls for the time, to compare)
+    private static readonly bool s_noClock = Environment.GetEnvironmentVariable("RULIDOT_CPU_CLOCK") == "0";
 
     private readonly CpuEngineOptions _options;
     private readonly Lock _gate = new();
@@ -209,7 +216,25 @@ public sealed unsafe partial class KernelCpu : IDisposable
     public const string ImportModule = "kw_emu";
 
     /// <summary>The version of the contract that this CPU answers (KW_ABI_VERSION of include/kw_emu.h).</summary>
-    public const int AbiVersion = 5;
+    public const int AbiVersion = 7;
+
+    /// <summary>
+    /// The clock of the kernel's host, where the host has told it (<see cref="Seat.Option"/>, "clock"): the guest's
+    /// counter (CNTVCT_EL0) is then that clock on every CPU, and the kernel is told so (kw_counter_is_clock, the
+    /// contract's version 6), which lets the guest compute the time from the counter, by the kernel's vDSO. Null:
+    /// the counter counts the guest's instructions, as kwemu's.
+    /// </summary>
+    public GuestClock? Clock
+    {
+        get => _clock;
+        set
+        {
+            _clock = value;
+            foreach (Core c in _cores) c.Engine.Clock = value;
+        }
+    }
+
+    private GuestClock? _clock;
 
     /// <summary>Whether the engine's blocks are CIL for the runtime's JIT here (<see cref="CpuBackend.Il"/>), and not machine code of its own.</summary>
     public bool MakesCil => _options.Backend == CpuBackend.Il && !RunsUnchanged;
@@ -302,7 +327,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         {
             GuestCpuStatistics c = Statistics;
             CpuEngineStatistics e = c.Engine;
-            return new Dictionary<string, long>
+            var counters = new Dictionary<string, long>
             {
                 ["instructions"] = c.NativeInstructions + e.OwnInstructions,
                 ["instructionsInBlocks"] = c.NativeInstructions,
@@ -323,6 +348,27 @@ public sealed unsafe partial class KernelCpu : IDisposable
                 ["addressSpaceChanges"] = e.Switches,
                 ["entriesBroughtBack"] = e.BroughtBack,
             };
+            // (RULIDOT_CPU_SYSCALLS=1: "systemCalls", and "systemCall113" for each number that was called)
+            if (SystemCalls is { } calls)
+            {
+                counters["systemCalls"] = calls.Sum();
+                for (int number = 0; number < calls.Length; number++)
+                    if (calls[number] != 0) counters[string.Create(CultureInfo.InvariantCulture, $"systemCall{number}")] = calls[number];
+            }
+            return counters;
+        }
+    }
+
+    /// <summary>With RULIDOT_CPU_SYSCALLS=1: how often the guest made each system call, by its number (x8), on all CPUs; else null.</summary>
+    private long[]? SystemCalls
+    {
+        get
+        {
+            if (!s_countSystemCalls) return null;
+            long[] all = new long[SystemCallNumbers + 1];
+            foreach (Core c in _cores)
+                for (int number = 0; number < all.Length; number++) all[number] += c.SystemCalls![number];
+            return all;
         }
     }
 
@@ -336,6 +382,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         {
             lines.Add($"[host] cpu: {c.NativeInstructions / 1e6:N0} ms of the guest's code, {e.OwnInstructions:N0} instructions interpreted; {c.Runs:N0} runs, {e.Flushes:N0} flushes of the mappings, {e.Switches:N0} changes of the address space ({e.SwitchTime.TotalMilliseconds:F0} ms)");
             if (c.InRun > TimeSpan.Zero) lines.Add($"[host] cpu: {c.InRun.TotalMilliseconds:F0} ms in kw_run, of which {c.InEngine.TotalMilliseconds:F0} ms in the engine");
+            if (SystemCallLine() is { } made) lines.Add(made);
             foreach (Core core in _cores)
                 if (core.Engine.HypervisorReport is { } machine) lines.Add(machine);
             return [.. lines];
@@ -360,9 +407,20 @@ public sealed unsafe partial class KernelCpu : IDisposable
             lines.Add($"[host] cpu: {e.UnalignedLooks:N0} accesses that were not at a multiple of their size, each six instructions that are not counted above");
         if (e.CodeFlushes != 0)
             lines.Add($"[host] cpu: the instruction cache told of new code {e.CodeFlushes:N0} times, in {e.CodeFlushTime.TotalMilliseconds:F0} ms");
+        if (SystemCallLine() is { } calls) lines.Add(calls);
         foreach (Core core in _cores)
             if (core.Engine.HypervisorReport is { } vm) lines.Add(vm);
         return [.. lines];
+    }
+
+    /// <summary>With RULIDOT_CPU_SYSCALLS=1: the guest's system calls, the most frequent numbers first, as a line for the log.</summary>
+    private string? SystemCallLine()
+    {
+        if (SystemCalls is not { } calls) return null;
+        var most = calls.Select((count, number) => (count, number)).Where(c => c.count != 0).OrderByDescending(c => c.count).ToArray();
+        return $"[host] cpu: {calls.Sum():N0} system calls (RULIDOT_CPU_SYSCALLS), by number: "
+            + string.Join(", ", most.Take(24).Select(c => $"{c.number}{(c.number == SystemCallNumbers ? " and above" : "")}: {c.count:N0}"))
+            + (most.Length > 24 ? $", and {most.Length - 24} more numbers: {most.Skip(24).Sum(c => c.count):N0}" : "");
     }
 
     /// <summary>
@@ -406,15 +464,16 @@ public sealed unsafe partial class KernelCpu : IDisposable
             Memory();
             string? engine = _asked.GetValueOrDefault("engine");
             string? hypervisor = _asked.GetValueOrDefault("hypervisor"), hypervisorMode = _asked.GetValueOrDefault("hypervisor_mode");
+            GuestClock? clock = _asked.TryGetValue("clock", out string? told) ? GuestClock.Parse(told) : null;
             if (!_asked.TryGetValue("instances", out string? count) || int.Parse(count, CultureInfo.InvariantCulture) <= 1)
-                return _host = new KernelCpu(false, engine, hypervisor: hypervisor, hypervisorMode: hypervisorMode);
+                return _host = new KernelCpu(false, engine, hypervisor: hypervisor, hypervisorMode: hypervisorMode) { Clock = clock };
             AppDomain all = AppDomain.CurrentDomain;
             string key = $"Rulidot.Kernel.Cpu.Peers@{(nint)Mem:x}";
             lock (all)
             {
                 // (what is shared, and how many CPUs have it)
                 object[]? known = all.GetData(key) as object[];
-                host = new KernelCpu(true, engine, known?[0], int.Parse(count, CultureInfo.InvariantCulture), hypervisor, hypervisorMode);
+                host = new KernelCpu(true, engine, known?[0], int.Parse(count, CultureInfo.InvariantCulture), hypervisor, hypervisorMode) { Clock = clock };
                 if (known is null) all.SetData(key, known = [host.Shared!, new StrongBox<int>()]);
                 ((StrongBox<int>)known[1]).Value++;
                 _peersKey = key;
@@ -428,7 +487,10 @@ public sealed unsafe partial class KernelCpu : IDisposable
         /// (<see cref="Engines"/>); "instances": how many instances of the kernel the machine may come to have
         /// (more than one: their CPUs' engines are peers); "hypervisor" and "hypervisor_mode": whether and how the
         /// engine's code runs in a virtual machine of the host's hypervisor (<see cref="Hypervisors"/>,
-        /// <see cref="HypervisorModes"/>). 0: taken, or a name of no use here; -1: no value of that name, and the
+        /// <see cref="HypervisorModes"/>); "clock": the host's monotonic clock, which is the kernel's, as two numbers
+        /// of the runtime's Stopwatch (<see cref="GuestClock"/>: "start,offset"), for the guest's counter to be
+        /// that clock (<see cref="Clock"/>), which the host may say again until the kernel runs (it does where the
+        /// clock goes on from a snapshot's). 0: taken, or a name of no use here; -1: no value of that name, and the
         /// page has why.
         /// </summary>
         internal int Option(long words, long size)
@@ -446,6 +508,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
                 "instances" when !int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out _) => $"not a number of instances: {value}",
                 "hypervisor" when !Hypervisors.Contains(value) => $"no such choice for the host's hypervisor: {value} ({string.Join(", ", Hypervisors)})",
                 "hypervisor_mode" when !HypervisorModes.Contains(value) => $"no such mode for the host's hypervisor: {value} ({string.Join(", ", HypervisorModes)})",
+                "clock" when GuestClock.Parse(value) is null => $"not a clock, two numbers of the runtime's Stopwatch (where it starts, and what it reads there): {value}",
                 "engine" or "instances" or "hypervisor" or "hypervisor_mode" when _host is not null => $"the kernel's CPU is made, and its {name} is not to be changed",
                 _ => null,
             };
@@ -454,7 +517,10 @@ public sealed unsafe partial class KernelCpu : IDisposable
                 Write(page, wrong);
                 return -1;
             }
-            if (name is "engine" or "instances" or "hypervisor" or "hypervisor_mode") _asked[name] = value;
+            if (name == "clock" && s_noClock) return 0;
+            if (name is "engine" or "instances" or "hypervisor" or "hypervisor_mode" or "clock") _asked[name] = value;
+            // (the clock is the one thing that a CPU which is made is still told)
+            if (name == "clock" && _host is { } made) made.Clock = GuestClock.Parse(value);
             return 0;
         }
 
@@ -475,8 +541,11 @@ public sealed unsafe partial class KernelCpu : IDisposable
                 {
                     0 => [cpu.Description],
                     1 => cpu.Notes,
-                    2 => cpu.Report(),
-                    _ => [.. cpu.Counters.Select(c => string.Create(CultureInfo.InvariantCulture, $"{c.Key}={c.Value}"))],
+                    // (and what this instance of the kernel had its CPU compute for itself: kw_crc32c)
+                    2 => Crc32cCalls == 0 ? cpu.Report()
+                        : [.. cpu.Report(), $"[host] cpu: CRC-32C for the kernel: {Crc32cCalls:N0} times, {Crc32cBytes / 1048576.0:N1} MiB"],
+                    _ => [.. cpu.Counters.Select(c => string.Create(CultureInfo.InvariantCulture, $"{c.Key}={c.Value}")),
+                        string.Create(CultureInfo.InvariantCulture, $"kernelCrc32cCalls={Crc32cCalls}"), string.Create(CultureInfo.InvariantCulture, $"kernelCrc32cBytes={Crc32cBytes}")],
                 };
             }
             if (_lines[kind] is not { } lines || index >= lines.Length) return -1;
@@ -525,6 +594,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
             ["kw_isa_supported"] = new Func<long>(IsaSupported),
             ["kw_set_isa"] = new Func<long, long, long>(SetIsa),
             ["kw_host_reset"] = new Action<long>(Reset),
+            ["kw_counter_is_clock"] = new Func<long, int>(CounterIsClock),
+            ["kw_crc32c"] = new Func<int, long, long, int>(Crc32c),
             ["kw_option"] = new Func<long, long, int>(Option),
             ["kw_text"] = new Func<int, int, long, long, int>(Text),
             ["kw_close"] = new Action(Close),
@@ -548,6 +619,32 @@ public sealed unsafe partial class KernelCpu : IDisposable
         internal static long IsaSupported() => (long)CpuEngine.IsaAll;
         internal long SetIsa(long cpu, long isa) => (long)CoreOf(cpu, make: true)!.SetIsa((ulong)isa);
         internal void Reset(long cpu) => CoreOf(cpu, make: true)!.Reset();
+
+        /// <summary>
+        /// kw_counter_is_clock: whether the counter that the guest reads (CNTVCT_EL0) is the kernel's monotonic clock,
+        /// in nanoseconds, the same on every CPU (the contract's version 6): it is where the kernel's host has told
+        /// the CPU its clock (<see cref="Option"/>, "clock"). The kernel asks when its CPU is made, and again in a
+        /// new instance of a snapshot.
+        /// </summary>
+        internal int CounterIsClock(long cpu) => Cpu().Clock is not null ? 1 : 0;
+
+        /// <summary>
+        /// kw_crc32c: the CRC-32C of bytes of the kernel's memory, continued from a value, for the kernel's own
+        /// checksums (the contract's version 7; <see cref="GuestCpu.Crc32c"/>). It asks nothing of the CPU's state and
+        /// may be called before the CPU is made, by any of the kernel's threads.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int Crc32c(int crc, long p, long length)
+        {
+            if (Mem is null) Memory();
+            if ((ulong)p > MemSize || (ulong)length > MemSize - (ulong)p) throw new InvalidOperationException($"kw_crc32c: {length} bytes at {p:x}");
+            Crc32cCalls++;
+            Crc32cBytes += length;
+            return (int)GuestCpu.Crc32c.Update((uint)crc, Mem + p, (ulong)length);
+        }
+
+        // (how often the kernel asked, and for how many bytes: for the log)
+        internal long Crc32cCalls, Crc32cBytes;
 
         /// <summary>
         /// kw_cpu_init: the CPU's block is cleared and the CPU is as new, with every optional part of the
@@ -625,6 +722,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         public readonly CpuEngine Engine;
         public long Runs, Native;
         public long EngineTicks, RunTicks; // (RULIDOT_CPU_TIMES=1)
+        public readonly long[]? SystemCalls = s_countSystemCalls ? new long[SystemCallNumbers + 1] : null; // (RULIDOT_CPU_SYSCALLS=1)
         public ulong FlushFrom;
         private readonly byte* _mem;
         private readonly ulong _memSize;
@@ -634,7 +732,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         {
             Host = host; Seat = seat; Address = address;
             _mem = seat.Mem; _memSize = seat.MemSize;
-            Engine = new CpuEngine(host._options, this);
+            Engine = new CpuEngine(host._options, this) { Clock = host._clock };
             // (a kernel that was restored from a snapshot has set its CPU's options in another process)
             if (*(ulong*)(_mem + address + BlockMagic) == Magic) Engine.SetIsa(*(ulong*)(_mem + address + BlockIsa));
         }
@@ -792,6 +890,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
                         continue;
                     case CpuExit.Syscall:
                         // SVC has retired and pc is past it
+                        if (SystemCalls is { } calls) calls[Math.Min(regs[8], SystemCallNumbers)]++;
                         return Event(cpu, EventSyscall);
                     case CpuExit.Fault:
                         // An access to a page that is not there for it: pc at the instruction

@@ -18,7 +18,8 @@
 #
 # Linux only. It needs what upstream's ./setup.sh --check asks of a kernel build but Zig: clang >= 21 with clang++,
 # ld.lld and the llvm-* tools, cmake, ninja, gcc, make, flex, bison, bc, m4, perl, python3, git, curl, and Node.js
-# for upstream's bundler.
+# for upstream's bundler. The same clang, with ld.lld, also builds the kernel's vDSO, which is the guest's code and
+# so AArch64 (kernel/patches, 0010): LLVM's release binaries and the distributions' packages have that target.
 # Nothing is installed outside WORK. The first run builds upstream's patched wasm-ld (about 20 minutes on 4 cores)
 # and fetches Linux and Binaryen into WORK/unkernel/vendor; a run after that takes a few minutes (vendor may be a
 # link to another upstream checkout's, to share its toolchain). The same sources with the same toolchain give the

@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 02:42:06 +0000
+Subject: [PATCH] kernel: barriers that wasm-opt keeps
+
+Rulidot's change to unkernel's Linux patches, for the kernel Rulidot
+carries.
+
+The kernel's memory barriers were atomic.fence, and the lowering of the
+kernel to a 32-bit memory (wasm-opt -O2) removes every one of them:
+Binaryen's optimizer does not keep atomic.fence. The kernel for several
+CPUs ran without barriers. On an arm64 host a clock that the guest reads
+from the vDSO went back by 10 ms now and then, the writer of the vDSO's
+data being seen in the middle of its work.
+
+The Linux patch added to the series
+(wasm-barriers-that-the-lowering-to-a-32-bit-memory-keeps.patch) makes a
+barrier an atomic read-modify-write of a word of the stack, which the
+optimizer keeps and which is a full barrier on every host.
+---
+ kernel/patches/linux/series                   |  1 +
+ ...at-the-lowering-to-a-32-bit-memory-k.patch | 58 +++++++++++++++++++
+ 2 files changed, 59 insertions(+)
+ create mode 100644 kernel/patches/linux/wasm-barriers-that-the-lowering-to-a-32-bit-memory-k.patch
+
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+index 5eca12c..d28e776 100644
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -46,3 +46,4 @@ wasm-free-page-reporting-through-virtio_balloon.patch
+ wasm-tell-the-CPU-which-pages-hold-other-code.patch
+ wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
+ wasm-CRC-32C-by-the-kernel-s-CPU.patch
++wasm-barriers-that-the-lowering-to-a-32-bit-memory-k.patch
+diff --git a/kernel/patches/linux/wasm-barriers-that-the-lowering-to-a-32-bit-memory-k.patch b/kernel/patches/linux/wasm-barriers-that-the-lowering-to-a-32-bit-memory-k.patch
+new file mode 100644
+index 0000000..ab07ad0
+--- /dev/null
++++ b/kernel/patches/linux/wasm-barriers-that-the-lowering-to-a-32-bit-memory-k.patch
+@@ -0,0 +1,58 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Thu, 17 Dec 2026 02:42:06 +0000
++Subject: [PATCH] wasm: barriers that the lowering to a 32-bit memory keeps
++
++The kernel's barriers were __atomic_thread_fence(), which is atomic.fence
++in Wasm. The kernel is lowered to a 32-bit memory by wasm-opt with -O2,
++and Binaryen's optimizer removes every atomic.fence: the kernel for
++several CPUs had 6,869 before the lowering and none after it.
++
++So smp_mb() did nothing on any host, and on a host that does not order
++stores (arm64) smp_wmb() and smp_rmb() did nothing either: a seqcount's
++writer could be seen with new data under the old count. The vDSO's data
++showed it, on four CPUs of an arm64 host: a clock read by the guest went
++back by a tick's 10 ms now and then.
++
++A barrier is now an atomic read-modify-write of a word of the stack, as
++x86's is a locked operation there. The optimizer keeps it, and it is a
++full barrier on every host. The kernel for one CPU is built without
++atomics and has nothing for it, as before.
++---
++ arch/wasm/include/asm/barrier.h | 23 ++++++++++++++++++++---
++ 1 file changed, 20 insertions(+), 3 deletions(-)
++
++diff --git a/arch/wasm/include/asm/barrier.h b/arch/wasm/include/asm/barrier.h
++index f62819da9..a6cd3cc62 100644
++--- a/arch/wasm/include/asm/barrier.h
+++++ b/arch/wasm/include/asm/barrier.h
++@@ -17,9 +17,26 @@
++ #define __rmb()	asm volatile("dmb ishld" : : : "memory")
++ #define __wmb()	asm volatile("dmb ishst" : : : "memory")
++ #else
++-#define __mb()	__atomic_thread_fence(__ATOMIC_SEQ_CST)
++-#define __rmb()	__atomic_thread_fence(__ATOMIC_ACQ_REL)
++-#define __wmb()	__atomic_thread_fence(__ATOMIC_ACQ_REL)
+++/*
+++ * A barrier is an atomic operation on a word of the stack, as x86's is a
+++ * locked one there: Wasm has atomic.fence for it, which
+++ * __atomic_thread_fence() becomes, but Binaryen's optimizer takes every
+++ * atomic.fence out of a module (wasm-opt -O2, by which the kernel is
+++ * lowered to a 32-bit memory), and the kernel for several CPUs then had no
+++ * barrier at all. On a host that orders stores (x86) that left smp_mb()
+++ * without its effect; on one that does not (arm64) also smp_wmb() and
+++ * smp_rmb(), and a reader of a seqcount could see new data under an old
+++ * count. An atomic read-modify-write is a full barrier on every host, and
+++ * the optimizer keeps it. Without atomics (the kernel for one CPU) it is
+++ * a store that the compiler drops.
+++ */
+++#define __kw_barrier() do {						\
+++	int __kw_fence = 0;						\
+++	(void)__atomic_fetch_or(&__kw_fence, 0, __ATOMIC_SEQ_CST);	\
+++} while (0)
+++#define __mb()	__kw_barrier()
+++#define __rmb()	__kw_barrier()
+++#define __wmb()	__kw_barrier()
++ #endif
++ 
++ #if defined(CONFIG_SMP) && !defined(__ASSEMBLER__) && !defined(__aarch64__)
