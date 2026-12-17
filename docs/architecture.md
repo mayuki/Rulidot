@@ -933,13 +933,24 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   identity starts with `distro`, so that the CLI finds the image a snapshot was taken with by its path. A
   `MemoryBlockDevice` can be in one only until it is written, its blocks not being saved (an overlay over a
   read-only image that nothing wrote yet). A restore with a missing data disk is refused rather than given a new one.
-- **Format.** Upstream's (`KernelSnapshot.WriteTo`): `KWSNAP1\n`, a u32 header length, a JSON header (version,
-  fingerprint, CPUs, memory size, free bytes, monotonic clock, console size, input length, chunk count, disks,
-  devices, and `host: "rulidot"`), the unread input, then each kept chunk as a u32 index and its 64 KiB,
-  little-endian. Readers ignore header fields they do not know. A snapshot resumes only on the kernel build it came
-  from, and the repository's kernel carries Rulidot's patches, so upstream's snapshots and Rulidot's do not
-  cross in practice.
-
+- **Format.** `KernelSnapshot.WriteTo` writes version 2: `KWSNAP1\n`, a u32 header length, a JSON header (version,
+  fingerprint, the memory's size, the chunk count, the disks, the devices), the input, the index of each chunk that is
+  kept (a u32 each), zeros up to the next multiple of 64 KiB, then the chunks' bytes one after another. The chunks so
+  start at a multiple of the system's page in the file. Version 1 is upstream's, with each chunk's index before its
+  bytes, and is still read (`ReadFrom`); upstream's readers refuse version 2 by its number. (A snapshot is of one
+  kernel build and one host either way: its fingerprint and `"host": "rulidot"` say which.)
+- **A file's chunks stay in the file** (Linux; `KernelSnapshot.LoadAsync`, `SnapshotMemory.IsInFile`). Of a version 2
+  file the header, the input and the indices are read, and the file is kept open. A restore into a guarded memory
+  maps each run of chunks that are side by side from the file, private to the process (`mmap` with `MAP_PRIVATE` and
+  `MAP_FIXED`: a page is read when the guest first touches it and copied when the guest first writes to it), so
+  nothing of the memory is read or copied when the machine starts, and machines restored from one file share the
+  pages none of them has written. A memory that is not guarded, or a mapping that is refused, has the chunks read
+  from the file straight into their places; `RULIDOT_SNAPSHOT_MAP=0` asks for that. Elsewhere, and for a snapshot
+  read from a stream, the chunks are read into arrays and copied as before. What follows from the mapping: the
+  mapped part of the guest's memory has the system's small pages, not the large ones the rest asks for; the pages
+  the guest gives back there (free page reporting) read as the file has them again, not as zero, which the guest
+  does not rely on; and the file is to stay as it is while a machine restored from it runs (`SaveAsync` replaces a
+  file and leaves the one that is open as it was).
 - **Mounts** survive a restore, as upstream's (`mounts.ts`, `9p.ts`): of host directories and of managed file systems
   ([managed-file-systems.md](managed-file-systems.md), Snapshots). At the consistent point every 9p session must
   be quiet: no request runs or waits, its reader has answered every byte the guest sent (`P9Server` counts the bytes
@@ -1596,6 +1607,33 @@ they took within what the runs differ by (the third round: 0.74 to 0.91, 0.34 to
 and 0.05 s before, 0.80 to 0.95, 0.32 to 0.47, 0.36 to 0.60, 0.21 to 0.28 and 0.04 to 0.06 s after). Not run: the
 .NET SDK, Node.js, a browser, and anything but Linux x64.
 
+**A snapshot's memory mapped from its file.** A restore read the snapshot's file into arrays (11 MB for a booted
+base) and copied them into the guest's memory. The file's chunks now start at a multiple of the system's page
+(version 2 of the format: Snapshots, Format), stay in the file when a snapshot is loaded, and are mapped into the
+guest's memory, copy on write (Linux, a guarded memory). In the Native AOT executable a restore of a booted base
+shell that runs `uname -r`, process start to exit, 31 runs of each in turns:
+
+| | Median |
+|---|---|
+| Before (arrays, copied) | 58.7 ms (48 to 72) |
+| Mapped from the file | 46.9 ms (40 to 57) |
+| Read from the file into place (`RULIDOT_SNAPSHOT_MAP=0`), with 4 ms of a wrapper script | 50.9 ms (44 to 62) |
+
+Most of the 12 ms is the file no longer read into arrays; reading it straight into the guest's memory gains about
+as much as mapping it. Mapping was chosen for what it shares between machines of one file and leaves unread; what
+it costs is the large pages of the mapped part. Five workloads in the restored base shell (a loop, `seq 300000 |
+sort`, `sha256sum` of 32 MiB, 300 runs of `/bin/true`, an awk that fills an array), three runs of each way in
+turns, took what they took within what the runs differ by (the third rounds: 0.62 to 0.68, 1.11 to 1.39, 0.35 to
+0.42, 0.03 to 0.08 and 2.34 to 3.14 s before; 0.63 to 0.68, 1.23 to 1.57, 0.35 to 0.50, 0.03 to 0.05 and 2.36 to
+2.71 s mapped; 0.61 to 0.88, 1.17 to 1.58, 0.35 to 0.43, 0.03 to 0.05 and 2.86 to 3.09 s read into place). A
+container's start from its template is no shorter for it (the container tool's Native AOT spike with this in it:
+`run --rm alpine` 214.6 ms where it was 213.5, 21 runs of each in turns; redis's first PONG 295 ms where it was
+285, 11 runs). Its helper has the template loaded 20 ms sooner (29 ms after its start where it was 49) and
+resumes the machine when it did (68 ms): the start waits for the container's disk, made meanwhile, of which the
+grown disk image of 9 MB is read into memory, written to the container's file and synced (23 ms). Not measured: a
+restore in a process that has run machines, a snapshot of hundreds of megabytes, whose small pages a long-running
+guest would feel more, and anything but Linux x64.
+
 **What is left**, by what it would gain:
 
 - The code that a start runs once. A third of a boot's time in user space is translating blocks that run a few
@@ -1608,8 +1646,6 @@ and 0.05 s before, 0.80 to 0.95, 0.32 to 0.47, 0.36 to 0.60, 0.21 to 0.28 and 0.
   function of the C library looks the library up by several names. In the boot, 2 ms are the system's
   cryptography library, loaded for the kernel's first random bytes. At the other end, 8 ms pass between the
   first program's answer and the process's end.
-- A restore's copy: mapping a snapshot's memory from its file, copy on write, would take the remaining 5 ms and
-  share the pages of machines resumed from one snapshot, for a file format that keeps the chunks page-aligned.
 - A boot that is not run at all: the containers' machines resume a saved one (containers.md, Templates). The
   same would serve a machine that boots a read-only distro image without a data disk, which is what the CLI does
   by default: the snapshot of the first boot, kept by the kernel, the image and the options, resumed by the
