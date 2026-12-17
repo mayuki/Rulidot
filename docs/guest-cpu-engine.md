@@ -2380,6 +2380,15 @@ Not run here, for want of the hosts: generated code in a virtual machine (KVM, t
 Windows, an arm64 machine, and the guest's code unchanged on macOS and on Windows on Arm, where a read of the
 counter traps to the engine as it did and the engine answers with the clock.
 
+**A clock that went back, on arm64.** Run on a Mac with four CPUs, a clock read from the vDSO was now and then
+10 ms earlier than one read before it (in 9 of 20 runs). The vDSO's data is written under a sequence count with
+`smp_wmb()` between the count and the data, and the kernel for several CPUs had no barrier in it at all: its
+barriers were `atomic.fence`, which the optimizer of the kernel's build removes (`kernel/patches`, 0012;
+[../kernel/SOURCE.md](../kernel/SOURCE.md)). An x64 host orders stores by itself and never showed it. The barriers
+are atomic operations on the stack now, which stay; `VdsoTests` reads the clocks for four seconds on four CPUs
+besides, since the test of 0.3 s seldom met a write. Whether the Mac's runs are clean with this kernel is for
+the Mac to say: the barrier that was tried there was not this one.
+
 **What is left of it.** The read is a call of the host's clock, 26 ns of the 51. A processor's own counter
 (`RDTSC`; on an arm64 host the host's `CNTVCT_EL0`, which the guest's code unchanged could read with no trap at
 all) would be a few nanoseconds, but it is another clock than the host's stopwatch, at another frequency: the

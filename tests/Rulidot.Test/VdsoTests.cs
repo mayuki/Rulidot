@@ -158,6 +158,25 @@ public class VdsoTests
     }
 
     /// <summary>
+    /// The clocks read for seconds on four CPUs, by the vDSO and the system call in turns and by four processes at
+    /// once, while the kernel writes the vDSO's data at every tick on whichever CPU has it: a reader must never see
+    /// the data in the middle of a write. Where the host does not order stores (arm64) that is the kernel's memory
+    /// barriers alone, which were once lost when the kernel was built (kernel/patches, 0012): a clock then went back
+    /// by a tick now and then, in a run of seconds and seldom in a short one.
+    /// </summary>
+    [Fact]
+    public async Task TheClocksNeverGoBackOnFourCpus()
+    {
+        byte[] program = GuestTestOrSkip();
+        await using var m = BootedMachine.CreateOrSkip(o => o with { Cpus = 4 });
+        await m.StartAsync(Token);
+        await PutAsync(m, program);
+        string output = await CheckAsync(m, 4000, 4);
+        Assert.Contains("ok: 4 processes read CLOCK_MONOTONIC at the same time", output);
+        Assert.DoesNotContain("out of order", output);
+    }
+
+    /// <summary>
     /// A snapshot restored in another instance of the kernel, with another CPU and another clock of the host's: the
     /// monotonic clock goes on from where it was, the realtime clock is the host's again, and what the vDSO computes
     /// from its data of before and the counter of now is the kernel's time still.

@@ -38,7 +38,7 @@ assembly to be in.
 
 ## What is changed of upstream (`patches/`)
 
-Six things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
+Seven things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
 memory for each CPU) one page where upstream has 9 MiB. kwemu keeps its TLBs, its decoded blocks and its JIT's
 tables there; this kernel's CPU keeps its own outside the kernel's memory and uses 144 bytes of the block (the
 public fields of `struct kw_cpu`, and the optional parts of the instruction set that the kernel left on, for a
@@ -96,7 +96,17 @@ processor. Shorter ones are the table's, where the way out of the kernel's code 
 the other two CRC-32s (`crc32_le()`, `crc32_be()`) stay the generic ones, since nothing that was measured computes
 them much ([../docs/guest-cpu-engine.md](../docs/guest-cpu-engine.md), The kernel's CRC-32C).
 
-kwemu answers none of these versions; Rulidot's CPU answers no other than the last. Linux but those five, the
+And `0012` gives the kernel its memory barriers again, by a patch added to unkernel's Linux series. They were
+`__atomic_thread_fence()`, which is `atomic.fence` in Wasm, and upstream's build lowers the kernel to a 32-bit
+memory with `wasm-opt -O2`, whose optimizer takes every `atomic.fence` out: the kernel for several CPUs had 6,869
+before the lowering and none after it. `smp_mb()` then did nothing on any host, and on a host that does not order
+stores (arm64) `smp_wmb()` and `smp_rmb()` did nothing either, so a seqcount's reader could see new data under the
+old count: on four CPUs of a Mac a clock that the guest reads from the vDSO went back by a tick's 10 ms now and
+then. A barrier is now an atomic read-modify-write of a word of the stack, as x86's is a locked operation there:
+the optimizer keeps it, and it is a full barrier on every host (`Interlocked.Or` in the kernel's CIL). The kernel
+for one CPU is built without atomics and has nothing for it, as before.
+
+kwemu answers none of these versions; Rulidot's CPU answers no other than the last. Linux but those six, the
 base initramfs and everything else are as upstream has them.
 
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
