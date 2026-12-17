@@ -83,7 +83,8 @@ public static class KernelPrecompiler
     // 2: the helpers of Rulidot.Runtime are inlined (--opt-cross-module)
     // 3: the compilation ID names the compiler's source, not its build: the build's MVID is in the key
     // 4: the functions that a saved assembly has the JIT optimize at once are in the image too
-    private const int Format = 4;
+    // 5: but not the methods that say they are the JIT's alone (JitOnlyAttribute: the interpreter's forms)
+    private const int Format = 5;
     private const string DefaultPackageSource = "https://api.nuget.org/v3-flatcontainer/";
 
     private static readonly SemaphoreSlim s_lock = new(1, 1);
@@ -238,6 +239,9 @@ public static class KernelPrecompiler
     /// machine code: a tenth of a second of a machine's start, most of it before the first program ran. Without
     /// the flag they are in the image like every other function, and tiered up like them when they are hot (the
     /// parts are within what the JIT optimizes).
+    /// A method that says it is the JIT's alone (an attribute named <see cref="JitOnly"/>, which the kernel's
+    /// CPU puts on the interpreter's forms: their code in an image is slower, and stays) keeps the flag, and is not
+    /// in the image.
     /// </summary>
     internal static int ClearAggressiveOptimization(string assemblyPath)
     {
@@ -251,8 +255,9 @@ public static class KernelPrecompiler
             int rowSize = md.GetTableRowSize(TableIndex.MethodDef);
             foreach (var handle in md.MethodDefinitions)
             {
-                var flags = md.GetMethodDefinition(handle).ImplAttributes;
-                if ((flags & MethodImplAttributes.AggressiveOptimization) == 0) continue;
+                var method = md.GetMethodDefinition(handle);
+                var flags = method.ImplAttributes;
+                if ((flags & MethodImplAttributes.AggressiveOptimization) == 0 || IsJitOnly(md, method)) continue;
                 var row = bytes.AsSpan(table + (MetadataTokens.GetRowNumber(handle) - 1) * rowSize + 4, 2);
                 if (System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(row) != (ushort)flags)
                     throw new InvalidDataException($"{assemblyPath}: the method table is not where its metadata says");
@@ -262,6 +267,31 @@ public static class KernelPrecompiler
         }
         if (cleared > 0) File.WriteAllBytes(assemblyPath, bytes);
         return cleared;
+    }
+
+    /// <summary>The full name of the attribute by which a method of a saved assembly says that only the JIT compiles it.</summary>
+    internal const string JitOnly = "Rulidot.JitOnlyAttribute";
+
+    private static bool IsJitOnly(MetadataReader md, MethodDefinition method)
+    {
+        foreach (var handle in method.GetCustomAttributes())
+        {
+            EntityHandle ctor = md.GetCustomAttribute(handle).Constructor;
+            EntityHandle type = ctor.Kind switch
+            {
+                HandleKind.MethodDefinition => md.GetMethodDefinition((MethodDefinitionHandle)ctor).GetDeclaringType(),
+                HandleKind.MemberReference => md.GetMemberReference((MemberReferenceHandle)ctor).Parent,
+                _ => default,
+            };
+            (StringHandle ns, StringHandle name) = type.Kind switch
+            {
+                HandleKind.TypeDefinition => (md.GetTypeDefinition((TypeDefinitionHandle)type).Namespace, md.GetTypeDefinition((TypeDefinitionHandle)type).Name),
+                HandleKind.TypeReference => (md.GetTypeReference((TypeReferenceHandle)type).Namespace, md.GetTypeReference((TypeReferenceHandle)type).Name),
+                _ => (default, default),
+            };
+            if (!name.IsNil && $"{md.GetString(ns)}.{md.GetString(name)}" == JitOnly) return true;
+        }
+        return false;
     }
 
     /// <summary>
