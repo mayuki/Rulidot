@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Mayuki Sawatari
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Rulidot.GuestCpu;
 
@@ -600,9 +601,111 @@ public sealed unsafe partial class CpuEngine
 
     /// <summary>
     /// The guest instructions that had retired when the caller entered <see cref="Run"/>: what the guest's counter
-    /// (CNTVCT_EL0) counts, at a frequency of a gigahertz, as kwemu's does.
+    /// (CNTVCT_EL0) counts, at a frequency of a gigahertz, as kwemu's does, where it is no clock (<see cref="Clock"/>).
     /// </summary>
     public long CounterBase { get; set; }
+
+    /// <summary>
+    /// The clock that the guest's counter (CNTVCT_EL0) is, in nanoseconds, which is its frequency of a gigahertz; null:
+    /// none, and the counter counts the guest's instructions (<see cref="CounterBase"/>). With it the counter is the
+    /// same on every CPU of a machine and goes on while the guest does not run, as a processor's does: a kernel
+    /// whose own clock is this one can let the guest compute the time from the counter (a vDSO).
+    /// </summary>
+    public GuestClock? Clock
+    {
+        get => _clock;
+        set
+        {
+            // (code that was made for a counter of the other kind is not what the guest's code means any more)
+            if (_isClock != (value is not null) && !_alone && _pageCodes.Count != 0) FlushCode();
+            _clock = value;
+            _isClock = value is not null;
+            _clockStart = value?.Start ?? 0;
+            _clockOffset = value?.Offset ?? 0;
+            // (and where generated code reads it itself, it computes with the two numbers as they are now)
+            ((long*)(_state + SClock))[0] = _clockStart;
+            ((long*)(_state + SClock))[1] = _clockOffset;
+        }
+    }
+
+    private GuestClock? _clock;
+    private bool _isClock;
+    private long _clockStart, _clockOffset;
+
+    /// <summary>
+    /// The runtime's own function for what <see cref="System.Diagnostics.Stopwatch.GetTimestamp"/> returns, for
+    /// generated code to call (x64 on Linux: <c>uint64_t SystemNative_GetTimestamp(void)</c> of libSystem.Native, by
+    /// System V's convention, a tick a nanosecond); 0: none that this process has, or one that is not seen to read the
+    /// stopwatch's clock, and the counter is read by the engine (ExitCounter).
+    /// </summary>
+    private static readonly nint s_counterHelper = CounterHelper();
+
+    private static nint CounterHelper()
+    {
+        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64
+            || System.Diagnostics.Stopwatch.Frequency != 1_000_000_000 || Environment.GetEnvironmentVariable("RULIDOT_CPU_COUNTER_CALL") == "0")
+            return 0;
+        try
+        {
+            if (!NativeLibrary.TryLoad("libSystem.Native", typeof(object).Assembly, null, out nint library)
+                || !NativeLibrary.TryGetExport(library, "SystemNative_GetTimestamp", out nint function))
+                return 0;
+            // It is the stopwatch's clock if its reads lie between the stopwatch's own
+            var ticks = (delegate* unmanaged[SuppressGCTransition]<ulong>)function;
+            for (int i = 0; i < 4; i++)
+            {
+                long before = System.Diagnostics.Stopwatch.GetTimestamp(), read = (long)ticks(), after = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (read < before || read > after) return 0;
+            }
+            return function;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or InvalidOperationException)
+        {
+            return 0;
+        }
+    }
+
+    // Whether this engine's code reads the counter by a call of that function (EmitStubs)
+    private bool _counterCall;
+
+    /// <summary>What MRS CNTVCT_EL0 reads now.</summary>
+    internal ulong Counter
+        => _isClock ? (ulong)(GuestClock.Nanoseconds(System.Diagnostics.Stopwatch.GetTimestamp() - _clockStart) + _clockOffset)
+            : (ulong)(CounterBase + _runBudget - _stepBudget + _ranInStep);
+
+    /// <summary>MRS Xt, CNTVCT_EL0, by its word.</summary>
+    internal const uint MrsCounter = 0xD53BE040, MrsCounterMask = 0xFFFFFFE0;
+
+    /// <summary>
+    /// Whether blocks leave for the engine at MRS CNTVCT_EL0 with the instruction retired (ExitCounter), and have it
+    /// read the counter (<see cref="CounterRead"/>): where the counter is a clock, which a guest that keeps time by
+    /// it reads all the time (the kernel's vDSO, at every clock_gettime), and generated code does not read it itself
+    /// (<see cref="CounterCalls"/>). Where the counter is no clock the instruction has no translation and is the
+    /// interpreter's, as every other MRS of what the CPU says of itself.
+    /// </summary>
+    internal bool CounterLeaves => _isClock && !_counterCall;
+
+    /// <summary>
+    /// Whether x64 blocks read the counter themselves at MRS CNTVCT_EL0, by a call that stays in generated code
+    /// (<see cref="RegisterMap.CounterCall"/>): where the counter is a clock and the process has the runtime's function for
+    /// the stopwatch's ticks to call (<see cref="s_counterHelper"/>). Leaving generated code and entering it again
+    /// is most of what a read costs otherwise.
+    /// </summary>
+    internal bool CounterCalls => _isClock && _counterCall;
+
+    /// <summary>
+    /// A block has left at MRS Xt, CNTVCT_EL0 (ExitCounter: the register's number in the state's word for such things,
+    /// pc behind the instruction, which the block has counted as retired): the register gets what the counter reads.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void CounterRead(ulong* x, long budget)
+    {
+        int rt = *(int*)(_state + SInfo);
+        // (a counter of instructions counts those that retired before this one)
+        _stepBudget = budget + 1;
+        _ranInStep = 0;
+        if (rt != 31) x[rt] = Counter;
+    }
 
     private long _runBudget, _stepBudget;
     private int _ranInStep;
@@ -659,7 +762,7 @@ public sealed unsafe partial class CpuEngine
         if (crn == 14 && crm == 0)
         {
             if (op2 == 0) value = 1_000_000_000; // CNTFRQ_EL0
-            else if (op2 == 2) value = (ulong)(CounterBase + _runBudget - _stepBudget + _ranInStep); // CNTVCT_EL0
+            else if (op2 == 2) value = Counter; // CNTVCT_EL0
             else return false;
             return true;
         }

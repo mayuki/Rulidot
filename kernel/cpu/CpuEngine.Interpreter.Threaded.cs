@@ -146,6 +146,7 @@ public sealed unsafe partial class CpuEngine
     /// The interpreter's loop for an engine that makes no blocks, by forms that jump to one another: as
     /// <see cref="LoopAlone"/>, and where <see cref="FormsJump"/> says that they do.
     /// </summary>
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why LoopThreaded(ulong* x, byte* state, Lap* lap)
     {
@@ -183,6 +184,7 @@ public sealed unsafe partial class CpuEngine
     /// branch's target to the form there, which the host waits for when it has not predicted that form, does not
     /// lead through memory.
     /// </param>
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why GoOn(Op* pc, byte* state, uint f, int left)
     {
@@ -220,6 +222,7 @@ public sealed unsafe partial class CpuEngine
     }
 
     /// <summary>The op after a page's last: nothing has run here, and the pc is the next page's first.</summary>
+    [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why PageEnded(Op* op, byte* state, uint f, int left)
     {
@@ -228,6 +231,7 @@ public sealed unsafe partial class CpuEngine
     }
 
     /// <summary>Back to <see cref="Interpret"/> at op, which has not run: the instructions asked for have, or something waits for the run loop.</summary>
+    [JitOnly]
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private static Why LeftDone(Op* op, byte* state, uint f, int left)
     {
@@ -241,6 +245,7 @@ public sealed unsafe partial class CpuEngine
     }
 
     /// <summary>Back to <see cref="Interpret"/>: the instruction at op is to run from its word.</summary>
+    [JitOnly]
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private static Why LeftSlow(Op* op, byte* state, uint f, int left)
     {
@@ -252,6 +257,7 @@ public sealed unsafe partial class CpuEngine
     }
 
     /// <summary>Back to <see cref="Interpret"/>: the instruction at op has no decoded form yet.</summary>
+    [JitOnly]
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private static Why LeftDecode(Op* op, byte* state, uint f, int left)
     {
@@ -360,7 +366,8 @@ public sealed unsafe partial class CpuEngine
     /// which is right as it is.
     /// </summary>
     /// <remarks>
-    /// The forms are compiled once (<see cref="MethodImplOptions.AggressiveOptimization"/>), so their code stays
+    /// The forms are compiled once (<see cref="MethodImplOptions.AggressiveOptimization"/>, and never ahead of time:
+    /// <see cref="JitOnlyAttribute"/>), so their code stays
     /// where it is. Should the runtime compile one again all the same (a profiler that asks for it), the code of
     /// before is still code of the method.
     /// </remarks>

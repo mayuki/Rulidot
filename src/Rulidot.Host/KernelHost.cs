@@ -397,6 +397,22 @@ public sealed class KernelHost : IDisposable
         return own;
     }
 
+    /// <summary>
+    /// The option by which a part is told the kernel's monotonic clock: "start,offset", the two numbers of
+    /// <see cref="WasiHost.MonotonicClock"/> in decimal. A part that reads the runtime's Stopwatch by them reads the
+    /// clock that the kernel reads from this host, to the nanosecond. The repository's kernel's CPU for guest code
+    /// makes the guest's counter that clock, and the kernel then lets the guest compute the time from the counter
+    /// without a system call (the kernel's vDSO). Said before the kernel runs, and again where the clock goes on
+    /// from a snapshot's (<see cref="LoadSnapshot"/>).
+    /// </summary>
+    private const string ClockOption = "clock";
+
+    private string MonotonicClockText()
+    {
+        var (start, offset) = _wasi!.MonotonicClock;
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{start},{offset}");
+    }
+
     /// <summary>The parts of an instance of the kernel that is there and has not run: each is told what the machine was asked for.</summary>
     internal void StartParts(IEnumerable<KernelPart> parts, WasmInstance instance, bool log)
     {
@@ -651,6 +667,7 @@ public sealed class KernelHost : IDisposable
 
         _instance = WasmInstance.Instantiate(compiled, imports);
         StartTrace.Mark("kernel: instance made");
+        _partOptions[ClockOption] = MonotonicClockText();
         StartParts(_parts, _instance, log: true);
         StartTrace.Mark("kernel: instantiated");
         _irqAddr = (ulong)Convert.ToInt64(_instance.GetGlobal("wasm_host_irqs"));
@@ -1159,6 +1176,9 @@ public sealed class KernelHost : IDisposable
         if (size == 0) _consoleSize = snapshot.ConsoleSize;
         _memory!.WriteU32(_irqAddr, resized ? 1u << IrqConsole : 0);
         _wasi!.ContinueMonotonicFrom(snapshot.MonotonicNanoseconds);
+        // (the clock is another now: the parts that were told it are told again, and the CPUs to come are told this one)
+        _partOptions[ClockOption] = MonotonicClockText();
+        foreach (KernelPart part in _parts) part.Tell(ClockOption, _partOptions[ClockOption]);
         if (snapshot.Devices.Vsock is { } vsock)
         {
             _vsockDevice.RestoreState(vsock);

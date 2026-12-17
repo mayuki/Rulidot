@@ -89,6 +89,14 @@ internal sealed class WasiHost
     public void ContinueMonotonicFrom(long nanoseconds) => _monoOffset += nanoseconds - MonotonicNs();
 
     /// <summary>
+    /// The monotonic clock as two numbers, for another reader of the runtime's Stopwatch to read the same clock, to
+    /// the nanosecond: it is floor((Stopwatch.GetTimestamp() - Start) × 10⁹ / Stopwatch.Frequency) + Offset
+    /// (<see cref="MonotonicNs"/>). A kernel's part that gives the guest a clock of its own needs it (the guest's CPU,
+    /// whose counter the guest reads the time from: KernelHost's part option "clock").
+    /// </summary>
+    public (long Start, long Offset) MonotonicClock => (_monoStart, _monoOffset);
+
+    /// <summary>
     /// Stopwatch ticks as nanoseconds, in 64-bit arithmetic (whole seconds and the rest apart, so nothing overflows)
     /// rather than a 128-bit multiplication and division: the kernel reads this clock at every scheduler decision and
     /// at the end of every slice of guest code. The frequency is a constant to the JIT; where a tick is a nanosecond

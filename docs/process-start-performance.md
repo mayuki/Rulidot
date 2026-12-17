@@ -82,6 +82,9 @@ programs; one run):
 | sh: `x=$(echo x)` | 326 µs | 93 µs | 573 µs | 200 µs | 353 µs | | |
 | sh: `echo x \| cat` | 666 µs | 300 µs | 1,093 µs | 546 µs | 960 µs | | |
 
+(`clock_gettime` is no system call since: the kernel has a vDSO, and a read takes a quarter of the time,
+[guest-cpu-engine.md](guest-cpu-engine.md), The guest's clocks without a system call.)
+
 (The interpreter alone, `--cpu-engine interpreter`, three rounds: the shell's loops in 0.52 to 0.68 of their time,
 `/bin/true` 500 µs to 290 µs. And the machine code once more with everything of What was changed in, five rounds
 on the host a day's work later, when it was a fifth slower: `getppid` 0.35 to 0.39 of its time before, the pipe's

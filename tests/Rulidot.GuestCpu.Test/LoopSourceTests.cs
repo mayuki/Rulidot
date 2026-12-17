@@ -71,7 +71,7 @@ public class LoopSourceTests
             if (text.Contains("goto jump;")) text = text.Replace("by = (nint)op->Imm;", "");
             Assert.False(Regex.IsMatch(text, @"goto (back|top|other|on);|\bwhy\b"), $"the form {kind} leaves the loop in a way this test does not know");
             bool jumps = text.Contains("goto jump;"), goesOn = jumps || text.Contains("goto next;");
-            made.Append($"    [MethodImpl(MethodImplOptions.AggressiveOptimization)]\n    private static Why Form_{kind}{FormArgs}\n    {{\n");
+            made.Append($"    [JitOnly]\n    [MethodImpl(MethodImplOptions.AggressiveOptimization)]\n    private static Why Form_{kind}{FormArgs}\n    {{\n");
             // (the registers and the lap are found by the state, which is the argument: four arguments are all in registers everywhere)
             if (Regex.IsMatch(text, @"\bx\b")) made.Append("        ulong* x = *(ulong**)(state + SRegs);\n");
             if (jumps) made.Append("        nint isTaken;\n");
