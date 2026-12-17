@@ -99,6 +99,14 @@ public sealed record LinuxMachineOptions
     /// </summary>
     public INetworkDevice? Network { get; init; }
     /// <summary>
+    /// Offer a sound card (<see cref="LinuxMachine.Sound"/>; docs/sound.md): ALSA card 0 (<c>hw:0,0</c>) and OSS
+    /// <c>/dev/dsp</c> in the guest, whose playback goes to <see cref="SoundOptions.Output"/> (the host's speakers
+    /// from Rulidot.Audio's <c>HostAudio.OpenOutput</c>, a WAV file, code of the application's) and whose capture,
+    /// with <see cref="SoundOptions.Input"/>, comes from it. Null, the default, for none. The caller keeps ownership
+    /// of the sink and source and disposes them.
+    /// </summary>
+    public SoundOptions? Sound { get; init; }
+    /// <summary>
     /// How the kernel's CPU engine (kernel/cpu, docs/guest-cpu-engine.md) runs the guest's code: by its interpreter
     /// alone, with blocks of hot code as CIL, or with blocks as machine code of its own. Default: the best this
     /// process can have. One that it cannot have gives way to the next, and the log says so
@@ -171,7 +179,8 @@ public sealed record LinuxMachineOptions
     /// Resume this snapshot (<see cref="LinuxMachine.SnapshotAsync"/>) instead of booting. It needs the same kernel, the
     /// same disks unchanged (<see cref="DistroImage"/>, <see cref="Disks"/> and <see cref="DataDiskPath"/> as they were;
     /// <see cref="KernelSnapshot.DistroDisk"/> names the distro image) and the same devices (<see cref="EnableVsock"/>,
-    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="FreePageReporting"/>; no <see cref="Gpu"/>), and runs on the
+    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="FreePageReporting"/>, <see cref="Sound"/> with or
+    /// without its <see cref="SoundOptions.Input"/>; no <see cref="Gpu"/>), and runs on the
     /// snapshot's CPUs: <see cref="Cpus"/>, <see cref="MemoryMiB"/>, <see cref="CommandLine"/>,
     /// <see cref="ExtraCommandLine"/> and <see cref="Initrd"/> do not apply. <see cref="LinuxMachine.StartAsync"/> fails
     /// with a <see cref="SnapshotException"/> naming what does not match. Mounts survive, given their file systems again
@@ -303,6 +312,7 @@ public sealed class LinuxMachine : IAsyncDisposable
             Gpu = options.Gpu,
             ManagedDevices = options.ManagedDevices,
             Network = options.Network,
+            Sound = options.Sound,
             CpuEngine = options.CpuEngine,
             Hypervisor = options.Hypervisor,
             HypervisorMode = options.HypervisorMode,
@@ -823,6 +833,12 @@ public sealed class LinuxMachine : IAsyncDisposable
 
     /// <summary>The virtio-gpu device, or null when the guest is offered none (<see cref="LinuxMachineOptions.Gpu"/>).</summary>
     public VirtioGpu? Gpu => _host.Gpu;
+
+    /// <summary>
+    /// The sound card's host side (its streams' state and counters), or null when the guest is offered none
+    /// (<see cref="LinuxMachineOptions.Sound"/>).
+    /// </summary>
+    public SoundDevice? Sound => _host.Sound;
 
     /// <summary>
     /// The guest's nodes served by this machine (<see cref="ManagedDeviceCollection.AddAsync(ManagedDeviceDefinition, CancellationToken)"/>
