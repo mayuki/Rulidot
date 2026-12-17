@@ -114,7 +114,7 @@ internal sealed class MainWindow : Window
             _logFile.WriteLine($"Rulidot Desktop {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
         }
         catch (IOException) { }
-        if (_control) new ControlPipe(Dispatcher, _host, RunAsync, ExecAsync, MachineCounters).Start(_closing.Token);
+        if (_control) new ControlPipe(Dispatcher, _host, RunAsync, ExecAsync, MachineCounters, () => _session.SoundStatus()).Start(_closing.Token);
         Loaded += async (_, _) => await StartAsync(options);
         Closing += async (_, e) =>
         {
@@ -130,7 +130,9 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// --distro NAME, --mem MIB, --cpus N, --data FILE, --no-precompile, --no-gl (GL apps render in software), --cpu-engine interpreter|il|jit
+    /// --distro NAME, --mem MIB, --cpus N, --data FILE, --no-precompile, --no-gl (GL apps render in software),
+    /// --no-sound (no sound card; by default the guest plays on the host's default output), --sound-in (the card records
+    /// from the host's default input, opened only while the guest records), --cpu-engine interpreter|il|jit
     /// (how the kernel's CPU engine runs guest code, as the CLI's option), --hypervisor off|auto|required and
     /// --hypervisor-mode latency|efficiency (the engine's code in a virtual machine of the Windows
     /// Hypervisor Platform, as the CLI's options), --tz NAME|none (the time zone of the commands
@@ -153,6 +155,8 @@ internal sealed class MainWindow : Window
                 case "--cpu-engine" when i + 1 < args.Length && Enum.TryParse(args[i + 1], ignoreCase: true, out Rulidot.Host.GuestCpuEngine engine) && engine != Rulidot.Host.GuestCpuEngine.Default:
                     o = o with { CpuEngine = engine }; i++; break;
                 case "--no-gl": o = o with { Gl = false }; break;
+                case "--no-sound": o = o with { Sound = false }; break;
+                case "--sound-in": o = o with { SoundIn = true }; break;
                 case "--tz" when i + 1 < args.Length:
                 {
                     string zone = args[++i];

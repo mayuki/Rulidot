@@ -151,12 +151,14 @@ internal sealed class MainWindow : Window
             _logFile.WriteLine($"Rulidot Desktop {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        if (_control) new ControlPipe(Dispatcher.UIThread, _host, RunAsync, ExecAsync, MachineCounters).Start(_closing.Token);
+        if (_control) new ControlPipe(Dispatcher.UIThread, _host, RunAsync, ExecAsync, MachineCounters, () => _session.SoundStatus()).Start(_closing.Token);
         Opened += async (_, _) => await StartAsync(_options);
     }
 
     /// <summary>
-    /// --distro NAME, --mem MIB, --cpus N, --data FILE, --no-precompile, --no-gl (GL apps render in software), --cpu-engine interpreter|il|jit
+    /// --distro NAME, --mem MIB, --cpus N, --data FILE, --no-precompile, --no-gl (GL apps render in software),
+    /// --no-sound (no sound card; by default the guest plays on the host's default output), --sound-in (the card records
+    /// from the host's default input, opened only while the guest records), --cpu-engine interpreter|il|jit
     /// (how the kernel's CPU engine runs guest code, as the CLI's option), --hypervisor off|auto|required and
     /// --hypervisor-mode latency|efficiency (whether that code runs in a virtual machine of the host's hypervisor, and
     /// how, as the CLI's options), --tz NAME|none (the time zone of the commands run in the guest: by default the
@@ -183,6 +185,8 @@ internal sealed class MainWindow : Window
                 case "--hypervisor-mode" when i + 1 < args.Length && Enum.TryParse(args[i + 1], ignoreCase: true, out Rulidot.Host.GuestCpuHypervisorMode mode) && mode != Rulidot.Host.GuestCpuHypervisorMode.Default:
                     o = o with { HypervisorMode = mode }; i++; break;
                 case "--no-gl": o = o with { Gl = false }; break;
+                case "--no-sound": o = o with { Sound = false }; break;
+                case "--sound-in": o = o with { SoundIn = true }; break;
                 case "--tz" when i + 1 < args.Length:
                 {
                     string zone = args[++i];
