@@ -276,12 +276,8 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
                 return (false, 1);
             }
             // Keep other helpers out, but let AutoRemove delete the directory before this helper exits.
-            try
-            {
-                helperLock = new FileStream(Path.Combine(directory, "helper.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite,
-                    OperatingSystem.IsWindows() ? FileShare.Delete : FileShare.None);
-            }
-            catch (IOException)
+            helperLock = await TakeHelperLockAsync(Path.Combine(directory, "helper.lock"), cancellationToken);
+            if (helperLock is null)
             {
                 say($"error: container {id[..12]} already has a helper process");
                 return (false, 1);
@@ -302,8 +298,10 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
                 && first != _started.Task && first != _done.Task)
                 return (true, 0);    // nobody asked for the start
             int code = await _done.Task.WaitAsync(cancellationToken);
-            // The answer to the stop or kill that ended the container, before the helper goes (or serves another)
-            for (int i = 0; i < 50 && Volatile.Read(ref _answering) > 0; i++) await Task.Delay(100, cancellationToken);
+            // The answer to the stop or kill that ended the container, before the helper goes (or serves another). It
+            // is written as soon as the container's end is recorded, which is what ended this wait: looked for often,
+            // since the container is not another helper's to start until this one has let it go (5 s at the most)
+            for (int i = 0; i < 1000 && Volatile.Read(ref _answering) > 0; i++) await Task.Delay(5, cancellationToken);
             return (true, code);
         }
         catch (Exception e) when (e is not OperationCanceledException && !listening)
@@ -318,6 +316,34 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
             _engine.Containers.HelperSocketPath = null;
             _engine.Containers.RestartOutput = null;
             helperLock?.Dispose();
+        }
+    }
+
+    // How long a helper waits for the lock of a container that another helper holds. The one that served the
+    // container before lets it go just after it has answered the stop that ended it, and its client, having its
+    // answer, may start the container again before that (at once, where the client is a process that has a helper
+    // kept ready): that start waits for it. A container that another helper serves is one that runs, whose start
+    // its client refuses before it asks a helper.
+    private static readonly TimeSpan HelperLockWait = TimeSpan.FromSeconds(2);
+
+    private static async Task<FileStream?> TakeHelperLockAsync(string path, CancellationToken cancellationToken)
+    {
+        long waited = Environment.TickCount64;
+        while (true)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
+                    OperatingSystem.IsWindows() ? FileShare.Delete : FileShare.None);
+            }
+            catch (IOException) when (Environment.TickCount64 - waited < (long)HelperLockWait.TotalMilliseconds)
+            {
+                await Task.Delay(5, cancellationToken);
+            }
+            catch (IOException)
+            {
+                return null;
+            }
         }
     }
 

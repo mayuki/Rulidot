@@ -115,6 +115,46 @@ public sealed class HelperContainerTests : IAsyncLifetime
         catch (ArgumentException) { return null; }
     }
 
+    /// <summary>
+    /// A container that was stopped starts again at once, from a helper kept ready as rulic's are: the helper that
+    /// served it lets it go as soon as it has answered the stop, and the next does not find it held (it was told
+    /// "already has a helper process" while the first still waited to see its answer out).
+    /// </summary>
+    [Fact]
+    public async Task StartsAgainAsSoonAsItIsStopped()
+    {
+        var engine = await ContainerEngine.OpenAsync(new ContainerEngineOptions
+        {
+            StoreDirectory = _store,
+            HttpClient = _registry.CreateClient(),
+            Credentials = new NoCredentials(),
+            SandboxHelper = TestImage.Helper,
+            WarmSandboxHelpers = 1,
+        }, Token);
+        try
+        {
+            var pool = engine.Containers.HelperPool!;
+            var container = await engine.Containers.CreateAsync(new ContainerSpec { Image = Image, MemoryMiB = 256, Command = ["sleep", "1000"] }, Token);
+            for (int i = 0; i < 4; i++)
+            {
+                await WaitUntilAsync(() => pool.Ready == 1, TimeSpan.FromMinutes(2));
+                await container.StartAsync(cancellationToken: Token);
+                Assert.Equal(ContainerStatus.Running, container.Info.Status);
+                // (the helper kept ready to take the next start is there before the stop)
+                await WaitUntilAsync(() => pool.Ready == 1, TimeSpan.FromMinutes(2));
+                await container.StopAsync(TimeSpan.Zero, Token);
+                Assert.Equal(ContainerStatus.Exited, container.Info.Status);
+            }
+            await container.StartAsync(cancellationToken: Token);
+            Assert.Equal(ContainerStatus.Running, container.Info.Status);
+            await container.KillAsync(cancellationToken: Token);
+        }
+        finally
+        {
+            await engine.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task OutlivesTheEngineThatStartedIt()
     {
