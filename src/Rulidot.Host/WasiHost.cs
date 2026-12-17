@@ -45,8 +45,8 @@ internal sealed class WasiHost
     private sealed record StdinFd : Fd;
     private sealed record StdoutFd : Fd;
     private sealed record StderrFd : Fd;
-    private sealed record DirFd(byte[] Name, Dictionary<string, byte[]> Files) : Fd;
-    private sealed record FileFd(byte[] Data) : Fd
+    private sealed record DirFd(byte[] Name, Dictionary<string, ReadOnlyMemory<byte>> Files) : Fd;
+    private sealed record FileFd(ReadOnlyMemory<byte> Data) : Fd
     {
         public int Position { get; set; }
     }
@@ -58,7 +58,7 @@ internal sealed class WasiHost
     private long _monoOffset;
     private readonly StringBuilder _stderr = new();
 
-    public WasiHost(KernelHost kernel, IReadOnlyList<string> args, IReadOnlyDictionary<string, byte[]> files)
+    public WasiHost(KernelHost kernel, IReadOnlyList<string> args, IReadOnlyDictionary<string, ReadOnlyMemory<byte>> files)
     {
         _k = kernel;
         _args = [.. args.Select(a => Encoding.UTF8.GetBytes(a + "\0"))];
@@ -67,7 +67,7 @@ internal sealed class WasiHost
             [0] = new StdinFd(),
             [1] = new StdoutFd(),
             [2] = new StderrFd(),
-            [3] = new DirFd(Encoding.UTF8.GetBytes("/"), new Dictionary<string, byte[]>(files)),
+            [3] = new DirFd(Encoding.UTF8.GetBytes("/"), new Dictionary<string, ReadOnlyMemory<byte>>(files)),
         };
     }
 
@@ -241,7 +241,7 @@ internal sealed class WasiHost
                 foreach (var (p, len) in Iovecs((uint)iovs, (uint)n))
                 {
                     int take = (int)Math.Min(len, (uint)(file.Data.Length - file.Position));
-                    Mem.Write(p, file.Data.AsSpan(file.Position, take));
+                    Mem.Write(p, file.Data.Span.Slice(file.Position, take));
                     file.Position += take;
                     total += (uint)take;
                     if (take < len) break;

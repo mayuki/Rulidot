@@ -221,6 +221,94 @@ public class KernelAssemblyTests
     }
 
     /// <summary>
+    /// The repository's saved kernel assembly keeps the kernel's module (eng/update-kernel), so that a process
+    /// that has the assembly linked into it starts without reading the kernel file: the kept module is known for
+    /// the file's, has the initramfs, the command line and the data, and not the SMP kernel's patch. Skipped
+    /// where the assembly is stale, as <see cref="TheRepositorysKernelAssemblyIsCurrent"/> is.
+    /// </summary>
+    [Fact]
+    public void TheRepositorysKernelAssemblyKeepsTheKernelsModule()
+    {
+        string kernelPath = RepositoryKernelOrSkip();
+        string saved = KernelAssembly.GetPath(kernelPath);
+        var kernel = WasmModule.Parse(File.ReadAllBytes(kernelPath));
+        Assert.SkipWhen(KernelAssembly.Check(kernel, saved) != KernelAssemblyStatus.Current, "kernel/unkernel.cil.dll is not current: run eng/update-kernel to save it again");
+        var context = new System.Runtime.Loader.AssemblyLoadContext("kept kernel module", isCollectible: true);
+        try
+        {
+            var kept = WasmCompiler.OpenKeptModule(context.LoadFromAssemblyPath(saved), out int savedFrom);
+            Assert.SkipWhen(kept is null, "kernel/unkernel.cil.dll keeps no module: run eng/update-kernel to save it again");
+            Assert.Equal(kernel.Length, savedFrom);
+            Assert.Equal(WasmCompiler.GetIdentity(kernel), WasmCompiler.GetIdentity(kept!));
+            Assert.False(kept!.HasCode);
+            Assert.Equal(KernelHost.GetBundledBoot(kernel).CommandLine, KernelHost.GetBundledBoot(kept).CommandLine);
+            Assert.True(KernelHost.GetBundledBoot(kernel).Initrd.AsSpan().SequenceEqual(KernelHost.GetBundledBoot(kept).Initrd));
+            Assert.Equal(kernel.Data.Count, kept.Data.Count);
+            for (int i = 0; i < kernel.Data.Count; i++) Assert.True(kernel.Data[i].Data.Span.SequenceEqual(kept.Data[i].Data.Span));
+            Assert.NotNull(kernel.GetCustomSection(KernelPatch.SmpPatchSection));
+            Assert.Null(kept.GetCustomSection(KernelPatch.SmpPatchSection));
+            Assert.True(new FileInfo(saved).Length < new FileInfo(kernelPath).Length * 3 / 2);
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
+    /// <summary>
+    /// Without a kernel file a machine runs with the kernel's saved assembly alone, which keeps the kernel's
+    /// module: the one beside where the file would be, of one CPU and (the SMP kernel's assembly) of two. Nothing
+    /// is compiled, and where neither file is there, there is no kernel. On copies of the repository's assemblies;
+    /// skipped where those are stale.
+    /// </summary>
+    [Fact]
+    public async Task AMachineRunsWithItsSavedAssemblyAloneWhereThereIsNoKernelFile()
+    {
+        string repository = RepositoryKernelOrSkip();
+        var kernel = WasmModule.Parse(File.ReadAllBytes(repository));
+        Assert.SkipWhen(KernelAssembly.Check(kernel, KernelAssembly.GetPath(repository)) != KernelAssemblyStatus.Current, "kernel/unkernel.cil.dll is not current: run eng/update-kernel to save it again");
+        Assert.SkipUnless(System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported, "a process that loads assemblies");
+        string dir = CreateDirectory();
+        try
+        {
+            string kernelPath = Path.Combine(dir, "unkernel.wasm");
+            Assert.False(LinuxMachine.IsKernelThere(kernelPath));
+            Assert.Throws<FileNotFoundException>(() => LinuxMachine.Create(new LinuxMachineOptions { KernelPath = kernelPath }));
+            File.Copy(KernelAssembly.GetPath(repository), KernelAssembly.GetPath(kernelPath));
+            Assert.True(LinuxMachine.IsKernelThere(kernelPath));
+            Assert.False(File.Exists(kernelPath));
+
+            await using (var m = LinuxMachine.Create(new LinuxMachineOptions { KernelPath = kernelPath, MemoryMiB = 128 }))
+            {
+                await m.StartAsync(Token);
+                Assert.True(m.Timings!.Precompiled);
+                var r = await m.ExecuteAsync("sh", ["-c", "nproc; " + Workload], new GuestProcessOptions { Timeout = TimeSpan.FromMinutes(3) }, Token);
+                Assert.Equal(0, r.ExitCode);
+                Assert.Equal("1\n9004500500\naarch64\n", r.StandardOutput);
+            }
+            // (a kernel whose functions are whole is not what the assembly holds, and there is nothing to compile it of)
+            await using (var whole = LinuxMachine.Create(new LinuxMachineOptions { KernelPath = kernelPath, MemoryMiB = 128, SplitKernelFunctions = false }))
+                await Assert.ThrowsAsync<FileNotFoundException>(() => whole.StartAsync(Token));
+
+            string smp = KernelAssembly.GetSmpPath(repository);
+            if (File.Exists(smp) && KernelPatch.SmpKernelFromBundle(File.ReadAllBytes(repository)) is { } patched
+                && KernelAssembly.Check(WasmModule.Parse(patched), smp) == KernelAssemblyStatus.Current)
+            {
+                File.Copy(smp, KernelAssembly.GetSmpPath(kernelPath));
+                await using var two = LinuxMachine.Create(new LinuxMachineOptions { KernelPath = kernelPath, MemoryMiB = 128, Cpus = 2 });
+                await two.StartAsync(Token);
+                Assert.True(two.Timings!.Precompiled);
+                var r = await two.ExecuteAsync("nproc", [], new GuestProcessOptions { Timeout = TimeSpan.FromMinutes(3) }, Token);
+                Assert.Equal("2\n", r.StandardOutput);
+            }
+        }
+        finally
+        {
+            DeleteDirectory(dir);
+        }
+    }
+
+    /// <summary>
     /// What a saved assembly's metadata says is noted beside the precompiled images for the next process
     /// (<see cref="KernelAssembly.Prime"/>): a note is written where the file had to be read, taken in place of
     /// reading the file where it is of the file as it is, and passed over where it is of another file or time.

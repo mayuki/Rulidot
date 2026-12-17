@@ -516,6 +516,25 @@ public sealed class KernelHost : IDisposable
         return (initrd, cmdline);
     }
 
+    // (the same, with the initramfs where the module has it: a start copies it once, into the kernel's memory)
+    private static (ReadOnlyMemory<byte>? Initrd, string? CommandLine) BundledBootInPlace(WasmModule module)
+        => (module.GetCustomSection("unkernel.initrd")?.Data, module.GetCustomSectionString("unkernel.cmdline"));
+
+    /// <summary>The module that the kernel linked into the application keeps, when it was saved from the kernel of this length and these digests (<see cref="LinkedKernel.KeptModule"/>).</summary>
+    public static WasmModule? LinkedModule(long length, string pieceDigests) => LinkedKernel.KeptModule(length, pieceDigests);
+
+    /// <summary>The module that the kernel linked into the application keeps, for a process that has no kernel file (<see cref="LinkedKernel.KeptModule()"/>).</summary>
+    public static WasmModule? LinkedModule() => LinkedKernel.KeptModule();
+
+    /// <summary>
+    /// The module that the kernel assembly at <paramref name="kernelAssemblyPath"/> keeps
+    /// (<see cref="WasmCompilerOptions.KeepModule"/>): the assembly is loaded for it and kept for the machine's
+    /// start, as <see cref="PreloadAsync"/> keeps one. Null for an assembly that keeps none, and in a process
+    /// that loads no assemblies.
+    /// </summary>
+    public static WasmModule? KeptModule(string kernelAssemblyPath)
+        => LinkedKernel.IsTheOnlyWay ? null : KernelLoadContext.KeptModuleOf(kernelAssemblyPath);
+
     /// <summary>The bundled data disk template (a gzipped kwsparse image), if the kernel has one.</summary>
     public static byte[]? GetBundledDataDiskTemplate(WasmModule module)
         => module.GetCustomSection("unkernel.datadisk")?.Data.ToArray();
@@ -537,8 +556,8 @@ public sealed class KernelHost : IDisposable
         var sw = Stopwatch.StartNew();
         var restore = _options.Restore;
         if (restore is not null) CheckRestore(restore);
-        var bundled = GetBundledBoot(_module);
-        byte[]? initrd = restore is not null ? null : _options.Initrd ?? bundled.Initrd;
+        var bundled = BundledBootInPlace(_module);
+        ReadOnlyMemory<byte>? initrd = restore is not null ? null : _options.Initrd is { } given ? given : bundled.Initrd;
         if (initrd is { Length: 0 }) initrd = null;
         string cmdline = _options.CommandLine ?? bundled.CommandLine ?? "";
         if (!string.IsNullOrWhiteSpace(_options.ExtraCommandLine)) cmdline = $"{cmdline} {_options.ExtraCommandLine}".Trim();
@@ -598,6 +617,9 @@ public sealed class KernelHost : IDisposable
             }
         }
         bool precompiled = compiled is not null;
+        // (a module that an assembly keeps has no code to compile: the kernel file has it, where there is one)
+        if (!precompiled && !_module.HasCode)
+            throw new FileNotFoundException("the kernel's code would have to be compiled for this machine (its saved assembly is not what the machine's options run, or cannot be used), and the kernel's module is the one an assembly keeps, without its code: the kernel file is needed");
         // The other CPUs' instances. An SMP kernel's code takes its state as an object (StateModeOf), and every
         // CPU runs CPU 0's compiled module. Code that keeps its state in static fields backs one instance (an
         // SMP kernel's assembly saved so, by another's hand): every CPU then needs its own copy, another load of
@@ -633,8 +655,8 @@ public sealed class KernelHost : IDisposable
         StartTrace.Mark(precompiled ? "kernel: assembly loaded" : "kernel: compiled");
 
         var args = string.IsNullOrEmpty(cmdline) ? new[] { "vmlinux" } : ["vmlinux", cmdline];
-        var files = new Dictionary<string, byte[]>();
-        if (initrd is not null) files["initrd"] = initrd;
+        var files = new Dictionary<string, ReadOnlyMemory<byte>>();
+        if (initrd is { } ramfs) files["initrd"] = ramfs;
         _wasi = new WasiHost(this, args, files);
 
         var imports = new WasmImports { Memory = _memory };
@@ -661,10 +683,10 @@ public sealed class KernelHost : IDisposable
         if (initrd is not null)
         {
             // The kernel copies the initrd to the top of memory; it will not boot unless 32 MiB remain below it.
-            ulong start = (_memory.Size - (ulong)initrd.Length) / 4096 * 4096;
+            ulong start = (_memory.Size - (ulong)initrd.Value.Length) / 4096 * 4096;
             ulong kernelEnd = (ulong)Convert.ToInt64(_instance.GetGlobal("_end"));
             if (start < kernelEnd + 32 * 1024 * 1024)
-                throw new InvalidOperationException($"not enough memory for the {initrd.Length / 1048576.0:F1} MiB initrd");
+                throw new InvalidOperationException($"not enough memory for the {initrd.Value.Length / 1048576.0:F1} MiB initrd");
         }
 
         var retFromFork = _instance.GetFunction<Action<long, long>>("ret_from_fork");

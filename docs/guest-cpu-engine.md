@@ -135,10 +135,12 @@ first unconditional transfer, within a page), with no intermediate representatio
   page's slot first (below). A guest call is a host call and a guest return a host return, so the host predicts
   returns; other indirect branches go through a jump cache of 262,144 entries.
 - A load or store looks its page up in a software TLB inline (65,536 entries for reads and as many for writes; an
-  entry is the page's address and what to add). Accesses through one base register at small offsets, which is most
-  of them (a frame, an object), are checked once for their whole range by the first of them, for stores if one
-  of them is a store; the others only add (`Translator.Groups.cs`). A miss leaves generated code; the engine fills
-  the entry and comes back, or finds that the guest may not make the access and has the host raise the fault.
+  entry is the page's address and what to add, and an empty one is all ones, or the zero of the engine's new memory
+  where zero is no page that is looked up there: `CpuEngine.EmptyAtZero`, as for the jump cache). Accesses through
+  one base register at small offsets, which is most of them (a frame, an object), are checked once for their whole
+  range by the first of them, for stores if one of them is a store; the others only add (`Translator.Groups.cs`). A
+  miss leaves generated code; the engine fills the entry and comes back, or finds that the guest may not make the
+  access and has the host raise the fault.
 - A load or store whose bytes lie in two pages has no host address. Such an instruction runs alone, on a window
   of the engine's into which the bytes around the page boundary were copied; what it changed there goes to the two
   pages afterwards, byte by byte (`CpuEngine.Bounce`).
@@ -739,6 +741,14 @@ With it, and beside it:
 
 - **The words blocks are made from, and the sites, in chunks** (`CpuEngine.ArenaAdd`, `Chunked`): nothing is
   copied when they grow, and the large object heap keeps no holes of the arrays before.
+- **No large objects in a new engine.** The page of code of each slot was an array of a million references
+  (8 MiB), the slots' ages one of a megabyte, a chunk of source words another, the kernel's flushes by page
+  256 KiB and the records of blocks for a virtual machine 1.3 MiB: more than a new process may put on the large
+  object heap before the garbage collector runs, which it then did when the engine was made, in the middle of
+  the kernel's boot (2 to 6 ms of a start: architecture.md, The kernel file is not read). The slots' pages are
+  their ids, in the host's memory (`CpuEngine.SlotPage`; they were in parts of 4,096 first, made when a slot of
+  theirs was filled: The engine's records, smaller, below), the ages and the flushes are the host's memory, a chunk of source words is 64 KiB, and the records start at 4,096 entries and
+  grow. A new engine allocates 12.4 MB less (`AddressSpaceTests.ANewEngineHasNoLargeObjects`).
 - **A block's record without what only blocks made as CIL have** (their method, the cells linked to them, a
   region's blocks): beside the block where there is any, 60 bytes less where there is not.
 - **A write to a vsock connection goes out from the caller's memory** as far as the guest's credit allows, and
@@ -806,13 +816,15 @@ places it is kept in, as code is made. Those are smaller now:
   key its page finds it by, and its counts have sixteen bits each.
 - **The page that a slot holds, or held last**, is its id, in 4 MiB of address space of which the words of the slots
   in use are touched, and the pages by their ids are an array as long as there are pages. It was an array of the
-  pages, 8 MiB on every CPU's heap, all of it in use from the first time the code cache was emptied on: in every
-  boot, when the vDSO's clock comes (`FlushCode`, which does not clear all slots any more either).
+  pages, 8 MiB on every CPU's heap, all of it in use from the first time the code cache was emptied on (`FlushCode`,
+  which does not clear all slots any more either); main had it in parts of 32 KiB meanwhile (No large objects in a
+  new engine, above), which this takes the place of.
 - **A jump's site is 16 bytes** (`CpuEngine.Site`), for 32: the conditional branch that leads to it is arm64's
   alone, in a list of its own, and the jump to patch and its guard are places in the code cache, 32 bits each. 11 MB
   of the heap where it was 22.
 - **The blocks' words are in chunks of 64 KiB**, for 1 MiB: as the sites' are, not of the large object heap, whose
-  allocations had the script end in a collection of the whole heap (its last one, at 40 s).
+  allocations had the script end in a collection of the whole heap (its last one, at 40 s). (Main has had them so
+  since, for a new engine without large objects.)
 - **The other CPUs are told of new code** (`CpuEnginePeers.Announce`, at every IC IVAU and `kw_flush_icache` with
   `--cpus 2` and more) by an array that is made anew when an engine comes or goes: the keys of a
   `ConcurrentDictionary` were a copy of them all, made under all of its locks, 96 bytes with two CPUs and 144
@@ -2046,7 +2058,9 @@ functions call the imports themselves.
 **The engine's end** (`KernelCpu.Seat.Imports`) is the whole contract:
 
 - `kw_cpu_init` clears the block and leaves the CPU as new: nothing known of any address space, no code, every
-  optional part of the instruction set. A kernel built with another version of the contract is refused there.
+  optional part of the instruction set. A kernel built with another version of the contract is refused there. A
+  CPU whose engine is made there (or in `kw_host_reset`) is as new already, and its engine's tables are not emptied
+  again.
 - `kw_run` is what the rewritten run loop was. `kw_set_pgd` stores the page table's root and takes the address
   space (what the engine knew of the one that leaves is kept, as before); `kw_flush_tlb_all` and
   `kw_flush_tlb_range` drop what they name; `kw_clear_reservation` closes the monitor (which every entry of a run

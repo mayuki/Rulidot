@@ -58,6 +58,14 @@ public sealed record WasmCompilerOptions
     /// <see cref="WasmCompiler.Load"/> takes the assembly only when it holds the type.
     /// </summary>
     public IReadOnlyDictionary<string, Type>? StaticImports { get; init; }
+    /// <summary>
+    /// <see cref="WasmCompiler.Save"/> keeps the module in the assembly, without its code
+    /// (<see cref="Wasm.WasmModule.WithoutCode"/>): the assembly is then all that running the module takes
+    /// (<see cref="WasmCompiler.OpenKeptModule"/>), and the module's file need not be read for it.
+    /// </summary>
+    public bool KeepModule { get; init; }
+    /// <summary>With <see cref="KeepModule"/>: which of the module's custom sections are kept, by their names (null: all).</summary>
+    public Func<string, bool>? KeepCustomSection { get; init; }
 }
 
 /// <summary>
@@ -91,6 +99,12 @@ public static partial class WasmCompiler
     public const string SplitFunctionsFieldName = "__splitFunctions";
     /// <summary>The literal field of <see cref="StateTypeName"/> in a saved assembly that holds <see cref="WasmCompilerOptions.FunctionsPerClass"/>: which class a function's method is in.</summary>
     public const string FunctionsPerClassFieldName = "__functionsPerClass";
+    /// <summary>The manifest resource of a saved assembly that is the module without its code (<see cref="WasmCompilerOptions.KeepModule"/>).</summary>
+    public const string KeptModuleResourceName = "Wasm.Module";
+    /// <summary>The literal fields of <see cref="StateTypeName"/> in a saved assembly that keeps its module: the length of the module it was saved from, and the SHA-256 of each mebibyte of it (<see cref="ModuleIdentity.PieceDigests"/>).</summary>
+    public const string KeptModuleLengthFieldName = "__moduleLength", KeptModuleDigestsFieldName = "__moduleDigests";
+    /// <summary>The literal field of <see cref="StateTypeName"/> in a saved assembly that keeps its module: the <see cref="CompilerSourceHash"/> of the compiler that saved it, whose <see cref="CompilationIdFieldName"/> is.</summary>
+    public const string KeptModuleCompilerFieldName = "__moduleCompiler";
     /// <summary>The state class's field with the address of the function table's first entry.</summary>
     public const string TableFieldName = "Table";
     /// <summary>The state class's field with the <see cref="FunctionTable"/> itself.</summary>
@@ -159,9 +173,96 @@ public static partial class WasmCompiler
                 FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault);
             statics.SetConstant(string.Join(';', bound.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key}={p.Value.FullName}")));
         }
+        byte[]? kept = null;
+        if (options.KeepModule)
+        {
+            kept = module.WithoutCode(options.KeepCustomSection);
+            emitted.State.DefineField(KeptModuleLengthFieldName, typeof(int),
+                FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault).SetConstant(module.Length);
+            emitted.State.DefineField(KeptModuleDigestsFieldName, typeof(string),
+                FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault).SetConstant(GetIdentity(module).PieceDigests);
+            emitted.State.DefineField(KeptModuleCompilerFieldName, typeof(string),
+                FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault).SetConstant(CompilerSourceHash);
+        }
         emitted.State.CreateType();
         foreach (var c in emitted.Classes) c.CreateType();
-        ab.Save(output);
+        if (kept is null)
+        {
+            ab.Save(output);
+            return;
+        }
+        // The module is a resource of the assembly: what the assembly's file is mapped from, or the application
+        // that the assembly is linked into, holds its bytes, and nothing reads or copies them at a start
+        var metadata = ab.GenerateMetadata(out var ilStream, out var fieldData);
+        var resources = new System.Reflection.Metadata.BlobBuilder(kept.Length + 8);
+        metadata.AddManifestResource(ManifestResourceAttributes.Public, metadata.GetOrAddString(KeptModuleResourceName), default, 0);
+        resources.WriteInt32(kept.Length);
+        resources.WriteBytes(kept);
+        var pe = new System.Reflection.PortableExecutable.ManagedPEBuilder(
+            new System.Reflection.PortableExecutable.PEHeaderBuilder(imageCharacteristics: System.Reflection.PortableExecutable.Characteristics.ExecutableImage | System.Reflection.PortableExecutable.Characteristics.Dll),
+            new System.Reflection.Metadata.Ecma335.MetadataRootBuilder(metadata), ilStream, mappedFieldData: fieldData, managedResources: resources);
+        var image = new System.Reflection.Metadata.BlobBuilder();
+        pe.Serialize(image);
+        image.WriteContentTo(output);
+    }
+
+    /// <summary>
+    /// The module that a saved assembly keeps (<see cref="WasmCompilerOptions.KeepModule"/>), opened without its
+    /// code and known for the module it was saved from: <see cref="Load"/> takes it as that module, and nothing
+    /// of the module's file is read. Its bytes are the assembly's own, where the assembly is: they are neither
+    /// read nor copied. Null for an assembly that keeps none.
+    /// </summary>
+    public static unsafe WasmModule? OpenKeptModule(Assembly assembly) => OpenKeptModule(assembly, out _);
+
+    /// <summary><see cref="OpenKeptModule(Assembly)"/>, with the length of the module that the assembly was saved from.</summary>
+    public static unsafe WasmModule? OpenKeptModule(Assembly assembly, out int savedFromLength)
+    {
+        savedFromLength = 0;
+        var stateType = assembly.GetType(StateTypeName);
+        if (stateType?.GetField(KeptModuleLengthFieldName)?.GetRawConstantValue() is not int length
+            || stateType.GetField(KeptModuleDigestsFieldName)?.GetRawConstantValue() is not string hex
+            || assembly.GetManifestResourceStream(KeptModuleResourceName) is not { } stream) return null;
+        ReadOnlyMemory<byte> bytes;
+        if (stream is UnmanagedMemoryStream mapped)
+            bytes = new MappedBytes(assembly, mapped).Memory;
+        else
+        {
+            using (stream)
+            {
+                byte[] copy = new byte[stream.Length];
+                stream.ReadExactly(copy);
+                bytes = copy;
+            }
+        }
+        var module = WasmModule.OpenWithoutCode(bytes);
+        savedFromLength = length;
+        // The ID is the assembly's own where this build of the compiler saved it (nothing is hashed for it then).
+        // Of another build's it is made anew of what the assembly says its module was, and is then not the
+        // assembly's: such an assembly is not this module's, as Load finds
+        string? id = stateType.GetField(KeptModuleCompilerFieldName)?.GetRawConstantValue() as string == CompilerSourceHash
+            ? stateType.GetField(CompilationIdFieldName)?.GetRawConstantValue() as string : null;
+        if (id is null)
+        {
+            byte[] digests;
+            try { digests = Convert.FromHexString(hex); }
+            catch (FormatException) { return null; }
+            id = IdOf(length, digests);
+        }
+        s_identities.TryAdd(module, new ModuleIdentity(hex, CompilerSourceHash, id));
+        return module;
+    }
+
+    // The bytes of a resource where the assembly has them, for as long as the assembly is there (which this keeps)
+    private sealed unsafe class MappedBytes(Assembly assembly, UnmanagedMemoryStream stream) : System.Buffers.MemoryManager<byte>
+    {
+        private readonly Assembly _assembly = assembly;
+        private readonly byte* _start = stream.PositionPointer;
+        private readonly int _length = checked((int)(stream.Length - stream.Position));
+
+        public override Span<byte> GetSpan() => new(_start, _length);
+        public override System.Buffers.MemoryHandle Pin(int elementIndex = 0) => new(_start + elementIndex);
+        public override void Unpin() { }
+        protected override void Dispose(bool disposing) { }
     }
 
     /// <summary>Binds an assembly written by <see cref="Save"/> (and loaded by the caller) to the module it was compiled from.</summary>

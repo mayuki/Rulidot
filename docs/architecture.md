@@ -263,6 +263,37 @@ It holds the kernel as the JIT needs it, with the huge functions split, and says
 (`SavedAssemblyInfo.SplitFunctions`, `KernelAssembly.IsSplit`): the precompiler does not take such an assembly for
 its input, and a machine asked for whole functions (`SplitKernelFunctions = false`) compiles the kernel instead.
 
+The assembly keeps the kernel's module too, without its code (`WasmCompilerOptions.KeepModule`,
+`WasmModule.WithoutCode`: a manifest resource, `Wasm.Module`): the types, imports, exports, elements, data and
+custom sections, which are what running the compiled code takes of the kernel file, with the length of the file it
+was saved from, the digests of its mebibytes and the compiler's source hash in literal fields.
+`WasmCompiler.OpenKeptModule` opens it where the assembly has it (the mapped file, or the application the assembly
+is linked into: nothing is read or copied) and knows it for the module it was saved from, so that `WasmCompiler.Load`
+takes it as that module; its ID is the assembly's own where this build of the compiler saved it, and nothing is
+hashed for it. The SMP kernel's patch is left out (`KernelPatch.SmpPatchSection`: 2 MB that only the making of the
+SMP kernel reads, from the file). The UP assembly is 15.6 MB with it where it was 12.1.
+
+A machine takes the kept module in place of the kernel file's in two cases (`LinuxMachine`'s `ParsedKernel`):
+
+- **The kernel file is noted as the one the assembly was saved from** (Start-up, The kernel file is not read): a
+  process that has the kernel linked into it, and one that runs the precompiled kernel (`Precompile`), which keep
+  such notes. The assembly a start would load without building anything is found by the kernel's compilation ID
+  alone (`KernelToLoad`: the cached image, or the saved assembly an image is yet to be made of), loaded then
+  (`KernelLoadContext.KeptModuleOf`, which keeps it for the start as a load ahead of it does), and its module
+  taken when its digests are the note's. The SMP kernel is found the same way, by its own assembly, and the
+  kernel file is neither read nor patched for it.
+- **There is no kernel file.** `LinuxMachine.FindKernel` gives the kernel file's name where only its saved
+  assembly is there (a file is preferred, wherever one is found), `LinuxMachine.IsKernelThere` says whether a
+  machine can be made of a path, and a machine of a path without a file runs with the assembly beside it alone
+  (`FromAssemblyAlone`; `unkernel.smp.cil.dll` for more CPUs than one), or with the kernel that is linked into
+  the application, which then needs no file anywhere. What cannot be without the file is whatever compiles the
+  kernel's code: an assembly of another build of the compiler, a kernel with its functions whole where the
+  assembly has them split, a machine without `UseKernelAssembly`. Such a machine's start says that the kernel file
+  is needed (`AMachineRunsWithItsSavedAssemblyAloneWhereThereIsNoKernelFile`).
+
+A process that neither precompiles nor has the kernel linked in keeps no notes, and opens the kernel file when
+there is one.
+
 The SMP kernel that the kernel file carries as a patch (see Several CPUs) is another module, so it has an assembly
 of its own beside the UP kernel's: `kernel/unkernel.smp.cil.dll` (`KernelAssembly.GetSmpPath`; `eng/update-kernel`
 saves both, the CLI with `--cpus 2 --save-assembly`). The SMP kernel's code takes its state as an object
@@ -902,13 +933,24 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   identity starts with `distro`, so that the CLI finds the image a snapshot was taken with by its path. A
   `MemoryBlockDevice` can be in one only until it is written, its blocks not being saved (an overlay over a
   read-only image that nothing wrote yet). A restore with a missing data disk is refused rather than given a new one.
-- **Format.** Upstream's (`KernelSnapshot.WriteTo`): `KWSNAP1\n`, a u32 header length, a JSON header (version,
-  fingerprint, CPUs, memory size, free bytes, monotonic clock, console size, input length, chunk count, disks,
-  devices, and `host: "rulidot"`), the unread input, then each kept chunk as a u32 index and its 64 KiB,
-  little-endian. Readers ignore header fields they do not know. A snapshot resumes only on the kernel build it came
-  from, and the repository's kernel carries Rulidot's patches, so upstream's snapshots and Rulidot's do not
-  cross in practice.
-
+- **Format.** `KernelSnapshot.WriteTo` writes version 2: `KWSNAP1\n`, a u32 header length, a JSON header (version,
+  fingerprint, the memory's size, the chunk count, the disks, the devices), the input, the index of each chunk that is
+  kept (a u32 each), zeros up to the next multiple of 64 KiB, then the chunks' bytes one after another. The chunks so
+  start at a multiple of the system's page in the file. Version 1 is upstream's, with each chunk's index before its
+  bytes, and is still read (`ReadFrom`); upstream's readers refuse version 2 by its number. (A snapshot is of one
+  kernel build and one host either way: its fingerprint and `"host": "rulidot"` say which.)
+- **A file's chunks stay in the file** (Linux; `KernelSnapshot.LoadAsync`, `SnapshotMemory.IsInFile`). Of a version 2
+  file the header, the input and the indices are read, and the file is kept open. A restore into a guarded memory
+  maps each run of chunks that are side by side from the file, private to the process (`mmap` with `MAP_PRIVATE` and
+  `MAP_FIXED`: a page is read when the guest first touches it and copied when the guest first writes to it), so
+  nothing of the memory is read or copied when the machine starts, and machines restored from one file share the
+  pages none of them has written. A memory that is not guarded, or a mapping that is refused, has the chunks read
+  from the file straight into their places; `RULIDOT_SNAPSHOT_MAP=0` asks for that. Elsewhere, and for a snapshot
+  read from a stream, the chunks are read into arrays and copied as before. What follows from the mapping: the
+  mapped part of the guest's memory has the system's small pages, not the large ones the rest asks for; the pages
+  the guest gives back there (free page reporting) read as the file has them again, not as zero, which the guest
+  does not rely on; and the file is to stay as it is while a machine restored from it runs (`SaveAsync` replaces a
+  file and leaves the one that is open as it was).
 - **Mounts** survive a restore, as upstream's (`mounts.ts`, `9p.ts`): of host directories and of managed file systems
   ([managed-file-systems.md](managed-file-systems.md), Snapshots). At the consistent point every 9p session must
   be quiet: no request runs or waits, its reader has answered every byte the guest sent (`P9Server` counts the bytes
@@ -1477,30 +1519,133 @@ library is loaded then, and the kernel's first request for random bytes is that 
 In one process (`eng/start-bench.cs machines --precompile`, four runs of each in turns) the first machine took
 357, 320, 348 and 292 ms before and 327, 280, 282 and 288 ms now, and a machine after it as long as before.
 
+**A new CPU's engine is not emptied again.** `kw_cpu_init` made the CPU's engine and then reset it, as the contract
+asks, and the reset forgot the engine's code: it emptied and filled again tables that the new engine had just filled or
+had not touched yet, a table of the host's of a page's code by slot (8 MiB of references), the slots (4 MiB) and the
+jump cache (8 MiB). By probes in the Native AOT executable `kw_cpu_init` took 9.5 ms of a boot, 5.4 of them that reset
+(3.6 the first touch of the 8 MiB table). A reset of a CPU whose engine is made for it there leaves the engine as it
+is, since a new engine's tables are what forgetting its code leaves (`KernelCpu.Seat.ResetCore`); a CPU that has run
+forgets its code as before. It is the same for `kw_host_reset`, which a restored kernel's `kw_resume` calls for a CPU
+whose engine it makes, and for every CPU of an SMP kernel.
+
+The same commands, main against this, 21 runs of each in turns (medians):
+
+| | Before | Now |
+|---|---|---|
+| Native AOT, base shell, process start to exit | 97.7 ms | 90.6 ms |
+| Native AOT, the default machine | 135.2 ms | 130.6 ms |
+| By the kernel's log: from the root file system mounted to the CPU ready | 10.6 ms | 5.0 ms |
+| By the kernel's log: `/init` | 19.6 ms | 13.7 ms |
+| By the kernel's log: the first program | 64.0 ms | 59.3 ms |
+
+In one process (`eng/start-bench.cs machines --precompile`, three rounds in turns) a machine after the first took 86,
+92 and 81 ms before and 84, 86 and 79 now, and a restore 30, 30 and 30 ms before and 25, 28 and 25 now.
+
+**The CPU's tables are empty as zero.** The jump cache and the data TLBs are 10 MiB that every engine filled with ones
+when it was made: an entry that is all ones matches nothing it is compared with. Zero does as well in the engine's new
+memory but where zero is what an entry may be compared with: the address 0, whose place is the first entry of each,
+and for the TLBs the last page, whose access may end in the first page, where the page of its last byte (which the
+entry is compared with) is zero. Those three entries are made all ones, and the rest of the memory is left as it is
+(`CpuEngine.EmptyAtZero`). Flushes still empty entries with ones; what fills a TLB entry lists one that was zero for
+the flushes as it lists one that was all ones (an entry that is not listed would outlive a flush of all and a change
+of address space: `KernelContractTests` has a test for each of those, for the address 0 and the end of the address
+space, and for a jump to 0; each fails, or the test process falls, without its part of this).
+
+The kernel's log has the CPU ready 1.6 to 2.0 ms sooner after the root file system is mounted (5.37 against 3.47 ms,
+5.58 against 3.54, 5.49 against 3.62 and 4.89 against 3.25, in four comparisons of 21 to 31 runs of each in turns in
+the Native AOT executable). The boot as a whole gains less than its runs differ by: its first program ran 0.5 to 3.4 ms
+sooner, and the process took as long, from start to exit. The memory is given its pages when the guest's code first
+looks into the tables, which it does from `/init` on, so most of what filling them cost (the system giving 2 MiB pages
+and clearing them) comes then instead; giving them on a thread of their own while the kernel boots
+(`MADV_POPULATE_WRITE`) was tried and made no difference. In one process (`eng/start-bench.cs machines --precompile`,
+three rounds in turns) a machine and a restore take what they took, and the process's largest resident set was 229,
+244 and 235 MiB where it was 239, 250 and 240.
+
+**The kernel file is not read.** The kernel file is beside the application so that its code can be compiled when a
+machine starts. A process that has the code compiled still read 3.4 MB of it at every start (strace: the sections
+at its start, the 1.5 MB of data, the names, and the initramfs of 1.6 MB), into a buffer of the file's 12 MB, parsed
+them, copied the data into the kernel's memory and the initramfs into an array, from which the kernel copied it
+again. The saved assembly keeps the module now (The saved kernel assembly, above), and a process that has the
+kernel linked into it takes the module from there when the kernel file is noted as the one the assembly was saved
+from: by the file's path, length and time (`KernelFile.NotedDigests`, the note a process leaves that hashed the
+file), and the digests and length the assembly has (`LinkedKernel.KeptModule`). They are compared as they are, with
+nothing hashed: a first version made the kept module's ID anew, and loading the system's cryptography library for
+one SHA-256 took the 3 ms that not reading the file had gained. The kernel file is found and its length and time
+are looked at, and no more; without a note it is read and hashed once, as before. The initramfs is given to the
+kernel where the module has it (`WasiHost`'s files are memory, not arrays). A process that runs the precompiled
+kernel does the same with the image it loads, for one CPU and for several (strace: no `unkernel.wasm` opened from
+the second start on), and a machine runs with no kernel file at all (The saved kernel assembly, above). Such a
+process's start is 0.5 s of which the runtime's own compiling is most, and is no shorter for it that could be
+told (`--precompile --distro none`: 484 to 550 ms where it was 454 to 562; with two CPUs, where the file was read
+whole and patched, medians of 717 and 937 ms in two rounds of seven where they were 899 and 1,080).
+
+That alone gained nothing. By the marks of a start the kernel was entered 3 ms sooner (20.4 ms after the command's
+start, then 17.3), and the process took as long as before, because of the one garbage collection a start has. The
+buffer of 12 MB was more than a new process may put on the large object heap, so the collection came while the file
+was parsed: a background one, 1 ms. Without the buffer it came when the CPU's engine was made, in the middle of the
+kernel's boot, by the engine's own large arrays (10 MiB and more: a page of code for each of a million slots, the
+slots' ages, a chunk of source words, the flushes by page, the records for a virtual machine), with the kernel's
+threads to stop and their stacks to walk: 2 to 6 ms. A collection forced before the kernel is entered did not keep
+the second away, nor a larger gen0 budget, nor the latency modes; a region without collections
+(`GC.TryStartNoGCRegion`) starts with one of 2 to 3 ms; and a higher threshold for large objects
+(`System.GC.LOHThreshold`) took the collection away and gained 1 ms or nothing. So the engine has no large objects
+when it is made (guest-cpu-engine.md, Machine code of hot code only): a boot of the base shell has no collection.
+
+Both together, the Native AOT executable before and after in turns, 41 runs of each, medians, on a host that was
+busier than in the tables above:
+
+| `--distro none --no-net --exec true` | Before | Now |
+|---|---|---|
+| The kernel is entered, after the command's start | 22.8 ms | 18.3 ms |
+| The first program's server answers | 95.9 ms | 89.9 ms |
+| Process start to exit (`dmesg` as the program) | 107 ms | 102 ms |
+| Garbage collections in the start | 1 (1 to 6 ms) | 0 |
+
+The executable is 29.3 MB where it was 25.8. Five workloads in the base shell (the loop, 20,000 reads of
+`/proc/uptime`, `seq | sort`, `sha256sum`, 300 runs of `/bin/true`), three runs of each build in turns, took what
+they took within what the runs differ by (the third round: 0.74 to 0.91, 0.34 to 0.43, 0.36 to 0.61, 0.22 to 0.28
+and 0.05 s before, 0.80 to 0.95, 0.32 to 0.47, 0.36 to 0.60, 0.21 to 0.28 and 0.04 to 0.06 s after). Not run: the
+.NET SDK, Node.js, a browser, and anything but Linux x64.
+
+**A snapshot's memory mapped from its file.** A restore read the snapshot's file into arrays (11 MB for a booted
+base) and copied them into the guest's memory. The file's chunks now start at a multiple of the system's page
+(version 2 of the format: Snapshots, Format), stay in the file when a snapshot is loaded, and are mapped into the
+guest's memory, copy on write (Linux, a guarded memory). In the Native AOT executable a restore of a booted base
+shell that runs `uname -r`, process start to exit, 31 runs of each in turns:
+
+| | Median |
+|---|---|
+| Before (arrays, copied) | 58.7 ms (48 to 72) |
+| Mapped from the file | 46.9 ms (40 to 57) |
+| Read from the file into place (`RULIDOT_SNAPSHOT_MAP=0`), with 4 ms of a wrapper script | 50.9 ms (44 to 62) |
+
+Most of the 12 ms is the file no longer read into arrays; reading it straight into the guest's memory gains about
+as much as mapping it. Mapping was chosen for what it shares between machines of one file and leaves unread; what
+it costs is the large pages of the mapped part. Five workloads in the restored base shell (a loop, `seq 300000 |
+sort`, `sha256sum` of 32 MiB, 300 runs of `/bin/true`, an awk that fills an array), three runs of each way in
+turns, took what they took within what the runs differ by (the third rounds: 0.62 to 0.68, 1.11 to 1.39, 0.35 to
+0.42, 0.03 to 0.08 and 2.34 to 3.14 s before; 0.63 to 0.68, 1.23 to 1.57, 0.35 to 0.50, 0.03 to 0.05 and 2.36 to
+2.71 s mapped; 0.61 to 0.88, 1.17 to 1.58, 0.35 to 0.43, 0.03 to 0.05 and 2.86 to 3.09 s read into place). A
+container's start from its template is no shorter for it (the container tool's Native AOT spike with this in it:
+`run --rm alpine` 214.6 ms where it was 213.5, 21 runs of each in turns; redis's first PONG 295 ms where it was
+285, 11 runs). Its helper has the template loaded 20 ms sooner (29 ms after its start where it was 49) and
+resumes the machine when it did (68 ms): the start waits for the container's disk, made meanwhile, of which the
+grown disk image of 9 MB is read into memory, written to the container's file and synced (23 ms). Not measured: a
+restore in a process that has run machines, a snapshot of hundreds of megabytes, whose small pages a long-running
+guest would feel more, and anything but Linux x64.
+
 **What is left**, by what it would gain:
 
 - The code that a start runs once. A third of a boot's time in user space is translating blocks that run a few
   times, and a restored machine translates again what the saved one had. Translations kept across the machines
   of a process (the base's BusyBox is the same pages in each) or with a snapshot would take most of that; the
   engine's code is made for one engine's tables and addresses today (guest-cpu-engine.md).
-- The CPU engine's tables: its jump cache and data TLBs are 10 MiB that every engine fills with ones when it
-  starts (an entry that is all ones matches no address), and its table of slots 4 MiB that it clears. By the
-  kernel's own log the CPU is ready 8 to 10 ms after the root file system is mounted, in the Native AOT
-  executable: the engine is made, which fills the tables, and then reset as `kw_cpu_init` asks, which empties
-  its code and fills them again (`FlushCode`; samples of a start at that moment are in the engine's making or
-  in that reset, in a fill). Filling once is the first thing to try. Zero would do as well as ones
-  for every entry but the first of each table (no address that selects another entry is zero), and would leave
-  the memory untouched until an entry is filled; the places that tell an empty entry by its ones (the lists of
-  filled entries that a flush walks) would have to learn it. The memory asks for huge pages, so the first entry
-  that is filled brings 2 MiB with it either way (without them the same start has its CPU ready 2 to 4 ms later).
 - What a Native AOT process does before the kernel runs, 17 ms now: 5 are the runtime's start and the command
   line; 3 the instance (the data copied, the function table filled); 2 the imports, where the stubs of the
   imports nobody answers are expression trees, which such a process interprets; and the first call of a
   function of the C library looks the library up by several names. In the boot, 2 ms are the system's
   cryptography library, loaded for the kernel's first random bytes. At the other end, 8 ms pass between the
   first program's answer and the process's end.
-- A restore's copy: mapping a snapshot's memory from its file, copy on write, would take the remaining 5 ms and
-  share the pages of machines resumed from one snapshot, for a file format that keeps the chunks page-aligned.
 - A boot that is not run at all: the containers' machines resume a saved one (containers.md, Templates). The
   same would serve a machine that boots a read-only distro image without a data disk, which is what the CLI does
   by default: the snapshot of the first boot, kept by the kernel, the image and the options, resumed by the
@@ -1566,7 +1711,8 @@ What such an executable does not do, and what the spike leaves open:
   loaded again for another machine, and what is linked is there once. `--cpus 2` is refused, and
   so is a second machine of the process until the first is taken apart.
 - The kernel that is linked, and no other: no compiling at start-up, no `--precompile`, no `--kernel` of
-  another build (the check says so). The kernel file is still read, for the module's imports, data and initramfs.
+  another build (the check says so). The kernel file is to be there and is the one the linked kernel was saved
+  from; nothing of it is read once that is noted (The kernel file is not read, above).
 - Machine code or the interpreter for the guest: the engine's blocks as CIL (`--cpu-engine il`) need the runtime's
   JIT. The engine's x64 back end asks for AVX2, LZCNT and BMI1, which code compiled ahead of time for the least
   x64 CPU answers with no, so the executable is built for x86-64-v3 (`IlcInstructionSet`) and does not start on

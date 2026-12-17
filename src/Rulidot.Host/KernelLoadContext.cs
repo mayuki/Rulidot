@@ -100,6 +100,59 @@ internal sealed class KernelLoadContext : AssemblyLoadContext
         }
     }
 
+    // Per file as it is (its path, length and time): the module it keeps, null for one that keeps none
+    private static readonly Dictionary<string, WasmModule?> s_kept = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The module that the kernel assembly at <paramref name="path"/> keeps
+    /// (<see cref="WasmCompilerOptions.KeepModule"/>), for a machine to run the assembly with and no kernel file
+    /// read. The assembly is loaded for it, as the machine's start would load it, bound to the module and kept as
+    /// one that was handed back: the start takes it loaded. Null for an assembly that keeps no module (it is kept
+    /// too, for a start to bind to its kernel file's module) or that this build of the compiler did not save.
+    /// </summary>
+    public static WasmModule? KeptModuleOf(string path)
+    {
+        path = Path.GetFullPath(path);
+        var file = new FileInfo(path);
+        if (!file.Exists) return null;
+        string key = $"{path}|{file.Length}|{file.LastWriteTimeUtc.Ticks}";
+        lock (s_kept)
+        {
+            if (s_kept.TryGetValue(key, out var known)) return known;
+            WasmModule? kept = null;
+            try
+            {
+                Assembly assembly;
+                lock (s_released) assembly = (s_released.TryGetValue(path, out var stack) && stack.TryPeek(out var returned) ? returned.StateType.Assembly : null)!;
+                bool loaded = assembly is null;
+                assembly ??= LoadAssembly(path);
+                kept = WasmCompiler.OpenKeptModule(assembly);
+                if (loaded)
+                {
+                    if (kept is null) lock (s_released) s_unbound[path] = assembly;
+                    else
+                    {
+                        var compiled = WasmCompiler.Load(kept, assembly);
+                        lock (s_released)
+                        {
+                            if (!s_released.TryGetValue(path, out var stack)) s_released[path] = stack = new();
+                            stack.Push(compiled);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or BadImageFormatException or UnauthorizedAccessException)
+            {
+                kept = null; // (the start says what is wrong with the file)
+            }
+            if (s_kept.Count >= 16) s_kept.Clear();
+            return s_kept[key] = kept;
+        }
+    }
+
+    // Per file: an assembly that was loaded to ask for its module and has none, for the load that binds it
+    private static readonly Dictionary<string, Assembly> s_unbound = new(StringComparer.OrdinalIgnoreCase);
+
     /// <exception cref="InvalidDataException">The assembly was not compiled from this kernel by this build of Rulidot.</exception>
     public static CompiledModule Load(WasmModule module, string path)
     {
@@ -131,13 +184,20 @@ internal sealed class KernelLoadContext : AssemblyLoadContext
 
     private static CompiledModule LoadNew(WasmModule module, string path)
     {
+        Assembly? unbound;
+        lock (s_released) s_unbound.Remove(path, out unbound);
+        return WasmCompiler.Load(module, unbound ?? LoadAssembly(path));
+    }
+
+    private static Assembly LoadAssembly(string path)
+    {
         int load;
         lock (s_loads) s_loads[path] = load = s_loads.GetValueOrDefault(path) + 1;
         // Contexts are never unloaded, so a process that starts machine after machine keeps loading: past what one
         // machine's CPUs need, a load is of the image itself again (compiled by the JIT, as all were) and the cache
         // stays a few copies large
         string file = load == 1 || load > KernelHost.MaxCpus || !HasPrecompiledCode(path) ? path : CopyOf(path, load);
-        return WasmCompiler.Load(module, new KernelLoadContext().LoadFromAssemblyPath(file));
+        return new KernelLoadContext().LoadFromAssemblyPath(file);
     }
 
     /// <summary>

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Rulidot.GuestCpu.Test;
 
@@ -165,6 +166,29 @@ public unsafe class KernelContractTests
         }
 
         public void SetSpace(ulong root) => ((Action<long, long>)_imports["kw_set_pgd"])(Cpu, (long)root);
+
+        /// <summary>kw_cpu_init again: the CPU as new, in the address space it had (the block is cleared, so its words are written again).</summary>
+        public void Init()
+        {
+            ((Action<long, long, int>)_imports["kw_cpu_init"])(Cpu, 4096, KernelCpu.AbiVersion);
+            *(ulong*)(_memory + Cpu + 16) = Irq;
+            SetSpace(Root);
+        }
+
+        /// <summary>kw_host_reset: the CPU forgets what it knew, its block as it is.</summary>
+        public void HostReset() => ((Action<long>)_imports["kw_host_reset"])(Cpu);
+
+        /// <summary>How many times the CPU's engine has forgotten all of its code, as its report says (kw_text).</summary>
+        public int CodeForgotten()
+        {
+            var text = (Func<int, int, long, long, int>)_imports["kw_text"];
+            for (int index = 0; text(2, index, Words, 4096) is var length and >= 0; index++)
+            {
+                string line = Encoding.UTF8.GetString(_memory + Words, length);
+                if (Regex.Match(line, @"(\d+) of the code;") is { Success: true } m) return int.Parse(m.Groups[1].Value);
+            }
+            throw new InvalidOperationException("the CPU's report says nothing of its code being forgotten");
+        }
         /// <summary>kw_flush_icache: the kernel has given the page of its memory other contents.</summary>
         public void Wrote(ulong physical) => ((Action<long, long, long>)_imports["kw_flush_icache"])(Cpu, (long)physical, 4096);
 
@@ -332,6 +356,115 @@ public unsafe class KernelContractTests
         m.Pc = CodeAt;
         Assert.Equal(Fault, m.RunOn());
         Assert.Equal(Read, m.EventAccess);
+    }
+
+    /// <summary>
+    /// A TLB entry filled once is forgotten by the flush of all the mappings, and goes with its address space when
+    /// another is the CPU's: an entry that was empty is listed for both, whether it was all ones or still the zero of
+    /// new memory (CpuEngine.EmptyAtZero), so that no page stays where its mapping is gone.
+    /// </summary>
+    [Theory, MemberData(nameof(Ways))]
+    public void AnEntryFilledOnceIsForgottenByAFlushOfAllAndByAnotherAddressSpace(string how)
+    {
+        using var m = new Machine(how);
+        m.Program(LdrX1AtX2, Svc);
+        ulong one = m.Map(DataAt, Data), two = m.Page();
+        *m.At(one) = 1;
+        *m.At(two) = 2;
+        m.X[2] = DataAt;
+        Assert.Equal(Syscall, m.RunOn());
+        Assert.Equal(1UL, m.X[1]);
+
+        m.Map(DataAt, Data, two);
+        m.FlushAll();
+        m.Pc = CodeAt;
+        Assert.Equal(Syscall, m.RunOn());
+        Assert.Equal(2UL, m.X[1]);
+
+        // Another address space: the same code, the data at the first page
+        ulong other = m.Page();
+        m.Map(CodeAt, Code, *m.Entry(CodeAt) >> 10 << 12, other);
+        m.Map(DataAt, Data, one, other);
+        m.SetSpace(other);
+        m.Pc = CodeAt;
+        Assert.Equal(Syscall, m.RunOn());
+        Assert.Equal(1UL, m.X[1]);
+        m.SetSpace(m.Root);
+        m.Pc = CodeAt;
+        Assert.Equal(Syscall, m.RunOn());
+        Assert.Equal(2UL, m.X[1]);
+    }
+
+    /// <summary>
+    /// The pages at the two ends of the address space are no page's until they are mapped: an access at the address 0,
+    /// and one of the last page that ends in the first, are faults (an entry of the TLBs that is zero would be the
+    /// first page's), and the first page, once mapped, is read and is gone again after a flush.
+    /// </summary>
+    [Theory, MemberData(nameof(Ways))]
+    public void ThePagesAtTheEndsOfTheAddressSpaceAreNoPagesUntilTheyAreMapped(string how)
+    {
+        using var m = new Machine(how);
+        m.Program(LdrX1AtX2, Svc);
+        for (int i = 0; i < 3; i++)
+        {
+            m.Pc = CodeAt;
+            m.X[2] = 0;
+            Assert.Equal(Fault, m.RunOn());
+            Assert.Equal(Read, m.EventAccess);
+            Assert.Equal(0UL, m.EventAddress >> 12);
+            // The last page, and an access of it that ends in the first page
+            foreach (ulong at in (ReadOnlySpan<ulong>)[ulong.MaxValue & ~0xFFFUL, ulong.MaxValue - 3])
+            {
+                m.Pc = CodeAt;
+                m.X[2] = at;
+                Assert.Equal(Fault, m.RunOn());
+                Assert.Equal(Read, m.EventAccess);
+            }
+        }
+
+        ulong first = m.Map(0, Data);
+        *m.At(first + 8) = 5;
+        for (int i = 0; i < 3; i++)
+        {
+            m.Pc = CodeAt;
+            m.X[2] = 8;
+            Assert.Equal(Syscall, m.RunOn());
+            Assert.Equal(5UL, m.X[1]);
+        }
+        *m.Entry(0) = 0;
+        m.Flush(0, 4096);
+        m.Pc = CodeAt;
+        Assert.Equal(Fault, m.RunOn());
+        Assert.Equal(Read, m.EventAccess);
+    }
+
+    /// <summary>
+    /// A jump to the address 0, by code that has jumped through the jump cache many times, is a fault: no entry of
+    /// the cache has the pc 0 (its first entry is all ones while the rest may be zero: CpuEngine.EmptyAtZero). The
+    /// code and its target are where no pc the cache is asked for has its place in the first entry: the cache has a
+    /// pc by its bits 2 to 19, and those of CodeAt, as of any multiple of 1 MiB, are all zero.
+    /// </summary>
+    [Theory, MemberData(nameof(Ways))]
+    public void AJumpToTheAddressZeroIsAFault(string how)
+    {
+        using var m = new Machine(how);
+        // blr x2; svc #0, and a page that returns
+        ulong start = CodeAt + 0x3000, target = CodeAt + 0x2000;
+        uint* code = (uint*)m.At(m.Map(start, Code));
+        code[0] = 0xD63F0040;
+        code[1] = Svc;
+        *(uint*)m.At(m.Map(target, Code)) = 0xD65F03C0;
+        for (int i = 0; i < 100; i++)
+        {
+            m.Pc = start;
+            m.X[2] = target;
+            Assert.Equal(Syscall, m.RunOn());
+        }
+        m.Pc = start;
+        m.X[2] = 0;
+        Assert.Equal(Fault, m.RunOn());
+        Assert.Equal(Exec, m.EventAccess);
+        Assert.Equal(0UL, m.EventAddress);
     }
 
     [Theory, MemberData(nameof(Ways))]
@@ -581,6 +714,41 @@ public unsafe class KernelContractTests
         Assert.Equal(Interrupt, kind);
         Assert.True(Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(5));
         Assert.True(m.Left > 0);
+    }
+
+    /// <summary>
+    /// kw_cpu_init of a CPU whose engine it makes leaves that engine as it is, which has no code to forget (forgetting
+    /// it emptied and filled tables of 20 MiB that a new engine has not used); kw_cpu_init and kw_host_reset of a CPU
+    /// that has run forget its code, and the code of a page that changed is made anew.
+    /// </summary>
+    [Fact]
+    public void ANewCpuHasNoCodeToForgetAndOneSetUpAgainForgetsItsOwn()
+    {
+        using var m = new Machine("engine");
+        Assert.Equal(0, m.CodeForgotten());
+        m.Program(MovzX(0, 1), Svc);
+        uint* code = (uint*)m.At(*m.Entry(CodeAt) >> 10 << 12);
+        for (int i = 0; i < 20; i++)
+        {
+            m.Pc = CodeAt;
+            Assert.Equal(Syscall, m.RunOn());
+            Assert.Equal(1UL, m.X[0]);
+        }
+
+        // (the page changes, and the kernel says nothing of it but that the CPU is as new)
+        code[0] = MovzX(0, 2);
+        m.Init();
+        Assert.Equal(1, m.CodeForgotten());
+        m.Pc = CodeAt;
+        Assert.Equal(Syscall, m.RunOn());
+        Assert.Equal(2UL, m.X[0]);
+
+        code[0] = MovzX(0, 3);
+        m.HostReset();
+        Assert.Equal(2, m.CodeForgotten());
+        m.Pc = CodeAt;
+        Assert.Equal(Syscall, m.RunOn());
+        Assert.Equal(3UL, m.X[0]);
     }
 
     [Theory, MemberData(nameof(Ways))]

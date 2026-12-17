@@ -62,13 +62,20 @@ public static class KernelAssembly
     /// <summary>Whether the assembly at <paramref name="assemblyPath"/> was saved from <paramref name="kernel"/> by this compiler for the memory asked for.</summary>
     /// <param name="guardedMemory">For a guarded memory; false for checked memory. A process that cannot have a guarded memory has checked memory whatever is asked.</param>
     public static KernelAssemblyStatus Check(WasmModule kernel, string assemblyPath, bool guardedMemory = true)
+        => File.Exists(assemblyPath) ? Check(WasmCompiler.GetCompilationId(kernel), assemblyPath, guardedMemory) : KernelAssemblyStatus.Missing;
+
+    // (by the kernel's compilation ID, for somebody who knows the kernel by that alone: a note of its file, or its own saved assembly)
+    internal static KernelAssemblyStatus Check(string compilationId, string assemblyPath, bool guardedMemory)
     {
         if (!File.Exists(assemblyPath)) return KernelAssemblyStatus.Missing;
         var info = Read(assemblyPath).Info;
         if (info is null) return KernelAssemblyStatus.Invalid;
-        if (info.CompilationId != WasmCompiler.GetCompilationId(kernel)) return KernelAssemblyStatus.Stale;
+        if (info.CompilationId != compilationId) return KernelAssemblyStatus.Stale;
         return info.GuardedMemory == Guarded(guardedMemory) ? KernelAssemblyStatus.Current : KernelAssemblyStatus.OtherMemory;
     }
+
+    /// <summary>The compilation ID that the saved assembly at <paramref name="assemblyPath"/> says it was saved with; null for a file that is no saved assembly.</summary>
+    internal static string? CompilationIdOf(string assemblyPath) => Read(assemblyPath).Info?.CompilationId;
 
     /// <summary>
     /// Whether the saved assembly at <paramref name="assemblyPath"/> holds the kernel with its huge functions split
@@ -223,6 +230,9 @@ public static class KernelAssembly
                     StaticImports = staticImports,
                     // (an SMP kernel's code is one for all its CPUs)
                     StateMode = Host.KernelHost.StateModeOf(kernel),
+                    // (the assembly is all a start takes of the kernel; the SMP kernel's patch is of no use to it)
+                    KeepModule = true,
+                    KeepCustomSection = static name => name != Host.KernelPatch.SmpPatchSection,
                 });
             }, cancellationToken).ConfigureAwait(false);
             File.Move(temp, full, overwrite: true);

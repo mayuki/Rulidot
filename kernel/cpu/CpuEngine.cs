@@ -531,10 +531,12 @@ public sealed unsafe partial class CpuEngine : IDisposable
     // the load-exclusive read; a word to exchange with, for a barrier; a word that stays zero
     internal const int SPoll = 100, SExclValue = 104, SBarrier = 112, SZero = 120;
     internal const int SConst = 128, ConstCount = 504;    // 16-byte constants of generated code
-    // The jump cache: an entry is a guest pc (all ones: none), the code for it, and the id of the page the code is of
+    // The jump cache: an entry is a guest pc (all ones, or zero but in the first entry: none; EmptyAtZero), the code
+    // for it, and the id of the page the code is of
     internal const int SGroup = SConst + ConstCount * 16, GroupSlots = 16; // what to add to an address, by group of accesses of the block that runs
     internal const int SSlots = SGroup + GroupSlots * 8, SJc = SSlots + SlotCount * 4, JcEntry = 32;
-    // The data TLBs: an entry is the page's guest address (all ones: none) and what to add to an address in it
+    // The data TLBs: an entry is the page's guest address (all ones, or zero but in the first and the last entry:
+    // none; EmptyAtZero) and what to add to an address in it
     internal const int STlbR = SJc + JcSize * JcEntry, STlbW = STlbR + TlbSize * 16;
     // A window of guest memory for an access that lies in two pages (Bounce), and what to add to a guest address in it
     internal const int SBounce = STlbW + TlbSize * 16, BounceBytes = 128, BounceBefore = 32, SBounceAddend = SBounce + BounceBytes;
@@ -918,10 +920,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private readonly Dictionary<nint, SourcePage> _bySource = [];
     // The blocks' source words (ArenaAdd), in chunks: a place in it is its chunk's number and the place in the chunk.
     // (One array that doubled as it grew was copied whenever it did, 64 MiB of it at the end of a compiler run and as
-    // much again in all the arrays before, and the large object heap kept the holes they left. A chunk is 64 KiB,
-    // as the sites' are: not of the large object heap either, whose allocations bring on collections of the whole
-    // heap, and whose chunks FlushCode let go.)
-    private const int ArenaChunkBits = 14;
+    // much again in all the arrays before, and the large object heap kept the holes they left.)
+    private const int ArenaChunkBits = 14; // (a chunk is 64 KiB: not of the large object heap)
     private readonly List<uint[]> _arena = [new uint[1 << ArenaChunkBits]];
     private int _arenaUsed; // (in the last chunk)
     private uint _nextPageId = 1;
@@ -1117,11 +1117,30 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (il) _il = new IlTranslator(this, x64!);
         StartOwn();
         *(uint*)(_state + SMxcsrClean) = 0x1F80; // every exception masked, round to nearest, no flags
-        new Span<byte>(_state + SJc, JcSize * JcEntry).Fill(0xFF);
-        new Span<byte>(_state + STlbR, TlbSize * 32).Fill(0xFF);
+        EmptyAtZero();
         Monitor = null;
         InterruptWord = null;
         options.Peers?.Add(this);
+    }
+
+    /// <summary>
+    /// The jump cache and the TLBs, empty in memory that is new and so zero. An entry is compared whole with the pc
+    /// or the page asked for, which is zero only at the address 0, whose place is the first entry of each; and for
+    /// the TLBs at the place of the last page, whose access may end in the first page, where its last byte's page
+    /// (which the entry is compared with) is zero. Those three entries are all ones, which no pc or page is, and the
+    /// rest stays as it is until an entry is filled: 10 MiB that every engine filled with ones when it was made (2.8 ms
+    /// of kw_cpu_init; less of a boot, whose guest code gives the tables' memory its pages when it looks into them). A
+    /// flush leaves all ones where it empties (<see cref="FlushCode"/>, <see cref="ClearTlb"/>), and what fills an entry
+    /// tells either kind of empty one (<see cref="SetEntry"/>).
+    /// </summary>
+    private void EmptyAtZero()
+    {
+        *(ulong*)(_state + SJc) = ulong.MaxValue;
+        foreach (int tlb in (ReadOnlySpan<int>)[STlbR, STlbW])
+        {
+            *(ulong*)(_state + tlb) = ulong.MaxValue;
+            *(ulong*)(_state + tlb + (long)(Opt.TlbEntries - 1) * 16) = ulong.MaxValue;
+        }
     }
 
     /// <summary>Where generated code is, for a profiler's samples: the address and the bytes.</summary>
@@ -2158,7 +2177,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     // The kernel's flushes, counted: when everything was flushed last, and each address (by the end of its page's
     // number) in a range. A page of code compared before that is compared again when its slot is filled.
     private uint _flushClock = 1, _flushedAllAt;
-    private readonly uint[] _flushedAt = new uint[1 << 16];
+    private readonly uint* _flushedAt = (uint*)NativeMemory.AllocZeroed(1 << 16, sizeof(uint)); // (the host's memory, as _ageSlot is)
 
     /// <summary>
     /// The count of the kernel's next flush. A machine that faults a hundred thousand pages a second has counted
@@ -2171,7 +2190,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (_flushClock == uint.MaxValue)
         {
             foreach (SourcePage of in _bySource.Values) of.Compared = false;
-            Array.Clear(_flushedAt);
+            NativeMemory.Clear(_flushedAt, (1 << 16) * sizeof(uint));
             foreach (Space space in _spaces.Values) space.LeftAt = 0;
             _flushClock = _flushedAllAt = 1;
         }
@@ -2197,6 +2216,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (page is null) return TranslateResult.NotExecutable;
         if (page.TryGetBlock(Key(pc), out Block? block))
         {
+            // (a block with code, whose page another CPU has mapped since the run loop found it missing: it has no
+            // instructions of the interpreter's to count, and on arm64 nothing to count them by, _classes)
             if (block.Entry != 0) return TranslateResult.Native;
             ExitCount = CountOf(block); ExitWord = FirstWordOf(block);
             return TranslateResult.Interpreted;
@@ -2570,7 +2591,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         long i = (long)(vpage & (ulong)(Opt.TlbEntries - 1));
         ulong* entry = (ulong*)(_state + (write ? STlbW : STlbR) + i * 16);
-        if (entry[0] == ulong.MaxValue) (write ? _filledWrite : _filledRead).Add((int)i);
+        // (an empty entry, listed for the flushes: all ones, or zero anywhere but in the first, where zero is the
+        // page at the address 0, filled; EmptyAtZero)
+        if (entry[0] == ulong.MaxValue || entry[0] == 0 && i != 0) (write ? _filledWrite : _filledRead).Add((int)i);
         entry[0] = vpage << 12;
         entry[1] = (ulong)page - (vpage << 12);
         (write ? _ageWrite : _ageRead)[i] = age;
@@ -2784,7 +2807,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private readonly Dictionary<ulong, Space> _spaces = [];
     private readonly Stack<Space> _spareSpaces = [];
     private ulong _space = ulong.MaxValue;
-    private readonly byte[] _ageRead, _ageWrite, _lifeRead, _lifeWrite, _ageSlot = new byte[SlotCount];
+    private readonly byte[] _ageRead, _ageWrite, _lifeRead, _lifeWrite;
+    // (the host's memory, zero until it is written to: a megabyte that is no large object, of which a boot touches little)
+    private readonly byte* _ageSlot = (byte*)NativeMemory.AllocZeroed(SlotCount);
     private long _switches, _broughtBack, _spaceClock, _switchTicks;
 
     /// <summary>
@@ -3056,6 +3081,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     public void Dispose()
     {
         Opt.Peers?.Remove(this);
+        NativeMemory.Free(_ageSlot);
+        NativeMemory.Free(_flushedAt);
         FreeSnapshots();
         FreeOwn();
         DisposeIl();

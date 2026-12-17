@@ -22,7 +22,7 @@ namespace Rulidot.Host;
 public sealed class KernelSnapshot
 {
     /// <summary>The version this host writes and reads.</summary>
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2;
 
     private const string Magic = "KWSNAP1\n";
 
@@ -61,8 +61,11 @@ public sealed class KernelSnapshot
 
     /// <summary>
     /// Writes the snapshot: the magic <c>KWSNAP1\n</c>, a u32 header length, the JSON header (everything but the memory
-    /// and the input), the input, then each 64 KiB chunk of the memory that is not zero as a u32 chunk index and its
-    /// bytes, little-endian: upstream unkernel's format, whose readers ignore what they do not know of the header.
+    /// and the input), the input, the index of each 64 KiB chunk of the memory that is not zero (a u32 each,
+    /// little-endian), zeros up to the next multiple of 64 KiB from the snapshot's start, then the chunks' bytes one
+    /// after another. The chunks so start at a multiple of the system's page in a file that starts with the
+    /// snapshot, where a restore maps them (<see cref="SnapshotMemory"/>). This is version 2 of the format. Version
+    /// 1, upstream unkernel's, which <see cref="ReadFrom"/> reads as well, has each chunk's index before its bytes.
     /// </summary>
     public void WriteTo(Stream stream)
     {
@@ -103,12 +106,21 @@ public sealed class KernelSnapshot
         stream.Write(word);
         stream.Write(header.GetBuffer().AsSpan(0, (int)header.Length));
         stream.Write(Input);
-        Memory.WriteRecordsTo(stream);
+        Memory.WriteIndicesTo(stream);
+        long written = Magic.Length + 4 + header.Length + Input.Length + (long)Memory.ChunkCount * sizeof(uint);
+        stream.Write(new byte[(int)(ChunksAt(written) - written)]);
+        Memory.WriteChunksTo(stream);
     }
+
+    // Where the chunks start in a snapshot whose header, input and indices are this long
+    private static long ChunksAt(long length) => (length + SnapshotMemory.FileAlignment - 1) / SnapshotMemory.FileAlignment * SnapshotMemory.FileAlignment;
 
     /// <summary>Reads a snapshot that <see cref="WriteTo"/> wrote.</summary>
     /// <exception cref="InvalidDataException">The stream holds no snapshot, or one of another version.</exception>
-    public static KernelSnapshot ReadFrom(Stream stream)
+    public static KernelSnapshot ReadFrom(Stream stream) => ReadFrom(stream, null);
+
+    // (with the file the stream reads from its start: the chunks of a version 2 snapshot stay in the file)
+    private static KernelSnapshot ReadFrom(Stream stream, Microsoft.Win32.SafeHandles.SafeFileHandle? file)
     {
         Span<byte> word = stackalloc byte[Magic.Length];
         stream.ReadExactly(word);
@@ -121,7 +133,7 @@ public sealed class KernelSnapshot
         using var json = JsonDocument.Parse(header);
         var h = json.RootElement;
         int version = h.GetProperty("version").GetInt32();
-        if (version != CurrentVersion) throw new InvalidDataException($"unsupported snapshot version {version}");
+        if (version is not (1 or CurrentVersion)) throw new InvalidDataException($"unsupported snapshot version {version}");
         if (h.TryGetProperty("memory64", out var m64) && m64.ValueKind == JsonValueKind.True)
             throw new InvalidDataException("the snapshot is of the memory64 kernel, which this host does not run");
         long size = h.GetProperty("memoryBytes").GetInt64();
@@ -143,11 +155,25 @@ public sealed class KernelSnapshot
         var input = new byte[inputBytes];
         stream.ReadExactly(input);
         if (chunks < 0 || chunks > size / SnapshotMemory.ChunkSize) throw new InvalidDataException($"bad chunk count {chunks}");
+        SnapshotMemory memory;
+        if (version == 1) memory = SnapshotMemory.ReadRecordsFrom(stream, size, chunks);
+        else
+        {
+            int[] indices = SnapshotMemory.ReadIndicesFrom(stream, size, chunks);
+            long read = Magic.Length + 4 + (long)headerLength + inputBytes + (long)chunks * sizeof(uint), at = ChunksAt(read);
+            // (where a restore maps the chunks or reads them into their places: elsewhere the file is read now and let go)
+            if (file is not null && OperatingSystem.IsLinux()) memory = SnapshotMemory.InFile(file, at, size, indices);
+            else
+            {
+                stream.ReadExactly(new byte[(int)(at - read)]);
+                memory = SnapshotMemory.ReadChunksFrom(stream, size, indices);
+            }
+        }
         return new KernelSnapshot
         {
             Fingerprint = h.GetProperty("fingerprint").GetString() ?? "",
             Cpus = h.TryGetProperty("cpus", out var cpus) && cpus.TryGetInt32(out int c) && c > 1 ? c : 1,
-            Memory = SnapshotMemory.ReadRecordsFrom(stream, size, chunks),
+            Memory = memory,
             FreeBytes = h.TryGetProperty("freeBytes", out var fb) && fb.TryGetInt64(out long f) ? f : 0,
             MonotonicNanoseconds = monotonic,
             ConsoleSize = h.TryGetProperty("consoleSize", out var cs) && cs.TryGetInt32(out int s) ? s : 0,
@@ -178,12 +204,54 @@ public sealed class KernelSnapshot
         }
     }
 
-    /// <summary>Reads a snapshot file (<see cref="ReadFrom"/>).</summary>
+    /// <summary>
+    /// Reads a snapshot file (<see cref="ReadFrom(Stream)"/>). Of a file of the current version the header, the
+    /// input and the chunks' indices are read, and the chunks stay in the file, which the snapshot keeps open: a
+    /// restore maps them from there or reads them into the guest's memory (<see cref="SnapshotMemory.IsInFile"/>).
+    /// The file is to stay as it is while the snapshot is used; <see cref="SaveAsync"/> replaces a file and leaves
+    /// the one that was open as it was.
+    /// </summary>
     public static async Task<KernelSnapshot> LoadAsync(string path, CancellationToken cancellationToken = default)
     {
-        // (a small buffer: the memory is read in pieces of megabytes, which go past it into their places)
-        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan);
-        return await Task.Run(() => ReadFrom(file), cancellationToken).ConfigureAwait(false);
+        // (one handle for what is read now and what stays in the file: a file that replaces this one meanwhile is another)
+        var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.SequentialScan);
+        try
+        {
+            var snapshot = await Task.Run(() => ReadFrom(new HandleReader(handle), handle), cancellationToken).ConfigureAwait(false);
+            if (!snapshot.Memory.IsInFile) handle.Dispose();
+            return snapshot;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    // A file read from its start through a handle that is somebody else's to close
+    private sealed class HandleReader(Microsoft.Win32.SafeHandles.SafeFileHandle file) : Stream
+    {
+        private long _position;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => RandomAccess.GetLength(file);
+        public override long Position { get => _position; set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            int n = RandomAccess.Read(file, buffer, _position);
+            _position += n;
+            return n;
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }
 
@@ -191,29 +259,43 @@ public sealed class KernelSnapshot
 /// A snapshot's memory: the guest's whole memory as chunks of 64 KiB, of which only those that are not zero are kept.
 /// </summary>
 /// <remarks>
-/// The chunks are kept as a snapshot file has them, each behind its index (a record: 4 bytes and the chunk), a
-/// few megabytes of records to an array. A file is then read in as many reads as there are arrays, each into its
-/// place, and written the same way. (A chunk to an array, as it was, took 175 arrays for a booted base, which the
-/// collector moved more than once while they were read: 20 ms of a start that resumes a file, of which 3 are left.)
+/// The chunks of a snapshot that was taken or read from a stream are in arrays of a few megabytes. Those of a
+/// snapshot file that has them at a multiple of the system's page (<see cref="KernelSnapshot.CurrentVersion"/>)
+/// stay in the file: <see cref="KernelSnapshot.LoadAsync"/> reads the header and the chunks' indices, and a restore
+/// maps the chunks into the guest's memory, copy on write (Linux, a guarded memory), or reads them straight into
+/// it. Nothing of the memory then passes through the heap, and where it is mapped a page is read when the guest
+/// first touches it and copied when the guest first writes to it; machines restored from one file share the
+/// pages none of them has written.
 /// </remarks>
-public sealed class SnapshotMemory
+public sealed partial class SnapshotMemory
 {
     /// <summary>The size of a chunk.</summary>
     public const int ChunkSize = 65536;
     private const int Page = 4096, PagesPerChunk = ChunkSize / Page;
-    // A chunk's record: its index (a u32, little-endian), then its bytes
-    private const int RecordSize = sizeof(uint) + ChunkSize;
     // (4 MiB to an array: one that is being filled wastes no more than that)
-    private const int RecordsPerBlock = 64;
+    private const int ChunksPerBlock = 64;
+    /// <summary>What the chunks' bytes start at a multiple of in a snapshot file: no system's page is larger.</summary>
+    internal const int FileAlignment = 65536;
 
     private readonly int[] _indices;
-    private readonly byte[][] _blocks;
+    // The chunks' bytes, one after another: in arrays, or in a file from _fileOffset on
+    private readonly byte[][]? _blocks;
+    private readonly Microsoft.Win32.SafeHandles.SafeFileHandle? _file;
+    private readonly long _fileOffset;
 
     private SnapshotMemory(long size, int[] indices, byte[][] blocks)
     {
         Size = size;
         _indices = indices;
         _blocks = blocks;
+    }
+
+    private SnapshotMemory(long size, int[] indices, Microsoft.Win32.SafeHandles.SafeFileHandle file, long fileOffset)
+    {
+        Size = size;
+        _indices = indices;
+        _file = file;
+        _fileOffset = fileOffset;
     }
 
     /// <summary>The guest's memory size in bytes.</summary>
@@ -225,42 +307,116 @@ public sealed class SnapshotMemory
     /// <summary>The bytes kept.</summary>
     public long StoredBytes => (long)_indices.Length * ChunkSize;
 
-    private ReadOnlySpan<byte> Chunk(int i) => _blocks[i / RecordsPerBlock].AsSpan(i % RecordsPerBlock * RecordSize + sizeof(uint), ChunkSize);
+    /// <summary>The chunks are in the snapshot's file, not in this process's memory: a restore maps or reads them from there.</summary>
+    public bool IsInFile => _file is not null;
 
-    private static byte[] NewBlock(int records) => GC.AllocateUninitializedArray<byte>(records * RecordSize);
+    private static byte[] NewBlock(int chunks) => GC.AllocateUninitializedArray<byte>(chunks * ChunkSize);
 
-    // The records of block b among `chunks` records
-    private static int RecordsOf(int block, int chunks) => Math.Min(RecordsPerBlock, chunks - block * RecordsPerBlock);
+    // The chunks of block b among `chunks`
+    private static int ChunksOf(int block, int chunks) => Math.Min(ChunksPerBlock, chunks - block * ChunksPerBlock);
 
-    /// <summary>Writes the chunks kept as a snapshot file has them: each chunk's index, then its bytes.</summary>
-    internal void WriteRecordsTo(Stream stream)
+    private void CopyChunk(int i, Span<byte> destination)
     {
-        for (int b = 0; b < _blocks.Length; b++) stream.Write(_blocks[b], 0, RecordsOf(b, _indices.Length) * RecordSize);
+        if (_blocks is not null) _blocks[i / ChunksPerBlock].AsSpan(i % ChunksPerBlock * ChunkSize, ChunkSize).CopyTo(destination);
+        else ReadFile(_file!, _fileOffset + (long)i * ChunkSize, destination[..ChunkSize]);
     }
 
-    /// <summary>Reads <paramref name="chunks"/> records that <see cref="WriteRecordsTo"/> wrote, of a memory of <paramref name="size"/> bytes.</summary>
-    /// <exception cref="InvalidDataException">An index is outside the memory, or the indices do not ascend.</exception>
-    internal static SnapshotMemory ReadRecordsFrom(Stream stream, long size, int chunks)
+    private static void ReadFile(Microsoft.Win32.SafeHandles.SafeFileHandle file, long offset, Span<byte> into)
+    {
+        while (!into.IsEmpty)
+        {
+            int n = RandomAccess.Read(file, into, offset);
+            if (n == 0) throw new EndOfStreamException("the snapshot's file is shorter than it was");
+            offset += n;
+            into = into[n..];
+        }
+    }
+
+    /// <summary>The chunks' indices as a snapshot file has them: a u32 each, little-endian.</summary>
+    internal void WriteIndicesTo(Stream stream)
+    {
+        byte[] bytes = new byte[_indices.Length * sizeof(uint)];
+        for (int i = 0; i < _indices.Length; i++) BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(i * sizeof(uint)), (uint)_indices[i]);
+        stream.Write(bytes);
+    }
+
+    /// <summary>The chunks' bytes, one after another in the order of their indices.</summary>
+    internal void WriteChunksTo(Stream stream)
+    {
+        if (_blocks is not null)
+        {
+            for (int b = 0; b < _blocks.Length; b++) stream.Write(_blocks[b], 0, ChunksOf(b, _indices.Length) * ChunkSize);
+            return;
+        }
+        byte[] buffer = new byte[ChunkSize];
+        for (int i = 0; i < _indices.Length; i++)
+        {
+            CopyChunk(i, buffer);
+            stream.Write(buffer);
+        }
+    }
+
+    private static int[] CheckIndices(ReadOnlySpan<byte> bytes, long size)
     {
         long count = size / ChunkSize;
-        var indices = new int[chunks];
-        var blocks = new byte[(chunks + RecordsPerBlock - 1) / RecordsPerBlock][];
-        for (int b = 0, i = 0; b < blocks.Length; b++)
+        var indices = new int[bytes.Length / sizeof(uint)];
+        for (int i = 0; i < indices.Length; i++)
         {
-            int records = RecordsOf(b, chunks);
-            var block = blocks[b] = NewBlock(records);
-            stream.ReadExactly(block);
-            for (int r = 0; r < records; r++, i++)
-            {
-                uint index = BinaryPrimitives.ReadUInt32LittleEndian(block.AsSpan(r * RecordSize));
-                if (index >= count || (i > 0 && index <= indices[i - 1])) throw new InvalidDataException($"bad chunk index {index}");
-                indices[i] = (int)index;
-            }
+            uint index = BinaryPrimitives.ReadUInt32LittleEndian(bytes[(i * sizeof(uint))..]);
+            if (index >= count || (i > 0 && index <= indices[i - 1])) throw new InvalidDataException($"bad chunk index {index}");
+            indices[i] = (int)index;
         }
+        return indices;
+    }
+
+    /// <summary>Reads the indices of <paramref name="chunks"/> chunks (<see cref="WriteIndicesTo"/>) of a memory of <paramref name="size"/> bytes.</summary>
+    /// <exception cref="InvalidDataException">An index is outside the memory, or the indices do not ascend.</exception>
+    internal static int[] ReadIndicesFrom(Stream stream, long size, int chunks)
+    {
+        byte[] bytes = new byte[chunks * sizeof(uint)];
+        stream.ReadExactly(bytes);
+        return CheckIndices(bytes, size);
+    }
+
+    /// <summary>Reads the chunks of these indices (<see cref="WriteChunksTo"/>) into arrays.</summary>
+    internal static SnapshotMemory ReadChunksFrom(Stream stream, long size, int[] indices)
+    {
+        var blocks = new byte[(indices.Length + ChunksPerBlock - 1) / ChunksPerBlock][];
+        for (int b = 0; b < blocks.Length; b++) stream.ReadExactly(blocks[b] = NewBlock(ChunksOf(b, indices.Length)));
         return new SnapshotMemory(size, indices, blocks);
     }
 
-    // What Copy makes: records appended to blocks that are allocated as they are needed
+    /// <summary>The chunks of these indices where a file has them, from <paramref name="offset"/> on: they stay there.</summary>
+    /// <exception cref="InvalidDataException">The file is shorter than its chunks.</exception>
+    internal static SnapshotMemory InFile(Microsoft.Win32.SafeHandles.SafeFileHandle file, long offset, long size, int[] indices)
+    {
+        if (RandomAccess.GetLength(file) < offset + (long)indices.Length * ChunkSize) throw new InvalidDataException("the snapshot's file is shorter than its chunks");
+        return new SnapshotMemory(size, indices, file, offset);
+    }
+
+    /// <summary>
+    /// Reads <paramref name="chunks"/> records of the first version of the format (each chunk's index, a u32, then
+    /// its bytes), of a memory of <paramref name="size"/> bytes.
+    /// </summary>
+    /// <exception cref="InvalidDataException">An index is outside the memory, or the indices do not ascend.</exception>
+    internal static SnapshotMemory ReadRecordsFrom(Stream stream, long size, int chunks)
+    {
+        byte[] indices = new byte[chunks * sizeof(uint)];
+        var blocks = new byte[(chunks + ChunksPerBlock - 1) / ChunksPerBlock][];
+        for (int b = 0, i = 0; b < blocks.Length; b++)
+        {
+            int count = ChunksOf(b, chunks);
+            var block = blocks[b] = NewBlock(count);
+            for (int r = 0; r < count; r++, i++)
+            {
+                stream.ReadExactly(indices.AsSpan(i * sizeof(uint), sizeof(uint)));
+                stream.ReadExactly(block.AsSpan(r * ChunkSize, ChunkSize));
+            }
+        }
+        return new SnapshotMemory(size, CheckIndices(indices, size), blocks);
+    }
+
+    // What Copy makes: chunks appended to blocks that are allocated as they are needed
     private sealed class Builder
     {
         private readonly List<int> _indices = [];
@@ -269,12 +425,10 @@ public sealed class SnapshotMemory
         /// <summary>The place for the bytes of chunk <paramref name="index"/>, which is after those added before. Its content is whatever the memory held.</summary>
         public Span<byte> Add(int index)
         {
-            int record = _indices.Count % RecordsPerBlock;
-            if (record == 0) _blocks.Add(NewBlock(RecordsPerBlock));
+            int chunk = _indices.Count % ChunksPerBlock;
+            if (chunk == 0) _blocks.Add(NewBlock(ChunksPerBlock));
             _indices.Add(index);
-            var at = _blocks[^1].AsSpan(record * RecordSize, RecordSize);
-            BinaryPrimitives.WriteUInt32LittleEndian(at, (uint)index);
-            return at[sizeof(uint)..];
+            return _blocks[^1].AsSpan(chunk * ChunkSize, ChunkSize);
         }
 
         public SnapshotMemory Build(long size) => new(size, [.. _indices], [.. _blocks]);
@@ -285,13 +439,18 @@ public sealed class SnapshotMemory
     {
         ArgumentOutOfRangeException.ThrowIfNegative(address);
         if (address + destination.Length > Size) throw new ArgumentOutOfRangeException(nameof(address));
+        byte[]? buffer = null;
         while (!destination.IsEmpty)
         {
             int chunk = (int)(address / ChunkSize), at = (int)(address % ChunkSize);
             int n = Math.Min(destination.Length, ChunkSize - at);
             int i = Array.BinarySearch(_indices, chunk);
-            if (i >= 0) Chunk(i).Slice(at, n).CopyTo(destination);
-            else destination[..n].Clear();
+            if (i < 0) destination[..n].Clear();
+            else
+            {
+                CopyChunk(i, buffer ??= new byte[ChunkSize]);
+                buffer.AsSpan(at, n).CopyTo(destination);
+            }
             destination = destination[n..];
             address += n;
         }
@@ -347,10 +506,15 @@ public sealed class SnapshotMemory
         return kept.Build(size);
     }
 
+    // RULIDOT_SNAPSHOT_MAP=0: a snapshot file's chunks are read into the guest's memory, not mapped into it
+    private static readonly bool s_map = Environment.GetEnvironmentVariable("RULIDOT_SNAPSHOT_MAP") != "0";
+
     /// <summary>
-    /// Puts the snapshot into a fresh instance's memory of the same size: copies the chunks kept and clears the others
+    /// Puts the snapshot into a fresh instance's memory of the same size: the chunks kept, and zero in the others
     /// below <paramref name="dirtyEnd"/>, the end of what instantiation may have written (the kernel image's
-    /// <c>_end</c>); the memory above it is still zero, and untouched pages stay uncommitted.
+    /// <c>_end</c>); the memory above it is still zero, and untouched pages stay uncommitted. Chunks that are in
+    /// a file are mapped from it where that can be (Linux, a guarded memory), copy on write, and else read from
+    /// it into their places; chunks in arrays are copied.
     /// </summary>
     internal unsafe void RestoreInto(LinearMemory memory, long dirtyEnd)
     {
@@ -365,22 +529,70 @@ public sealed class SnapshotMemory
             var chunk = new Span<byte>(p + c * ChunkSize, ChunkSize);
             if (chunk.IndexOfAnyExcept((byte)0) >= 0) chunk.Clear();
         }
+        Mapped = false;
+        if (_file is not null && s_map && memory.IsGuarded && OperatingSystem.IsLinux() && FileAlignment % Environment.SystemPageSize == 0 && _fileOffset % Environment.SystemPageSize == 0)
+        {
+            // A run of chunks that are side by side in the memory is side by side in the file: one mapping
+            int from = 0;
+            bool mapped = true;
+            while (mapped && from < _indices.Length)
+            {
+                int to = from + 1;
+                while (to < _indices.Length && _indices[to] == _indices[to - 1] + 1) to++;
+                mapped = MapPrivate(p + (long)_indices[from] * ChunkSize, (nuint)((long)(to - from) * ChunkSize), _file, _fileOffset + (long)from * ChunkSize);
+                if (mapped) from = to;
+            }
+            if (mapped)
+            {
+                Mapped = true;
+                return;
+            }
+            // (what could not be mapped is read, from the first run that was refused on: what is mapped stays)
+            ReadChunks(p, from, _indices.Length);
+            return;
+        }
         // The chunks are apart from one another and each is written once: several threads copy them, a share of
         // the chunks each (most of a copy's time is the system giving the memory its pages, which it does for the
         // threads side by side). A small snapshot is not worth the threads' start.
         int threads = Math.Min(Math.Min(Environment.ProcessorCount, 4), _indices.Length / ParallelChunks);
         int share = (_indices.Length + Math.Max(1, threads) - 1) / Math.Max(1, threads);
         nint memoryBase = (nint)p;
-        Shares.Run(threads, t => CopyChunks((byte*)memoryBase, t * share, Math.Min(_indices.Length, (t + 1) * share)));
+        Shares.Run(threads, t => ReadChunks((byte*)memoryBase, t * share, Math.Min(_indices.Length, (t + 1) * share)));
     }
+
+    /// <summary>Whether the last restore mapped the chunks from the snapshot's file (for tests and a trace).</summary>
+    internal bool Mapped { get; private set; }
 
     // (a thread for at least 4 MiB)
     private const int ParallelChunks = 64;
 
-    private unsafe void CopyChunks(byte* memory, int from, int to)
+    private unsafe void ReadChunks(byte* memory, int from, int to)
     {
         for (int i = from; i < to; i++)
-            Chunk(i).CopyTo(new Span<byte>(memory + (long)_indices[i] * ChunkSize, ChunkSize));
+            CopyChunk(i, new Span<byte>(memory + (long)_indices[i] * ChunkSize, ChunkSize));
+    }
+
+    // A file's bytes at an address of the guest's memory, in place of what is there, private to this process:
+    // read when they are first touched and copied when they are first written to
+    private static unsafe bool MapPrivate(byte* address, nuint length, Microsoft.Win32.SafeHandles.SafeFileHandle file, long offset)
+    {
+        const int ProtRead = 1, ProtWrite = 2, MapPrivateFlag = 0x02, MapFixed = 0x10;
+        bool held = false;
+        try
+        {
+            file.DangerousAddRef(ref held);
+            return Native.mmap((nint)address, length, ProtRead | ProtWrite, MapPrivateFlag | MapFixed, (int)file.DangerousGetHandle(), offset) == (nint)address;
+        }
+        finally
+        {
+            if (held) file.DangerousRelease();
+        }
+    }
+
+    private static partial class Native
+    {
+        [System.Runtime.InteropServices.LibraryImport("libc", SetLastError = true)]
+        internal static partial nint mmap(nint address, nuint length, int protection, int flags, int fd, long offset);
     }
 }
 

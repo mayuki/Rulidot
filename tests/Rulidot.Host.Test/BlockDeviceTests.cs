@@ -153,6 +153,62 @@ public class BlockDeviceTests
         }
     }
 
+    /// <summary>
+    /// An image that is opened from its file leaves its blocks there: what it says of itself, the disk image file it
+    /// writes (runs of blocks and single ones, copied by the system where it copies between files, and read and
+    /// written where it does not), its blocks and its own bytes are those of the image decoded in memory. A
+    /// compressed file is decoded whole, and a file that is not an image, or is cut short, is refused.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnImageOpenedFromItsFileIsCopiedFileToFile(bool bySystem)
+    {
+        string dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            (long Index, byte[] Data)[] blocks = [(0, Pattern(4096, 1)), (1, Pattern(4096, 2)), (2, Pattern(4096, 3)), (700, Pattern(4096, 4)), (9000, Pattern(4096, 5)), (9001, Pattern(4096, 6))];
+            byte[] raw = Kwsparse(64L << 20, blocks);
+            string source = Path.Combine(dir, "grown.kwsparse");
+            File.WriteAllBytes(source, raw);
+            var inMemory = KwsparseImage.Parse(raw);
+            var opened = KwsparseImage.OpenFile(source);
+            Assert.True(opened.IsInFile);
+            Assert.False(inMemory.IsInFile);
+            Assert.Equal(inMemory.Size, opened.Size);
+            Assert.Equal(inMemory.Indices, opened.Indices);
+            for (int i = 0; i < blocks.Length; i++) Assert.Equal(blocks[i].Data, opened.GetBlock(i).ToArray());
+
+            string fromFile = Path.Combine(dir, bySystem ? "a.img" : "b.img"), fromMemory = Path.Combine(dir, "m.img");
+            opened.WriteImageFile(fromFile, copyInSystem: bySystem);
+            inMemory.WriteImageFile(fromMemory);
+            Assert.Equal(64L << 20, new FileInfo(fromFile).Length);
+            Assert.Equal(File.ReadAllBytes(fromMemory), File.ReadAllBytes(fromFile));
+            Assert.Throws<IOException>(() => opened.WriteImageFile(fromFile)); // never overwrites
+
+            var again = new MemoryStream();
+            opened.WriteTo(again);
+            Assert.Equal(raw, again.ToArray());
+            using (var disk = opened.ToMemoryDevice()) Assert.Equal(blocks[3].Data, Read(disk, 700 * 4096L, 4096));
+
+            string compressed = Path.Combine(dir, "grown.gz");
+            File.WriteAllBytes(compressed, Gzip(raw));
+            var decoded = KwsparseImage.OpenFile(compressed);
+            Assert.False(decoded.IsInFile);
+            Assert.Equal(inMemory.Indices, decoded.Indices);
+
+            string bad = Path.Combine(dir, "bad");
+            File.WriteAllBytes(bad, raw.AsSpan(0, raw.Length - 100).ToArray());
+            Assert.Throws<InvalidDataException>(() => KwsparseImage.OpenFile(bad));
+            File.WriteAllBytes(bad, "not an image at all, not even close"u8.ToArray());
+            Assert.Throws<InvalidDataException>(() => KwsparseImage.OpenFile(bad));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task AnInMemoryDisksContentBecomesAnImage()
     {

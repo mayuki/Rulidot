@@ -147,14 +147,44 @@ internal sealed class Sandbox : IAsyncDisposable
                 if (fresh.Contains(true))
                     grownVolume = options.DiskSize == SandboxDefaults.DiskSize && grown is not null ? grown : await GrownAsync(templates, kernel, SandboxDefaults.DiskSize, options, cancellationToken);
             }
-            if (newDisk) DataDisk.Create(kernel, options.DiskPath, options.DiskSize, grown: grown);
+            // New disks are made beside the machine where that is resumed from a template: the resumed machine
+            // asks nothing of its disks until the agent mounts them, and what it asks then waits for the files
+            // (DeferredDisk). A machine that boots reads its disks' labels at once.
+            Task<FileBlockDevice>? making = null;
+            var makingVolumes = new Task<FileBlockDevice>?[fresh.Length];
+            if (newDisk && templates is not null)
+            {
+                string path = options.DiskPath;
+                long size = options.DiskSize;
+                making = Task.Run(() =>
+                {
+                    DataDisk.Create(kernel, path, size, grown: grown);
+                    StartTrace.Mark("sandbox: the container's disk made");
+                    return new FileBlockDevice(path);
+                });
+            }
+            else if (newDisk) DataDisk.Create(kernel, options.DiskPath, options.DiskSize, grown: grown);
             for (int i = 0; i < fresh.Length; i++)
-                if (fresh[i]) DataDisk.Create(kernel, options.Volumes[i], SandboxDefaults.DiskSize, VolumeLabel, grownVolume);
+            {
+                if (!fresh[i]) continue;
+                string volume = options.Volumes[i];
+                if (templates is null) DataDisk.Create(kernel, volume, SandboxDefaults.DiskSize, VolumeLabel, grownVolume);
+                else
+                {
+                    makingVolumes[i] = Task.Run(() =>
+                    {
+                        DataDisk.Create(kernel, volume, SandboxDefaults.DiskSize, VolumeLabel, grownVolume);
+                        return new FileBlockDevice(volume);
+                    });
+                }
+            }
             StartTrace.Mark("sandbox: disks made");
 
             // /dev/wda is the container's disk, then its volumes', then the image's layers'
             int at = 0;
-            foreach (string path in (string[])[options.DiskPath, .. options.Volumes]) disks.Insert(at++, new FileBlockDevice(path));
+            disks.Insert(at++, making is null ? new FileBlockDevice(options.DiskPath) : new DeferredDisk(options.DiskSize, making));
+            for (int i = 0; i < options.Volumes.Count; i++)
+                disks.Insert(at++, makingVolumes[i] is { } volume ? new DeferredDisk(SandboxDefaults.DiskSize, volume) : new FileBlockDevice(options.Volumes[i]));
             (string, long[])? layers = layerDisk is null ? null : ($"/dev/wd{(char)('a' + disks.Count - 1)}", [.. layerDisk.Offsets]);
             StartTrace.Mark("sandbox: disks open");
             if (templates is not null)
@@ -166,10 +196,15 @@ internal sealed class Sandbox : IAsyncDisposable
             }
             sandbox ??= await StartAsync(kernel, options, [.. disks], layers, template: null, cancellationToken);
             StartTrace.Mark("sandbox: agent ready");
+            // (the disk is there by now: the agent has mounted it. What failed in making it is this start's failure)
             // The volumes' disks, mounted in the machine (the container's init binds them into its root)
             for (int i = 0; i < fresh.Length; i++)
                 ThrowIfFailed(await sandbox.AgentAsync(["volume", $"/dev/wd{(char)('b' + i)}", i.ToString(), fresh[i] ? "1" : "0"], cancellationToken: cancellationToken),
                     $"mounting volume {Path.GetFileName(Path.GetDirectoryName(options.Volumes[i]))}");
+            // (the disks are there by now: the agent has mounted them. What failed in making one is this start's failure)
+            if (making is not null) await making;
+            foreach (var volume in makingVolumes)
+                if (volume is not null) await volume;
             return sandbox;
         }
         catch

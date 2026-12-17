@@ -118,9 +118,119 @@ public class SnapshotTests
         // A file that is cut short, or whose chunks are not in their order, is no snapshot
         byte[] bytes = stream.ToArray();
         Assert.Throws<EndOfStreamException>(() => KernelSnapshot.ReadFrom(new MemoryStream(bytes, 0, bytes.Length - 100)));
-        int firstRecord = bytes.Length - kept.Count * (4 + Chunk);
-        BitConverter.TryWriteBytes(bytes.AsSpan(firstRecord + 4 + Chunk), kept[0]); // the second chunk says it is the first
+        // (the chunks are the file's end, at a multiple of 64 KiB, and their indices are before them)
+        int chunksAt = bytes.Length - kept.Count * Chunk;
+        Assert.Equal(0, chunksAt % Chunk);
+        byte[] firstTwo = [.. BitConverter.GetBytes(kept[0]), .. BitConverter.GetBytes(kept[1])];
+        int indices = bytes.AsSpan(0, chunksAt).LastIndexOf(firstTwo);
+        Assert.True(indices > 0);
+        BitConverter.TryWriteBytes(bytes.AsSpan(indices + 4), kept[0]); // the second chunk says it is the first
         Assert.Throws<InvalidDataException>(() => KernelSnapshot.ReadFrom(new MemoryStream(bytes)));
+    }
+
+    /// <summary>A snapshot of the first version of the format (each chunk's index before its bytes, as upstream writes it) is read as it was.</summary>
+    [Fact]
+    public void ASnapshotOfTheFirstVersionIsStillRead()
+    {
+        using var memory = LinearMemory.Allocate(6);
+        memory.WriteU32(1 * Chunk + 40, 0x11111111);
+        memory.WriteU32(4 * Chunk + 8, 0x44444444);
+        var chunks = SnapshotMemory.Copy(memory, default, 0, out _);
+        byte[] header = System.Text.Encoding.UTF8.GetBytes($"{{\"version\":1,\"fingerprint\":\"old\",\"memoryBytes\":{memory.Size},\"monotonicMs\":5,\"inputBytes\":2,\"chunks\":2}}");
+        var file = new MemoryStream();
+        file.Write("KWSNAP1\n"u8);
+        file.Write(BitConverter.GetBytes(header.Length));
+        file.Write(header);
+        file.Write("ok"u8);
+        byte[] chunk = new byte[Chunk];
+        foreach (int index in (int[])[1, 4])
+        {
+            file.Write(BitConverter.GetBytes(index));
+            chunks.Read((long)index * Chunk, chunk);
+            file.Write(chunk);
+        }
+        file.Position = 0;
+        var read = KernelSnapshot.ReadFrom(file);
+        Assert.Equal("old", read.Fingerprint);
+        Assert.Equal("ok"u8.ToArray(), read.Input);
+        Assert.Equal(2, read.Memory.ChunkCount);
+        using var target = LinearMemory.Allocate(6);
+        read.Memory.RestoreInto(target, dirtyEnd: 0);
+        Assert.Equal(0x11111111u, target.ReadU32(1 * Chunk + 40));
+        Assert.Equal(0x44444444u, target.ReadU32(4 * Chunk + 8));
+        Assert.Equal(0u, target.ReadU32(2 * Chunk));
+    }
+
+    /// <summary>
+    /// A snapshot file's chunks stay in the file (Linux): a restore into a guarded memory maps them, copy on
+    /// write, so that what a machine writes is its own and neither the file nor another machine restored from it
+    /// sees it; a restore into another memory reads them into their places. What instantiation wrote where the
+    /// snapshot has nothing is cleared either way. A file saved over the one that is loaded leaves the loaded
+    /// snapshot as it was, and a file that is shorter than its chunks is no snapshot.
+    /// </summary>
+    [Fact]
+    public async Task AFilesChunksAreMappedIntoAGuardedMemoryCopyOnWrite()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "a snapshot file's chunks stay in the file on Linux");
+        const int Chunks = 40;
+        string path = Path.Combine(Path.GetTempPath(), $"rulidot-{Guid.NewGuid():N}.snap");
+        try
+        {
+            using var memory = LinearMemory.Allocate(Chunks);
+            // (runs of chunks side by side, and gaps between them)
+            int[] kept = [0, 1, 2, 7, 20, 21, 39];
+            foreach (int c in kept) memory.WriteU64((ulong)c * Chunk + 4096 + 8, 0xABCD000000000000UL | (uint)c);
+            var snapshot = new KernelSnapshot { Fingerprint = "f", Memory = SnapshotMemory.Copy(memory, default, 0, out _) };
+            Assert.False(snapshot.Memory.IsInFile);
+            await snapshot.SaveAsync(path, Token);
+            byte[] saved = File.ReadAllBytes(path);
+            var read = await KernelSnapshot.LoadAsync(path, Token);
+            Assert.True(read.Memory.IsInFile);
+            Assert.Equal(kept.Length, read.Memory.ChunkCount);
+
+            foreach (bool guarded in (bool[])[true, false])
+            {
+                if (guarded && !LinearMemory.IsGuardSupported) continue;
+                using var first = guarded ? LinearMemory.TryAllocateGuarded(Chunks)! : LinearMemory.Allocate(Chunks);
+                using var second = guarded ? LinearMemory.TryAllocateGuarded(Chunks)! : LinearMemory.Allocate(Chunks);
+                first.WriteU64(3 * Chunk + 16, 99); // (what instantiation wrote, where the snapshot has nothing)
+                first.WriteU64(0 * Chunk + 16, 98); // (and where it has a chunk)
+                read.Memory.RestoreInto(first, dirtyEnd: 5 * Chunk);
+                Assert.Equal(guarded, read.Memory.Mapped);
+                for (int c = 0; c < Chunks; c++)
+                    Assert.Equal(kept.Contains(c) ? 0xABCD000000000000UL | (uint)c : 0, first.ReadU64((ulong)c * Chunk + 4096 + 8));
+                Assert.Equal(0UL, first.ReadU64(3 * Chunk + 16));
+                Assert.Equal(0UL, first.ReadU64(0 * Chunk + 16));
+                // What one machine writes is its own
+                first.WriteU64(20 * Chunk + 4096 + 8, 1);
+                first.WriteU64(21 * Chunk + Chunk - 8, 2);
+                read.Memory.RestoreInto(second, dirtyEnd: 0);
+                Assert.Equal(0xABCD000000000000UL | 20, second.ReadU64(20 * Chunk + 4096 + 8));
+                Assert.Equal(0UL, second.ReadU64(21 * Chunk + Chunk - 8));
+                Assert.Equal(1UL, first.ReadU64(20 * Chunk + 4096 + 8));
+                Assert.Equal(saved, File.ReadAllBytes(path));
+            }
+
+            // Another snapshot saved to the same path: the one that is loaded is the file that was there
+            memory.WriteU64(7 * Chunk + 4096 + 8, 7777);
+            await new KernelSnapshot { Fingerprint = "g", Memory = SnapshotMemory.Copy(memory, default, 0, out _) }.SaveAsync(path, Token);
+            Span<byte> word = stackalloc byte[8];
+            read.Memory.Read(7 * Chunk + 4096 + 8, word);
+            Assert.Equal(0xABCD000000000000UL | 7, BitConverter.ToUInt64(word));
+            Assert.Equal("g", (await KernelSnapshot.LoadAsync(path, Token)).Fingerprint);
+
+            // Written again from the file's chunks, it is the same snapshot
+            var again = new MemoryStream();
+            read.WriteTo(again);
+            Assert.Equal(saved, again.ToArray());
+
+            File.WriteAllBytes(path, saved.AsSpan(0, saved.Length - Chunk).ToArray());
+            await Assert.ThrowsAsync<InvalidDataException>(() => KernelSnapshot.LoadAsync(path, Token));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]
