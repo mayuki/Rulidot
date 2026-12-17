@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Rulidot.GuestCpu.Test;
 
@@ -145,6 +146,29 @@ public unsafe class KernelContractTests
         }
 
         public void SetSpace(ulong root) => ((Action<long, long>)_imports["kw_set_pgd"])(Cpu, (long)root);
+
+        /// <summary>kw_cpu_init again: the CPU as new, in the address space it had (the block is cleared, so its words are written again).</summary>
+        public void Init()
+        {
+            ((Action<long, long, int>)_imports["kw_cpu_init"])(Cpu, 4096, KernelCpu.AbiVersion);
+            *(ulong*)(_memory + Cpu + 16) = Irq;
+            SetSpace(Root);
+        }
+
+        /// <summary>kw_host_reset: the CPU forgets what it knew, its block as it is.</summary>
+        public void HostReset() => ((Action<long>)_imports["kw_host_reset"])(Cpu);
+
+        /// <summary>How many times the CPU's engine has forgotten all of its code, as its report says (kw_text).</summary>
+        public int CodeForgotten()
+        {
+            var text = (Func<int, int, long, long, int>)_imports["kw_text"];
+            for (int index = 0; text(2, index, Words, 4096) is var length and >= 0; index++)
+            {
+                string line = Encoding.UTF8.GetString(_memory + Words, length);
+                if (Regex.Match(line, @"(\d+) of the code;") is { Success: true } m) return int.Parse(m.Groups[1].Value);
+            }
+            throw new InvalidOperationException("the CPU's report says nothing of its code being forgotten");
+        }
         /// <summary>kw_flush_icache: the kernel has given the page of its memory other contents.</summary>
         public void Wrote(ulong physical) => ((Action<long, long, long>)_imports["kw_flush_icache"])(Cpu, (long)physical, 4096);
 
@@ -481,6 +505,41 @@ public unsafe class KernelContractTests
         Assert.Equal(Interrupt, kind);
         Assert.True(Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(5));
         Assert.True(m.Left > 0);
+    }
+
+    /// <summary>
+    /// kw_cpu_init of a CPU whose engine it makes leaves that engine as it is, which has no code to forget (forgetting
+    /// it emptied and filled tables of 20 MiB that a new engine has not used); kw_cpu_init and kw_host_reset of a CPU
+    /// that has run forget its code, and the code of a page that changed is made anew.
+    /// </summary>
+    [Fact]
+    public void ANewCpuHasNoCodeToForgetAndOneSetUpAgainForgetsItsOwn()
+    {
+        using var m = new Machine("engine");
+        Assert.Equal(0, m.CodeForgotten());
+        m.Program(MovzX(0, 1), Svc);
+        uint* code = (uint*)m.At(*m.Entry(CodeAt) >> 10 << 12);
+        for (int i = 0; i < 20; i++)
+        {
+            m.Pc = CodeAt;
+            Assert.Equal(Syscall, m.RunOn());
+            Assert.Equal(1UL, m.X[0]);
+        }
+
+        // (the page changes, and the kernel says nothing of it but that the CPU is as new)
+        code[0] = MovzX(0, 2);
+        m.Init();
+        Assert.Equal(1, m.CodeForgotten());
+        m.Pc = CodeAt;
+        Assert.Equal(Syscall, m.RunOn());
+        Assert.Equal(2UL, m.X[0]);
+
+        code[0] = MovzX(0, 3);
+        m.HostReset();
+        Assert.Equal(2, m.CodeForgotten());
+        m.Pc = CodeAt;
+        Assert.Equal(Syscall, m.RunOn());
+        Assert.Equal(3UL, m.X[0]);
     }
 
     [Theory, MemberData(nameof(Ways))]

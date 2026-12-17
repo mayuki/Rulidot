@@ -547,7 +547,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         internal void ClearReservation(long cpu) => CoreOf(cpu, make: false)?.ClearReservation();
         internal static long IsaSupported() => (long)CpuEngine.IsaAll;
         internal long SetIsa(long cpu, long isa) => (long)CoreOf(cpu, make: true)!.SetIsa((ulong)isa);
-        internal void Reset(long cpu) => CoreOf(cpu, make: true)!.Reset();
+        internal void Reset(long cpu) => ResetCore(cpu);
 
         /// <summary>
         /// kw_cpu_init: the CPU's block is cleared and the CPU is as new, with every optional part of the
@@ -562,7 +562,19 @@ public sealed unsafe partial class KernelCpu : IDisposable
             if (size < Core.BlockUsed || (ulong)cpu > MemSize || (ulong)size > MemSize - (ulong)cpu)
                 throw new InvalidOperationException($"kw_cpu_init: a CPU's block of {size} bytes at {cpu:x}");
             NativeMemory.Clear(Mem + cpu, (nuint)size);
-            CoreOf(cpu, make: true)!.Reset();
+            ResetCore(cpu);
+        }
+
+        /// <summary>
+        /// kw_cpu_init and kw_host_reset: the CPU is as new. A CPU whose engine is made for it here is that already:
+        /// a new engine's tables are as forgetting its code leaves them, and forgetting it again emptied and filled
+        /// 20 MiB that the engine had not used (an 8 MiB table of the host's that a new engine has not touched among
+        /// them): 5 ms of every CPU's boot, and of each one's in an SMP kernel.
+        /// </summary>
+        private void ResetCore(long cpu)
+        {
+            if (CoreOf(cpu, make: false) is { } core) core.Reset();
+            else CoreOf(cpu, make: true)!.Reset(madeNow: true);
         }
 
         /// <summary>
@@ -669,13 +681,14 @@ public sealed unsafe partial class KernelCpu : IDisposable
         /// kw_cpu_init and kw_host_reset: nothing that was known of any address space or made of any code stays.
         /// (The optional parts of the instruction set are what the block says: all of them in a block just cleared.)
         /// </summary>
-        public void Reset()
+        /// <param name="madeNow">The engine was made a moment ago and has run nothing: it has no code to forget.</param>
+        public void Reset(bool madeNow = false)
         {
             _pgd = ulong.MaxValue;
             ForgetWalks();
             Engine.CloseMonitor();
             Engine.SetIsa(*(ulong*)(_mem + Address + BlockMagic) == Magic ? *(ulong*)(_mem + Address + BlockIsa) : CpuEngine.IsaAll);
-            Engine.ForgetCode();
+            if (!madeNow) Engine.ForgetCode();
             Engine.FlushAll();
         }
 
