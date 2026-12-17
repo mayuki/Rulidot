@@ -1491,19 +1491,32 @@ The same commands, main against this, 21 runs of each in turns (medians):
 In one process (`eng/start-bench.cs machines --precompile`, three rounds in turns) a machine after the first took 86,
 92 and 81 ms before and 84, 86 and 79 now, and a restore 30, 30 and 30 ms before and 25, 28 and 25 now.
 
+**The CPU's tables are empty as zero.** The jump cache and the data TLBs are 10 MiB that every engine filled with ones
+when it was made: an entry that is all ones matches nothing it is compared with. Zero does as well in the engine's new
+memory but where zero is what an entry may be compared with: the address 0, whose place is the first entry of each,
+and for the TLBs the last page, whose access may end in the first page, where the page of its last byte (which the
+entry is compared with) is zero. Those three entries are made all ones, and the rest of the memory is left as it is
+(`CpuEngine.EmptyAtZero`). Flushes still empty entries with ones; what fills a TLB entry lists one that was zero for
+the flushes as it lists one that was all ones (an entry that is not listed would outlive a flush of all and a change
+of address space: `KernelContractTests` has a test for each of those, for the address 0 and the end of the address
+space, and for a jump to 0; each fails, or the test process falls, without its part of this).
+
+The kernel's log has the CPU ready 1.6 to 2.0 ms sooner after the root file system is mounted (5.37 against 3.47 ms,
+5.58 against 3.54, 5.49 against 3.62 and 4.89 against 3.25, in four comparisons of 21 to 31 runs of each in turns in
+the Native AOT executable). The boot as a whole gains less than its runs differ by: its first program ran 0.5 to 3.4 ms
+sooner, and the process took as long, from start to exit. The memory is given its pages when the guest's code first
+looks into the tables, which it does from `/init` on, so most of what filling them cost (the system giving 2 MiB pages
+and clearing them) comes then instead; giving them on a thread of their own while the kernel boots
+(`MADV_POPULATE_WRITE`) was tried and made no difference. In one process (`eng/start-bench.cs machines --precompile`,
+three rounds in turns) a machine and a restore take what they took, and the process's largest resident set was 229,
+244 and 235 MiB where it was 239, 250 and 240.
+
 **What is left**, by what it would gain:
 
 - The code that a start runs once. A third of a boot's time in user space is translating blocks that run a few
   times, and a restored machine translates again what the saved one had. Translations kept across the machines
   of a process (the base's BusyBox is the same pages in each) or with a snapshot would take most of that; the
   engine's code is made for one engine's tables and addresses today (guest-cpu-engine.md).
-- The CPU engine's tables: its jump cache and data TLBs are 10 MiB that every engine fills with ones when it is
-  made (an entry that is all ones matches no address), 2.8 ms of `kw_cpu_init`'s 3.4 in the Native AOT
-  executable, most of it the memory's first touch. Zero would do as well as ones for every entry but the first of
-  each table (no address that selects another entry is zero), and would leave the memory untouched until an entry
-  is filled; the places that tell an empty entry by its ones (the lists of filled entries that a flush walks)
-  would have to learn it. The memory asks for huge pages, so the first entry that is filled brings 2 MiB with it
-  either way (without them the same start has its CPU ready 2 to 4 ms later).
 - What a Native AOT process does before the kernel runs, 17 ms now: 5 are the runtime's start and the command
   line; 3 the instance (the data copied, the function table filled); 2 the imports, where the stubs of the
   imports nobody answers are expression trees, which such a process interprets; and the first call of a

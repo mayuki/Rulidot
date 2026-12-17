@@ -925,7 +925,8 @@ internal unsafe sealed class Arm64Translator : ITranslator
         a.Ubfx(S1, reg, 12, _tlbBits);
         a.AddRR(true, S1, write ? TlbW : TlbR, S1, 4);
         a.Ldp(S2, S1, S1, 0);
-        // (the whole of the entry's word is compared: an empty entry is all ones, which is no page's address)
+        // (the whole of the entry's word is compared: an empty entry is all ones, which is no page's address, or zero
+        // where zero is no page that is asked for there: CpuEngine.EmptyAtZero)
         if (aligned) a.AndI(true, S3, reg, ~0xFFFUL | (uint)(bytes - 1));
         else
         {
