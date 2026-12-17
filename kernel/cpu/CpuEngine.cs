@@ -1995,8 +1995,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (page is null) return TranslateResult.NotExecutable;
         if (page.ByPc.TryGetValue(Key(pc), out Block? block))
         {
+            // (a block with code, whose page another CPU has mapped since the run loop found it missing: it has no
+            // instructions of the interpreter's to count, and on arm64 nothing to count them by, _classes)
+            if (block.Entry != 0) return TranslateResult.Native;
             ExitCount = CountOf(block); ExitWord = block.FirstWord;
-            return block.Entry != 0 ? TranslateResult.Native : TranslateResult.Interpreted;
+            return TranslateResult.Interpreted;
         }
         if (CacheFull)
         {

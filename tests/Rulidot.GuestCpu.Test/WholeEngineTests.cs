@@ -135,6 +135,27 @@ public unsafe class WholeEngineTests
         Assert.Equal(TestMachine.DataAt + 0x40, m.Engine.FaultAddress);
     }
 
+    /// <summary>
+    /// Code that has its block already, in a page that is not mapped when the engine looks for the block and is when
+    /// it asks why there is none: another CPU of the process has had the page's fault meanwhile.
+    /// </summary>
+    [Theory]
+    [InlineData(CpuBackend.Native)]
+    [InlineData(CpuBackend.Il)]
+    public void ABlockWhosePageAnotherCpuMapsMeanwhileRuns(CpuBackend backend)
+    {
+        using var m = NewMachine(backend, 0x91000400, Udf); // ADD X0, X0, #1
+        Assert.Equal(CpuExit.Illegal, m.Run(out long _));
+        Assert.Equal(1UL, m.X(0));
+        m.Engine.FlushAll();
+        m.Pc = At;
+        m.MappedAfter = 1;
+        Assert.Equal(CpuExit.Illegal, m.Run(out long used));
+        Assert.Equal(0, m.MappedAfter);
+        Assert.Equal(1, used);
+        Assert.Equal(2UL, m.X(0));
+    }
+
     [Theory]
     [MemberData(nameof(Backends))]
     public void AnAccessToAPageThatIsNotThereIsAFaultOfTheData(CpuBackend backend)

@@ -93,7 +93,15 @@ internal sealed unsafe class TestMachine : IGuestPages, IDisposable
     [DllImport("kernel32.dll")] private static extern nint VirtualAlloc(nint address, nuint size, uint type, uint protect);
     [DllImport("kernel32.dll")] private static extern int VirtualFree(nint address, nuint size, uint type);
 
-    public byte* ResolveExec(ulong vpage) => _map.TryGetValue(vpage, out var m) && m.Execute ? Page(m.Page) : null;
+    /// <summary>So many of the engine's next questions for a page of code find none: another CPU maps the page only then.</summary>
+    public int MappedAfter;
+
+    public byte* ResolveExec(ulong vpage)
+    {
+        if (MappedAfter > 0) { MappedAfter--; return null; }
+        return _map.TryGetValue(vpage, out var m) && m.Execute ? Page(m.Page) : null;
+    }
+
     public byte* ResolveData(ulong vpage, bool write) => _map.TryGetValue(vpage, out var m) && (m.Write || !write) ? Page(m.Page) : null;
 
     /// <summary>The host's address of a guest address that is mapped.</summary>
