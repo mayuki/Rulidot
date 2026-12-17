@@ -58,7 +58,7 @@ public sealed unsafe partial class CpuEngine
         None,
         /// <summary>Not one of the loop's own: from its word (<see cref="One"/>).</summary>
         Slow,
-        // The forms that run most, each of which ends in its own jump among them
+        // The forms that run most (their methods compiled first, CpuEngine.Interpreter.Threaded.cs)
         Nop, Mov64, Mov32, MovImm, Movk64, Movk32, Adrp, AddImm64, AddImm32, SubsImm64, SubsImm32, CmpImm64, CmpImm32, AndImm, OrrImm32, TstImm64, Ubfm, Sbfm64, Add64, Add32, Sub64, Sub32, Subs64, Cmp64, Cmp32, And32, Orr64, Orr32, Csel64, Cset, CcmpImm64, CcmpImm32, Madd64, Ld64, Ld32, Ld16, Ld8, St64, St32, St16, St8, StZ64, StZ32, StZ16, StZ8, LdR64, LdR32, LdR16, LdR8, Ldp64, Stp64, LdpPost64, StpPre64, LdWb64, LdWb32, LdWb16, LdWb8, StWb64, StWb32, StWb16, StWb8, B, Bl, Bcond, Cbz64, Cbz32, Cbnz64, Cbnz32, Tbz, Tbnz,
         // X[A] = Imm; X[A] = X[B], of 64 bits and of 32; MOVK (B: the shift, Imm: the 16 bits in their place)
         // X[A] = pc + Imm; X[A] = pc's page + Imm

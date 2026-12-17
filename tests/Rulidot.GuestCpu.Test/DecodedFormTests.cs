@@ -52,10 +52,9 @@ public unsafe class DecodedFormTests
     }
 
     /// <summary>
-    /// The interpreter of an engine that makes no blocks has three ways through the decoded forms: the loop that
-    /// every engine has, the loop whose forms have their own jumps, and the forms as methods that jump to one
-    /// another (the last two made from the first: LoopSourceTests). Each leaves what the instructions' words leave,
-    /// on random instructions of every kind and on random words.
+    /// The interpreter of an engine that makes no blocks has two ways through the decoded forms: the loop that
+    /// every engine has, and the forms as methods that jump to one another (made from the loop: LoopSourceTests).
+    /// Each leaves what the instructions' words leave, on random instructions of every kind and on random words.
     /// </summary>
     [Theory]
     [InlineData(false, false)]
@@ -65,24 +64,24 @@ public unsafe class DecodedFormTests
     {
         Assert.SkipUnless(CpuEngine.AloneSupported, "the guest CPU engine needs a 64-bit process");
         const int Seed = 60614, Tests = 40_000, Chunk = 1000;
-        List<string> Of(int decodedPages, bool ownJumps, bool threaded)
+        List<string> Of(int decodedPages, bool ownJumps)
         {
             using var cases = new FuzzCases(Seed, vectorsOnly: vectors, backend: CpuBackend.None)
             {
-                AnyWord = anyWord, RandomFpcr = true, DecodedPages = decodedPages, OwnJumps = ownJumps, Threaded = threaded,
+                AnyWord = anyWord, RandomFpcr = true, DecodedPages = decodedPages, OwnJumps = ownJumps,
             };
             return cases.Digests(Tests, Chunk, lazyFlags: false, own: true);
         }
-        var expected = Of(0, ownJumps: false, threaded: false);
-        (string Name, bool OwnJumps, bool Threaded)[] loops =
+        var expected = Of(0, ownJumps: false);
+        (string Name, bool OwnJumps)[] loops =
         [
-            ("the loop", false, false), ("the loop whose forms have their own jumps", true, false),
-            // (where the runtime makes no jump of a form's call of the next, this is the loop before it once more)
-            ("the forms as methods", true, true),
+            ("the loop", false),
+            // (where the runtime makes no jump of a form's call of the next, this is the loop once more)
+            ("the forms as methods", true),
         ];
-        foreach (var (name, ownJumps, threaded) in loops)
+        foreach (var (name, ownJumps) in loops)
         {
-            var digests = Of(-1, ownJumps, threaded);
+            var digests = Of(-1, ownJumps);
             Assert.Equal(expected.Count, digests.Count);
             for (int i = 0; i < digests.Count; i++)
                 Assert.True(expected[i] == digests[i], $"tests {i * Chunk} to {(i + 1) * Chunk - 1} of seed {Seed} give another result by {name} than from their words");

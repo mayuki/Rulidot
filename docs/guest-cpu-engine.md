@@ -2250,7 +2250,8 @@ not an ORR of the zero register); what a form does not cover stays undecoded.
   `CpuEngine.Interpreter.Alone.g.cs` from `Loop` and fails when the file is not what `Loop` makes. With all
   195 forms that go on to a next instruction the method was more than the JIT optimizes (it fell back to
   unoptimized code, three times slower), and with its many ways back the tiers compiled it ten times, so it
-  is compiled once, with full optimization. `RULIDOT_CPU_OWN_JUMPS=0` runs the one loop, to compare.
+  is compiled once, with full optimization. (`LoopAlone` is no more: the forms as methods, below, took its
+  place, and `RULIDOT_CPU_OWN_JUMPS=0` runs the one loop, to compare.)
 - **The loop is where its op is.** The loop went by where the instruction is in the host's memory and worked
   out the op's place from that at every instruction, with what it added to get there, which the host had no
   register for, read from the stack each time. Now the op is where the loop is and the next instruction's is the
@@ -2464,7 +2465,7 @@ method had it on the stack, and the host has a jump of its own to predict at eac
   decoder asks for it and has a form compiled then if it is not; nearly always it is, on the other thread.
 - *A jump is the JIT's choice.* Where it is not made every instruction would be a frame on the stack. The
   engine asks once (`FormsJump`: whether the stack is where it was behind a row of 64 forms) and runs
-  `LoopAlone` where they call. A form whose method has a local's address taken ends in a call (UMULH and SMULH
+  `LoopAlone` where they call (now `Loop`: `LoopAlone` is no more). A form whose method has a local's address taken ends in a call (UMULH and SMULH
   had the product's low half so: they call a method for it now); the JIT's listing has every one of the 209
   end in a jump. And the forms come back to their caller every 8,192 instructions, which bounds the stack
   whatever a form does, and is where the runtime can stop the thread: in a row of jumps it has no place to.
@@ -2482,8 +2483,13 @@ build differed by a tenth that day (the least of four, and of two for Debian):
 What the programs print is the same (each one's digest), with one CPU and with two, and on CIL, whose first
 tier is `Loop` as before.
 
-**Checked.** `EveryLoopOfAnEngineThatMakesNoBlocksRunsWhatTheWordsDo`: the three loops of such an engine (the
-loop, the one whose forms have their own jumps, the forms as methods) leave what the instructions' words
+**`LoopAlone` taken out.** The forms as methods were faster than `LoopAlone` everywhere they were measured, so
+the loop with its own jumps, its file (`CpuEngine.Interpreter.Alone.g.cs`) and `RULIDOT_CPU_THREADED` are no
+more. An engine that makes no blocks runs the forms as methods, and `Loop` where the runtime's JIT makes no jump
+of a form's call (`FormsJump`) or with `RULIDOT_CPU_OWN_JUMPS=0`.
+
+**Checked.** `EveryLoopOfAnEngineThatMakesNoBlocksRunsWhatTheWordsDo`: the loops of such an engine (the loop,
+the one whose forms had their own jumps while it was, the forms as methods) leave what the instructions' words
 leave, on 40,000 random tests each of instructions, of any word and of the SIMD class (a form changed by hand
 fails it); `TheFormsJumpToOneAnotherHere`; the engine's tests (386, of which 171 are for hosts that this one is
 not) and the kernel's `GuestCpuTests`.

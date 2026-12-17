@@ -67,28 +67,26 @@ public sealed unsafe partial class CpuEngine
 
     /// <summary>
     /// The loops are compiled before they first run, on another thread: the runtime's JIT takes some fifteen
-    /// milliseconds for <see cref="Loop"/> and a hundred for <see cref="LoopAlone"/>, which the guest's first
-    /// instruction would otherwise wait for (and, where blocks are machine code, the first instruction that the
-    /// interpreter is asked for). An engine is made while the kernel boots.
+    /// milliseconds for <see cref="Loop"/>, and more for the forms as methods, which the guest's first instruction
+    /// would otherwise wait for (and, where blocks are machine code, the first instruction that the interpreter
+    /// is asked for). An engine is made while the kernel boots.
     /// </summary>
-    /// <param name="alone">The engine makes no blocks: the loop of such an engine, and not the other, which it does not run.</param>
-    /// <param name="threaded">That loop is the forms as methods (CpuEngine.Interpreter.Threaded.cs).</param>
-    private static void CompileLoops(bool alone, bool threaded)
+    /// <param name="threaded">The engine makes no blocks and runs the forms as methods (CpuEngine.Interpreter.Threaded.cs), and not the loop, which it does not run.</param>
+    private static void CompileLoops(bool threaded)
     {
         if (Interlocked.Exchange(ref s_loopsAsked, 1) != 0) return;
-        ThreadPool.UnsafeQueueUserWorkItem(static which =>
+        ThreadPool.UnsafeQueueUserWorkItem(static threaded =>
         {
             try
             {
-                if (which == 2) CompileForms();
-                else if (which == 1) RuntimeHelpers.PrepareMethod(new LoopCode(LoopAlone).Method.MethodHandle);
-                if (which != 2) RuntimeHelpers.PrepareMethod(new LoopCode(Loop).Method.MethodHandle);
+                if (threaded) CompileForms();
+                else RuntimeHelpers.PrepareMethod(new LoopCode(Loop).Method.MethodHandle);
             }
             catch (Exception)
             {
                 // (a runtime that prepares nothing, or tells nothing of a method: the loops are compiled when they run)
             }
-        }, threaded ? 2 : alone ? 1 : 0, preferLocal: false);
+        }, threaded, preferLocal: false);
     }
 
     private bool _threaded; // (an engine that makes no blocks) the loop is the forms as methods
@@ -99,8 +97,8 @@ public sealed unsafe partial class CpuEngine
     private void StartOwn()
     {
         if (sizeof(Lap) > LapBytes) throw new InvalidOperationException("the interpreter's lap has outgrown its place in the engine's state");
-        _threaded = _alone && Opt.OwnJumps && Opt.Threaded && !Opt.FixedOffset && FormsJump();
-        if (!Opt.FixedOffset) CompileLoops(_alone && Opt.OwnJumps, _threaded);
+        _threaded = _alone && Opt.OwnJumps && !Opt.FixedOffset && FormsJump();
+        if (!Opt.FixedOffset) CompileLoops(_threaded);
         _own = _il is not null && Opt.IlInterpret && !Opt.FixedOffset;
         _whole = Opt.Complete && !Opt.FixedOffset;
         _tlbIndexMask = (long)(Opt.TlbEntries - 1) << 4;
@@ -453,15 +451,14 @@ public sealed unsafe partial class CpuEngine
             r->Id = page.Id;
         }
         lap.Left = count;
-        bool ownJumps = lap.Plain && Opt.OwnJumps, threaded = lap.Plain && _threaded;
+        bool threaded = lap.Plain && _threaded;
         fixed (byte* reached = heat)
         {
             lap.Heat = reached;
             while (true)
             {
-                // (an engine that makes no blocks: the forms as methods that jump to one another, CpuEngine.Interpreter.Threaded.cs,
-                // or the loop whose forms have their own jumps, CpuEngine.Interpreter.Alone.g.cs)
-                Why why = threaded ? LoopThreaded(x, state, at) : ownJumps ? LoopAlone(x, state, at) : Loop(x, state, at);
+                // (an engine that makes no blocks: the forms as methods that jump to one another, CpuEngine.Interpreter.Threaded.cs)
+                Why why = threaded ? LoopThreaded(x, state, at) : Loop(x, state, at);
                 if (why == Why.Decode)
                 {
                     uint word = *(uint*)lap.At;
@@ -571,7 +568,7 @@ public sealed unsafe partial class CpuEngine
     /// nothing, so that what it goes by stays in registers from one instruction to the next.
     /// </summary>
     /// <remarks>
-    /// Compiled once, with every optimization, as <see cref="LoopAlone"/> is. Left to the runtime's tiers it ran
+    /// Compiled once, with every optimization, as the forms as methods are. Left to the runtime's tiers it ran
     /// as code that is not optimized until the runtime got round to it, which is seconds into a boot (the runtime
     /// waits for a pause in methods called for the first time, and a kernel that boots has none), and that is
     /// when the first tier of blocks made as CIL runs most: every form was then several times as slow.

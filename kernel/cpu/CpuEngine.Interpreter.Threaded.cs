@@ -14,9 +14,8 @@ namespace Rulidot.GuestCpu;
 //
 // What an interpreter costs is the jumps by the next op's form that the host does not predict: a third of them
 // in real programs, each some twenty cycles, of which the way from the op to the jump's target is a part. Here
-// that way is one load and an addition; in the loops of one method (CpuEngine.Interpreter.cs,
-// CpuEngine.Interpreter.Alone.g.cs) it is two loads, an addition and the bounds of a table, and the forms share
-// what registers the method has.
+// that way is one load and an addition; in the loop of one method (CpuEngine.Interpreter.cs) it is two loads,
+// an addition and the bounds of a table, and the forms share what registers the method has.
 //
 // The forms' methods are made from the loop itself (CpuEngine.Interpreter.Threaded.g.cs, by
 // tests/Rulidot.GuestCpu.Test/LoopSourceTests.cs), so that they are no other forms than the loop's. What the
@@ -144,7 +143,7 @@ public sealed unsafe partial class CpuEngine
 
     /// <summary>
     /// The interpreter's loop for an engine that makes no blocks, by forms that jump to one another: as
-    /// <see cref="LoopAlone"/>, and where <see cref="FormsJump"/> says that they do.
+    /// <see cref="Loop"/>, and where <see cref="FormsJump"/> says that they do.
     /// </summary>
     [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]

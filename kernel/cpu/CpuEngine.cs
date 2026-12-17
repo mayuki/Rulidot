@@ -343,20 +343,13 @@ public sealed class CpuEngineOptions
     public int DecodedPages { get; init; } = int.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_DECODED_PAGES"), out int pages) && pages >= 0 ? pages : -1;
 
     /// <summary>
-    /// The interpreter of an engine that makes no blocks: whether the forms that run most end each in their own
-    /// jump by the next op's form (CpuEngine.Interpreter.Alone.g.cs), and not all in the one jump of the loop. A CPU
-    /// that predicts one jump with many targets badly gains by it (Zen 3: a third fewer branches mispredicted in
-    /// the shell's workload, and a sixth less time); <c>RULIDOT_CPU_OWN_JUMPS=0</c> is the one loop, to compare.
+    /// The interpreter of an engine that makes no blocks: whether its forms end each in their own jump to the next
+    /// op's form, as methods (CpuEngine.Interpreter.Threaded.cs), and not all in the one jump of the loop. That is
+    /// where the runtime's JIT makes a jump of such a call (the engine asks, and runs its loop of one method where
+    /// it does not). A CPU that predicts one jump with many targets badly gains by it;
+    /// <c>RULIDOT_CPU_OWN_JUMPS=0</c> is the one loop, to compare.
     /// </summary>
     public bool OwnJumps { get; init; } = Environment.GetEnvironmentVariable("RULIDOT_CPU_OWN_JUMPS") != "0";
-
-    /// <summary>
-    /// The interpreter of an engine that makes no blocks, with <see cref="OwnJumps"/>: its forms as methods that
-    /// end each in a jump to the next op's form (CpuEngine.Interpreter.Threaded.cs), where the runtime's JIT makes
-    /// a jump of such a call (the engine asks, and runs its loop of one method where it does not);
-    /// <c>RULIDOT_CPU_THREADED=0</c> is that loop, to compare.
-    /// </summary>
-    public bool Threaded { get; init; } = Environment.GetEnvironmentVariable("RULIDOT_CPU_THREADED") != "0";
 }
 
 /// <summary>
@@ -959,7 +952,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
 
     /// <summary>
     /// Whether an engine that makes no blocks runs its interpreter's forms as methods that jump to one another
-    /// here (<see cref="CpuEngineOptions.Threaded"/>, CpuEngine.Interpreter.Threaded.cs): where the runtime's JIT
+    /// here (<see cref="CpuEngineOptions.OwnJumps"/>, CpuEngine.Interpreter.Threaded.cs): where the runtime's JIT
     /// makes a jump of a call that a method ends in. Asked of the runtime once.
     /// </summary>
     public static bool ThreadedSupported => AloneSupported && FormsJump();
