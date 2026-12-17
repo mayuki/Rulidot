@@ -397,16 +397,22 @@ public sealed partial class ContainerService
     /// <param name="networks">The networks (to find the container's in); default: read now.</param>
     private ContainerInfo? TryInspect(string id, IReadOnlyList<NetworkInfo>? networks = null)
     {
-        if (!File.Exists(RecordPath(id))) return null;
-        ContainerRecord record;
-        try { record = RecordFile(id).Read(); }
-        catch (System.Text.Json.JsonException) { return null; }
-        if (record.Id.Length == 0) return null;
-        networks ??= _networks.ListFor(id);
-        if (record.State.Status is not (ContainerStatus.Running or ContainerStatus.Restarting)) return new ContainerInfo(record, record.State.Status, null, networks);
-        if (_running.ContainsKey(id) || _restarts.ContainsKey(id) || OwnerAlive(record.State)) return new ContainerInfo(record, record.State.Status, null, networks);
-        // The process that ran it ended (and its machine with it)
-        return new ContainerInfo(record, ContainerStatus.Exited, $"the process that ran it (pid {record.State.OwnerPid}) ended", networks);
+        // A run records its end before it leaves _running (and a restart is in _restarts before the record says it
+        // is restarting): a record that says running, read before the end of a run that is found nowhere after it, is
+        // read again, for the end that run recorded (its exit code, its restart count), not the record of its start
+        for (bool again = false; ; again = true)
+        {
+            if (!File.Exists(RecordPath(id))) return null;
+            ContainerRecord record;
+            try { record = RecordFile(id).Read(); }
+            catch (System.Text.Json.JsonException) { return null; }
+            if (record.Id.Length == 0) return null;
+            networks ??= _networks.ListFor(id);
+            if (record.State.Status is not (ContainerStatus.Running or ContainerStatus.Restarting)) return new ContainerInfo(record, record.State.Status, null, networks);
+            if (_running.ContainsKey(id) || _restarts.ContainsKey(id) || OwnerAlive(record.State)) return new ContainerInfo(record, record.State.Status, null, networks);
+            // The process that ran it ended (and its machine with it)
+            if (again) return new ContainerInfo(record, ContainerStatus.Exited, $"the process that ran it (pid {record.State.OwnerPid}) ended", networks);
+        }
     }
 
     /// <summary>A container's name and whether it runs (for its peers' networks), or null when it is gone.</summary>
@@ -1191,17 +1197,29 @@ public sealed partial class ContainerService
                 await WaitAsync(id, cancellationToken);
             return;
         }
-        // A restart that was to come is called off; one that has started is stopped
-        if (await CancelRestartAsync(id) || !_running.ContainsKey(id)) return;
-        var running = RequireRunningHere(id);
-        await MarkStoppedAsync(id, running, exitOnNext: true);
-        var record = RecordFile(id).Read();
-        var wait = timeout ?? TimeSpan.FromSeconds(record.Config.StopTimeoutSeconds);
-        try { await running.Sandbox.SignalAsync(record.Config.StopSignal, cancellationToken); }
-        catch (ContainerException) { }
-        if (!await ExitsWithinAsync(running, wait, cancellationToken)) await KillAsync(id, "SIGKILL", cancellationToken);
-        // Stopped once its end is recorded
-        if (running.Completion is { } completion) await completion.WaitAsync(cancellationToken);
+        // A restart that was to come is called off; a run that has started is stopped. A run that ends just then may
+        // have made its restart before it learned of the stop (ExitOnNext): that restart is called off in turn, or
+        // stopped once it has started
+        RunningContainer? stopped = null;
+        while (!await CancelRestartAsync(id))
+        {
+            if (_running.TryGetValue(id, out var running) && running != stopped)
+            {
+                stopped = running;
+                await MarkStoppedAsync(id, running, exitOnNext: true);
+                var record = RecordFile(id).Read();
+                var wait = timeout ?? TimeSpan.FromSeconds(record.Config.StopTimeoutSeconds);
+                try { await running.Sandbox.SignalAsync(record.Config.StopSignal, cancellationToken); }
+                catch (ContainerException) { }
+                if (!await ExitsWithinAsync(running, wait, cancellationToken)) await KillAsync(id, "SIGKILL", cancellationToken);
+                // Stopped once its end is recorded
+                if (running.Completion is { } completion) await completion.WaitAsync(cancellationToken);
+            }
+            else if (!_restarts.ContainsKey(id))
+            {
+                return;
+            }
+        }
     }
 
     internal async Task KillAsync(string id, string signal, CancellationToken cancellationToken)

@@ -246,11 +246,13 @@ public sealed class DockerApiTests(DockerApiFixture fixture) : IClassFixture<Doc
     public async Task RunsTerminalsAsDockerRunAndExecWithTtyDo()
     {
         await PullAsync();
-        // docker run -it: create with a terminal and its size, attach with stdin, start, resize
+        // docker run -it: create with a terminal and its size, attach with stdin, start, resize. The terminal echoes what
+        // is typed as it comes, so all that the program prints before it reads is printed before the size that the
+        // test waits for to type
         string id = await CreateAsync(new JsonObject
         {
             ["Image"] = Image,
-            ["Cmd"] = new JsonArray("sh", "-c", "stty size; tty; read line; echo got=$line; stty size; while true; do sleep 0.1; done"),
+            ["Cmd"] = new JsonArray("sh", "-c", "tty; stty size; read line; echo got=$line; stty size; while true; do sleep 0.1; done"),
             ["Tty"] = true,
             ["OpenStdin"] = true,
             ["StdinOnce"] = true,
@@ -275,8 +277,8 @@ public sealed class DockerApiTests(DockerApiFixture fixture) : IClassFixture<Doc
                 while (await attach.ReadAsync(rest, Token).AsTask().WaitAsync(TimeSpan.FromSeconds(30), Token) > 0) { }
             }
             string[] lines = text.ToString().Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
-            Assert.Equal("30 100", lines[0]);
-            Assert.StartsWith("/dev/pts/", lines[1]);
+            Assert.StartsWith("/dev/pts/", lines[0]);
+            Assert.Equal("30 100", lines[1]);
             Assert.Equal(["hi", "got=hi", "40 120"], lines[2..]);
             var (_, inspect) = await SendAsync(HttpMethod.Get, $"containers/{id}/json");
             Assert.True(inspect!["State"]!["Running"]!.GetValue<bool>());
@@ -362,14 +364,22 @@ public sealed class DockerApiTests(DockerApiFixture fixture) : IClassFixture<Doc
         Assert.Equal(2, inspect["State"]!["ExitCode"]!.GetValue<int>());
         Assert.Equal("unhealthy", inspect["State"]!["Health"]!["Status"]!.GetValue<string>());
 
-        long until = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1;
-        using var events = await _client.GetAsync($"events?since={since}&until={until}&filters={Uri.EscapeDataString($"{{\"container\":[\"{id}\"]}}")}", Token);
-        var actions = (await events.Content.ReadAsStringAsync(Token)).Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(line => JsonNode.Parse(line)!["Action"]!.GetValue<string>()).ToList();
+        // The die of a run that its restart policy started is told once the container's watch sees the run's end (it
+        // looks every 100 ms), which may be after the state says exited: the events so far are read until it is there
         string[] expected = ["create", "start", "health_status: unhealthy", "health_status: healthy", "die", "start", "die"];
-        int at = 0;
-        foreach (string action in actions) if (at < expected.Length && action == expected[at]) at++;
-        Assert.True(at == expected.Length, string.Join(", ", actions));
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (true)
+        {
+            string until = (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000m).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var events = await _client.GetAsync($"events?since={since}&until={until}&filters={Uri.EscapeDataString($"{{\"container\":[\"{id}\"]}}")}", Token);
+            var actions = (await events.Content.ReadAsStringAsync(Token)).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => JsonNode.Parse(line)!["Action"]!.GetValue<string>()).ToList();
+            int at = 0;
+            foreach (string action in actions) if (at < expected.Length && action == expected[at]) at++;
+            if (at == expected.Length) break;
+            Assert.True(DateTime.UtcNow < deadline, string.Join(", ", actions));
+            await Task.Delay(100, Token);
+        }
 
         // docker update --restart: the zeros the CLI sends for the resources are not changes
         var (updateStatus, updated) = await SendAsync(HttpMethod.Post, $"containers/{id}/update", new JsonObject
