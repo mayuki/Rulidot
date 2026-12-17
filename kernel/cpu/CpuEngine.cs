@@ -908,6 +908,24 @@ public sealed unsafe partial class CpuEngine : IDisposable
     // a few pages of it (an array of the pages was 8 MiB of every CPU's heap, all of it in use once FlushCode had
     // cleared it). The pages by their ids, from _firstPageId on: FlushCode lets those before go.
     private readonly uint* _slotWas;
+
+    /// <summary>
+    /// What the run loop found at a pc: the code, by where it is in the code cache, and the page it is of, by its id
+    /// (0: none). Valid while the page's slot holds that id; a block that goes takes its entry out (Invalidate),
+    /// and ids are not given again, so that nothing needs emptying when the code cache is (FlushCode). 16,384 of
+    /// them are 256 KiB, which a second-level cache of the host's can hold where the jump cache (8 MiB) is not held
+    /// (the guest's own work takes most of it in between), and find the code for nineteen of twenty questions that
+    /// the jump cache would: half of the run loop's questions in a compiler run. The page, its counts, its table,
+    /// its blocks and the block took 1.5 s of CPU in the .NET SDK's script, and 1.2 with this before them.
+    /// </summary>
+    private struct Found
+    {
+        public ulong Pc;
+        public uint Code, Page;
+    }
+
+    private const int FoundSize = 1 << 14;
+    private readonly Found* _found = (Found*)NativeMemory.AllocZeroed(FoundSize, (nuint)sizeof(Found));
     private PageCode[] _byId = new PageCode[256];
     private int _byIdCount;
     private uint _firstPageId = 1;
@@ -1622,6 +1640,16 @@ public sealed unsafe partial class CpuEngine : IDisposable
         {
             // (the engine alone: a slice ends where its budget does, or an interrupt waits)
             if (_whole && (budget <= 0 || **(uint**)(_state + SIrq) != 0)) return CpuExit.Stop;
+            // The code that the run loop found last at this pc's place (Found), while its page's slot holds the
+            // page: two lines, the slot's mostly in the caches, where the page, its counts, its table, its blocks
+            // and the block are five more of the heap, which they mostly do not hold here.
+            nint host;
+            Found* found = _found + (int)((pc >> 2) & (FoundSize - 1));
+            if (found->Pc == pc && found->Page != 0 && Slot((int)((pc >> 12) & (SlotCount - 1))) == found->Page)
+            {
+                host = (nint)(_code + found->Code);
+                goto enter;
+            }
             Block? block = LookupOrMake(pc);
             if (block is null)
             {
@@ -1642,7 +1670,14 @@ public sealed unsafe partial class CpuEngine : IDisposable
                 ExitWord = FirstWordOf(block);
                 return CpuExit.Unsupported;
             }
-            nint host = block.Entry;
+            host = block.Entry;
+            // (for the next time, and in the jump cache too, where generated code's indirect jumps find it: a twelfth
+            // fewer of them leave for the engine in a compiler run)
+            *found = new Found { Pc = pc, Code = (uint)((byte*)host - _code), Page = block.Page.Id };
+            byte* jc = _state + SJc + (long)((pc >> 2) & (JcSize - 1)) * JcEntry;
+            *(ulong*)jc = pc;
+            *(nint*)(jc + 8) = host;
+            *(uint*)(jc + 16) = block.Page.Id;
         enter:
             *(long*)(_state + SBudget) = budget;
             int reason = Arm ? EnterArm64(regs, host) : _vm is not null ? EnterVm(regs + RegsBias, host) : Map.Enter(regs + RegsBias, _state, (byte*)host, (byte*)Opt.FixedOffsetBase);
@@ -2125,6 +2160,12 @@ public sealed unsafe partial class CpuEngine : IDisposable
                 A.JmpTo(gone);
                 A.P = hot;
             }
+            // (and leaves what the run loop found, which it would enter, and the jump cache, where a jump of generated
+            // code that took it would leave by the way out: the run loop then finds the code as it is now)
+            Found* found = _found + (int)((b.Pc >> 2) & (FoundSize - 1));
+            if (found->Pc == b.Pc && _code + found->Code == (byte*)b.Entry) found->Page = 0;
+            byte* jc = _state + SJc + (long)((b.Pc >> 2) & (JcSize - 1)) * JcEntry;
+            if (*(ulong*)jc == b.Pc && *(nint*)(jc + 8) == b.Entry) *(ulong*)jc = ulong.MaxValue;
             int key = Key(b.Pc, b.Form);
             if (!(page.Dead ??= []).TryGetValue(key, out object? before)) page.Dead[key] = b;
             else if (before is Block one) page.Dead[key] = new List<Block> { one, b };
@@ -3082,6 +3123,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         Opt.Peers?.Remove(this);
         NativeMemory.Free(_ageSlot);
+        NativeMemory.Free(_found);
         NativeMemory.Free(_flushedAt);
         FreeSnapshots();
         FreeOwn();

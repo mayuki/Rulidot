@@ -988,9 +988,28 @@ Looked at for the same reason and found in order: no method of the engine is com
 its size (`DOTNET_JitDisasmSummary=1`: the loop is 17 KB of IL and FullOpts), and the loop is no faster with more
 locals tracked by the JIT (`DOTNET_JitMaxLocalsToTrack=0x10000`: the base shell's loop, md5sum and awk on the
 interpreter alone, 12.2 to 12.5 s, 1.4 to 1.5 s and 11.5 to 11.9 s as it is, 12.0 to 13.5 s, 1.4 to 1.6 s and 10.6
-to 11.1 s with it). What is left of finding a block is its six lines one behind another (the slot, the pages by
-their ids, the page, its table, its blocks, the block), 0.7 s in the script: fewer lines want a page's hot fields
-in one record that is not the runtime's to lay out.
+to 11.1 s with it). What was left of finding a block is the lines one behind another: the slot,
+the pages by their ids, the page, its counts, its table, its blocks, the block. 1.3 to 1.6 s of the CPU in the
+script, by `perf` (`RunBlocks`, `LookupOrMake`, `Lookup`, `BlockAt`, `PageAt`, `Refill`, `Heat`), and the run
+loop asks 7.1 M times. Half of those find code that the jump cache has (8 MiB, which generated code's indirect
+jumps go by): its entry is the pc, the code and the page's id, which is right while the page's slot holds that
+id, two lines where the page and what is behind it are five.
+
+- **The run loop asks a table of its own first** (`CpuEngine.Found`: what it found last at a pc's place, 16,384
+  entries of 16 bytes, the code as a place in the code cache), and fills it and the jump cache where it finds code
+  the long way. A block that goes takes its entries out of both; the ids of pages are not given again, so nothing
+  needs emptying when the code cache is. It answers nineteen of twenty of the questions that the jump cache
+  would (simulated: 4,096 entries nine of ten, 1,024 five of six). In the script the lines behind it took 1.49,
+  1.63, 1.59 and 1.29 s of CPU before (four runs of main) and 1.14 and 1.21 s with it; asking the jump cache itself
+  first took 1.25 to 1.29 s. Filling the jump cache from the run loop has a twelfth fewer of generated code's
+  indirect jumps leave for the engine (2.3 to 2.6 M), Node.js's script a twentieth (0.50 M to 0.47 M).
+- What it does not take away: its own line is not in the caches either, mostly (the guest's work between two
+  questions takes the host's second-level cache, 2 MiB here, for itself), and is about half of the run loop's
+  own samples, as the jump cache's line was. A run is as long as it was within what the runs differ by, as was to
+  be expected of 0.3 s of CPU in 45: the SDK's script, Node.js's (also on two CPUs) and the pages in Chromium print
+  the same as on main.
+- Tried and left: not asking the table where a way out has just found that the code at pc has none (a link to
+  code that is not made, an indirect jump that missed), which changed nothing that the profile could tell.
 
 ### Tested
 
