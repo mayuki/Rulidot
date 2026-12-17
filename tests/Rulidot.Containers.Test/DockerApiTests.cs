@@ -246,11 +246,13 @@ public sealed class DockerApiTests(DockerApiFixture fixture) : IClassFixture<Doc
     public async Task RunsTerminalsAsDockerRunAndExecWithTtyDo()
     {
         await PullAsync();
-        // docker run -it: create with a terminal and its size, attach with stdin, start, resize
+        // docker run -it: create with a terminal and its size, attach with stdin, start, resize. The terminal echoes what
+        // is typed as it comes, so all that the program prints before it reads is printed before the size that the
+        // test waits for to type
         string id = await CreateAsync(new JsonObject
         {
             ["Image"] = Image,
-            ["Cmd"] = new JsonArray("sh", "-c", "stty size; tty; read line; echo got=$line; stty size; while true; do sleep 0.1; done"),
+            ["Cmd"] = new JsonArray("sh", "-c", "tty; stty size; read line; echo got=$line; stty size; while true; do sleep 0.1; done"),
             ["Tty"] = true,
             ["OpenStdin"] = true,
             ["StdinOnce"] = true,
@@ -275,8 +277,8 @@ public sealed class DockerApiTests(DockerApiFixture fixture) : IClassFixture<Doc
                 while (await attach.ReadAsync(rest, Token).AsTask().WaitAsync(TimeSpan.FromSeconds(30), Token) > 0) { }
             }
             string[] lines = text.ToString().Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
-            Assert.Equal("30 100", lines[0]);
-            Assert.StartsWith("/dev/pts/", lines[1]);
+            Assert.StartsWith("/dev/pts/", lines[0]);
+            Assert.Equal("30 100", lines[1]);
             Assert.Equal(["hi", "got=hi", "40 120"], lines[2..]);
             var (_, inspect) = await SendAsync(HttpMethod.Get, $"containers/{id}/json");
             Assert.True(inspect!["State"]!["Running"]!.GetValue<bool>());
