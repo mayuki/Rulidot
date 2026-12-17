@@ -172,6 +172,21 @@ internal sealed class KernelPart
         Notes = Lines(TextNotes);
     }
 
+    /// <summary>
+    /// Something more that the part must know before the kernel runs, or the same again with another value: said
+    /// as an option is (<see cref="Start"/>).
+    /// </summary>
+    /// <exception cref="ArgumentException">The part has no such value of the option; the message is the part's.</exception>
+    public void Tell(string name, string value)
+    {
+        if (_instance is not { } instance) return;
+        lock (instance.Memory)
+        {
+            instance.Memory.Write(_words, [.. System.Text.Encoding.UTF8.GetBytes($"{name}={value}"), 0]);
+            if (_option!() != 0) throw new ArgumentException(instance.Memory.ReadCString(_words, PageSize), nameof(value));
+        }
+    }
+
     private const int PageSize = 4096;
 
     // (the lines of a kind: made by the part at the first, read out of the page one by one)

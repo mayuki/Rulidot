@@ -544,7 +544,7 @@ internal sealed unsafe partial class IlTranslator
                 if ((c & Fc.Reads) != 0) return true;
                 if ((c & Fc.Sets) != 0) return false;
                 if ((c & Fc.Unknown) != 0) return true;
-                if ((c & Fc.End) != 0) return !_opt.AbiFlags || (w & 0xFFE0001F) == 0xD4000001;
+                if ((c & Fc.End) != 0) return !_opt.AbiFlags || Translator.GoesOn(w);
                 if ((c & Fc.Jump) != 0)
                 {
                     if (_opt.AbiFlags && (w >> 31) != 0) return false; // BL
@@ -1391,6 +1391,12 @@ internal sealed unsafe partial class IlTranslator
                 SAddr(CpuEngine.SInfo2); LdX(rt); E(OpCodes.Stind_I8);
                 Exit(CpuEngine.ExitCode, _pc + 4, Now(_index + 1));
             }
+            return true;
+        }
+        if ((w & CpuEngine.MrsCounterMask) == CpuEngine.MrsCounter && _e.CounterLeaves)
+        {
+            // MRS of CNTVCT_EL0, a clock: the engine reads it into the register, whose number it is told
+            if (emit) Exit(CpuEngine.ExitCounter, _pc + 4, Now(_index + 1), info: rt);
             return true;
         }
         return SystemOp(w, emit);

@@ -164,6 +164,20 @@ fills a slot and checks every block. The SDK script stores into 104,000 pages of
 any store costs. A JIT in the guest that writes its code through one mapping and runs it through another, as .NET
 does, is covered because both mappings are the same page of memory.
 
+The other way round, code that is made from a page takes the page out of the write TLB, at whatever addresses the
+TLB holds it (`Protect`). The write TLB's entries are kept on chains by the page each is for (by 16 bits of the
+page's number; an entry goes on its page's chain when it is filled and stays until its place is filled for another
+page or the TLB is emptied), so a page's entries are found without a look at the others. It was a look at every
+filled entry: 3,300 of them a time, more than 65,000 times in the SDK script, whose guest makes code from pages
+it has just written, and that one loop was 4.1% of the script's samples on the host (2,025 of 49,225; 0.2% of
+Node.js's). With the chains the SDK script takes 40.6 s where it took 43.4 (the repository's build without
+`--precompile`, `ab.py`, four rounds in turns, medians: csc's three runs 0.88 to 0.93 of their time, `restore`,
+`build` and `build --no-incremental` 0.93 to 0.95), the engine makes as many blocks and sees as many stores into
+code as it did (1.34 M and 104,000 in a run of each build), and a fill of the write TLB costs what it did (osb's `touch`, `fault` and `mprotect`, eleven rounds in turns: within 3%). For one
+run of the script on two CPUs both were done, and the look at every entry found none that the chain had not;
+and `dotnet --version` runs in the guest on machine code, on two CPUs, with blocks as CIL, by the interpreter
+alone and on the arm64 back end on an emulated CPU.
+
 (Since the contract's version 5 the kernel says of a page that it wrote there itself, `kw_flush_icache`, and its
 flushes speak of mappings alone: no flush has a page compared any more. docs/process-start-performance.md, The
 kernel says which pages hold other code.)
@@ -782,8 +796,9 @@ the runs could tell.
   runs that Unicorn agreed with (also as a CPU among several runs them: `--shared`), and small programs for what
   the engine does where it stops: the budget, hand-backs, faults, the monitor, jumps to code not made yet (which
   leave once, for the block and the link together), code that changes (also where the
-  page changes and changes back between two looks at it), pages mapped anew, accesses in two pages that are not
-  neighbours in memory.
+  page changes and changes back between two looks at it, and where the page is in the write TLB at forty
+  addresses when code is made from it, in a TLB of 65,536 places and in one of 16: a store by any of them
+  afterwards is seen), pages mapped anew, accesses in two pages that are not neighbours in memory.
 - **Address spaces** (`AddressSpaceTests`): what one had in use comes back with it, and is not asked for again;
   a mapping the kernel changed while its address space was away is followed, for data and for code, and a page
   that is gone faults; code stored into from another address space, or written by the kernel with a flush of its
@@ -900,6 +915,13 @@ engine on Windows, above); `RULIDOT_CPU_SPACES` how many address spaces are reme
 `RULIDOT_CPU_SPACE_FIRST` and `RULIDOT_CPU_SPACE_TURNS` for how many turns a page is brought back without
 being asked for, at first and at most, and `RULIDOT_CPU_SPACE_ENTRIES` how many pages of a kind at most.
 `RULIDOT_CPU_BACKEND=il` has the engine make its blocks as CIL for the runtime's JIT (Blocks made as CIL, below).
+`RULIDOT_CPU_SYSCALLS=1` counts the guest's system calls by their number (`-v` prints the most frequent, and the
+counters have `systemCalls` and a `systemCall<number>` each); `RULIDOT_CPU_CLOCK=0` leaves the guest's counter a
+count of instructions whatever the host tells, so that the kernel's vDSO makes system calls for the time, and
+`RULIDOT_CPU_COUNTER_CALL=0` has x64 blocks leave for the engine at a read of the counter where they would call
+(The guest's clocks without a system call, below). `-v` also says how often the kernel had its CPU compute a
+CRC-32C and over how much (`CRC-32C for the kernel`; the counters `kernelCrc32cCalls` and `kernelCrc32cBytes`;
+The kernel's CRC-32C, below).
 
 ## Where the time went under kwemu, and why
 
@@ -1717,7 +1739,8 @@ interface (`include/kw_emu.h`), with none of kwemu's code read or copied:
   system register space and prints what does not trap: the ID registers that EL0 may read (all zero but
   MIDR_EL1, MPIDR_EL1, ID_AA64PFR0_EL1, ID_AA64DFR0_EL1, ID_AA64ISAR0_EL1 and ID_AA64MMFR0_EL1), CTR_EL0 and
   DCZID_EL0, a counter of a gigahertz that counts the guest's instructions (CNTVCT_EL0: a loop of 600,012
-  instructions moves it by as many, on kwemu and on the engine), TPIDRRO_EL0 as zero. The same program has an
+  instructions moves it by as many, on kwemu and on the engine; under the kernel it has since become the kernel's
+  clock: The guest's clocks without a system call, below), TPIDRRO_EL0 as zero. The same program has an
   atomic, an acquiring and an exclusive access at an odd address, a BRK and an undefined word: SIGBUS, SIGTRAP
   and SIGILL on both. Its output on the engine is kwemu's, line for line.
 - **An engine that makes no blocks** (`CpuBackend.None`, `RULIDOT_CPU_BACKEND=none`): the interpreter from one
@@ -2264,6 +2287,228 @@ forms of loads and stores save one register. On Linux four took what six took (e
 **Not known.** What the forms give on Windows: the listing is what was seen, and nothing ran there. On arm64
 nothing of it ran either: `CodeOf` reads the runtime's instructions there as they are in its source. Node.js
 and a browser, where a twentieth of the instructions are run from their words, were not measured.
+
+## The guest's clocks without a system call
+
+The kernel had no vDSO, so every `clock_gettime()`, `gettimeofday()` and `time()` of a C library was a system call:
+out of generated code, into the kernel, to the host for its clock, and back. On Linux proper those are a few
+instructions of the vDSO, which reads the processor's counter and computes with what the kernel last wrote beside it.
+Upstream has none because the counter that the guest can read, `CNTVCT_EL0`, counts kwemu's instructions (kwemu has no
+clock: it is a library without imports), and a vDSO needs the counter to be the kernel's own clock.
+
+**The counter is the kernel's clock now.** The kernel's clocksource is the host's monotonic clock
+(`WasiHost.MonotonicNs`: the runtime's `Stopwatch`, from where the machine started, plus what a restored snapshot
+adds). The host tells the kernel's CPU that clock as two numbers, a tick count of the stopwatch and what the clock
+read there (the part option `clock`, through the kernel like the others; again after a snapshot is loaded, where
+the clock goes on from the snapshot's), and the engine's counter is then
+floor((`Stopwatch.GetTimestamp()` − start) × 10⁹ / `Stopwatch.Frequency`) + offset: the same arithmetic on the same
+stopwatch, so a read by the guest and a read by the kernel are in the order they were made in, to the nanosecond,
+on every CPU of the machine (each CPU's engine is told the same two numbers). `CNTFRQ_EL0` says a gigahertz as it
+did. An engine that is told no clock counts instructions as before (`CpuEngine.Clock`; the engine's own tests and
+`eng/a64x` run so).
+
+**The contract's version 6** has the kernel ask whether that is so, `kw_counter_is_clock(cpu)`, when its CPU is made
+and again in a new instance of a snapshot, and **the kernel has arm64's vDSO** (`kernel/patches`, 0010;
+[../kernel/SOURCE.md](../kernel/SOURCE.md)): Linux's generic one, built as AArch64 code in the Wasm kernel's build,
+mapped into every process with the pages of its data (`[vvar]`, `[vdso]`, `AT_SYSINFO_EHDR`), with the names and the
+version that musl and glibc look up. Where the CPU's counter is no clock the vDSO's functions make the system call
+themselves. Time namespaces work by the generic code alone (a process in one with offsets reads its own clocks
+from the vDSO, checked with `unshare --time`). A snapshot keeps the vDSO's data like all memory; the restored
+machine's counter goes on from the snapshot's monotonic clock, and the kernel steps the realtime clock before any
+task runs, which writes the data anew.
+
+**How a read of the counter runs.** `MRS Xt, CNTVCT_EL0` had no translation and was the interpreter's, each
+time out of generated code and in again by way of the run loop. Where the counter is a clock:
+
+- x64 code on Linux calls the runtime's own function for the stopwatch's ticks from generated code
+  (`SystemNative_GetTimestamp` of libSystem.Native, found by name and checked once against the stopwatch; a stub
+  of the engine's puts the six registers by that System V lets a function change and computes the nanoseconds).
+  The instruction is a part of its block like any other.
+- Other generated code leaves at the instruction with it retired (`ExitCounter`), the engine writes the register,
+  and the next block is entered: arm64 code, x64 code on Windows and in a virtual machine, and blocks made as CIL.
+  It is a block's end for them, as an SVC is.
+- The interpreter reads the clock itself, and so does the guest's code unchanged in a virtual machine, where the
+  read traps as it did.
+
+**Measured** (4 cores of a Xeon at 2.1 GHz, family 6 model 207, in a virtual machine; Ubuntu 24.04, .NET 11.0.1;
+a host that others share, so the least of five runs each; `eng/a64x/bench/os/clockbench.c`, a loop of a million
+calls, glibc, static, in the base shell; "before" is the kernel and engine of the commit before):
+
+| | Before | Now | Now, leaving at the read (`RULIDOT_CPU_COUNTER_CALL=0`) | The host itself |
+|---|---|---|---|---|
+| `getppid` (a system call) | 184 ns | 161 ns | 155 ns | |
+| `clock_gettime(CLOCK_MONOTONIC)` | 197 ns | 51 ns | 86 ns | 26 ns |
+| `clock_gettime(CLOCK_REALTIME)` | 157 ns | 49 ns | 80 ns | |
+| `clock_gettime(CLOCK_BOOTTIME)` | 185 ns | 48 ns | 82 ns | |
+| `gettimeofday` | 167 ns | 49 ns | 80 ns | |
+| `clock_gettime(CLOCK_MONOTONIC_COARSE)` | 114 ns | 14 ns | 14 ns | 5 ns |
+| `clock_getres` | 111 ns | 11 ns | 10 ns | 4 ns |
+| `time()` | 114 ns | 19 ns | 18 ns | |
+| `clock_gettime(CLOCK_PROCESS_CPUTIME_ID)` (a system call still, as on any Linux) | 220 ns | 234 ns | 220 ns | |
+
+A read of the monotonic clock takes a quarter of what it did, and what is left is the host's own clock (26 ns
+here) and some 45 instructions of the vDSO's; a clock that needs no counter (the coarse ones, the resolution)
+takes a tenth. Leaving generated code for the read costs 35 ns more, which is what a way out and in costs
+(Leaving generated code, by what it costs). Blocks made as CIL: 171 ns before and 77 now (the coarse clock 76 and
+25). The interpreter alone gains nothing for a clock that needs the counter, 166 ns before and 183 now (the vDSO's
+instructions are more than a system call's, and it interprets each), and a fifth for the others (130 to 102).
+In turns with the build before (`ab.py`, `osb clock`, nine rounds): 0.17 of the time, and 0.33 and 0.43 in two
+series before generated code made the call itself. musl has `clock_gettime`, `gettimeofday` and `time()` from the
+vDSO's `__kernel_clock_gettime` (53, 56 and 52 ns in the same loop, built against Alpine's musl), and makes the
+system call for `clock_getres` (124 ns).
+
+**What it gives a program** depends on how often it asks, and the workloads that are measured here ask seldom
+(`RULIDOT_CPU_SYSCALLS=1`): the .NET SDK script makes 246,143 system calls, of which 89,095 are `clock_gettime`
+(the most frequent of all), and the Node.js script 68,658, of which 27,657. That is 0.01 to 0.02 s of a script
+that takes 40 s and more, which no run can show, and neither script takes another time (the Node.js script's steps in turns,
+eight rounds: their least times 0.85 to 1.03 of those before, on a host whose runs differ by more). A program that
+reads the clock all the time does gain: in Node.js `performance.now()` takes 284 to 305 ns a call where it took
+411 to 440, and `process.hrtime()` 225 to 341 for 356 to 568. Every `exec` maps two areas more, the data's four
+pages and the code's one. `fork`, `vfork` and the `exec` of the least program, in turns with the build before,
+gave ratios from 0.54 to 1.30 in three series on this host, slower in the first and faster in the other two,
+which is nothing that it could tell; with and without the vDSO on the same kernel (`kw.vdso=0`, five rounds in
+turns) a `fork` took 91 to 102 µs and 81 to 107.
+
+**Tested.** `VdsoTests` in `tests/Rulidot.Test`: the mappings and the auxiliary vector; a program without a C
+library, `tests/guest/vdsotest` (built by `eng/build-guest-vdsotest.sh`; the tests that need it are skipped
+without it), which finds the vDSO's functions as a C library does, reads every clock between two reads by the
+system call and the other way round, has several processes read the monotonic clock at the same time, and then
+has the kernel refuse `clock_gettime` and `gettimeofday` (a seccomp filter) and reads the clocks all the same; on
+machine code, as CIL and by the interpreter, on one CPU and several, and across a snapshot restored with another
+kind of engine. `kw.vdso=0` on the kernel's command line leaves the vDSO out. By hand: the same program and one
+with threads against glibc on Debian and against musl on Alpine, the arm64 back end on an emulated CPU, a time
+namespace. The engine's own tests have the counter as a clock on every back end, with NZCV kept across the read.
+Not run here, for want of the hosts: generated code in a virtual machine (KVM, the Windows Hypervisor Platform),
+Windows, an arm64 machine, and the guest's code unchanged on macOS and on Windows on Arm, where a read of the
+counter traps to the engine as it did and the engine answers with the clock.
+
+**A clock that went back, on arm64.** Run on a Mac with four CPUs, a clock read from the vDSO was now and then
+10 ms earlier than one read before it (in 9 of 20 runs). The vDSO's data is written under a sequence count with
+`smp_wmb()` between the count and the data, and the kernel for several CPUs had no barrier in it at all: its
+barriers were `atomic.fence`, which the optimizer of the kernel's build removes (`kernel/patches`, 0012;
+[../kernel/SOURCE.md](../kernel/SOURCE.md)). An x64 host orders stores by itself and never showed it. The barriers
+are atomic operations on the stack now, which stay; `VdsoTests` reads the clocks for four seconds on four CPUs
+besides, since the test of 0.3 s seldom met a write. Whether the Mac's runs are clean with this kernel is for
+the Mac to say: the barrier that was tried there was not this one.
+
+**What is left of it.** The read is a call of the host's clock, 26 ns of the 51. A processor's own counter
+(`RDTSC`; on an arm64 host the host's `CNTVCT_EL0`, which the guest's code unchanged could read with no trap at
+all) would be a few nanoseconds, but it is another clock than the host's stopwatch, at another frequency: the
+kernel's clocksource would have to be the CPU's counter then, with the frequency a part of the contract, and the
+engine would have to keep that counter in step with the host's clock across CPUs, pauses and snapshots. The call
+from generated code is made on Linux on x64 alone, the one place it could be run; Windows on x64 (by
+`QueryPerformanceCounter`, in Windows' convention) and the arm64 back end leave at the read until theirs are
+written and run there. The vDSO has no `getrandom` (which newer C libraries look for as `__kernel_getrandom`), and
+the signal trampoline stays the page of its own.
+
+## The kernel's CRC-32C
+
+The kernel is Wasm compiled to CIL. unkernel builds it without Wasm's SIMD, and Wasm has no instruction for a
+checksum or a cipher, so where another architecture gives Linux its processor's instructions (the CRC32C and AES
+instructions, a carry-less multiply, vectors for a checksum or for decompression), this kernel runs Linux's generic
+C. Whether that costs anything was the first thing to measure, on the workloads at hand, by sampling the host
+(`perf record -e cpu-clock` with `DOTNET_PerfMapEnabled=1`, where the kernel's functions have their own names;
+`eng/a64x/bench/os/kernel-samples.py` sorts the samples). Shares of all samples of a run:
+
+| | The kernel's functions | zstd | CRC | The network's checksums | Ciphers, random numbers |
+|---|---|---|---|---|---|
+| The .NET SDK script | 3.3% | 0.09% | 0 | 0 | 0 |
+| Node.js's script | 4.2% | 0.30% | 0 | 0 | 0.02% |
+| Debian booted to its shell | 9.6% | 4.67% | 0 | 0 | 0.04% |
+| Every file of the Debian image read, then 200 MiB of `/dev/urandom` | 33.1% | 9.70% | 0 | 0 | 13.27% |
+| 1.2 GB over TCP between the guest and the host | 12.2% | 0 | 0 | 0.53% | 0.03% |
+| Small files on the data disk (`ext4-work.sh`, below) | 46.3% | 2.92% | 30.30% | 0 | 0.09% |
+
+**What that says of each.**
+
+- *The network's checksums* are not computed: kwnet tells Linux that its device computes them
+  (`NETIF_F_HW_CSUM`, with segmentation, and received packets come marked as checked), and the host's network is
+  C# that has no wire to protect. What is left is the IPv4 header's (`ip_fast_csum`, 0.37%).
+- *Ciphers.* The kernel is configured with next to none (no IPsec, no WireGuard, no dm-crypt, no fscrypt, no kTLS);
+  TLS is the guest's user code, which the engine runs. The one cipher that runs is ChaCha20 for `/dev/urandom`
+  and `getrandom()`, at 354 MB/s: a program that reads random numbers in bulk would see it, and none of the
+  workloads does.
+- *Decompression.* The distro images are erofs compressed with zstd, and the kernel decompresses what it reads
+  from them, once for each page it keeps: 221 MB of files in 1.79 s, of which the decompressor's functions are a
+  fifth, some 570 MB/s in the kernel's code; 0.13 s of Debian's start; nothing a program that is running sees. A
+  decompressor on the host's side would be another design (the image's blocks decompressed by the host before the
+  kernel reads them, or an image converted when it is fetched), not a function replaced, and at most that 0.13 s.
+- *CRC-32C* is the one that costs: ext4 with metadata checksums (the data disk, a container's writable layer and
+  its volumes are that) computes it over every block of metadata it reads or changes, and its journal over every
+  block it logs. Linux's generic `crc32c()` is a table and a byte at a time, some 3 ns a byte as CIL, and where a
+  program makes, renames or removes many files it was two thirds of the kernel's time and three tenths of the
+  process's. (A first run, which had the shell make 5,000 files and rename each with an `mv` of its own beside a
+  tree copied in, had it at a fifth of the kernel's time and 7% of the process's: the figure in the patch's
+  message.)
+
+So the one thing done is CRC-32C, and by the processor's instruction for it, not by SIMD: x64 has had the `CRC32`
+instruction since SSE4.2, arm64 `CRC32CX`, and both compute this polynomial.
+
+**The contract's version 7** has the kernel ask its CPU: `kw_crc32c(crc, p, len)` is the CRC-32C of `len` bytes at
+`p` in the kernel's memory, continued from `crc`, with no inversion before or after, which is Linux's `crc32c()`.
+The kernel takes it by the hook every architecture with such an instruction uses (`CONFIG_CRC32_ARCH` and
+`lib/crc/wasm/crc32.h`, `kernel/patches` 0011; [../kernel/SOURCE.md](../kernel/SOURCE.md)), as arm64's kernel uses
+the CRC32C instructions of its CPU; a `crc32c()` of fewer than 16 bytes stays the table's (ext4 computes an inode's
+checksum in six calls, four of them of two bytes), and `crc32_le()` and `crc32_be()` stay generic, since nothing
+above computes them. It is a function of the kernel's CPU and not of the kernel's host because it is what a CPU
+has: the engine already computes the guest's own CRC32C instructions so, the contract has the version that a
+kernel and its CPU must agree on before anything runs, and the function needs nothing of a CPU's state, so every
+CPU of an SMP machine answers it, before its `kw_cpu_init()` too.
+
+The CPU's side is `Crc32c.Update` in `kernel/cpu`: `BitOperations.Crc32C` over eight bytes at a time, which the
+runtime's JIT makes the processor's instruction (on x64 SSE4.2's, which .NET 11 requires of a processor; on arm64
+where the processor has it) and the runtime computes itself where there is none. It was written from the
+definition of the checksum; Linux's own code for it is not in it. One stream: three streams joined by a carry-less
+multiply would be two or three times as fast on a long block, and what is left to gain is below.
+
+**Measured** (4 cores of a Xeon at 2.3 GHz, family 6 model 173, in a virtual machine; Ubuntu 24.04, .NET 11.0.1;
+`eng/a64x/bench/os/ext4-work.sh` on Debian's data disk, as root: 20,000 files of 100 bytes made in 200
+directories, all renamed, `/usr/share` and `/usr/lib` copied in, everything read again after the caches are
+dropped, everything removed, each step ended by `sync`; `ab.py`, nine rounds in turns with the build before,
+medians):
+
+| | Before | Now | | With the runtime's tiers off: before | now | |
+|---|---|---|---|---|---|---|
+| 20,000 files made | 1391 ms | 769 ms | 0.55 | 1233 ms | 565 ms | 0.46 |
+| renamed | 644 ms | 242 ms | 0.38 | 631 ms | 154 ms | 0.24 |
+| a tree of larger files copied in | 667 ms | 686 ms | 1.03 | 614 ms | 508 ms | 0.83 |
+| read again from the disk | 199 ms | 223 ms | 1.12 | 173 ms | 160 ms | 0.92 |
+| removed | 898 ms | 217 ms | 0.24 | 865 ms | 159 ms | 0.18 |
+
+The run asks for the CRC-32C of 720 MiB in 1.4 million calls, an average of 530 bytes: 2.1 s of the table before
+(2,065 of 6,825 samples at 999 a second) and 0.11 s of the instruction now (111 of 4,083), a twentieth. `crc32c`
+went from 30.3% of all samples to 2.7%, and the kernel's functions from 46% to 37%.
+
+The two steps that seem slower are the runtime's tiers, not the checksum. The kernel's functions are CIL that
+RyuJIT compiles twice, quickly at first and again when a function has run often, and in a run this short much of
+that falls into the steps themselves (the JIT is near a third of the samples). The steps before now end a second
+sooner, so the later ones run that much earlier in the process's life, on more code of the first tier. With
+tiered compilation off for both builds (`DOTNET_TieredCompilation=0`, seven rounds; the right half of the table)
+every step is faster than before, and the tree read again five times in one boot goes from 1.15 of the time
+before at the first reading to 1.00 at the fourth and 0.94 at the fifth.
+
+**What it gives a program** is what it does with files on ext4. Making, renaming and removing many files take a
+quarter to somewhat over a half of the time they took; reading and writing the contents of files gain nothing,
+since ext4 has no checksum of data; the SDK's and Node.js's scripts, which work in memory and over 9p, compute no
+CRC at all and take what they took.
+
+**Tested.** `KernelContractTests` in `tests/Rulidot.GuestCpu.Test` has the CPU's function against the definition
+bit by bit: the check value, every length to 300 at every alignment, blocks, a checksum continued, the last bytes
+of the kernel's memory, and a range outside it refused. `DeviceTests` in `tests/Rulidot.Test` has the kernel work
+on the data disk (whose file system e2fsprogs made, so the kernel checks e2fsprogs' checksums when it mounts it),
+then `e2fsck -fn` on the host check every checksum the kernel wrote (where e2fsprogs is installed), and another
+boot read it all again; with the CPU's function made wrong for long blocks alone, that test fails. By hand, with
+`e2fsck -fn` after each: the workload on four CPUs (each CPU's instance answers for what it runs), with blocks as
+CIL, by the interpreter alone, and on the arm64 back end on an emulated CPU. Not run here, for want of the hosts:
+Windows, an arm64 machine, macOS; the function is the same C# on all of them.
+
+**What is left of it, and of the rest.** The checksum is 2.7% of that workload now: three streams would halve
+it. The rest of the kernel's time there is ext4's own work on directories and inodes. Of what was measured and not
+done, decompression is the largest (a fifth of a cold read of an image, a twentieth of Debian's start), then
+`__multi3`, the 128-bit multiply of the compiler's library that the kernel's arithmetic calls (0.1 to 0.5%; the
+compiler from Wasm to CIL could make it `Math.BigMul`). And the runtime's JIT is a fifth to a half of every short run
+above, the kernel's functions compiled again in each process: what would take that away is the kernel's assembly
+compiled ahead of time, which is not a matter of the kernel's CPU.
 
 ## What is left
 
@@ -3315,6 +3560,18 @@ and `CORES`.
   browser), and `SPEEDOMETER=TREE eng/browser-bench/run.sh kwemu=rulidot engine=engine` runs the rounds and
   prints the table.
 - The tests: `dotnet run --project tests/Rulidot.GuestCpu.Test`, and `GuestCpuTests` in `tests/Rulidot.Test`.
+- The guest's clocks: `eng/a64x/bench/os/build.sh`, then `/b/clockbench.a64` in the guest (`--distro none --no-net
+  --mount eng/a64x/bench/os/out:/b:ro`), with `--append "console=hvc0 rdinit=/init kw.vdso=0"` for the kernel
+  without its vDSO and `RULIDOT_CPU_COUNTER_CALL=0` or `RULIDOT_CPU_CLOCK=0` in the environment for the other ways
+  of the engine; `eng/a64x/bench/os/ab.py` with `'/b/osb.a64 clock 2000000'` for two builds in turns;
+  `RULIDOT_CPU_SYSCALLS=1` with `-v` for how often a workload makes each system call; and
+  `eng/build-guest-vdsotest.sh` for the program of `VdsoTests`.
+- The kernel's CRC-32C: `eng/a64x/bench/os/build.sh`, then `sudo -n bash /b/ext4-work.sh /data/w` in the guest
+  (`--distro debian --mem 1024 --no-net --data FILE --mount eng/a64x/bench/os/out:/b:ro`; `-v` says how much was
+  checksummed), and `eng/a64x/bench/os/ab.py` with the same command for two builds in turns
+  (`DOTNET_TieredCompilation=0` in the environment for the runs without the runtime's tiers). Where a run's time
+  goes: `perf record -e cpu-clock` of the CLI with `DOTNET_PerfMapEnabled=1 DOTNET_EnableWriteXorExecute=0`, then
+  `eng/a64x/bench/os/kernel-samples.py perf.data`.
 - `eng/a64x` (README.md there): `--fuzz N` against Unicorn (`libunicorn.so.2` on `LD_LIBRARY_PATH`; `pip install
   unicorn` brings one), `--lockstep`, `--translate-all FILE` for the translator's speed, and the study's
   benchmarks (`bench/build.sh`, needs `gcc-aarch64-linux-gnu`).

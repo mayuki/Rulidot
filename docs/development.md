@@ -6,7 +6,7 @@
 - The repository already contains the compiled Linux kernel (`kernel/unkernel.wasm`) and its saved CIL assemblies (`kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll`), so you can build and run immediately without a C/LLVM toolchain.
 - Optional:
   - **OpenGL 3D on Windows:** run `eng/fetch-virglrenderer.ps1` (see [Linux GUI Apps](desktop.md#3d-acceleration-virglrenderer)).
-  - **Building the kernel from source (Linux):** clang 21+ with lld/LLVM tools, cmake, ninja, gcc, make, flex, bison, bc, m4, perl, python3, and Node.js (see [kernel/SOURCE.md](../kernel/SOURCE.md)).
+  - **Building the kernel from source (Linux):** clang 21+ (with the WebAssembly and AArch64 targets) with lld/LLVM tools, cmake, ninja, gcc, make, flex, bison, bc, m4, perl, python3, and Node.js (see [kernel/SOURCE.md](../kernel/SOURCE.md)).
 
 ## Repository Layout
 
@@ -44,7 +44,7 @@
 | `tests/Rulidot.Testcontainers.Test` | Testcontainers auto-start module initializer end-to-end tests |
 | `tests/Rulidot.Wayland.Test` | Wayland compositor unit tests against a scripted relay |
 | `tests/Rulidot.Desktop.Avalonia.Test` | Avalonia desktop window, popup, and input unit tests on Avalonia's headless platform |
-| `tests/guest` | Guest .NET test apps (runtime checks and ASP.NET Core app), built into `artifacts/guest` |
+| `tests/guest` | Guest .NET test apps (runtime checks and ASP.NET Core app), built into `artifacts/guest`, and `vdsotest`, a C program that checks the kernel's vDSO in the guest (`eng/build-guest-vdsotest.sh`) |
 | `samples/Rulidot.Aspire.Sample` | Aspire AppHost using `UseRulidotContainers()` (not in solution; requires Aspire CLI) |
 | `samples/Rulidot.Containers.AspireCheck` | Self-checking Aspire AppHost against `rulic daemon` (not in solution; requires Aspire & Docker CLIs) |
 | `samples/Rulidot.Samples.FileSystems` | Managed file system examples (in-memory tree with live log, directory cache, inter-VM wormhole) |
@@ -67,6 +67,8 @@ Notes on test coverage and environment-dependent tests:
 - Alpine and Debian integration tests download distro images on first run (skipped if offline).
 - The Aspire DCP integration test runs when the Aspire CLI's DCP is on `PATH` (or `RULIDOT_DCP_PATH`), and is skipped otherwise.
 - Guest .NET Native AOT tests require `eng/build-guest-aot.sh` first; the long-running guest SDK test requires `eng/fetch-guest-sdk.sh` and `dotnet test -- --explicit on`.
+- The vDSO tests that run a program in the guest (`VdsoTests`) require `eng/build-guest-vdsotest.sh` first (clang with lld, or `aarch64-linux-gnu-gcc`), and are skipped otherwise.
+- The data disk's checksum test (`DeviceTests.TheKernelsChecksumsOnTheDataDiskAreE2fsprogss`) also checks the image with the host's `e2fsck` where e2fsprogs is installed; without it the kernel's own checks are the test.
 - 3D GPU tests run only when `virglrenderer` has been fetched and host OpenGL is available.
 
 ## Updating or Rebuilding the Kernel

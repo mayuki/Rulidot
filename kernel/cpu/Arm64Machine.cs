@@ -247,7 +247,7 @@ internal sealed unsafe partial class Arm64Machine : IDisposable
         _cpu.Set(RegTtbr1, _ownGpa + PhysicalL0At);
         _cpu.Set(RegVbar, Physical + _ownGpa + Arm64Shim.vectors);
         _cpu.Set(RegCpacr, 3UL << 20);                              // FP and AdvSIMD for both
-        _cpu.Set(RegCntkctl, 0);                                    // (the guest's counter counts its instructions: reading it is the engine's to answer)
+        _cpu.Set(RegCntkctl, 0);                                    // (the guest's counter is the engine's to answer: its instructions, or the clock it was given)
         _cpu.Set(RegTpidrEl1, box);
         _cpu.Set(RegSpEl1, box + Scratch);
         _cpu.Set(RegPstate, El1);
