@@ -1,8 +1,8 @@
 using System.Net;
-using System.Security.Cryptography;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Rulidot.Containers.Store;
+using Rulidot.Host;
 
 namespace Rulidot.Containers;
 
@@ -85,14 +85,14 @@ public sealed partial class NetworkService
 
     internal NetworkService(string storeDirectory)
     {
-        _file = new StoreFile<NetworkFile>(Path.Combine(storeDirectory, "networks", "networks.json"), NetworkJson.Default.NetworkFile);
+        _file = new StoreFile<NetworkFile>(Path.Combine(storeDirectory, "networks", "networks.json"), StoreJson.Default.NetworkFile);
         if (!_file.Read().Networks.Any(n => n.Name == BridgeName))
             _file.UpdateAsync(file =>
             {
                 if (!file.Networks.Any(n => n.Name == BridgeName))
                     file.Networks.Insert(0, new NetworkRecord
                     {
-                        Id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
+                        Id = Convert.ToHexStringLower(HostRandom.GetBytes(32)),
                         Name = BridgeName,
                         Subnet = "172.17.0.0/16",
                         Gateway = "172.17.0.1",
@@ -150,7 +150,7 @@ public sealed partial class NetworkService
                 throw new FormatException($"gateway {options.Gateway} is not an address of {Format(net, mask)}");
             var record = new NetworkRecord
             {
-                Id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
+                Id = Convert.ToHexStringLower(HostRandom.GetBytes(32)),
                 Name = name,
                 Subnet = Format(net, mask),
                 Gateway = ToAddress(gateway).ToString(),
@@ -337,7 +337,3 @@ internal sealed class EndpointRecord
     [JsonPropertyName("ipAddress")] public string IPAddress { get; set; } = "";
     [JsonPropertyName("aliases")] public List<string> Aliases { get; set; } = [];
 }
-
-[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, WriteIndented = true)]
-[JsonSerializable(typeof(NetworkFile))]
-internal sealed partial class NetworkJson : JsonSerializerContext;

@@ -106,12 +106,6 @@ internal sealed class ContainerNamesFile
     [JsonPropertyName("names")] public Dictionary<string, string> Names { get; set; } = [];
 }
 
-[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, WriteIndented = true,
-    UseStringEnumConverter = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
-[JsonSerializable(typeof(ContainerRecord))]
-[JsonSerializable(typeof(ContainerNamesFile))]
-internal sealed partial class ContainerJson : JsonSerializerContext;
-
 /// <summary>A container's state and config at a moment.</summary>
 public sealed class ContainerInfo
 {

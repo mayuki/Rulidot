@@ -1,8 +1,8 @@
-using System.Security.Cryptography;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Rulidot.Containers.Sandboxes;
 using Rulidot.Containers.Store;
+using Rulidot.Host;
 
 namespace Rulidot.Containers;
 
@@ -41,7 +41,7 @@ public sealed partial class VolumeService
     internal Func<string, IReadOnlyList<string>> UsedBy { get; set; } = _ => [];
 
     private string VolumeDirectory(string name) => Path.Combine(_directory, name);
-    private StoreFile<VolumeRecord> RecordFile(string name) => new(Path.Combine(VolumeDirectory(name), "volume.json"), VolumeJson.Default.VolumeRecord);
+    private StoreFile<VolumeRecord> RecordFile(string name) => new(Path.Combine(VolumeDirectory(name), "volume.json"), StoreJson.Default.VolumeRecord);
     internal string DiskPath(string name) => Path.Combine(VolumeDirectory(name), "volume.img");
     internal string LockPath(string name) => Path.Combine(VolumeDirectory(name), "volume.lock");
 
@@ -51,7 +51,7 @@ public sealed partial class VolumeService
 
     internal async Task<VolumeInfo> CreateAsync(string? name, IReadOnlyDictionary<string, string>? labels, bool anonymous, CancellationToken cancellationToken)
     {
-        name ??= Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        name ??= Convert.ToHexStringLower(HostRandom.GetBytes(32));
         if (!NamePattern().IsMatch(name))
             throw new FormatException($"invalid volume name \"{name}\": only [a-zA-Z0-9][a-zA-Z0-9_.-] are allowed");
         if (Find(name) is { } existing) return existing;
@@ -146,7 +146,3 @@ internal sealed class VolumeRecord
     [JsonPropertyName("labels")] public Dictionary<string, string> Labels { get; set; } = [];
     [JsonPropertyName("anonymous")] public bool Anonymous { get; set; }
 }
-
-[JsonSourceGenerationOptions(WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
-[JsonSerializable(typeof(VolumeRecord))]
-internal sealed partial class VolumeJson : JsonSerializerContext;

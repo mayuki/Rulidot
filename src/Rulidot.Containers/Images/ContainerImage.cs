@@ -149,7 +149,3 @@ internal sealed record LayerRecord(
     [property: JsonPropertyName("size")] long Size,
     [property: JsonPropertyName("diffId")] string DiffId,
     [property: JsonPropertyName("unpackedSize")] long UnpackedSize);
-
-[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, WriteIndented = true)]
-[JsonSerializable(typeof(ImageIndexFile))]
-internal sealed partial class StoreJson : JsonSerializerContext;

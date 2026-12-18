@@ -1,11 +1,11 @@
 using System.Buffers.Binary;
 using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Rulidot.Containers.Images;
+using Rulidot.Host;
 
 namespace Rulidot.Containers.Sandboxes;
 
@@ -89,7 +89,9 @@ internal sealed class HelperExit
     [JsonPropertyName("signal")] public string? Signal { get; set; }
 }
 
-[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault)]
+// A context of its own, not the store's (StoreJson): a message is one line, not indented, and leaves out what is
+// default, not only what is null (its reader takes the line a byte at a time). Only the metadata, as the store's.
+[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault, GenerationMode = JsonSourceGenerationMode.Metadata)]
 [JsonSerializable(typeof(HelperRequest))]
 [JsonSerializable(typeof(HelperResponse))]
 [JsonSerializable(typeof(HelperExit))]
@@ -200,7 +202,7 @@ internal static class HelperPaths
     {
         string path = Path.Combine(storeDirectory, "run", id[..12] + ".sock");
         if (Encoding.UTF8.GetByteCount(path) < 100) return path;
-        string hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(storeDirectory)))[..12];
+        string hash = Convert.ToHexStringLower(ManagedSha256.HashData(Encoding.UTF8.GetBytes(storeDirectory)))[..12];
         return Path.Combine(Path.GetTempPath(), "rulidot-" + hash, id[..12] + ".sock");
     }
 

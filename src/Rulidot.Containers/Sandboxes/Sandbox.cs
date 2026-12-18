@@ -309,8 +309,7 @@ internal sealed class Sandbox : IAsyncDisposable
     /// <summary>The template of a sandbox with disks of these shapes, being read or made (<see cref="SandboxTemplates.GetAsync"/>), and its key.</summary>
     private static (string Key, Task<KernelSnapshot> Template) TemplateOf(SandboxTemplates templates, string kernel, SandboxOptions options, IBlockDevice[] shapes)
     {
-        var (agent, rulidoc) = Scripts.Value;
-        string key = SandboxTemplates.Key(kernel, options.MemoryMiB, options.Cpus, shapes, agent + "\0" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(rulidoc)));
+        string key = SandboxTemplates.Key(kernel, options.MemoryMiB, options.Cpus, shapes);
         return (key, templates.GetAsync(key, () => MakeTemplateAsync(kernel, options, shapes)));
     }
 
