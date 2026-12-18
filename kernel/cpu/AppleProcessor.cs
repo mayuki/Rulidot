@@ -382,6 +382,7 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
                 continue;
             }
             if (reason == ExitCanceled) { interrupt = true; continue; }
+            if (reason == ExitException && Written(exit->Syndrome, exit->PhysicalAddress)) continue;
             if (reason != ExitException || exit->Syndrome >> 26 != 0x16)
             {
                 Fail($"an exit of reason {reason}, syndrome {exit->Syndrome:x}, address {exit->VirtualAddress:x} ({exit->PhysicalAddress:x})");

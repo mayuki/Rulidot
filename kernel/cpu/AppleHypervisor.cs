@@ -26,7 +26,8 @@ internal static unsafe partial class AppleHypervisor
 
     // What the process's users of the virtual machine share, under the lock of the AppDomain (as what the CPUs of a
     // machine share, KernelCpu.Seat): { [how many users], the host's ranges that are mapped: where in the host's
-    // memory, and where in the machine's, how large, and how many users; which processors' ASIDs are taken }
+    // memory, and where in the machine's, how large, and how many users; which processors' ASIDs are taken; what is
+    // kept of each range's pages that the machine may not write (Watches) }
     private static object[]? Share
     {
         get => AppDomain.CurrentDomain.GetData(ShareKey) as object[];
@@ -105,7 +106,7 @@ internal static unsafe partial class AppleHypervisor
             }
             if (config != 0) os_release(config);
             if (result != 0) throw new InvalidOperationException(Refusal(result));
-            Share = [new long[] { 1 }, new Dictionary<nint, ulong[]>(), new bool[1 << 16 - AsidBits]];
+            Share = [new long[] { 1 }, new Dictionary<nint, ulong[]>(), new bool[1 << 16 - AsidBits], new Dictionary<nint, object[]>()];
         }
     }
 
@@ -295,8 +296,30 @@ internal static unsafe partial class AppleHypervisor
             if (Share is not { } share || !((Dictionary<nint, ulong[]>)share[1]).TryGetValue((nint)address, out ulong[]? range) || --range[2] != 0) return;
             hv_vm_unmap(range[0], (nuint)range[1]);
             ((Dictionary<nint, ulong[]>)share[1]).Remove((nint)address);
+            ((Dictionary<nint, object[]>)share[3]).Remove((nint)address);
         }
     }
+
+    /// <summary>
+    /// What the processors of a range that <see cref="Map"/> gave the virtual machine keep of its pages that the
+    /// machine may not write (AppleProcessor.Watch.cs): { a bit for each page of the host's, whether it is read-only
+    /// in the machine; whom to tell when the machine writes one all the same (each an action of the page's host
+    /// address) }. The array is the lock of both.
+    /// </summary>
+    public static object[] Watches(byte* address, ulong size)
+    {
+        lock (AppDomain.CurrentDomain)
+        {
+            var all = (Dictionary<nint, object[]>)Share![3];
+            if (!all.TryGetValue((nint)address, out object[]? watches))
+                all[(nint)address] = watches = [new ulong[(size / PageSize + 63) / 64], new List<Action<nint>>()];
+            return watches;
+        }
+    }
+
+    /// <summary>What the machine may do in a range of its physical addresses (whole pages of the host's): read 1, write 2, run 4.</summary>
+    [LibraryImport(Framework)]
+    public static partial int hv_vm_protect(ulong physical, nuint size, ulong flags);
 
     // ---- Hypervisor.framework ----
 

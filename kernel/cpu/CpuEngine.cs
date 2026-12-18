@@ -1037,7 +1037,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
         // (the guest's code as it is, in a virtual machine: then what is made here is an engine that makes no blocks)
         if (options.Hypervisor && UnchangedHost) StartUnchanged();
         bool il = options.Backend == CpuBackend.Il && !RunsUnchanged;
-        _alone = options.Backend == CpuBackend.None || RunsUnchanged;
+        // (unchanged, an engine makes blocks only for the stretches between the kernel's calls)
+        _alone = options.Backend == CpuBackend.None || (RunsUnchanged && !_stretching);
         _managed = il || _alone;
         if (_alone ? !AloneSupported : il ? !IlSupported : !Supports(options.HostArchitecture))
             throw new PlatformNotSupportedException(_alone ? "the guest CPU engine needs a 64-bit process" : il ? "blocks made as CIL need a 64-bit runtime that compiles dynamic methods" : $"the guest CPU engine can make no machine code in this process: {WhyNot(options.HostArchitecture)}");
@@ -1121,6 +1122,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         Monitor = null;
         InterruptWord = null;
         options.Peers?.Add(this);
+        if (_stretching) _apple!.Tell(WrittenTold);
     }
 
     /// <summary>
@@ -1296,6 +1298,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private void TakeAnnounced()
     {
         Volatile.Write(ref *(int*)(_state + SPoll), 0);
+        // (stores of the virtual machine's into pages of code: as stores of the engine's own, CpuEngine.Unchanged.cs)
+        if (_stretching) TakeWritten();
         bool all = Interlocked.Exchange(ref _announcedAll, false);
         while (_announced.TryDequeue(out nint page))
         {
@@ -2009,6 +2013,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
             SourcePage of = page.Of;
             if (!of.Compared || (Opt.FlushesTellContents && (of.ComparedAt < _flushedAllAt || of.ComparedAt < _flushedAt[vpage & 0xFFFF])))
             {
+                // (with stretches: read-only in the virtual machine before it is compared, so that no store of another
+                // CPU's comes in between unseen)
+                if (_stretching && (page.Count != 0 || of.Ops != 0)) _apple!.Watch(source);
                 Validate(of, source);
                 if ((page.Count != 0 || of.Ops != 0) && AddCodeSource(page)) Protect(source);
                 of.Compared = of.Protected;
@@ -2271,6 +2278,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
 
     private Block Make(ulong pc, PageCode page, Form form)
     {
+        // (with stretches: read-only in the virtual machine before the page is read, so that no store of another CPU's
+        // comes in between unseen)
+        if (_stretching) _apple!.Watch(page.Source);
         if (_il is null)
         {
             if (Arm) StepRegionArm64();
@@ -2672,6 +2682,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         // (the machine's page tables keep what the write TLB has let go of since: they are asked whatever it says)
         _vm?.WriteProtect(source);
+        // (the guest's code unchanged, with stretches on the engine's: the virtual machine may not write there either)
+        if (_stretching) _apple!.Watch(source);
         // (the entries on the page's chain, which are the few for pages with the same bits in their numbers)
         for (int at = _writeFirst[Bit(source)]; at != 0; at = _writeNext[at - 1])
         {
@@ -3054,7 +3066,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
             // (the guest's code as it is, in a virtual machine: what the processor has of the page's code goes. On
             // Windows on Arm the machine walks the guest's tables itself, and all it holds goes: not run yet there)
             if (_machine is not null) _machine.Clear(); else _apple!.FlushCode();
-            return;
+            // (and with stretches, what the engine has made of it)
+            if (!_stretching) return;
         }
         if (_bySource.TryGetValue((nint)page, out SourcePage? of))
         {
@@ -3087,6 +3100,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         FreeOwn();
         DisposeIl();
         Emulated?.Dispose();
+        if (_stretching) _apple?.Untell(WrittenTold);
         _apple?.Dispose();
         _machine?.Dispose();
         if (_vm is not null)

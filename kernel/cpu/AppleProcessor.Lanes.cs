@@ -127,6 +127,7 @@ internal sealed unsafe partial class AppleProcessor
                 continue;
             }
             if (reason == ExitCanceled) { lane[LaneInterrupt] = 1; continue; }
+            if (reason == ExitException && Written(exit->Syndrome, exit->PhysicalAddress)) continue;
             if (reason != ExitException || exit->Syndrome >> 26 != 0x16)
                 throw LaneFailure(lane, $"an exit of reason {reason}, syndrome {exit->Syndrome:x}, address {exit->VirtualAddress:x} ({exit->PhysicalAddress:x})");
             uint call = (uint)exit->Syndrome & 0xFFFF;
