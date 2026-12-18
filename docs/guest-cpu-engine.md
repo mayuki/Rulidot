@@ -2452,8 +2452,9 @@ method had it on the stack, and the host has a jump of its own to predict at eac
   them) from `Loop`'s forms, as it writes `LoopAlone`, and fails when the file is not what the loop makes. What
   the loop's forms share (`taken`, `other`, `on`, a page's end, the ways back) is methods of its own, `GoOn`
   first among them, which takes the pc it goes on at in the op's argument, in a register.
-- *Where a form's code is, the op says* (`Op.Form`, the code's distance from a base): one load and an addition
-  before the jump, where a table by the op's kind was two loads. The word an op was made from, which only the
+- *Where a form's code is, the op says* (`Op.Form`, the code's distance from a base): a load of it, one of the
+  base (from the lap, `Lap.Forms`, independent of the first: Compiled ahead of time, below) and an addition
+  before the jump, where a table by the op's kind was two loads one behind the other. The word an op was made from, which only the
   comparison with the page asks for, is in its place no more: a page's words are kept behind its ops (20 KiB a
   page where it was 16).
 - *The code itself.* The address the runtime gives for a method is of a few instructions of its own that jump
@@ -2503,6 +2504,42 @@ forms of loads and stores save one register. On Linux four took what six took (e
 **Not known.** What the forms give on Windows: the listing is what was seen, and nothing ran there. On arm64
 nothing of it ran either: `CodeOf` reads the runtime's instructions there as they are in its source. Node.js
 and a browser, where a twentieth of the instructions are run from their words, were not measured.
+
+**Compiled ahead of time** (Native AOT, the kernel linked into the executable: `eng/aot`, `eng/aot-rulic`). There the
+forms were the JIT's no more, and the interpreter alone took a third to a half again as long as with the JIT (the
+same sources on the same runtime, 10.0.16). `Form_Add64` was 207 bytes where the JIT makes 78:
+
+- The base that `Op.Form` counts from, and `GoOn`'s code, were static readonly fields, which the JIT, compiling a
+  form once the type is initialized, has as constants. Compiled ahead of time, a form read them from the type's
+  statics behind a check that its static constructor had run, and for the call into the runtime that the check
+  makes, rarely as it is taken, all but two of the 209 forms saved six registers and restored them before their
+  jump. They are in the lap now (`Lap.Forms`, `Lap.GoOn`), which `LoopThreaded` fills from those fields every
+  time it starts the forms, and a form reads them by the state as it reads the guest's registers.
+- A call through a function pointer there first looks whether the pointer is a "fat" one (a method with a
+  generic context), and the form kept the op on its stack across that branch, in a frame of its own. The call is
+  in a method of a type named `RawCalliHelper` now, out of whose methods the compiler leaves that look (the
+  framework's own way to ask for it, known by the type's name alone: ILCompiler's `IsFatPointerCandidate`). A
+  form's pointer is never fat (a static method, not generic); a compiler that did not know the name would make
+  the look again, and change nothing else.
+
+`Form_Add64` is 71 bytes now, the JIT's 75 (78 when it had the base as a constant), and the forms that
+save a register (`rbx`, or `rbp` for a frame) are the same 133 in both, four of which save one fewer compiled
+ahead of time. The interpreter alone, the Native AOT
+executable before and after and the JIT in turns (four rounds, the median of each workload's later runs):
+
+| | Native AOT before | Native AOT now | The JIT |
+|---|---|---|---|
+| A shell loop of 20,000 | 1.93 s | 1.51 s (0.78) | 1.53 s |
+| 4,000 reads of `/proc/uptime` | 0.64 s | 0.51 s (0.80) | 0.49 s |
+| `awk` of 30,000 lines | 1.00 s | 0.79 s (0.79) | 0.71 s |
+| `sort -r` of 20,000 | 0.64 s | 0.40 s (0.62) | 0.39 s |
+| `sha256sum` of 2 MiB | 0.34 s | 0.24 s (0.69) | 0.23 s |
+| `gzip` of 110 KB | 0.085 s | 0.060 s (0.71) | 0.060 s |
+
+On two CPUs (the SMP kernel) the same, 0.60 to 0.80 of the time. With the JIT the base's load costs nothing that
+the runs tell: the build before and after in turns, eight rounds, 0.99 to 1.02 in every workload. Guest code on
+machine code takes what it took (0.96 to 1.03): its interpreter of code that is not hot yet is `Loop`, one method,
+which the change does not touch.
 
 ## The guest's clocks without a system call
 

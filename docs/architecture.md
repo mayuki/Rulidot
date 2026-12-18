@@ -1725,9 +1725,9 @@ What such an executable does not do, and what the spike leaves open:
 - Machine code or the interpreter for the guest: the engine's blocks as CIL (`--cpu-engine il`) need the runtime's
   JIT. The engine's x64 back end asks for AVX2, LZCNT and BMI1, which code compiled ahead of time for the least
   x64 CPU answers with no, so the executable is built for x86-64-v3 (`IlcInstructionSet`) and does not start on
-  an older CPU. The interpreter alone (`--cpu-engine interpreter`) is slower here than where the JIT compiles the
-  same code, by a third to a half; why, and what a profile does for it, is under The profile of the linked
-  kernel, below.
+  an older CPU. The interpreter alone (`--cpu-engine interpreter`) runs as fast here as where the JIT compiles the
+  same code; it took a third to a half again as long, till its forms read nothing from static fields (The
+  interpreter's forms compiled ahead of time, below).
 - Tried on Linux x64 only: the base shell and Alpine with the network, a host directory, the data disk, a host
   command, stdin and exit status, a snapshot saved and resumed. Not tried: arm64, Windows and macOS, the
   graphics card and the desktop, .NET in the guest, and the test suites, which run the other builds.
@@ -1797,33 +1797,30 @@ all, four traces of 16 to 19 MiB, a profile of 680 KB.
   `--codegenopt JitDisasmSummary=1`), and 4,000 more had it and kept its branches' likelihoods while their weights
   were made consistent again after inlining ("Synthesized PGO", which is not a profile thrown away: the engine's
   `Loop`, `Interpret` and `Decode` are among them, `Decode` with the 9,929 calls that the run counted). Four fifths
-  of them are the kernel's (its functions and its engine). The executable is 0.3 MB larger (48.7 MB).
+  of them are the kernel's (its functions and its engine). The executable is 0.3 MB larger (48.6 MB).
 - What it changed, the executable without and with the profile in turns (medians, and the ratio of each pair of
   adjacent runs, median): the kernel's own work gains most, 1,000 `sh -c true` in 0.84 of the time (shorter in
   every one of ten pairs) and 50,000 reads of `/proc/uptime` in 0.93 (eight of ten); the guest's own code on
   machine code is as it was (a shell loop 1.00 to 1.02, `awk` 0.98 to 1.01, `sha256sum` 1.00, `gzip` 1.02; `sort`
   and `md5sum` 0.93 and 0.94, within what the runs differ by); `--distro none --no-net --exec true` from the
   process's start to its exit 94 ms for 95 (98 for 105 with the network, 25 runs each). The interpreter alone is
-  as it was (0.99 to 1.03 in every workload long enough to tell).
+  as it was (0.99 to 1.03 in every workload long enough to tell; so too with its forms as they are now, below).
 
-**Why the interpreter alone is slower here, and stays so with a profile.** In the build that the profile is made
-with (the same sources and runtime, and the runtime's JIT), the interpreter alone takes 0.64 to 0.77 of the
-Native AOT executable's time (four runs in turns: a shell loop 1.47 s to 1.93, `awk` 0.70 to 1.00, `sort` 0.40 to
-0.62, `sha256sum` 0.24 to 0.35), where guest code on machine code takes the same. The difference is in the forms
-(CpuEngine.Interpreter.Threaded.cs), which run once for every guest instruction. `Form_Add64` is 78 bytes of
-machine code from the JIT and 207 from the ahead-of-time compiler:
-
-- The JIT compiles a form when the engine's type has been initialized, and has `s_formsBase` (where the forms'
-  code is counted from) as a constant. Compiled ahead of time, the form reads it from the type's statics behind a
-  check that the type's static constructor has run, whose call into the runtime, rarely taken, is a call all the
-  same: the form saves six registers (the frame's among them) for it, and restores them before its jump to the next
-  form, where the JIT's form saves none.
-- A call through a function pointer looks first whether the pointer is a "fat" one (a method with a generic
-  context, which only such code has): a test and a branch before the jump.
-
-A profile changes neither (and has nothing of the forms, which are not counted). What would is the forms finding
-their base where the state is (as they find the guest's registers), not in a static field of a type with a static
-constructor: a change of the engine, and so of the kernel's saved assemblies, which is not made here.
+**The interpreter's forms compiled ahead of time.** In the build that the profile is made with (the same sources
+and runtime, and the runtime's JIT) the interpreter alone took 0.64 to 0.77 of the Native AOT executable's time,
+where guest code on machine code took the same in both. The difference was in the forms
+(CpuEngine.Interpreter.Threaded.cs), which run once for every guest instruction: `Form_Add64` was 207 bytes of
+machine code compiled ahead of time and 78 from the JIT. A form read where the forms' code is counted from, and
+`GoOn`'s code, from static readonly fields, which the JIT has as constants and code compiled ahead of time reads
+behind a check that the type's static constructor has run, whose call into the runtime, rarely taken, made 207
+of the 209 forms save six registers around their few instructions; and a call through a function pointer looked
+first whether the pointer was a "fat" one (a method with a generic context), keeping the op on the stack across
+that branch. A profile changed neither (and has nothing of the forms, which are not counted). The forms read
+both from the interpreter's lap now (`Lap.Forms`, `Lap.GoOn`, which `LoopThreaded` fills), and their call is in a
+type named `RawCalliHelper`, which the compiler makes no such look in: `Form_Add64` is 71 bytes, the JIT's 75,
+and the interpreter alone takes 0.62 to 0.80 of the time it took, as long as with the JIT, on one CPU and on two.
+The JIT's build takes what it took, and so does guest code on machine code. The details and the numbers are in
+[guest-cpu-engine.md](guest-cpu-engine.md) (The forms as methods that jump to one another: Compiled ahead of time).
 
 ## Performance
 
