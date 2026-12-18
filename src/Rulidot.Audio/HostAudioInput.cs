@@ -9,8 +9,9 @@ namespace Rulidot.Audio;
 /// docs/sound.md, Recording). The microphone is opened, on a thread of the source's own, when a guest program starts
 /// recording and closed when it stops: the system's recording indicator is on exactly while the guest records. The
 /// device's thread converts what it captures to the guest's format and rate into a ring, with the ratio corrected for
-/// the drift between the clocks, and the kernel's thread reads it as upstream's capture does: from 50 ms on, the oldest
-/// skipped past 200 ms. Until the device gives anything, and without one, the guest records silence.
+/// the drift between the clocks, and the kernel's thread reads it as upstream's capture does: from the target on
+/// (<see cref="HostAudioOptions.TargetLatency"/>), the oldest skipped past 200 ms. Until the device gives anything,
+/// and without one, the guest records silence.
 /// </summary>
 public sealed class HostAudioInput : ISoundSource, IAsyncDisposable, IDisposable
 {

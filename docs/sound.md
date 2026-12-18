@@ -1,8 +1,9 @@
 # Sound: the guest's sound card on the host's speakers and microphone
 
 This document is the design for sound in Rulidot: a guest program that plays through ALSA or OSS is heard on the
-host's speakers, and one that records hears the host's microphone. Nothing of it is built yet; the README's feature
-matrix says "Sound ❌ Not supported", and the host answers the kernel's sound probe `-ENODEV`.
+host's speakers, and one that records hears the host's microphone. Milestones 1 to 4 are built (see
+[Milestones](#milestones) for what ran where); the guest's side (milestone 5) and what is left open are in
+[TODO](#todo).
 
 ## In short
 
@@ -206,9 +207,10 @@ internal interface IAudioEndpoint : IDisposable
 }
 ```
 
-Every backend opens its device in the device's own format (on Windows the engine's mix format, `GetMixFormat`:
-float32, usually 48 kHz), not in the guest's: the conversion and the drift control are the converter's below, the
-same on every system ([why](#a-resampler-of-our-own)). A device that goes away (`AUDCLNT_E_DEVICE_INVALIDATED`, a
+Every backend opens a float32 stream that does not change with the guest's streams: WASAPI in the engine's mix
+format (`GetMixFormat`, usually 48 kHz), the others at 48 kHz stereo, which AudioQueue, the Pulse server or
+alsa-lib's `plug` converts to the device's own once and for all. The guest's format and the drift are the
+converter's below, the same on every system ([why](#a-resampler-of-our-own)). A device that goes away (`AUDCLNT_E_DEVICE_INVALIDATED`, a
 change of the default endpoint through `IMMNotificationClient`) is reopened on the new default; the guest notices
 nothing but a gap.
 
@@ -246,15 +248,20 @@ change to anything above it.
 
 `HostAudioOutput : ISoundSink, IAsyncDisposable`:
 
-- **Write** (kernel thread) copies the guest's bytes into a single-producer, single-consumer ring of guest-format
-  frames (`Volatile` head and tail; sized for a second of the largest format, 192 KiB) and returns what is queued:
-  the frames in the ring and in the resampler, plus the device's latency in the stream's frames. A full ring drops
-  the oldest frames, counted.
-- **OnStateChanged** (kernel thread) enqueues the change for the sink's control thread, which opens the device at
-  `open` or `prepare` (so that `start` finds it warm), primes at `start`, lets the ring play out at `drain`, empties
-  it at once at `stop` (`snd_pcm_drop`, an underrun, a close while running) and closes the device some seconds after
-  `close` (programs that open the card for every sound effect do not reopen the host's device each time). A format
-  change is a new stream: the ring is emptied and the converter reset.
+- **Write** (kernel thread) copies the guest's bytes into a single-producer, single-consumer ring (`Volatile` head
+  and tail; 256 KiB, more than a second of the largest format) and returns what is queued: the PCM in the ring
+  (counted exactly, without the records' headers) and in the resampler, plus the device's latency, in the stream's
+  frames. What does not fit is dropped and counted.
+- **OnStateChanged** (kernel thread) writes the change into the same ring as a record, in order with the PCM
+  (`PlaybackQueue`: the format, a start, a drain, a drop), and has the sink's control thread open the device at the
+  guest's `open` (so that `start` finds it warm). The device's thread primes at a start, plays the ring out at a
+  drain, and at a drop (`snd_pcm_drop`, an underrun, a close while running) skips everything before it at once: the
+  producer counts a drop before it writes its record, and the consumer, seeing the count ahead, skips up to the
+  record. The device is closed some seconds after the last `close` (programs that open the card for every sound
+  effect do not reopen the host's device each time). The ring is written only while a device runs: the control
+  thread opens the device, empties the ring, then lets the kernel's thread write and gives the new pump the stream
+  as it is then, so a pump never meets records of the time before it. What the guest plays while the device opens
+  (milliseconds, the first time and after an idle close) is dropped, and counted.
 - **Render** (the device's thread) takes frames from the ring, converts them to float (`U8`: `(x − 128) / 128`;
   `S16_LE`: `x / 32768`), maps the channels (mono to both, stereo to mono by the mean, stereo to more channels by
   the front pair) and resamples to the device's rate with a polyphase windowed-sinc filter (32 taps; 44.1 → 48 kHz
@@ -264,16 +271,20 @@ change to anything above it.
   the smoothed fill, limited to ±0.2 %, a pitch change of 3.5 cents that nobody hears and ten times the largest
   drift between two crystals. Without it a stream of a guest whose clock is 50 ppm faster than the device's would
   gain 180 ms an hour and finally drop; with it the fill stays put.
-- **Prime and underrun.** At `start`, and after an underrun, the output is silence until the ring holds the target,
-  so that one late tick does not become a crackle of tiny gaps. An empty ring while running is an underrun: counted,
-  and primed again.
+- **Prime and underrun.** At `start`, and after an underrun, the output is silence until the ring holds the target
+  (or the stream's drain is in it: a sound shorter than the target), so that one late tick does not become a crackle
+  of tiny gaps. An empty ring while running is an underrun: counted, and primed again.
+- **Cut back.** A queue four times its target and 100 ms more (a device that took nothing for a while, or a large
+  block at once, as a Pulse null sink does at its start) is cut back to the target by skipping its oldest PCM,
+  counted with the dropped frames: the drift control's 0.2 % would take minutes to shed a second. Its integral takes
+  only errors near the target, so that such a transient is not taken for a difference of the clocks.
 
 ### Recording
 
 `HostAudioInput : ISoundSource, IAsyncDisposable` is the reverse: the device's thread converts each captured period
 to the guest's format and rate (the same resampler, its ratio steered by the fill of this ring) and writes it into a
 ring; `Read` on the kernel thread copies whole frames out of it. As upstream's capture pacer, it starts giving
-frames once 50 ms are there and drops the oldest past 200 ms, so a guest that stalled does not hear the past. The
+frames once the target is there (`TargetLatency`, 40 ms by default) and drops the oldest past 200 ms, so a guest that stalled does not hear the past. The
 microphone is opened at the capture stream's `start` and closed at its `stop` or `close`: the operating system's
 recording indicator is on exactly while a guest program records.
 
@@ -367,8 +378,10 @@ converted, the header written at every stop and at disposal) and `SoundSinks.Cre
 `SoundSources.Silence`, `SoundSources.Tone(hertz, amplitude)` and `SoundSources.Wav(path)` (8- or 16-bit PCM,
 mixed to the stream's channels and resampled to its rate, once from the first recording on, then silence).
 `KernelOptions.Sound` and `LinuxMachineOptions.Sound` take the options (null, the default: no card);
-`LinuxMachine.Sound` is the `SoundDevice`: `Probed`, `Playback` and `Capture` (`SoundState`), `Statistics` and
-`CaptureStatistics`, and a `StateChanged` event raised off the kernel's thread.
+`LinuxMachine.Sound` is the `SoundDevice`: `Probed`, `HasCapture`, `Playback` and `Capture` (`SoundState`),
+`Statistics` and `CaptureStatistics`. (No event of its own: an application that wants the changes has its sink or
+source tell it.) `SoundSinks.Create` takes a `Func<ReadOnlySpan<byte>, SoundFormat, int>` (a span as a type argument,
+which .NET 9's `allows ref struct` permits), and `MonoSoundSource` is the base of a source of mono floats.
 
 In `Rulidot.Audio`:
 
@@ -388,7 +401,10 @@ public static class HostAudio
 public sealed record HostAudioOptions
 {
     public TimeSpan TargetLatency { get; init; } = TimeSpan.FromMilliseconds(40);
+    /// <summary>What failed: a device that cannot be opened, or one that went away.</summary>
     public Action<string>? Log { get; init; }
+    /// <summary>The devices opened, with their formats.</summary>
+    public Action<string>? Trace { get; init; }
 }
 ```
 
@@ -499,8 +515,8 @@ snapshots are of machines without one, and a restore keeps it so.
 ## Robustness, privacy and security
 
 - **The guest is untrusted.** Every address and length is checked against the guest's memory before a span is made;
-  lengths are taken in whole frames; an unknown event or format is ignored, not trusted. The rates and channel
-  counts a sink sees are within kwsnd's (8–48 kHz, 1–2 channels) because `SoundDevice` refuses others.
+  lengths are taken in whole frames; an unknown event or format is ignored, not trusted. A sink sees one or two
+  channels of `U8` or `S16_LE` at 1 to 384 kHz (kwsnd's are 8 to 48), because `SoundDevice` refuses others.
 - **The host's microphone** is never opened without `Input` (CLI `--sound-in`), and opened only while a guest stream
   records. On Windows the user's privacy settings can deny desktop apps the microphone; capture then fails to open
   and the guest records silence (logged once). On macOS the process needs the microphone permission: an app bundle
@@ -526,32 +542,53 @@ Chromium playing a video, for how much of a CPU each takes and whether `MaxLag` 
   `Read` with and without a running capture, partial answers from the source. The WAV sink and source (headers,
   conversion), the tone.
 - **Unit tests** of `Rulidot.Audio` (`tests/Rulidot.Audio.Test`) against a simulated device whose clock is a
-  parameter, without any audio hardware: the ring under concurrent use, the conversions, the resampler (a sine at
-  44.1 kHz to 48 kHz, its distortion below −80 dB), the drift controller settling with the device 100 ppm faster and
-  slower, prime and underrun, drain against drop, the queued frames reported. (The resampler's bound, a sine at
-  44.1 kHz to 48 kHz with its distortion below −60 dB, is checked there too.)
+  parameter, without any audio hardware: the ring under concurrent use, the conversions, the resampler (sines from
+  8, 44.1 and 48 kHz to 48 and 44.1 kHz, the error below −60 dB; a ratio changed every period without a jump), the
+  drift control holding the queue for ten simulated minutes with the device 150 ppm faster and slower, without an
+  underrun and the correction within 60 ppm of the difference, prime, drain, drop and underrun, the cut back, and
+  the sink and the source against a backend the test drives (the device opened at the guest's open and closed when
+  idle, one that cannot be opened, one that fails and is opened again, the microphone open only while recording).
 - **Integration tests** (`tests/Rulidot.Test/SoundTests.cs`), the base shell with a recording sink: a known pattern
   through `/dev/dsp` arrives byte for byte, with open, prepare (8,000 Hz, 1 channel, `U8`), start, drain and close,
   and takes its real time (a second of sound in 0.9–1.5 s); a tone recorded with `dd if=/dev/dsp` is not silence;
-  the same on two CPUs; a machine without `Sound` has no card (`/proc/asound/cards`, no `/dev/snd/pcmC0D0p`) and
-  boots as before; a snapshot taken while playing and restored
-  replays open, prepare and start to the new sink and goes on.
-- **By hand**, on Windows, Linux and macOS: Debian with `alsa-utils` (`speaker-test -c 2 -t sine`, `aplay`,
-  `arecord` and back), `mpv` playing a file, Chromium in the desktop app playing a video with its picture and sound
-  in step; a device unplugged while playing; an hour of playback with the drift adjustment and underruns logged.
+  the same on two CPUs; a machine without `Sound` has no card (no `/sys/class/sound/card0`, no
+  `/dev/snd/pcmC0D0p`; the kernel has no `/proc/asound`) and its log says `kwsnd: no host audio`; the card's long
+  name has the preferred rate; a snapshot taken while playing and restored replays open, prepare and start to the
+  new sink and goes on, and a machine without the card cannot resume it.
+- **Through a real audio system** (Linux, Ubuntu 24.04 in the container that runs the tests, PulseAudio 16.1 with a
+  null sink, the guest's base shell on the real kernel; not a test of the repository, since it needs the server):
+  - *Playback, Pulse.* Twenty seconds of a 440 Hz sine that the guest made with awk and played through `/dev/dsp`
+    (8 kHz `U8` mono), recorded from the sink's monitor with `parec`: 19.39 s of sound without a gap or a click
+    (the largest step between samples within the 8-bit quantisation of the sine), 99.9 % of the power at 440 Hz;
+    the kernel handed it over in 2,050 chunks with at most 12.4 ms of lag, no underrun; the queue held its target
+    and the correction settled at −400 ppm, this null sink's clock against the host's monotonic one. The null sink
+    took nothing for 0.63 s at its start, which the cut back took off the queue (5,029 frames).
+  - *Playback, ALSA* (alsa-lib's `pulse` plugin as `default`): five seconds the same, 5.01 s of sound without a gap,
+    the tone 100 % of the power, nothing dropped.
+  - *Recording, Pulse.* A 1 kHz sine played into the null sink at 10 ms latency while the guest recorded two
+    seconds with `dd if=/dev/dsp` from the sink's monitor (Pulse's default source): 404 of 16,402 frames silent (the
+    priming and the device's first period), the level as played (an RMS of 0.342 for 0.345), 99.6 % of the power at 1 kHz, the
+    correction at 0 ppm. (With the tone at Pulse's default latency of two seconds the monitor delivered in bursts
+    and the guest recorded two thirds silence: a source that bursty is the test's, not a microphone's.)
+  - *The CLI*: `--sound-wav` (a WAV of the guest's bytes), `--sound -v` through Pulse, `--sound-in=tone`.
+- **By hand, still to do** ([TODO](#todo)): WASAPI and AudioQueue, which are built and have never run; Debian with
+  `alsa-utils` (`speaker-test -c 2 -t sine`, `aplay`, `arecord`), `mpv` playing a file, Chromium in the desktop app
+  playing a video with its picture and sound in step; a device unplugged while playing; an hour of playback with
+  the drift correction and underruns logged; the guest's CPU time for decoding media.
 
 ## Milestones
 
 1. **The card.** `SoundDevice`, the options and `LinuxMachine.Sound`, the sinks and sources of `Rulidot.Host`, the
    CLI's `--sound=null`, `--sound-wav`, `--sound-in=tone` and `--sound-in-wav`, snapshots, the unit and integration
-   tests. Sound reaches a file and the tests, not yet the speakers.
+   tests. *Built and tested.*
 2. **Windows output.** `Rulidot.Audio` with the ring, the converter, the resampler and the drift control, and WASAPI
-   output; `--sound` in the CLI and the WPF desktop app; the timer resolution while a stream runs; the measurements
-   of [Performance](#performance).
-3. **Linux and macOS output.** Pulse (simple API), ALSA, AudioQueue; the Avalonia desktop app.
-4. **Recording.** WASAPI, AudioQueue, Pulse and ALSA capture; `--sound-in`.
+   output; `--sound` in the CLI and the WPF desktop app; the timer resolution while a stream runs (in `SoundDevice`,
+   so that every sink has it). *Built; WASAPI and the timer have not run on Windows yet.*
+3. **Linux and macOS output.** Pulse (simple API), ALSA, AudioQueue; the Avalonia desktop app. *Built; Pulse and
+   ALSA ran through a Pulse server (above), AudioQueue has not run on macOS yet.*
+4. **Recording.** WASAPI, AudioQueue, Pulse and ALSA capture; `--sound-in`. *Built; Pulse recording ran (above).*
 5. **The guest's side.** Permissions in the distro images, an `asound.conf` with `dmix`, `dsnoop` and `softvol` that
-   the desktop app installs, notes for PipeWire in [desktop.md](desktop.md).
+   the desktop app installs, notes for PipeWire in [desktop.md](desktop.md). *Not built.*
 6. **Later, if wanted.** virtio-snd ([below](#later-virtio-snd)), or a Pulse server on the host.
 
 ## Later: virtio-snd
@@ -577,10 +614,27 @@ whether kwsnd stays (two cards, `hw:0` and `hw:1`) or the host stops offering it
 - The resampler is `Rulidot.Audio`'s own, on every system and in both directions
   ([A resampler of our own](#a-resampler-of-our-own)).
 
-## Open questions
+## TODO
 
-- The distro images' device permissions and whether the guest's user is in `audio`.
-- Whether the timer resolution on Windows should rather come from a high-resolution waitable timer in the kernel's
-  idle wait, for all of the guest's timers.
-- Whether a host-side Pulse server (as WSLg's) is worth its size, against a sound server in the guest on top of
-  kwsnd or virtio-snd.
+What is open, to be done or decided (the open questions of the design among them):
+
+- **Run WASAPI on Windows** (x64 and arm64): playback and recording in the CLI and the WPF and Avalonia apps, a
+  device unplugged and the default device changed while playing (the device is reopened after an error; a change of
+  the default endpoint without an error, `IMMNotificationClient`, is not followed yet), the microphone denied by the
+  privacy settings, and whether a guest's 2 to 5 ms periods keep their time with `timeBeginPeriod(1)` (`MaxLag`,
+  underruns).
+- **Run AudioQueue on macOS**: playback and recording, the microphone permission of a command-line program and of
+  the Avalonia app's bundle (`NSMicrophoneUsageDescription`).
+- **The guest's side** (milestone 5): which group `/dev/snd/*` has in the distro images and whether their user is in
+  it; an `asound.conf` with `dmix`, `dsnoop` and `softvol` that the desktop app installs; whether alsa-lib's
+  `default` is `plug:hw:0` on both images; notes for PipeWire and PulseAudio in the guest.
+- **Media in the guest**: `mpv` and Chromium playing a video, their picture and sound in step, and the guest's CPU
+  time for decoding (Performance).
+- **An hour of playback** on real devices, with the drift correction and the underruns logged.
+- **The first milliseconds of a stream** while the device opens are dropped (the ring is written only while a device
+  runs): measure how much that is on each system, and keep the PCM meanwhile if it is audible.
+- **Decide**: whether the timer's resolution on Windows should come from a high-resolution waitable timer in the
+  kernel's idle wait (`CreateWaitableTimerExW` with `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`), for all of the guest's
+  timers.
+- **Decide**: whether a Pulse server on the host (as WSLg's) is worth its size, against a sound server in the guest
+  on top of kwsnd or virtio-snd; and whether virtio-snd ([Later](#later-virtio-snd)) is wanted.

@@ -18,8 +18,9 @@ Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/p
 |---|---|
 | `Rulidot` | `LinuxMachine`: boot Linux, run guest processes, mount directories or C# file systems, forward ports, add host commands and `/dev/*` devices, snapshot/restore |
 | `Rulidot.Kernel` | Linux kernel (`kernel/unkernel.wasm`, saved CIL assemblies) and AArch64 CPU engine; copied beside your app on build/publish (GPL-2.0) |
-| `Rulidot.Host` | Kernel host: WASI, task switcher, devices (block, vsock, 9P, network, virtio-gpu, balloon, rlcdev) |
+| `Rulidot.Host` | Kernel host: WASI, task switcher, devices (block, vsock, 9P, network, virtio-gpu, balloon, rlcdev, sound) |
 | `Rulidot.Runtime` | WebAssembly-to-CIL compiler and linear memory runtime |
+| `Rulidot.Audio` | The host's speakers and microphone for the guest's sound card: WASAPI, AudioQueue, PulseAudio or ALSA |
 | `Rulidot.Containers` | OCI container engine: images, registries, shared erofs layers, micro-VM sandboxes, volumes, networks |
 | `Rulidot.Containers.DockerApi` | Docker Engine API 1.48 server over `Rulidot.Containers` (with Testcontainers Ryuk emulation) |
 | `Rulidot.Aspire.Hosting` | Aspire without Docker: `builder.UseRulidotContainers()` runs AppHost containers in-process on Rulidot |
