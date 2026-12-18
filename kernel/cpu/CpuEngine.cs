@@ -450,7 +450,7 @@ public sealed class CpuEnginePeers
     internal void Announce(CpuEngine from, nint page)
     {
         Action<nint> self = from.Told;
-        foreach (Action<nint> tell in Volatile.Read(ref _told.Value)!)
+        foreach (Action<nint> tell in Volatile.Read(ref _told.Value!))
             if (tell != self) tell(page);
     }
 }
