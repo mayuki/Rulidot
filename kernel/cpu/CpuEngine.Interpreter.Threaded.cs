@@ -114,23 +114,28 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int FindForm(Kind kind)
     {
-        try
+        // (compiled ahead of time, the place a form has from its address is its code's: and a delegate's method is
+        // found by a table that the runtime makes of every method whose address the executable takes, some 5 ms)
+        if (RuntimeFeature.IsDynamicCodeSupported)
         {
-            FormCode?[]? codes = s_formCodes;
-            if (codes is null)
+            try
             {
-                codes = new FormCode?[256];
-                foreach (var (of, code) in FormMethods()) codes[(int)of] = code;
-                s_formCodes = codes;
+                FormCode?[]? codes = s_formCodes;
+                if (codes is null)
+                {
+                    codes = new FormCode?[256];
+                    foreach (var (of, code) in FormMethods()) codes[(int)of] = code;
+                    s_formCodes = codes;
+                }
+                RuntimeMethodHandle form = (codes[(int)kind] ?? LeftSlow).Method.MethodHandle;
+                RuntimeHelpers.PrepareMethod(form);
+                long from = CodeOf(form.GetFunctionPointer()) - s_formsBase;
+                if (from == (int)from) s_formAt[(int)kind] = (int)from;
             }
-            RuntimeMethodHandle form = (codes[(int)kind] ?? LeftSlow).Method.MethodHandle;
-            RuntimeHelpers.PrepareMethod(form);
-            long from = CodeOf(form.GetFunctionPointer()) - s_formsBase;
-            if (from == (int)from) s_formAt[(int)kind] = (int)from;
-        }
-        catch (Exception)
-        {
-            // (a runtime that prepares nothing, or tells nothing of a method: the place the form had is right as it is)
+            catch (Exception)
+            {
+                // (a runtime that prepares nothing, or tells nothing of a method: the place the form had is right as it is)
+            }
         }
         ((byte*)(s_formAt + 256))[(int)kind] = 1;
         return s_formAt[(int)kind];
@@ -388,6 +393,14 @@ public sealed unsafe partial class CpuEngine
     {
         foreach (var (kind, _) in FormMethods()) FormOf(kind);
         FormOf(Kind.Slow);
+        if (!RuntimeFeature.IsDynamicCodeSupported)
+        {
+            // Compiled ahead of time: nothing is to be compiled, and the address the runtime gives is the code's. A
+            // delegate's method is found by a table of every method whose address the executable takes, which the
+            // runtime makes the first time it is asked (some 5 ms, of a machine's start)
+            *s_goOn = CodeOf((nint)(delegate*<Op*, byte*, uint, int, Why>)&GoOn);
+            return;
+        }
         RuntimeMethodHandle goOn = new FormCode(GoOn).Method.MethodHandle;
         RuntimeHelpers.PrepareMethod(goOn);
         *s_goOn = CodeOf(goOn.GetFunctionPointer());

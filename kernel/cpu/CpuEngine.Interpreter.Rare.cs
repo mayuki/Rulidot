@@ -645,6 +645,10 @@ public sealed unsafe partial class CpuEngine
         if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64
             || System.Diagnostics.Stopwatch.Frequency != 1_000_000_000 || Environment.GetEnvironmentVariable("RULIDOT_CPU_COUNTER_CALL") == "0")
             return 0;
+        // Compiled ahead of time, the runtime's native part is linked into the executable, which does not export its
+        // functions: there is no library of it to load, and looking for one by its names took a fifth of a
+        // millisecond of every machine's start
+        if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported) return 0;
         try
         {
             if (!NativeLibrary.TryLoad("libSystem.Native", typeof(object).Assembly, null, out nint library)

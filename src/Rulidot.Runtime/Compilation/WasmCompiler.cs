@@ -129,8 +129,11 @@ public static partial class WasmCompiler
         var emitTime = sw.Elapsed;
         var stateType = emitted.State.CreateType();
         var classTypes = emitted.Classes.Select(c => c.CreateType()).ToArray();
+        emitted.Stubs?.CreateType();
+        var binding = (WasmBinding)Activator.CreateInstance(emitted.Binding.CreateType())!;
 
-        return new CompiledModule(module, stateType, classTypes, emitted.TypeIds, emitted.ImportDelegateTypes, emitted.Names, emitted.Registry, options.FunctionsPerClass)
+        return new CompiledModule(module, stateType, binding, emitted.TypeIds, emitted.Names, emitted.Registry, options.FunctionsPerClass,
+            classTypes, emitted.ImportDelegateTypes)
         {
             StaticImports = options.StaticImports ?? EmptyStaticImports,
             EmitTime = emitTime,
@@ -186,6 +189,8 @@ public static partial class WasmCompiler
         }
         emitted.State.CreateType();
         foreach (var c in emitted.Classes) c.CreateType();
+        emitted.Stubs?.CreateType();
+        emitted.Binding.CreateType();
         if (kept is null)
         {
             ab.Save(output);
@@ -273,8 +278,6 @@ public static partial class WasmCompiler
         var stateType = assembly.GetType(StateTypeName) ?? throw new InvalidDataException($"{name} has no {StateTypeName}");
         if (stateType.GetField(CompilationIdFieldName)?.GetRawConstantValue() as string != GetCompilationId(module))
             throw new InvalidDataException($"{name} was not compiled from this module by this build of the compiler");
-        var classes = new List<Type>();
-        for (int n = 0; assembly.GetType($"Wasm.F{n}") is { } c; n++) classes.Add(c);
 
         // Imports bound when the module was compiled (WasmCompilerOptions.StaticImports): the types are to be in
         // this very assembly, where the code calls them
@@ -289,13 +292,17 @@ public static partial class WasmCompiler
             }
         }
 
+        // The binding, which does what instantiation and the host ask of the code (the ID says it is this compiler's)
+        var binding = (WasmBinding)Activator.CreateInstance(assembly.GetType(BindingTypeName)
+            ?? throw new InvalidDataException($"{name} has no {BindingTypeName}"))!;
+
         var registry = new WasmTypeRegistry();
         var typeIds = module.Types.Select(registry.GetId).ToArray();
-        var importDelegateTypes = module.FunctionImports.Select(imp => CompilationContext.DelegateType(module.Types[imp.TypeIndex])).ToArray();
-        // (the functions' methods are not looked up here: the ID says the assembly is this module's, and
-        // CompiledModule.GetFunctionMethod finds the few that are asked for)
+        // (neither the functions' methods nor their classes are looked up here: the ID says the assembly is this
+        // module's, the binding does what an instance needs, and CompiledModule.GetFunctionMethod finds the few that
+        // are asked for)
         int perClass = stateType.GetField(FunctionsPerClassFieldName)?.GetRawConstantValue() is int recorded ? recorded : new WasmCompilerOptions().FunctionsPerClass;
-        return new CompiledModule(module, stateType, [.. classes], typeIds, importDelegateTypes, FunctionNames.Of(module), registry, perClass)
+        return new CompiledModule(module, stateType, binding, typeIds, FunctionNames.Of(module), registry, perClass)
         {
             StaticImports = staticImports,
             GuardedMemory = stateType.GetField(GuardedMemoryFieldName)?.GetRawConstantValue() is true,
@@ -390,7 +397,7 @@ public static partial class WasmCompiler
             .FirstOrDefault(a => a.Key == "Rulidot.CompilerSourceHash" && !string.IsNullOrEmpty(a.Value))?.Value
         ?? $"mvid:{typeof(WasmCompiler).Module.ModuleVersionId:N}";
 
-    private sealed record Emitted(TypeBuilder State, TypeBuilder[] Classes, int[] TypeIds, Type[] ImportDelegateTypes, FunctionNames Names, WasmTypeRegistry Registry, int SplitRegions);
+    private sealed record Emitted(TypeBuilder State, TypeBuilder[] Classes, TypeBuilder Binding, TypeBuilder? Stubs, int[] TypeIds, Type[] ImportDelegateTypes, FunctionNames Names, WasmTypeRegistry Registry, int SplitRegions);
 
     private static Emitted Emit(WasmModule module, AssemblyBuilder ab, WasmCompilerOptions options)
     {
@@ -409,7 +416,7 @@ public static partial class WasmCompiler
 
         var state = mb.DefineType(StateTypeName, mode == WasmStateMode.Static ? classAttrs
             : TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.Class | TypeAttributes.BeforeFieldInit);
-        if (mode != WasmStateMode.Static) state.DefineDefaultConstructor(MethodAttributes.Public);
+        var stateConstructor = mode != WasmStateMode.Static ? state.DefineDefaultConstructor(MethodAttributes.Public) : null;
         var importObjects = new Dictionary<string, FieldBuilder>(StringComparer.Ordinal);
         Type[] Signature(FuncType ft) => mode == WasmStateMode.Argument ? [.. CompilationContext.ParamTypes(ft), state] : CompilationContext.ParamTypes(ft);
         var memField = state.DefineField("Mem", typeof(byte*), staticField);
@@ -424,7 +431,7 @@ public static partial class WasmCompiler
         // The function table: its first entry's address for the code, and the table itself, which the field keeps
         // from being collected while the code can run
         var table = state.DefineField(TableFieldName, typeof(nint), staticField);
-        state.DefineField(TableOwnerFieldName, typeof(FunctionTable), staticField);
+        var tableOwner = state.DefineField(TableOwnerFieldName, typeof(FunctionTable), staticField);
         var passiveData = state.DefineField("PassiveData", typeof(byte[][]), staticField);
 
         var globals = new FieldBuilder[module.TotalGlobalCount];
@@ -435,13 +442,14 @@ public static partial class WasmCompiler
         var functions = new MethodBuilder[module.TotalFunctionCount];
         var names = FunctionNames.Of(module);
         var importDelegateTypes = new Type[module.ImportedFunctionCount];
+        var importFields = new FieldBuilder[module.ImportedFunctionCount];
         int fi = 0;
         foreach (var imp in module.FunctionImports)
         {
             var ft = module.Types[imp.TypeIndex];
             var delType = CompilationContext.DelegateType(ft);
             importDelegateTypes[fi] = delType;
-            var field = state.DefineField($"I{fi}", delType, staticField);
+            var field = importFields[fi] = state.DefineField($"I{fi}", delType, staticField);
             var wrapper = state.DefineMethod(names[fi], staticMethod, CompilationContext.ReturnType(ft), Signature(ft));
             var il = wrapper.GetILGenerator();
             if (options.StaticImports is { } statics && statics.TryGetValue(imp.Module, out Type? provider))
@@ -501,7 +509,7 @@ public static partial class WasmCompiler
         foreach (var segment in module.Elements)
             foreach (var item in segment.Items)
                 if (item.Kind == ConstExprKind.RefFunc) inTable.Add(item.Index);
-        EmitFill(state, functions, 0, module.ImportedFunctionCount, inTable);
+        var fills = new List<MethodBuilder> { EmitFill(state, functions, 0, module.ImportedFunctionCount, inTable) };
 
         // Function classes
         int defined = module.FunctionTypeIndices.Count;
@@ -551,10 +559,11 @@ public static partial class WasmCompiler
         }
         options.Progress?.Invoke(defined, defined);
 
-        foreach (var (tb, start, end) in classes) EmitFill(tb, functions, start, end, inTable);
+        foreach (var (tb, start, end) in classes) fills.Add(EmitFill(tb, functions, start, end, inTable));
 
         // For a host, which has the state object and not the functions' signatures with it: instance methods of
         // the state class that call the exports, and the start function, with the object they are called on
+        var entries = new Dictionary<string, MethodBuilder>(StringComparer.Ordinal);
         if (mode == WasmStateMode.Argument)
         {
             void Entry(string name, int funcIndex)
@@ -566,16 +575,19 @@ public static partial class WasmCompiler
                 il.Emit(OpCodes.Ldarg_0);
                 il.Emit(OpCodes.Call, functions[funcIndex]);
                 il.Emit(OpCodes.Ret);
+                entries[name] = entry;
             }
             var exported = new HashSet<string>(StringComparer.Ordinal);
             foreach (var export in module.Exports)
                 if (export.Kind == ExternalKind.Function && exported.Add(export.Name)) Entry(ExportMethodPrefix + export.Name, export.Index);
             if (module.StartFunction is { } start) Entry(StartMethodName, start);
         }
-        return new Emitted(state, [.. classes.Select(c => c.Type)], typeIds, importDelegateTypes, names, registry, regions);
+        var (binding, stubs) = EmitBinding(mb, module, options, new BindingParts(state, stateConstructor, memField, memSizeField, limits, table, tableOwner,
+            passiveData, globals, importFields, importDelegateTypes, importObjects, functions, fills, entries));
+        return new Emitted(state, [.. classes.Select(c => c.Type)], binding, stubs, typeIds, importDelegateTypes, names, registry, regions);
     }
 
-    private static void EmitFill(TypeBuilder type, MethodBuilder[] functions, int start, int end, HashSet<int> inTable)
+    private static MethodBuilder EmitFill(TypeBuilder type, MethodBuilder[] functions, int start, int end, HashSet<int> inTable)
     {
         var fill = type.DefineMethod(FillMethodName, MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
             typeof(void), [typeof(nint[])]);
@@ -589,6 +601,7 @@ public static partial class WasmCompiler
             il.Emit(OpCodes.Stelem_I);
         }
         il.Emit(OpCodes.Ret);
+        return fill;
     }
 }
 

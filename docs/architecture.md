@@ -93,6 +93,16 @@ WACS and the other existing compilers were not evaluated. They remain candidates
   are then methods of an object per instance, which the type's `Open()` gives. The SMP kernel is compiled so (see
   Several CPUs); the UP kernel, of which a machine has one instance, keeps the static fields, which are faster.
 - `Wasm.F{n}`: the Wasm functions as static methods, 2,048 per class. Method names come from the name section, so stack traces show kernel function names.
+- `Wasm.Binding`: the generated code's `WasmBinding`, which does what instantiation and a host ask of the code with
+  the state's fields and the functions' methods themselves: it makes the state object, sets the memory, an import
+  (a switch on its index, with the delegate checked to be of its type), a global (boxed), the table and the
+  passive data, fills the table's entry points, calls the start function, makes an export's delegate (`ldftn` and
+  the delegate's constructor) and clears the state for another instance. `WasmCompiler.Load` makes one, and
+  nothing of the generated types is looked up by name: by reflection, finding a field among a hundred by its name
+  and setting it, or invoking a method, was tens of microseconds each, compiled ahead of time above all, and most of
+  a kernel's instantiation (4 to 5 ms). `Wasm.Stub` is the class of the stubs for imports that a host does not
+  serve (`WasmImports.AddTrap`, `AddConstant`): an object holds the trap's message or the constant, and the class has
+  a method of each kind per delegate type, which the binding makes the import's delegate of.
 - The Wasm operand stack maps onto the CIL evaluation stack. Values are spilled to temporary locals only when a branch must drop extra operands.
 - Memory accesses, checked (`WasmCompilerOptions.GuardedMemory` off, the compiler's default): they compute
   `ea = (ulong)(uint)addr + offset`, compare it with `MemLimitN` and trap when out of bounds; nothing wraps around.
@@ -1351,10 +1361,22 @@ the result of its first program, and a restore of a snapshot 80 ms. Of those:
   kernel back for the next (Tear-down), and the next looked up the assembly's 14,000 methods by name anew. What is
   handed back now is the compiled module as it is bound (`CompiledModule.MarkReleased`, `KernelLoadContext`).
 - 5 ms (and 27 ms in a new process, where it was the first use of the expression compiler) were the stubs for
-  the fifty imports the host does not serve, compiled for every machine. They are made once for the process
-  (`ImportStubs`), and as IL written out, not as expression trees.
+  the fifty imports the host does not serve, compiled for every machine. They were made once for the process, and
+  as IL written out, not as expression trees; compiled ahead of time, where IL cannot be compiled, they were
+  expression trees after all, interpreted, and 2.5 ms of a container's start. The generated code's binding makes
+  them now (`Wasm.Stub`, above), with nothing compiled or interpreted.
 - 10 ms of a restore were its copy of the snapshot's memory where that is 24 MiB (a machine of 1 GiB: most of it
   the kernel's page structures). Several threads copy it now, a share of the chunks each (4 ms).
+- 7 ms of a container's start compiled ahead of time (Native AOT) were the kernel's instantiation by reflection:
+  from the template's load to `kw_resume`, 10.3 ms, of which the imports (and their stubs, interpreted) were 2.9,
+  the instance (fields found by their names and set, the fill invoked) 3.8, and the parts' exports and the rest
+  2.5. The generated code's binding does it now (`Wasm.Binding`, above): 3.1 ms, most of it the data segments'
+  copy into the memory and the snapshot's mapping. And the kernel's CPU engine no longer asks for its loops' and
+  forms' methods when there is nothing to compile, which had the runtime make a table of every method whose
+  address the executable takes (5 ms of CPU while the guest resumed); taking the machine apart is 3 ms less (its
+  state cleared by the binding). `rulic run --rm alpine:3.21 cat /etc/alpine-release`, in turns with the build
+  before (31 runs, two rounds): 98.7 and 95.1 ms before, 87.1 and 84.8 after; `redis:7-alpine` to its first
+  `PONG` (15 runs), 167.9 and 179.9 before, 159.0 and 171.4 after.
 
 What is left is the guest. Its kernel is at `/init` 27 ms after it is entered, of which 5 to 10 ms are the CPU
 engine's start (below). User space then takes 70 ms to the first program's result: the base's init and its

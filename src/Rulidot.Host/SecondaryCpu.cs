@@ -95,9 +95,7 @@ internal sealed class SecondaryCpu
             foreach (var import in compiled.Module.FunctionImports)
             {
                 if (imports.TryGetFunction(import.Module, import.Name, out _)) continue;
-                string name = $"{import.Module}.{import.Name}";
-                imports.AddFunction(import.Module, import.Name, ImportStubs.Throwing(compiled.Module.Types[import.TypeIndex],
-                    $"{name} on CPU {Number}, which only CPU 0's host serves"));
+                imports.AddTrap(import.Module, import.Name, $"unimplemented import {import.Module}.{import.Name} called on CPU {Number}, which only CPU 0's host serves");
             }
 
             var instance = WasmInstance.Instantiate(compiled, imports);
