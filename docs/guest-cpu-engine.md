@@ -3583,6 +3583,18 @@ virtual machine, `auto` says why in the log and the engine runs as ever; `requir
   stores the registers there and writes a word of its own. In the latency mode nothing of this leaves the machine.
 - Each side spins for 50 microseconds and then sleeps, and an idle guest takes no time of the host's. In the
   efficiency mode they do not spin: one sleeps while the other works.
+- In the efficiency mode a thread that runs the guest's code runs a virtual processor of its own instead, a lane
+  (`AppleProcessor.Lanes.cs`): a run is one exit, the HVC by which the code at EL1 parks once it has written its word,
+  and no thread is woken. A thread makes its lane at its first run (30 to 60 µs) and sets it up for the CPU's code
+  and box, again whenever it runs another CPU's; the lanes of a CPU run one at a time, and any of them goes on from
+  where another left, as the code at EL1 keeps nothing but what is in the box. Neither a thread's end nor the virtual
+  machine's gives a processor back, and none but its own thread can destroy it: a thread does as it ends, by a key of
+  its own (`pthread_key_create`) whose destructor is `hv_vcpu_destroy`. Lanes leave 16 of the 64 for the processors
+  of CPUs yet to be made (a busy guest has more threads than that, and a machine whose CPU had none would run without
+  the virtual machine); a thread that finds none for it hands its runs over to the CPU's processor, which keeps its
+  thread for that, and asks again a tenth of a second later.
+  `RULIDOT_CPU_HVF_LANES=0` has no lanes. [hypervisor-exits.md](hypervisor-exits.md) has how it came about, and what
+  else there is to make exits cheaper or fewer.
 - The page tables are made from the guest's as pages are asked for, in Arm's form, 15 neighbours with each. Each
   address space of the guest (16 of them, then the one that was away longest goes) keeps its tables and its ASID.
   The kernel does not say what changed in an address space that was not the CPU's, so when one comes back each of
@@ -3629,10 +3641,33 @@ Seconds in the base shell by the guest's clock, the best of three boots, one CPU
 
 So code that computes takes a third to a half of the machine code's time (but for `sha256sum`, which takes nearly as
 long), and a program that is new to the engine gains much, since nothing is made of it. A system call costs 0.2 µs for
-the engine's 0.1, and 5.7 in the efficiency mode, where two threads are woken for each: that mode is for guests that
-compute, or for hosts with no core to spare.
+the engine's 0.1, and 5.7 in the efficiency mode, where two threads were woken for each before it had lanes.
 
-**What was run**: the unit tests (`UnchangedTests`); the tests under the kernel with `RULIDOT_HYPERVISOR=auto` (three
+With lanes (the efficiency mode as it is now), milliseconds of the base shell's programs (`programs.sh base 3`: three
+rounds in one boot, the median), one CPU, on the same Mac; the same output from each:
+
+| | `jit` | latency | efficiency, handed over | efficiency, lanes |
+|---|---|---|---|---|
+| `dd`, 200,000 system calls | 20.4 | 47.1 | 1,100 | 170 |
+| `dd` to `dd` through a pipe | 12.6 | 28.8 | 468 | 75.9 |
+| Shell loop | 43.5 | 18.4 | 30.4 | 18.7 |
+| awk | 275 | 111 | 164 | 113 |
+| sort | 147 | 70.3 | 107 | 70.3 |
+| md5sum of 32 MiB through a pipe | 136 | 67.2 | 77.7 | 59.4 |
+| gzip | 78.2 | 33.2 | 43.0 | 33.0 |
+| 300 processes | 23.1 | 41.1 | 280 | 70.0 |
+| The process's CPU time (user and system), boot and all | 3.17 s | 3.22 s | 8.61 s | 2.74 s |
+
+On four CPUs, 200,000 system calls took 1,113 ms handed over and 169 with lanes, the pipe 279 and 47, 300 processes
+258 and 70, and the process's CPU time was 9.6 s and 3.3 s (the latency mode's 4.0 s, `jit`'s 4.0 s).
+
+A system call takes 0.8 µs with a lane, of which the exit is most, against the latency mode's 0.23; code that computes
+is as fast as in the latency mode; and the whole run takes less of the host's time than any other way, since no core
+waits and no thread is woken. The latency mode is for guests that make many system calls and a host with a core to
+spare; the efficiency mode for the rest.
+
+**What was run**: the unit tests (`UnchangedTests`, with lanes: a thread's runs by its own processor, runs by turns
+from a thread with one and a thread without, a hundred threads one after another, machines and CPUs at once); the tests under the kernel with `RULIDOT_HYPERVISOR=auto` (three
 failed that count the engine's blocks, of which there are none; those know of it since); programs on one CPU and on
 four in both modes against the engine's output (`UnchangedCodeTests`); CoreCLR's runtime checks ten times over on one,
 two and four CPUs in the latency mode and on one and four in the other; Alpine and Debian; snapshots taken with a virtual machine and restored
@@ -3640,8 +3675,9 @@ without one, and the other way. Not run: Node.js, a browser and the SDK's script
 macOS than 27; an application that is notarized; more than four CPUs.
 
 The finer knobs are in the environment: `RULIDOT_CPU_HVF_SPIN_US` (how long each side spins before it sleeps, 50),
-`RULIDOT_CPU_HVF_EARLY_US` (how long before the end of a slice a sleeping engine is woken, 15) and
-`RULIDOT_CPU_HVF_POLL_US` (with several CPUs, how often a slice looks for another CPU's interrupt, 30).
+`RULIDOT_CPU_HVF_EARLY_US` (how long before the end of a slice a sleeping engine is woken, 15),
+`RULIDOT_CPU_HVF_POLL_US` (with several CPUs, how often a slice looks for another CPU's interrupt, 30) and
+`RULIDOT_CPU_HVF_LANES` (0: the efficiency mode with no lanes).
 
 ## The guest's code unchanged on Windows on Arm
 

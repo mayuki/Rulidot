@@ -421,8 +421,12 @@ public sealed unsafe partial class CpuEngine
         }
     }
 
+    /// <summary>The virtual processor of Hypervisor.framework, where it runs the guest's code.</summary>
+    internal AppleProcessor? Apple => _apple;
+
     private string UnchangedReport => _machine is not null ? _machine.Report() + $"; {_unchangedSingle:N0} instructions by the interpreter" : $"[host] cpu: the guest's code ran unchanged in a virtual machine of Hypervisor.framework ({(Opt.HypervisorEfficiency ? "efficiency" : "latency")}): "
-        + $"{_apple!.Entries:N0} entries for {_unchangedSystemCalls:N0} system calls, {_unchangedFaults:N0} faults ({_faults:N0} the guest's) and {_apple.Interrupts:N0} interrupts; {_unchangedSingle:N0} instructions by the interpreter; "
+        + (_apple!.Laned ? $"{_apple.LaneRuns:N0} runs by the threads' own processors (set up {_apple.LaneSetUps:N0} times, {AppleHypervisor.LanesMade:N0} made in the process, {_apple.LaneRefusals:N0} refused) and the rest handed over; " : "")
+        + $"{_apple.Entries:N0} entries for {_unchangedSystemCalls:N0} system calls, {_unchangedFaults:N0} faults ({_faults:N0} the guest's) and {_apple.Interrupts:N0} interrupts; {_unchangedSingle:N0} instructions by the interpreter; "
         + $"{_tlbFills:N0} pages mapped for an access, {_unchangedAround:N0} around them and {_unchangedAhead:N0} before the guest asked again, {_unchangedCode:N0} with code new to the instruction cache; "
         + $"{_unchangedRechecked:N0} looked up again with their address space and {_unchangedGone:N0} found changed, the tables dropped {_unchangedDropped:N0} times; "
         + $"the engine slept {_apple.EngineSleeps:N0} times and the processor {_apple.ProcessorSleeps:N0}, {_apple.Stops:N0} stops of the timer, {_apple.Kicks:N0} kicks";
