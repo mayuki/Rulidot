@@ -81,6 +81,9 @@ public sealed unsafe partial class CpuEngine
             try
             {
                 if (which == 2) CompileForms();
+                // (compiled ahead of time there is nothing to compile, and a delegate's method is found by a table of
+                // every method whose address the executable takes, which the runtime makes when it is first asked)
+                else if (!RuntimeFeature.IsDynamicCodeSupported) return;
                 else if (which == 1) RuntimeHelpers.PrepareMethod(new LoopCode(LoopAlone).Method.MethodHandle);
                 if (which != 2) RuntimeHelpers.PrepareMethod(new LoopCode(Loop).Method.MethodHandle);
             }

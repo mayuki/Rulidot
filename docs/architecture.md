@@ -93,6 +93,16 @@ WACS and the other existing compilers were not evaluated. They remain candidates
   are then methods of an object per instance, which the type's `Open()` gives. The SMP kernel is compiled so (see
   Several CPUs); the UP kernel, of which a machine has one instance, keeps the static fields, which are faster.
 - `Wasm.F{n}`: the Wasm functions as static methods, 2,048 per class. Method names come from the name section, so stack traces show kernel function names.
+- `Wasm.Binding`: the generated code's `WasmBinding`, which does what instantiation and a host ask of the code with
+  the state's fields and the functions' methods themselves: it makes the state object, sets the memory, an import
+  (a switch on its index, with the delegate checked to be of its type), a global (boxed), the table and the
+  passive data, fills the table's entry points, calls the start function, makes an export's delegate (`ldftn` and
+  the delegate's constructor) and clears the state for another instance. `WasmCompiler.Load` makes one, and
+  nothing of the generated types is looked up by name: by reflection, finding a field among a hundred by its name
+  and setting it, or invoking a method, was tens of microseconds each, compiled ahead of time above all, and most of
+  a kernel's instantiation (4 to 5 ms). `Wasm.Stub` is the class of the stubs for imports that a host does not
+  serve (`WasmImports.AddTrap`, `AddConstant`): an object holds the trap's message or the constant, and the class has
+  a method of each kind per delegate type, which the binding makes the import's delegate of.
 - The Wasm operand stack maps onto the CIL evaluation stack. Values are spilled to temporary locals only when a branch must drop extra operands.
 - Memory accesses, checked (`WasmCompilerOptions.GuardedMemory` off, the compiler's default): they compute
   `ea = (ulong)(uint)addr + offset`, compare it with `MemLimitN` and trap when out of bounds; nothing wraps around.
@@ -1351,8 +1361,10 @@ the result of its first program, and a restore of a snapshot 80 ms. Of those:
   kernel back for the next (Tear-down), and the next looked up the assembly's 14,000 methods by name anew. What is
   handed back now is the compiled module as it is bound (`CompiledModule.MarkReleased`, `KernelLoadContext`).
 - 5 ms (and 27 ms in a new process, where it was the first use of the expression compiler) were the stubs for
-  the fifty imports the host does not serve, compiled for every machine. They are made once for the process
-  (`ImportStubs`), and as IL written out, not as expression trees.
+  the fifty imports the host does not serve, compiled for every machine. They were made once for the process, and
+  as IL written out, not as expression trees; compiled ahead of time, where IL cannot be compiled, they were
+  expression trees after all, interpreted, and 2.5 ms of a container's start. The generated code's binding makes
+  them now (`Wasm.Stub`, above), with nothing compiled or interpreted.
 - 10 ms of a restore were its copy of the snapshot's memory where that is 24 MiB (a machine of 1 GiB: most of it
   the kernel's page structures). Several threads copy it now, a share of the chunks each (4 ms).
 

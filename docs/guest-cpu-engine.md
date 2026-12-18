@@ -2428,7 +2428,10 @@ starts on Debian, half of them in the shell's workloads), since the runtime wait
 for the first time and a kernel that boots has none. It is compiled once, with every optimization, as
 `LoopAlone` is. And the loops are compiled on another thread while the kernel boots (`CompileLoops`): `LoopAlone`
 takes the runtime's JIT a hundred milliseconds and `Loop` fifteen, which the guest's first instruction waited
-for (the attribute alone made a boot on machine code 14 ms longer). `kw_run` of a boot and `true`, medians of
+for (the attribute alone made a boot on machine code 14 ms longer). Compiled ahead of time (Native AOT), there is
+nothing to compile, and the loops and the forms are not asked for by their methods (`.Method` of a delegate, which
+there has the runtime make a table of every method whose address the executable takes, some 5 ms of a machine's
+start): the forms' places are their addresses as they are. `kw_run` of a boot and `true`, medians of
 eight in turns: the interpreter alone 172 ms and 52 ms, blocks as CIL 186 and 130, machine code 115 and 111;
 300 process starts on Debian, three rounds, 1.03 s and 0.90 s for the interpreter alone and 1.69 and 1.22 on CIL.
 
@@ -2576,6 +2579,8 @@ time out of generated code and in again by way of the run loop. Where the counte
 - x64 code on Linux calls the runtime's own function for the stopwatch's ticks from generated code
   (`SystemNative_GetTimestamp` of libSystem.Native, found by name and checked once against the stopwatch; a stub
   of the engine's puts the six registers by that System V lets a function change and computes the nanoseconds).
+  Compiled ahead of time, the runtime's native part is linked into the executable, which does not export the
+  function, and it is not looked for (that took a fifth of a millisecond): the counter leaves the block there, as below.
   The instruction is a part of its block like any other.
 - Other generated code leaves at the instruction with it retired (`ExitCounter`), the engine writes the register,
   and the next block is entered: arm64 code, x64 code on Windows and in a virtual machine, and blocks made as CIL.

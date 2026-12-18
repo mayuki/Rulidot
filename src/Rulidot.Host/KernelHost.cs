@@ -1321,12 +1321,14 @@ public sealed class KernelHost : IDisposable
         foreach (var imp in _module.FunctionImports)
         {
             if (imports.TryGetFunction(imp.Module, imp.Name, out _)) continue;
-            var ft = _module.Types[imp.TypeIndex];
+            // (the generated code's binding makes the stubs: WasmBinding.SetImportStub)
             bool isProbe = imp.Module == "unkernel" && imp.Name.StartsWith("wasm_driver_", StringComparison.Ordinal) && imp.Name.EndsWith("_init", StringComparison.Ordinal);
-            imports.AddFunction(imp.Module, imp.Name, isProbe
-                ? ImportStubs.Constant(ft, -ENODEV)
-                : ImportStubs.Throwing(ft, $"{imp.Module}.{imp.Name}"));
-            if (!isProbe) stubbed.Add($"{imp.Module}.{imp.Name}");
+            if (isProbe) imports.AddConstant(imp.Module, imp.Name, -ENODEV);
+            else
+            {
+                imports.AddTrap(imp.Module, imp.Name);
+                stubbed.Add($"{imp.Module}.{imp.Name}");
+            }
         }
         if (stubbed.Count > 0)
             Trace($"[host] imports without a device (trap if called): {stubbed.Count}");
@@ -1472,22 +1474,12 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>
     /// Clears the static fields that a compiled module's generated code keeps its instance's state in (the memory's
-    /// address and size, the imports, the table, the globals): what the imports reach can then be collected, and the
-    /// module can be bound for another instance (<see cref="WasmCompiler.Load"/>; instantiation sets every one of
-    /// them again). No thread may run the module's code.
+    /// address and size, the imports, the table, the globals), by its binding (<see cref="WasmBinding.Clear"/>): what the
+    /// imports reach can then be collected, and the module can be bound for another instance
+    /// (<see cref="WasmCompiler.Load"/>; instantiation sets every one of them again). No thread may run the module's
+    /// code. (A module whose state is an object per instance has nothing static to clear.)
     /// </summary>
-    internal static unsafe void ReleaseState(CompiledModule compiled)
-    {
-        foreach (var type in (IEnumerable<Type>)[compiled.StateType, .. compiled.FunctionClasses])
-            foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly))
-            {
-                if (field.IsLiteral || field.IsInitOnly) continue;
-                object? empty = field.FieldType.IsPointer ? Pointer.Box(null, field.FieldType)
-                    : field.FieldType.IsValueType ? Activator.CreateInstance(field.FieldType)
-                    : null;
-                field.SetValue(null, empty);
-            }
-    }
+    internal static void ReleaseState(CompiledModule compiled) => compiled.Binding.Clear(null);
 
     public void Dispose()
     {
