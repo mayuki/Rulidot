@@ -233,6 +233,78 @@ public class SnapshotTests
         }
     }
 
+    /// <summary>
+    /// A snapshot that is taken, or read from a stream, has its chunks in an anonymous file in memory (Linux), which
+    /// a restore into a guarded memory maps, copy on write, as it maps a snapshot file's: what a machine writes is its
+    /// own, and neither the snapshot nor another machine restored from it sees it; a restore into another memory
+    /// copies the chunks. Written out, it is the same snapshot, and a memory with nothing to keep keeps no file.
+    /// </summary>
+    [Fact]
+    public void ASnapshotInMemoryIsMappedIntoAGuardedMemoryCopyOnWrite()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "a snapshot's chunks are in an anonymous file in memory on Linux");
+        Assert.SkipWhen(Environment.GetEnvironmentVariable("RULIDOT_SNAPSHOT_MAP") == "0", "RULIDOT_SNAPSHOT_MAP=0 keeps a snapshot's chunks in arrays");
+        const int Chunks = 40;
+        using var memory = LinearMemory.Allocate(Chunks);
+        int[] kept = [0, 1, 2, 7, 20, 21, 39];
+        foreach (int c in kept) memory.WriteU64((ulong)c * Chunk + 4096 + 8, 0xABCD000000000000UL | (uint)c);
+        var snapshot = new KernelSnapshot { Fingerprint = "f", Memory = SnapshotMemory.Copy(memory, default, 0, out _) };
+        Assert.True(snapshot.Memory.IsInMemoryFile);
+        Assert.False(snapshot.Memory.IsInFile);
+        Assert.Equal(kept.Length, snapshot.Memory.ChunkCount);
+        var written = new MemoryStream();
+        snapshot.WriteTo(written);
+        byte[] saved = written.ToArray();
+        var read = KernelSnapshot.ReadFrom(new MemoryStream(saved));
+        Assert.True(read.Memory.IsInMemoryFile);
+
+        Span<byte> word = stackalloc byte[8];
+        foreach (var copy in (SnapshotMemory[])[snapshot.Memory, read.Memory])
+        {
+            foreach (bool guarded in (bool[])[true, false])
+            {
+                if (guarded && !LinearMemory.IsGuardSupported) continue;
+                using var first = guarded ? LinearMemory.TryAllocateGuarded(Chunks)! : LinearMemory.Allocate(Chunks);
+                using var second = guarded ? LinearMemory.TryAllocateGuarded(Chunks)! : LinearMemory.Allocate(Chunks);
+                first.WriteU64(3 * Chunk + 16, 99); // (what instantiation wrote, where the snapshot has nothing)
+                first.WriteU64(0 * Chunk + 16, 98); // (and where it has a chunk)
+                copy.RestoreInto(first, dirtyEnd: 5 * Chunk);
+                Assert.Equal(guarded, copy.Mapped);
+                for (int c = 0; c < Chunks; c++)
+                    Assert.Equal(kept.Contains(c) ? 0xABCD000000000000UL | (uint)c : 0, first.ReadU64((ulong)c * Chunk + 4096 + 8));
+                Assert.Equal(0UL, first.ReadU64(3 * Chunk + 16));
+                Assert.Equal(0UL, first.ReadU64(0 * Chunk + 16));
+                // What one machine writes is its own
+                first.WriteU64(20 * Chunk + 4096 + 8, 1);
+                first.WriteU64(21 * Chunk + Chunk - 8, 2);
+                copy.RestoreInto(second, dirtyEnd: 0);
+                Assert.Equal(0xABCD000000000000UL | 20, second.ReadU64(20 * Chunk + 4096 + 8));
+                Assert.Equal(0UL, second.ReadU64(21 * Chunk + Chunk - 8));
+                Assert.Equal(1UL, first.ReadU64(20 * Chunk + 4096 + 8));
+                copy.Read(20 * Chunk + 4096 + 8, word);
+                Assert.Equal(0xABCD000000000000UL | 20, BitConverter.ToUInt64(word));
+            }
+        }
+
+        // Written out again after the restores, it is the same snapshot
+        foreach (var again in (KernelSnapshot[])[snapshot, read])
+        {
+            var stream = new MemoryStream();
+            again.WriteTo(stream);
+            Assert.Equal(saved, stream.ToArray());
+        }
+
+        // Nothing to keep: no file, and a restore clears what instantiation wrote
+        using var zero = LinearMemory.Allocate(4);
+        var none = SnapshotMemory.Copy(zero, default, 0, out _);
+        Assert.Equal(0, none.ChunkCount);
+        Assert.False(none.IsInMemoryFile);
+        using var target = LinearMemory.Allocate(4);
+        target.WriteU64(Chunk + 8, 5);
+        none.RestoreInto(target, dirtyEnd: 2 * Chunk);
+        Assert.Equal(0UL, target.ReadU64(Chunk + 8));
+    }
+
     [Fact]
     public void SharesRunSideBySideAndReportWhatFailed()
     {
