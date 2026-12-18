@@ -55,6 +55,22 @@ See the full [CLI Reference](docs/cli.md) for all options, snapshots, and runnin
 
 ### 2. Run Containers Without Docker (`rulic`, Aspire & Testcontainers)
 
+#### Docker-like CLI & Engine API Daemon (`rulic`)
+
+```bash
+# Run directly without installing (.NET 10+):
+dnx rulic -- run --rm -it alpine
+
+# Or install globally:
+dotnet tool install -g rulic
+rulic run --rm -it alpine
+rulic run -d --name cache -p 6379:6379 --health-cmd 'redis-cli ping' redis:7-alpine
+rulic exec cache redis-cli ping
+
+# Expose a Docker Engine API 1.48 socket for the standard `docker` CLI:
+rulic daemon &
+```
+
 #### Aspire — one line, zero Docker
 
 Add `Rulidot.Aspire.Hosting` to your AppHost project and call `UseRulidotContainers()`:
@@ -85,22 +101,6 @@ Reference `Rulidot.Testcontainers` from your test project; a generated module in
 ```csharp
 await using var postgres = new PostgreSqlBuilder("postgres:17-alpine").Build();
 await postgres.StartAsync(); // runs on Rulidot; set RULIDOT_TESTCONTAINERS=false for Docker
-```
-
-#### Docker-like CLI & Engine API Daemon (`rulic`)
-
-```bash
-# Run directly without installing (.NET 10+):
-dnx rulic -- run --rm -it alpine
-
-# Or install globally:
-dotnet tool install -g rulic
-rulic run --rm -it alpine
-rulic run -d --name cache -p 6379:6379 --health-cmd 'redis-cli ping' redis:7-alpine
-rulic exec cache redis-cli ping
-
-# Expose a Docker Engine API 1.48 socket for the standard `docker` CLI:
-rulic daemon &
 ```
 
 See [Containers, Aspire & Testcontainers](docs/containers-guide.md) for volumes, networks, `cp`, daemon usage, and the `ContainerEngine` .NET API.
