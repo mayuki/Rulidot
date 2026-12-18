@@ -105,6 +105,65 @@ public unsafe class DecodedFormTests
         Assert.True(m.Engine.InterpreterIsThreaded);
     }
 
+    [Fact]
+    public void RevalidationFindsChangedWordsInEveryLaneAtBothEndsOfThePage()
+    {
+        using var m = NewMachine(CpuBackend.None, -1);
+        var words = new Span<uint>(m.Page(TestMachine.SparePage), 1024);
+        words.Fill(AddImm(0, 0, 1));
+        m.Map(At, TestMachine.SparePage, execute: true);
+
+        // Decode the entire page, then change two words in each of its first and last 16-word groups.
+        // Each group is one vector on AVX-512, two on AVX2 and four on AdvSIMD.
+        for (int round = 0; round <= 8; round++)
+        {
+            if (round != 0)
+            {
+                int i = round - 1;
+                words[i] = words[15 - i] = words[1008 + i] = words[1023 - i] = AddImm(0, 0, 2);
+                m.Engine.Revalidate(m.Page(TestMachine.SparePage));
+            }
+            m.Pc = At;
+            m.X(0) = 0;
+            Assert.Equal(CpuExit.Stop, m.Run(out long used, 1024));
+            Assert.Equal(1024, used);
+            Assert.Equal(At + 4096, m.Pc);
+            Assert.Equal((ulong)(1024 + 4 * round), m.X(0));
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 6u, 1)]
+    [InlineData(1, 2u, 0)]
+    public void ACompareCanEndTheSliceImmediatelyBeforeADecodedConditionalBranch(int value, uint flags, int added)
+    {
+        using var m = NewMachine(CpuBackend.None, -1);
+        Put(m, TestMachine.SparePage, 0, SubsImm(31, 0, 0), BNe(2), AddImm(1, 1, 1), Udf);
+        m.Map(At, TestMachine.SparePage, execute: true);
+        m.X(0) = (ulong)value;
+        m.Pc = At;
+        Assert.Equal(CpuExit.Illegal, m.Run(out _));
+
+        m.Pc = At;
+        m.X(1) = 0;
+        m.Engine.Flags = CpuEngine.FlagsFromNzcv(0);
+        Assert.Equal(CpuExit.Stop, m.Run(out long used, 1));
+        Assert.Equal(1, used);
+        Assert.Equal(At + 4, m.Pc);
+        Assert.Equal(flags, m.Nzcv);
+
+        m.Pc = At;
+        Assert.Equal(CpuExit.Stop, m.Run(out used, 2));
+        Assert.Equal(2, used);
+        Assert.Equal(At + (added == 0 ? 12UL : 8UL), m.Pc);
+        Assert.Equal(flags, m.Nzcv);
+        Assert.Equal(0UL, m.X(1));
+
+        Assert.Equal(CpuExit.Illegal, m.Run(out used));
+        Assert.Equal(added, used);
+        Assert.Equal((ulong)added, m.X(1));
+    }
+
     /// <summary>
     /// A loop that calls into another page, and one that runs from a page's end into the next: every instruction is
     /// counted, a slice ends at its last, and what the code computes is what it computes in one piece.

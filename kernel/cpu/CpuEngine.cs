@@ -922,7 +922,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     // (One array that doubled as it grew was copied whenever it did, 64 MiB of it at the end of a compiler run and as
     // much again in all the arrays before, and the large object heap kept the holes they left.)
     private const int ArenaChunkBits = 14; // (a chunk is 64 KiB: not of the large object heap)
-    private readonly List<uint[]> _arena = [new uint[1 << ArenaChunkBits]];
+    private readonly List<uint[]> _arena = [];
     private int _arenaUsed; // (in the last chunk)
     private uint _nextPageId = 1;
     private long _translatedBlocks, _translatedInsns, _translateTicks, _nativeExits, _linkExits, _indirectMisses, _tlbFills, _handBacks, _invalidated, _refills, _cacheFlushes, _flushes;
@@ -1053,8 +1053,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
         {
             // Blocks made as CIL: no machine code of the engine's own, so no cache for it and no ways in and out,
             // nothing of x64 or arm64 (CpuEngine.Il.cs). The one register map is a name for the pages' code.
-            _state = (byte*)NativeMemory.AlignedAlloc(StateSize, 4096);
-            NativeMemory.Clear(_state, StateSize);
+            // As for _slotWas, map zeroed pages on demand. Clearing the entire state touched 14 MiB per CPU,
+            // including an 8 MiB jump cache that the interpreter never uses (apart from EmptyAtZero).
+            _state = (byte*)MapMemory(StateSize, exec: false, commit: true, large: false);
             Map = _lives.Map = new RegisterMap { Id = 0 };
             Array.Fill(Map.Host, -1);
             _maps.Add(Map);
@@ -2500,7 +2501,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         if (words.IsEmpty) return 0;
         // (what is added lies in one chunk; more words than a chunk has, which no block comes near, are a chunk of their own)
-        if (_arenaUsed + words.Length > _arena[^1].Length)
+        if (_arena.Count == 0 || _arenaUsed + words.Length > _arena[^1].Length)
         {
             _arena.Add(new uint[Math.Max(1 << ArenaChunkBits, words.Length)]);
             _arenaUsed = 0;
@@ -2552,7 +2553,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         _lives.Made.Clear();
         foreach (Space space in _spaces.Values) space.Lives.Made.Clear();
         Sites.Clear(); SiteConds.Clear(); PlainSites.Clear();
-        _arena.RemoveRange(1, _arena.Count - 1);
+        if (_arena.Count > 1) _arena.RemoveRange(1, _arena.Count - 1);
         _arenaUsed = 0;
         // (the pages go, and a slot's page of before is none: the ids go on from where they are)
         Array.Clear(_byId, 0, _byIdCount);
@@ -3095,8 +3096,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
             UnmapMemory((nint)_vmStack, VmStackBytes);
         }
         UnmapMemory((nint)_slotWas, SlotCount * 4);
-        if (_managed) { NativeMemory.AlignedFree(_state); return; }
         UnmapMemory((nint)_state, StateSize);
+        if (_managed) return;
         UnmapMemory((nint)_code, (nuint)_codeBytes);
         if (_toWritable != 0) UnmapMemory((nint)_code + _toWritable, (nuint)_codeBytes);
     }

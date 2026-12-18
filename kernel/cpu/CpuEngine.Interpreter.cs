@@ -60,7 +60,7 @@ public sealed unsafe partial class CpuEngine
     private uint _leftWord; // (the instruction that has not run, where the interpreter stopped at one)
     private long _ownInstructions, _ownStretches, _ownLeftOver;
     private long _ownStepped; // (of them, those that blocks do not hold: not the first tier's)
-    private int _ownMore; // (the stretches of the last call after its first)
+    private int _ownMore; // (additional stretches for the first tier of translated blocks)
 
     private delegate Why LoopCode(ulong* x, byte* state, Lap* lap);
     private static int s_loopsAsked;
@@ -424,7 +424,7 @@ public sealed unsafe partial class CpuEngine
         _ownMore = 0;
         if (count <= 0) return 0;
         ulong pc = x[32];
-        // (the lap is in the engine's state, where the forms as methods find it: LapOf)
+        // (the forms as methods reach the state from the lap, at a fixed offset)
         Lap* at = (Lap*)(state + SLap);
         ref Lap lap = ref *at;
         // (NZCV as four bits, N to V: what blocks made as CIL keep; the machine code's form is the host's)
@@ -457,6 +457,11 @@ public sealed unsafe partial class CpuEngine
         }
         lap.Left = count;
         bool ownJumps = lap.Plain && Opt.OwnJumps, threaded = lap.Plain && _threaded;
+        if (threaded)
+        {
+            lap.Regs = x;
+            LapForForms(at);
+        }
         fixed (byte* reached = heat)
         {
             lap.Heat = reached;
@@ -464,7 +469,7 @@ public sealed unsafe partial class CpuEngine
             {
                 // (an engine that makes no blocks: the forms as methods that jump to one another, CpuEngine.Interpreter.Threaded.cs,
                 // or the loop whose forms have their own jumps, CpuEngine.Interpreter.Alone.g.cs)
-                Why why = threaded ? LoopThreaded(x, state, at) : ownJumps ? LoopAlone(x, state, at) : Loop(x, state, at);
+                Why why = threaded ? LoopThreaded(at) : ownJumps ? LoopAlone(x, state, at) : Loop(x, state, at);
                 if (why == Why.Decode)
                 {
                     uint word = *(uint*)lap.At;
@@ -539,6 +544,7 @@ public sealed unsafe partial class CpuEngine
         public ulong Target;    // where a branch was taken to, and the pc when the loop is done
         public byte* Heat;      // PageCode.Heat, or null
         public Reached* Pages;  // (an engine that makes no blocks) the pages of code the loop may go on in, or null
+        public ulong* Regs;     // the guest register file, for the forms as methods
         public nint Forms;      // (the forms as methods) where their code is counted from (s_formsBase), and
         public nint GoOn;       // GoOn's code (*s_goOn): found here, and not in those static fields (Threaded.cs)
         public int Left;
@@ -591,7 +597,8 @@ public sealed unsafe partial class CpuEngine
         uint f = lap->F;
         ulong target;
         int left = lap->Left;
-        nint by, isTaken;
+        nint by;
+        bool isTaken;
         Why why = Why.Done;
         if (lap->Jump)
         {
@@ -1158,26 +1165,26 @@ public sealed unsafe partial class CpuEngine
 
             // ---- branches ----
             // (one that stays in the page goes on at the instruction it leads to, taken or not, with nothing
-            // that is decided by which: `jump`. by: how far from this instruction; isTaken: all ones or none)
+            // that is decided by which: `jump`. by: how far from this instruction)
             case Kind.B:
                 by = (nint)op->Imm;
-                isTaken = -1;
+                isTaken = true;
                 goto jump;
             case Kind.Bl:
                 x[30] = (ulong)((nint)AtOf(op, toOp) + toPc + 4);
                 by = (nint)op->Imm;
-                isTaken = -1;
+                isTaken = true;
                 goto jump;
             case Kind.Bcond:
-                isTaken = -(nint)((uint)(op->Mask >> (int)f) & 1);
+                isTaken = ((op->Mask >> (int)f) & 1) != 0;
                 by = (nint)op->Imm;
                 goto jump;
-            case Kind.Cbz64: { ulong v = x[op->A]; isTaken = (nint)((v - 1) & ~v) >> 63; by = (nint)op->Imm; goto jump; }
-            case Kind.Cbz32: { ulong v = (uint)x[op->A]; isTaken = (nint)((v - 1) & ~v) >> 63; by = (nint)op->Imm; goto jump; }
-            case Kind.Cbnz64: { ulong v = x[op->A]; isTaken = ~((nint)((v - 1) & ~v) >> 63); by = (nint)op->Imm; goto jump; }
-            case Kind.Cbnz32: { ulong v = (uint)x[op->A]; isTaken = ~((nint)((v - 1) & ~v) >> 63); by = (nint)op->Imm; goto jump; }
-            case Kind.Tbz: isTaken = (nint)((x[op->A] >> op->C) & 1) - 1; by = (nint)op->Imm; goto jump;
-            case Kind.Tbnz: isTaken = -(nint)((x[op->A] >> op->C) & 1); by = (nint)op->Imm; goto jump;
+            case Kind.Cbz64: isTaken = x[op->A] == 0; by = (nint)op->Imm; goto jump;
+            case Kind.Cbz32: isTaken = (uint)x[op->A] == 0; by = (nint)op->Imm; goto jump;
+            case Kind.Cbnz64: isTaken = x[op->A] != 0; by = (nint)op->Imm; goto jump;
+            case Kind.Cbnz32: isTaken = (uint)x[op->A] != 0; by = (nint)op->Imm; goto jump;
+            case Kind.Tbz: isTaken = ((x[op->A] >> op->C) & 1) == 0; by = (nint)op->Imm; goto jump;
+            case Kind.Tbnz: isTaken = ((x[op->A] >> op->C) & 1) != 0; by = (nint)op->Imm; goto jump;
             case Kind.Br:
                 target = x[op->B];
                 goto taken;
@@ -1528,17 +1535,17 @@ public sealed unsafe partial class CpuEngine
         {
             // A branch, taken or not: on at the instruction it leads to, where that is in this page and nothing
             // of the page's code is counted. Which of the two it is decides nothing here but an address.
-            by = 4 + ((by - 4) & isTaken);
+            by = isTaken ? by : 4;
             // (a page's ops are 16 KiB at a multiple of 16 KiB, and the op after them is the next 16 KiB's)
             Op* to = (Op*)((byte*)op + (by << 2));
             if (!lap->Plain || (((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
             {
-                if (isTaken == 0) goto next;
+                if (!isTaken) goto next;
                 target = (ulong)((nint)AtOf(op, toOp) + toPc + by);
                 goto taken;
             }
             op = to;
-            lap->More -= (int)isTaken;
+            // Plain runs only in the standalone interpreter, where Step counts one stretch per call.
             if (--left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0)
             {
                 lap->Target = (ulong)((nint)AtOf(op, toOp) + toPc);
