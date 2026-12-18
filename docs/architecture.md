@@ -1664,8 +1664,9 @@ guest would feel more, and anything but Linux x64.
   code that is linked ahead of time with nothing to bind, which the kernel as a loaded assembly is not: the
   spike below, with which `rulic run` takes 67 ms and `rulic ps` 10.
 
-**The kernel linked ahead of time** (a spike: `eng/aot` for `rulidot` and `eng/aot-rulic` for `rulic`,
-`dotnet publish eng/aot -c Release -r linux-x64`; what the two share is `eng/LinkedKernel.targets`).
+**The kernel linked ahead of time** (first a spike, `eng/aot` for `rulidot` and `eng/aot-rulic` for `rulic`; now how
+the CLIs are released: `dotnet publish src/Rulidot.Cli -c Release -r linux-x64 -p:RulidotAot=true`, with
+`eng/LinkedKernel.targets` imported by `eng/RulidotTool.targets`, and docs/development.md, Native AOT Tools & Binaries).
 `rulidot` as a Native AOT executable that references the kernel's saved assembly (`kernel/unkernel.cil.dll`, the
 CPU engine in it) and keeps all of it, so that the compiler that makes the program's machine code makes the
 kernel's with it. Nothing is loaded, compiled or bound to its callers when a machine starts, and the runtime is
@@ -1728,16 +1729,19 @@ What such an executable does not do, and what the spike leaves open:
   an older CPU.
 - Tried on Linux x64 only: the base shell and Alpine with the network, a host directory, the data disk, a host
   command, stdin and exit status, a snapshot saved and resumed. Not tried: arm64, Windows and macOS, the
-  graphics card and the desktop, .NET in the guest, and the test suites, which run the other builds.
+  graphics card and the desktop, .NET in the guest, and the test suites, which run the other builds. A release
+  builds and starts them on each of its platforms (`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64`,
+  `win-arm64`: a command in the base shell, and `rulic version`), and on macOS checks that they are signed with the
+  hypervisor's entitlement (`.github/workflows/release.yml`); a release of them is the first run on those.
 - Their sizes are 48 MB (`rulidot`) and 55 MB (`rulic`; its single file is 64 MB), of which the SMP kernel is
   19 MB, and nothing is to be beside them (the kernel file is 12 MB). Without the SMP kernel they were 29 and 36 MB,
   and they start as soon (`rulic version` 10.4 ms with it and 10.8 without, `ps` 11.0 and 11.6, `run --rm` of
   Alpine 81 and 86 ms, in turns).
 
-**`rulic` that way** (`eng/aot-rulic`) is where it gains most, because a container's start is two processes,
+**`rulic` that way** (then `eng/aot-rulic`, now `src/Rulidot.Containers.Cli` with `-p:RulidotAot=true`) is where it gains most, because a container's start is two processes,
 the command and its helper, and neither has a runtime to bring up or code to compile. Its sources are
 `src/Rulidot.Containers.Cli`'s as they are, and nothing of the libraries had to change. A helper per container
-suits one machine per process as it is: the helper is the executable again (`rulic-aot __sandbox`). The single
+suits one machine per process as it is: the helper is the executable again (`rulic __sandbox`). The single
 file (`eng/publish-binary.sh rulic`) against the Native AOT executable, the same sources, 15 runs of each in turns
 on a store with no other containers (medians, and the range):
 
@@ -2007,8 +2011,7 @@ Performance:
 - Start-up: what a start still costs and what would take it away is in Start-up, What is left (the code a start
   runs once, the CPU engine's tables, a restore's copy, a boot kept for machines that are no containers', the
   processes' own start, what a new process's runtime still compiles), and what a Native AOT executable with the
-  kernel linked in gains is measured there (`eng/aot` and `eng/aot-rulic`, spikes: the CLIs are not built that
-  way).
+  kernel linked in gains is measured there (the CLIs of a release are built that way: `-p:RulidotAot=true`).
 - The guest CPU engine (`kernel/cpu`; `--cpu-native` then, the only CPU now): AArch64 translated straight to the host's machine
   code, in place of kwemu's Wasm modules and of nearly all its interpreter runs. It is there for x64 Linux (and for
   x64 Windows, run under Wine and not yet on a Windows machine; for arm64 hosts a first stage of a back end that

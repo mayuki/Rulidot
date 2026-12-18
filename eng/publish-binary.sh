@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Publishes a CLI as a single self-contained file for one RID and archives it for a release (README.md, Releases).
+# Publishes a CLI as a Native AOT executable for one RID, with the kernel linked into it, and archives it for a
+# release (README.md, Releases; eng/RulidotTool.targets, Native AOT).
 #
 #   eng/publish-binary.sh TOOL RID VERSION [OUTPUT]
 #
@@ -9,6 +10,11 @@
 # TOOL is rulidot (src/Rulidot.Cli) or rulic (src/Rulidot.Containers.Cli). Writes OUTPUT/TOOL-VERSION-RID.tar.gz
 # (OUTPUT/TOOL-VERSION-RID.zip for Windows) with the executable, the licenses (LICENSE, THIRD-PARTY.md, and COPYING:
 # the GPL of the kernel in it) and where the kernel's source is (SOURCE.md). OUTPUT defaults to artifacts/binaries.
+#
+# Native AOT builds for the operating system it runs on (other architectures of it with their toolchain), so each
+# platform is built on a machine of its own (.github/workflows/release.yml). On macOS the executable is signed ad hoc
+# with the hypervisor's entitlement (Directory.Build.targets). With SINGLE_FILE=1 the executable is a self-contained
+# single file of the JIT's runtime instead (RulidotSingleFile): for a RID that has no Native AOT build (osx-x64).
 set -euo pipefail
 
 if [[ $# -lt 3 ]]; then
@@ -34,9 +40,14 @@ work="$output/.work/$name"
 rm -rf "$work"
 mkdir -p "$work/publish" "$work/$name"
 
-# The symbols in the assemblies (DebugType=embedded), so that a stack trace of the single file has its lines
-dotnet publish "$project" -c Release -r "$rid" -o "$work/publish" \
-  -p:RulidotSingleFile=true -p:Version="$version" -p:DebugType=embedded
+if [[ "${SINGLE_FILE:-}" == "1" ]]; then
+  # The symbols in the assemblies (DebugType=embedded), so that a stack trace of the single file has its lines
+  dotnet publish "$project" -c Release -r "$rid" -o "$work/publish" \
+    -p:RulidotSingleFile=true -p:Version="$version" -p:DebugType=embedded
+else
+  dotnet publish "$project" -c Release -r "$rid" -o "$work/publish" \
+    -p:RulidotAot=true -p:Version="$version"
+fi
 
 cp "$work/publish/$executable$suffix" "$work/$name/$tool$suffix"
 cp "$root/LICENSE" "$root/THIRD-PARTY.md" "$root/kernel/COPYING" "$root/kernel/SOURCE.md" "$work/$name/"

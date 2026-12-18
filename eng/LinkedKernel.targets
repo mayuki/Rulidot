@@ -1,8 +1,8 @@
 <Project>
 
   <!--
-    A Native AOT executable with the kernel linked into it (docs/architecture.md, Start-up; eng/aot and
-    eng/aot-rulic import this). The kernel is the repository's saved assembly (kernel/unkernel.cil.dll: the kernel
+    A Native AOT executable with the kernel linked into it (docs/architecture.md, Start-up; eng/RulidotTool.targets
+    imports this for the CLIs published or packed with -p:RulidotAot=true and a runtime identifier). The kernel is the repository's saved assembly (kernel/unkernel.cil.dll: the kernel
     compiled to CIL, with its CPU engine in it), referenced and kept whole, so that the compiler that makes the
     application's code makes the kernel's too: nothing is loaded, compiled or bound when a machine starts
     (Rulidot.Host's LinkedKernel). The SMP kernel's saved assembly (kernel/unkernel.smp.cil.dll) is linked beside

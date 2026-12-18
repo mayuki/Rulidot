@@ -3518,14 +3518,17 @@ machine, as Rulidot's is, can do nothing with it. Hypervisor.framework is what i
 
 **Who may have it.** A process whose executable is signed with the entitlement `com.apple.security.hypervisor`. It
 needs no certificate: an ad hoc signature does. `Directory.Build.targets` signs the executables of the repository's
-builds so (`eng/hypervisor.entitlements`), a published single file too. What others make is for them to sign:
+builds so (`eng/hypervisor.entitlements`), a published single file too, and a Native AOT executable as soon as it is
+linked: the release's archives for `osx-arm64` and the tools' packages for it (`Rulidot.Cli.osx-arm64`, `rulic.osx-arm64`)
+carry it signed, so a tool that a .NET SDK installs on Apple silicon has it with nothing more done. What others make is
+for them to sign:
 
 ```bash
 codesign --force --sign - --entitlements eng/hypervisor.entitlements ~/.dotnet/tools/rulidot
 ```
 
-is for an installed .NET tool (again after each update), and an application that has Rulidot as a library signs its own
-executable the same way. `dotnet app.dll` cannot have one, since the process is the `dotnet` command's. Where there is no
+is for a tool that was installed framework-dependent (its package for any, or one packed with `RULIDOT_AOT=false`;
+again after each update), and an application that has Rulidot as a library signs its own executable the same way. `dotnet app.dll` cannot have one, since the process is the `dotnet` command's. Where there is no
 virtual machine, `auto` says why in the log and the engine runs as ever; `required` does not start.
 
 **How it is made.**
