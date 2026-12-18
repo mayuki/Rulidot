@@ -50,7 +50,7 @@
 | `samples/Rulidot.Samples.FileSystems` | Managed file system examples (in-memory tree with live log, directory cache, inter-VM wormhole) |
 | `kernel/` | `unkernel.wasm`, saved CIL (`unkernel.cil.dll`, `unkernel.smp.cil.dll`), `cpu/`, `patches/`, `SOURCE.md`, `COPYING` |
 | `upstream/manifest.json` | Pinned upstream `unkernel` commit, release version, and SHA-256 hashes |
-| `eng/` | Tool/packaging targets, `pack.sh`, `publish-binary.sh`, kernel build/update scripts, `build-docker-cli.sh`, `a64x` CPU harness, `cpu-bench` (BenchmarkDotNet micro-benchmarks of the CPU engine's own work), `start-bench.cs`, and `aot/` and `aot-rulic/` (Native AOT spikes of `rulidot` and `rulic`, with `LinkedKernel.targets`) |
+| `eng/` | Tool/packaging targets, `pack.sh`, `publish-binary.sh`, kernel build/update scripts, `build-docker-cli.sh`, `a64x` CPU harness, `cpu-bench` (BenchmarkDotNet micro-benchmarks of the CPU engine's own work), `start-bench.cs`, and `LinkedKernel.targets` (the kernel linked into the CLIs' Native AOT executables), `pack-native-tool.sh` |
 
 ## Running Tests
 
@@ -99,26 +99,36 @@ Version defaults to `VersionPrefix` in `Directory.Build.props` (override with `-
 |---|---|---|---|
 | `Rulidot.Runtime`, `Rulidot.Host`, `Rulidot`, `Rulidot.Containers`, `Rulidot.Containers.DockerApi` | `src/` | MIT | Core libraries (`Rulidot` depends on `Rulidot.Kernel`) |
 | `Rulidot.Kernel` | `src/Rulidot.Kernel` | GPL-2.0-only (CPU: GPL-2.0-or-later) | Places `kernel/` and `Rulidot.Kernel.Cpu.dll` beside apps via `buildTransitive` (`RulidotKernelFiles=false` / `RulidotKernelCpuBeside=false` opt out) |
-| `Rulidot.Cli` (`rulidot`), `rulic` | `src/Rulidot.Cli`, `src/Rulidot.Containers.Cli` | MIT + GPL-2.0 | Framework-dependent .NET tools bundling the kernel (`eng/RulidotTool.targets`) |
+| `Rulidot.Cli` (`rulidot`), `rulic` | `src/Rulidot.Cli`, `src/Rulidot.Containers.Cli` | MIT + GPL-2.0 | RID-specific .NET tools (`eng/RulidotTool.targets`): Native AOT executables with the kernel linked in (`<id>.<rid>`) and a framework-dependent fallback bundling the kernel (`<id>.any`); see below |
 | `Rulidot.Aspire.Hosting` | `src/Rulidot.Aspire.Hosting` | MIT | Includes framework-dependent and per-RID Native AOT `docker` shims (`eng/build-docker-cli.sh`) |
 | `Rulidot.Testcontainers` | `src/Rulidot.Testcontainers` | MIT | Includes auto-start module initializer (`RulidotTestcontainersAutoStart=false` opts out); requires Testcontainers 4.14.0+ |
 
 `Rulidot.Wayland`, `Rulidot.Desktop.Windows`, `Rulidot.Desktop.Avalonia`, and `Rulidot.Tools.Inspect` are not packed.
 
-### Single-File Binaries
+### Native AOT Tools & Binaries
 
-Each release publishes standalone `rulidot` and `rulic` executables for `linux-x64`, `linux-arm64`, `win-x64`, and `win-arm64` (no .NET runtime required):
+`rulidot` and `rulic` are released as Native AOT executables with the kernel's saved assemblies linked in (`-p:RulidotAot=true`, `eng/LinkedKernel.targets`): no .NET runtime, no kernel file beside them, and nothing loaded or compiled when a machine starts (`rulic run --rm alpine` ~70 ms where the single file took ~310 ms; see [architecture.md](architecture.md), Start-up). Native AOT builds only for the OS it runs on, so each RID is built on its own machine:
 
 ```bash
+# A release archive (rulidot-<version>-<rid>.tar.gz / .zip) with the executable and the licenses
 eng/publish-binary.sh rulidot linux-x64 0.1.0 artifacts/binaries
+# The tools' packages for one RID (Rulidot.Cli.<rid>, rulic.<rid>)
+eng/pack-native-tool.sh linux-x64 artifacts/packages -p:Version=0.1.0
+# eng/pack.sh packs the pointer packages (Rulidot.Cli, rulic) and the framework-dependent fallbacks (<id>.any)
 ```
 
-Because the host loads the kernel, CPU engine, and runtime assemblies as files, single-file executables extract their bundle (~100 MB) on first launch to `~/.net` (`%TEMP%\.net` on Windows, or `DOTNET_BUNDLE_EXTRACT_BASE_DIR`). The tools' own code is precompiled with ReadyToRun (`-p:PublishReadyToRun=false` disables it), cutting a short `rulic run` from ~0.9 s (repository build) to ~0.5 s.
+The RIDs are `linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` and `win-arm64` (`RulidotAotRuntimeIdentifiers`). `dotnet tool install` (.NET SDK 10+) picks the package of the machine's RID and falls back to `<id>.any` (framework-dependent, with the kernel as files) elsewhere, e.g. `osx-x64`, where the CPU engine makes no machine code and needs the runtime's JIT. `RULIDOT_AOT=false eng/pack.sh` packs the tools as one framework-dependent package each, as before.
+
+What the executables cannot do: one machine of each kernel (UP, SMP) at a time per process (`rulic` runs each container in a helper process anyway), only the linked kernel (no `--precompile`, no `--kernel` of another build), and no `--cpu-engine il`. The x64 executables are built for x86-64-v3 (AVX2, BMI1, LZCNT) and do not start on older CPUs, and the Linux ones for glibc: a musl system (Alpine) gets the `linux-x64`/`linux-arm64` package by the RID graph, which does not start there (no musl package yet).
+
+**macOS.** Hypervisor.framework needs the entitlement `com.apple.security.hypervisor`. `Directory.Build.targets` signs the Native AOT executable ad hoc with `eng/hypervisor.entitlements` right after it is linked (`RulidotSignNativeBinary`), so the archive and the `osx-arm64` tool package carry the signed executable and an installed tool needs no `codesign` of its own; the release workflow checks the entitlement on both. An ad hoc signature is not notarized: an archive downloaded with a browser is quarantined, and `xattr -d com.apple.quarantine rulidot rulic` lets it start.
+
+With `SINGLE_FILE=1`, `eng/publish-binary.sh` publishes the previous self-contained single file instead (`-p:RulidotSingleFile=true`), for a RID without a Native AOT build. It extracts its bundle (~100 MB) on first launch to `~/.net` (`%TEMP%\.net` on Windows, or `DOTNET_BUNDLE_EXTRACT_BASE_DIR`), since the host loads the kernel, CPU engine, and runtime assemblies as files, and its own code is precompiled with ReadyToRun.
 
 ### Release Workflow
 
 Releases are triggered manually via [`.github/workflows/release.yml`](../.github/workflows/release.yml) (`Actions → Release → Run workflow`):
 1. Builds Native AOT `docker` shims for `linux-x64`, `linux-arm64`, `osx-arm64`, `osx-x64`, `win-x64`, and `win-arm64`.
-2. Runs the test suite and packs all NuGet packages.
-3. Builds and smoke-tests single-file `rulidot` and `rulic` binaries on each target OS/arch.
+2. Builds and smoke-tests Native AOT `rulidot` and `rulic` on each target OS/arch (`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64`, `win-arm64`): the release archives and the tools' RID-specific packages, checking the hypervisor entitlement on macOS.
+3. Runs the test suite, packs all NuGet packages (with the tools' pointer and `any` packages), checks the tool packages, and installs the tools from them.
 4. Pushes packages to nuget.org (via Trusted Publishing) and creates GitHub release `v<version>` with packages, binaries, and `SHA256SUMS.txt`.

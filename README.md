@@ -41,7 +41,7 @@ Linux unkernel 7.3.8-rulidot-gf23d7e64f8d0 #f4f23b1ef649 Thu Dec 10 17:13:54 UTC
 
 ### 1. Boot Linux from the terminal (`rulidot`)
 
-Install as a global .NET tool (requires .NET 10 SDK+), download a standalone single-file binary from [GitHub Releases](https://github.com/mayuki/Rulidot/releases), or run from source:
+Install as a global .NET tool (requires .NET 10 SDK+; a Native AOT executable with the kernel linked in on Linux x64/Arm64, macOS Apple silicon and Windows x64/Arm64, framework-dependent elsewhere), download a standalone Native AOT binary from [GitHub Releases](https://github.com/mayuki/Rulidot/releases), or run from source:
 
 ```bash
 dotnet tool install -g Rulidot.Cli
@@ -214,7 +214,7 @@ Each Linux app window opens as a native window via Rulidot's C# Wayland composit
 | [Containers, Aspire & Testcontainers](docs/containers-guide.md) | `rulic` CLI, `rulic daemon`, Aspire, Testcontainers, and `ContainerEngine` .NET API |
 | [Using Rulidot as a .NET Library](docs/library.md) | `LinuxMachine`, processes, mounts, managed file systems, host commands, managed devices, snapshots, tuning |
 | [Linux GUI Apps](docs/desktop.md) | `Rulidot.Desktop.Avalonia` (Windows, Linux, macOS), `Rulidot.Desktop.Windows` (WPF), options, and 3D OpenGL setup |
-| [Building, Testing & Packaging](docs/development.md) | Repository layout, running tests, rebuilding/updating the kernel, NuGet packing, and single-file releases |
+| [Building, Testing & Packaging](docs/development.md) | Repository layout, running tests, rebuilding/updating the kernel, NuGet packing, and Native AOT releases |
 
 ### Architecture & Deep Dives
 
