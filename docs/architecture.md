@@ -1725,7 +1725,9 @@ What such an executable does not do, and what the spike leaves open:
 - Machine code or the interpreter for the guest: the engine's blocks as CIL (`--cpu-engine il`) need the runtime's
   JIT. The engine's x64 back end asks for AVX2, LZCNT and BMI1, which code compiled ahead of time for the least
   x64 CPU answers with no, so the executable is built for x86-64-v3 (`IlcInstructionSet`) and does not start on
-  an older CPU.
+  an older CPU. The interpreter alone (`--cpu-engine interpreter`) is slower here than where the JIT compiles the
+  same code, by a third to a half; why, and what a profile does for it, is under The profile of the linked
+  kernel, below.
 - Tried on Linux x64 only: the base shell and Alpine with the network, a host directory, the data disk, a host
   command, stdin and exit status, a snapshot saved and resumed. Not tried: arm64, Windows and macOS, the
   graphics card and the desktop, .NET in the guest, and the test suites, which run the other builds.
@@ -1768,6 +1770,60 @@ Engine API. Containers of 2, 4 and 8 CPUs: `nproc` in them, `exec`, work on all 
 none --no-net --exec true` 72 ms on one CPU, 327 on two and 351 on four (nine runs; the kernel brings the other
 CPUs up once init has idled, and the shell's server answers once they are all online). Not run: the containers' test suites (they run the library in the test
 process, on the runtime's JIT), Testcontainers and Aspire through the daemon, arm64, Windows, macOS.
+
+**The profile of the linked kernel** (static PGO: `eng/aot-pgo.mibc`, which `eng/LinkedKernel.targets` gives the
+compiler, so both executables have it; `eng/aot-pgo.cs` makes it; `-p:RulidotAotPgo=false` leaves it out). Code
+compiled ahead of time is compiled once, from its IL alone: what the runtime's tiers learn as a process runs (the
+counts of dynamic PGO, by which the last tier lays out blocks, inlines and guesses the targets of calls) is not
+there to learn. A profile gives the compiler those counts from a run of the same IL where a JIT counts them: the
+build that the publish compiles (`dotnet build eng/aot -r RID --self-contained`: the same assemblies, the kernel's
+saved assemblies as references and linked as in the executable, the switches of the executable, and the runtime of
+the compiler's own version, 10.0.16 here, whose JIT is the compiler's) runs workloads in the base shell, with the
+tiers instrumenting every method at their first tier (`DOTNET_TieredPGO_InstrumentOnlyHotCode=0`, and
+`DOTNET_ReadyToRun=0` for the framework), and the runtime writes the JIT's events with the counts to an EventPipe
+trace (`DOTNET_EnableEventPipe`, `Microsoft-Windows-DotNETRuntime:0x1F000080018:5`). `dotnet-pgo`, the runtime's
+tool for it, makes a profile of each trace and merges them; it is not on nuget.org, and the script installs the
+build of the runtime's version from the .NET team's public feed (`dotnet10-transport`). The workloads: guest code
+on machine code, on the interpreter alone, on two CPUs (the SMP kernel) and through a host directory, BusyBox's
+shell, `awk`, `sort`, the digests, `gzip` and `bzip2`, hundreds of processes, pipes and files; about a minute in
+all, four traces of 16 to 19 MiB, a profile of 680 KB.
+
+- The kernel's saved assemblies ask the JIT to optimize 13 of their methods at once (14 in the SMP kernel: the split
+  functions and their parts, the engine's loops), and the tiers neither instrument nor count such a method. The
+  copies that the run uses have the flag taken off as the precompiler takes it off for crossgen2 (`KernelPrecompiler`);
+  their IL and tokens are unchanged, so the counts are the executable's methods' too. The interpreter's forms keep
+  it (`JitOnly`): they jump from one to the next only where they are optimized, and are straight code.
+- Of the 70,000 methods that the compiler makes, 3,000 have the profile as it was counted ("Static PGO" by
+  `--codegenopt JitDisasmSummary=1`), and 4,000 more had it and kept its branches' likelihoods while their weights
+  were made consistent again after inlining ("Synthesized PGO", which is not a profile thrown away: the engine's
+  `Loop`, `Interpret` and `Decode` are among them, `Decode` with the 9,929 calls that the run counted). Four fifths
+  of them are the kernel's (its functions and its engine). The executable is 0.3 MB larger (48.7 MB).
+- What it changed, the executable without and with the profile in turns (medians, and the ratio of each pair of
+  adjacent runs, median): the kernel's own work gains most, 1,000 `sh -c true` in 0.84 of the time (shorter in
+  every one of ten pairs) and 50,000 reads of `/proc/uptime` in 0.93 (eight of ten); the guest's own code on
+  machine code is as it was (a shell loop 1.00 to 1.02, `awk` 0.98 to 1.01, `sha256sum` 1.00, `gzip` 1.02; `sort`
+  and `md5sum` 0.93 and 0.94, within what the runs differ by); `--distro none --no-net --exec true` from the
+  process's start to its exit 94 ms for 95 (98 for 105 with the network, 25 runs each). The interpreter alone is
+  as it was (0.99 to 1.03 in every workload long enough to tell).
+
+**Why the interpreter alone is slower here, and stays so with a profile.** In the build that the profile is made
+with (the same sources and runtime, and the runtime's JIT), the interpreter alone takes 0.64 to 0.77 of the
+Native AOT executable's time (four runs in turns: a shell loop 1.47 s to 1.93, `awk` 0.70 to 1.00, `sort` 0.40 to
+0.62, `sha256sum` 0.24 to 0.35), where guest code on machine code takes the same. The difference is in the forms
+(CpuEngine.Interpreter.Threaded.cs), which run once for every guest instruction. `Form_Add64` is 78 bytes of
+machine code from the JIT and 207 from the ahead-of-time compiler:
+
+- The JIT compiles a form when the engine's type has been initialized, and has `s_formsBase` (where the forms'
+  code is counted from) as a constant. Compiled ahead of time, the form reads it from the type's statics behind a
+  check that the type's static constructor has run, whose call into the runtime, rarely taken, is a call all the
+  same: the form saves six registers (the frame's among them) for it, and restores them before its jump to the next
+  form, where the JIT's form saves none.
+- A call through a function pointer looks first whether the pointer is a "fat" one (a method with a generic
+  context, which only such code has): a test and a branch before the jump.
+
+A profile changes neither (and has nothing of the forms, which are not counted). What would is the forms finding
+their base where the state is (as they find the guest's registers), not in a static field of a type with a static
+constructor: a change of the engine, and so of the kernel's saved assemblies, which is not made here.
 
 ## Performance
 

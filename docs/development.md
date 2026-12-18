@@ -50,7 +50,7 @@
 | `samples/Rulidot.Samples.FileSystems` | Managed file system examples (in-memory tree with live log, directory cache, inter-VM wormhole) |
 | `kernel/` | `unkernel.wasm`, saved CIL (`unkernel.cil.dll`, `unkernel.smp.cil.dll`), `cpu/`, `patches/`, `SOURCE.md`, `COPYING` |
 | `upstream/manifest.json` | Pinned upstream `unkernel` commit, release version, and SHA-256 hashes |
-| `eng/` | Tool/packaging targets, `pack.sh`, `publish-binary.sh`, kernel build/update scripts, `build-docker-cli.sh`, `a64x` CPU harness, `cpu-bench` (BenchmarkDotNet micro-benchmarks of the CPU engine's own work), `start-bench.cs`, and `aot/` and `aot-rulic/` (Native AOT spikes of `rulidot` and `rulic`, with `LinkedKernel.targets`) |
+| `eng/` | Tool/packaging targets, `pack.sh`, `publish-binary.sh`, kernel build/update scripts, `build-docker-cli.sh`, `a64x` CPU harness, `cpu-bench` (BenchmarkDotNet micro-benchmarks of the CPU engine's own work), `start-bench.cs`, and `aot/` and `aot-rulic/` (Native AOT spikes of `rulidot` and `rulic`, with `LinkedKernel.targets` and the profile they are compiled with, `aot-pgo.mibc`, which `aot-pgo.cs` makes) |
 
 ## Running Tests
 
@@ -81,6 +81,12 @@ eng/update-kernel.sh
 
 # Windows PowerShell
 eng/update-kernel.ps1
+```
+
+The Native AOT executables (`eng/aot`, `eng/aot-rulic`) are compiled with a profile of the code they run (`eng/aot-pgo.mibc`, static PGO; see [Architecture](architecture.md), The profile of the linked kernel). It is of the code as it was when it was counted: after the saved assemblies are updated, or the host's code has changed much, make it again (tried on Linux x64; it installs `dotnet-pgo` from the .NET team's public feed once, under `artifacts/aot-pgo`):
+
+```bash
+dotnet run --file eng/aot-pgo.cs -c Release
 ```
 
 To rebuild `kernel/unkernel.wasm` from upstream `unkernel` + `kernel/patches/` + `kernel/cpu/kw_emu.c` (Linux), run `eng/build-kernel.sh`. See [kernel/SOURCE.md](../kernel/SOURCE.md) for full details.
