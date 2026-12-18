@@ -426,6 +426,10 @@ public sealed class ContainerBundle
             string kernel = run.KernelPath ?? (KernelHost.LinkedModule() is not null
                 // (the linked kernel, by a path where no file is: a bundle runs the kernel it carries, wherever it is run)
                 ? Path.Combine(AppContext.BaseDirectory, ".rulidot-linked-kernel", "unkernel.wasm")
+                // (a Native AOT process runs no other: it can neither load nor compile a kernel)
+                : !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported
+                    ? throw new NotSupportedException("this bundle has no kernel linked into it: it was made of a rulic published with Native AOT without the kernel "
+                        + "(-p:RulidotAot=true links it in): make it again of a rulic that has it (a release's, or one published so)")
                 : LinuxMachine.FindKernel() ?? throw new FileNotFoundException("unkernel.wasm was not found, and the kernel is not linked into this program"));
             StartTrace.Mark("bundle: starting");
             sandbox = await Sandbox.BootAsync(new SandboxOptions

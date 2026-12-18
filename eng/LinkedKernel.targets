@@ -25,7 +25,7 @@
     <OptimizationPreference>Speed</OptimizationPreference>
     <!-- The engine makes x64 code for AVX2, LZCNT and BMI1 and asks the runtime whether the CPU has them, which code
          that is compiled ahead for the least x64 CPU answers with no. The executable is for such a CPU (x86-64-v3). -->
-    <IlcInstructionSet Condition="$(RuntimeIdentifier.EndsWith('-x64'))">x86-64-v3</IlcInstructionSet>
+    <IlcInstructionSet Condition="$(RuntimeIdentifier.EndsWith('-x64')) or ('$(RuntimeIdentifier)' == '' and $(NETCoreSdkRuntimeIdentifier.EndsWith('-x64')))">x86-64-v3</IlcInstructionSet>
     <InvariantGlobalization>true</InvariantGlobalization>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <!-- The host binds the kernel by reflection over an assembly that is kept whole: the analysis has nothing to say of it -->

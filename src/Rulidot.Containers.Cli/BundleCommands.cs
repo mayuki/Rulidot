@@ -117,8 +117,15 @@ internal static class BundleCommands
         if (RuntimeFeature.IsDynamicCodeSupported || Environment.ProcessPath is not { } path)
             throw new NotSupportedException("this rulic runs on the .NET runtime (the framework-dependent tool) and cannot be a bundle's executable: "
                 + "use rulic as a Native AOT executable (a release's archive, or the .NET tool where it has one), or give one with --stub");
+        if (Rulidot.Host.KernelHost.LinkedModule() is null)
+            throw new NotSupportedException(NoLinkedKernel("this rulic"));
         return path;
     }
+
+    /// <summary>What to say of a Native AOT rulic without the kernel linked into it, which runs no machine.</summary>
+    internal static string NoLinkedKernel(string what)
+        => $"{what} was published with Native AOT but has no kernel linked into it, and so runs no machine: publish rulic with the kernel linked in "
+            + "(dotnet publish src/Rulidot.Containers.Cli -c Release -r RID -p:RulidotAot=true; eng/publish-binary.sh), or use a release's";
 
     /// <summary>What the bundle is, and what its maker should know.</summary>
     private static void Summarize(ContainerBundle bundle, BundleSettings settings)

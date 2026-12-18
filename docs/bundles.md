@@ -515,6 +515,11 @@ the program a bundle is).
   (`["--publish", "8080:80", "--env", "A=1"]`), read again at each run, after them the environment's
   (`RULIDOT_HYPERVISOR`, `RULIDOT_HYPERVISOR_MODE`, `RULIDOT_BUNDLE_OPTIONS`) and the command line's. `rulic bundle`
   takes its options before or after the image, and the command after `--`.
+- **The stub must have the kernel linked in.** A `rulic` published with `-p:PublishAot=true` alone had none (the
+  kernel was linked only with `-p:RulidotAot=true` and a runtime identifier), made bundles of itself that failed
+  as they ran (`unkernel.wasm was not found`), and could not run a container itself either: such a publish now
+  links the kernel in too (`eng/RulidotTool.targets`), `rulic bundle` refuses a `rulic` without it, and a bundle
+  made of one says why it cannot run. A `--stub` is not looked into: it is to be a release's, or one published so.
 - **Not built:** `--target` (a release's stub fetched by runtime identifier), Mach-O, UDP for `-p auto`, a template
   in the bundle, compression, and the start from a snapshot taken when the bundle is made.
 
