@@ -895,10 +895,19 @@ public sealed partial class ContainerService
         var stderr = PumpAsync(main.StandardError, ContainerStream.StandardError, running);
         ContainerExitStatus exit;
         string? error = null;
+        // The main process ends after the command, once it has synced the disks: as long as a sync may take
+        using var settled = new CancellationTokenSource();
+        async Task OutlivesTheCommandAsync()
+        {
+            await running.Sandbox.CommandEnded.WaitAsync(settled.Token);
+            await Task.Delay(Sandbox.SyncTimeout, settled.Token);
+        }
         try
         {
-            var status = await Task.WhenAny(main.Exited, running.Sandbox.Machine.Completion) == main.Exited
-                ? await main.Exited
+            var outlives = OutlivesTheCommandAsync();
+            var first = await Task.WhenAny(main.Exited, running.Sandbox.Machine.Completion, outlives);
+            var status = first == main.Exited ? await main.Exited
+                : first == outlives ? throw new ContainerException($"its main process did not end within {Sandbox.SyncTimeout.TotalSeconds:F0} s of its command (syncing the disks)")
                 : throw new ContainerException($"the container's machine ended: {running.Sandbox.Machine.ExitResult?.Reason}");
             exit = new ContainerExitStatus(status.ShellExitCode, status.Signal);
         }
@@ -906,6 +915,10 @@ public sealed partial class ContainerService
         {
             exit = new ContainerExitStatus(255);
             error = e.Message;
+        }
+        finally
+        {
+            settled.Cancel();
         }
         if (running.Health is { } health) await health.StopAsync();
         try { await Task.WhenAll(stdout, stderr).WaitAsync(TimeSpan.FromSeconds(5)); }
@@ -1241,20 +1254,17 @@ public sealed partial class ContainerService
         if (kill && running.Completion is { } completion) await completion.WaitAsync(cancellationToken);
     }
 
+    // (its command's end is the container's: its main process only syncs the disks after it, which no stop cuts short)
     private static async Task<bool> ExitsWithinAsync(RunningContainer running, TimeSpan timeout, CancellationToken cancellationToken)
     {
         try
         {
-            await running.Main.Exited.WaitAsync(timeout, cancellationToken);
+            await Task.WhenAny(running.Main.Exited, running.Sandbox.CommandEnded).WaitAsync(timeout, cancellationToken);
             return true;
         }
         catch (TimeoutException)
         {
             return false;
-        }
-        catch (GuestProcessException)
-        {
-            return true;
         }
     }
 
