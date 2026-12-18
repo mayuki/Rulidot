@@ -26,5 +26,6 @@ Deep-dive technical notes, design rationale, and performance studies:
 | [Managed Devices](managed-devices.md) | Serving guest `/dev/*` character devices from C# via the `rlcdev` virtio driver |
 | [.NET Guest Performance Study](dotnet-guest-performance.md) | Profiling and performance investigation of .NET workloads inside the guest |
 | [Process Starts & System Calls](process-start-performance.md) | Profiling and optimizing short process starts, system calls, and task hand-overs on the CPU engine |
+| [Performance Comparison Data](perf/README.md) | Rulidot vs go-linux vs cs-linux on one x64 host: the README's chart, every number measured (`benchmark.json`), the method, and the script that draws the chart |
 | [Kernel Source & Build](../kernel/SOURCE.md) | Upstream `unkernel` pinning, patches, GPL-2.0 corresponding source, and kernel build/update instructions |
 | [Third-Party Software & Licenses](../THIRD-PARTY.md) | Full license breakdown for Rulidot, the Linux kernel, and downloaded components |
