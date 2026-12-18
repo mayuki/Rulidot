@@ -9,10 +9,10 @@ rulic bundle nginx -p 8080:80 -o ./nginx.exe      # a server:  nginx.exe
 rulic bundle busybox -o busybox.exe               # a command: busybox.exe ls -la
 ```
 
-Nothing of it is built. What is marked *measured* was run with this repository's `rulic` as a Native AOT executable
-on Linux x64, with the commands in [Reproducing](#reproducing); nothing was run on Windows or macOS, and what the
-design says of those is from their documentation and is marked so. The decisions that are still to be taken are
-listed in [Open questions](#open-questions).
+Milestones 1 to 3 are built, and run on Linux (see [As built](#as-built)); the decisions the design asked for were
+taken as it proposed them ([Decisions](#decisions)). What is marked *measured* was run with this repository's `rulic`
+as a Native AOT executable on Linux x64, with the commands in [Reproducing](#reproducing); nothing was run on Windows
+or macOS, and what the design says of those is from their documentation and is marked so.
 
 ## In short
 
@@ -36,11 +36,11 @@ listed in [Open questions](#open-questions).
   `ENTRYPOINT`. Rulidot's own settings (hypervisor, memory, CPUs) come from three places, each over the one
   before: the bundle's defaults (`rulic bundle --hypervisor auto -m 2g ...`), the environment (`RULIDOT_HYPERVISOR`
   as today, `RULIDOT_BUNDLE_OPTIONS`), and one reserved word that is looked for in the first argument only:
-  `nginx.exe --rulidot -m 2g -p 9090:80 -- -t`. A bundle can be made without the last two.
+  `nginx.exe --rulidot -m 2g -p 9090:80 -- nginx -t`. A bundle can be made without the last two.
 - **Ports.** `-p` when the bundle is made is its default and can be replaced when it runs. `-P` publishes the
   image's `EXPOSE`d ports under their own numbers where they are free. `-p auto` publishes what the container
-  listens on, as it starts listening: the guest's listeners are in its `/proc/net/tcp` (measured), a few lines of
-  the guest agent report them, and a host listener can be added to a running machine already.
+  listens on, as it starts listening: the guest's listeners are in its `/proc/net/tcp` (measured), the host reads
+  them with a process of the guest's, and adds and removes listeners of its own as they come and go.
 - **Data.** Standard input, output and error are the bundle's own, with a terminal when it has one. The
   container's own disk is thrown away at the end (`--rm`), volumes are kept in a directory of the bundle's, and a
   host directory is mounted where `-v` says: an absolute path as written, a relative one from where the bundle
@@ -178,7 +178,6 @@ payload      the layers' disk: their erofs images, lowest first, each at a multi
              out, so that the disk is one stretch of the file
              [a sandbox template (.kwsnap, its chunks page-aligned)]      optional, see State
              [the grown data disk's image (.kwsparse)]                    optional
-             the notices: LICENSE, THIRD-PARTY.md, kernel/COPYING, kernel/SOURCE.md
              the manifest: JSON
              the footer: 64 bytes, its end at a multiple of 16
              [a signature the platform's tools append: Authenticode's certificate table, Mach-O's signature]
@@ -243,7 +242,7 @@ payload      the layers' disk: their erofs images, lowest first, each at a multi
 ### Making one
 
 ```text
-rulic bundle [OPTIONS] IMAGE [COMMAND [ARG...]] -o FILE
+rulic bundle IMAGE [OPTIONS] -o FILE [-- COMMAND [ARG...]]      (options before IMAGE too)
 
   -o, --output FILE         the executable to write
       --name NAME           the bundle's name: its messages, its data directory (default: FILE without extension)
@@ -253,7 +252,7 @@ rulic bundle [OPTIONS] IMAGE [COMMAND [ARG...]] -o FILE
 
   the bundle's defaults, as run takes them:
   -e, --env K=V|NAME|PATTERN   --env-file FILE     -w, --workdir   -u, --user   --entrypoint   -h, --hostname
-  -p, --publish SPEC|auto      -P, --publish-all   -v, --volume    --mount      --tmpfs        --add-host
+  -p, --publish SPEC|auto[:IP] -P, --publish-all   -v, --volume    --mount      --tmpfs        --add-host
   -m, --memory   --cpus   --network bridge|none   --stop-signal   --stop-timeout   -i   -t
   --hypervisor off|auto|required   --hypervisor-mode latency|efficiency
 
@@ -362,7 +361,8 @@ the log) and the container's (`-p`, `-v`, `-e`, `-w`, `-u`) come from three plac
 | 3 | The command line, when the **first** argument is `--rulidot`: options up to `--`, the container's arguments after it | a person at a prompt, above all on Windows, where a variable for one command is clumsy |
 
 ```text
-nginx.exe --rulidot --hypervisor auto -m 2g -p 9090:80 -- -g "daemon off;"
+nginx.exe --rulidot --hypervisor auto -m 2g -p 9090:80
+nginx.exe --rulidot -p 9090:80 -- nginx -g "daemon off; worker_processes 2;"   (the arguments replace the image's CMD)
 busybox.exe --rulidot -v C:\data:/data -- ls /data
 nginx.exe --rulidot --info          (also --help, --version, --licenses, --verify)
 ```
@@ -400,16 +400,19 @@ Three ways, which can be combined:
    nginx: port 80 is at http://127.0.0.1:8080
    ```
 
-3. **`-p auto`**: what the container listens on, as it listens (WSL 2's `localhostForwarding`). The guest agent
-   gets one more command, `rulidoc listeners`: a process of the machine (in its network namespace, which is the
-   container's) that reads `/proc/net/tcp` and writes a line for each listener that came or went (`+ tcp 0.0.0.0
-   80`). It reads every 20 ms in the container's first second, every 100 ms until the tenth, every second after:
-   a file of a few lines, read by a C program without a C library. The host adds a `PortForward` for each (the
-   number and the address by the rule of `-P`) and disposes it when the listener goes. UDP is the same over
-   `/proc/net/udp` and `UdpPortForward`, later. Listeners on the container's loopback are forwarded too: a
-   published port reaches the guest's 127.0.0.1 today.
+3. **`-p auto`** (or `-p auto:IP`): what the container listens on, as it listens (WSL 2's `localhostForwarding`).
+   The host reads `/proc/net/tcp` of the machine (its network namespace is the container's) with a process of the
+   guest's (BusyBox's `cat` over kwtty), every 20 ms in the container's first second, every 100 ms until the tenth,
+   every second after, and adds a `PortForward` for each listener that came (the number and the address by the rule
+   of `-P`) and disposes the one of a listener that went, saying so on standard error (`nginx: port 80 is at
+   127.0.0.1:8080`). A port published otherwise is left to that. UDP is the same over `/proc/net/udp` and
+   `UdpPortForward`, later. Listeners on the container's loopback are forwarded too: a published port reaches the
+   guest's 127.0.0.1.
 
-   Polling is the first version because it needs nothing new in the guest. Two ways without it, for later: a hook
+   The design had a command of the agent's that would read the table in a loop and write what changed
+   (`rulidoc listeners`), which spares a process's start per read (some 2 ms of the guest's at first, less once its
+   code is translated); a read by a process needs nothing new in the guest, and was built first. Two ways without
+   polling, for later: a hook
    in the kernel that tells the host when a socket starts and stops listening (the kernel is ours, and
    `kernel/patches` has two drivers of that size), or a seccomp filter on `listen` with the agent as its
    supervisor (the kernel has `user_notif`; it costs a filter on every system call of the container and makes the
@@ -467,9 +470,75 @@ change, and the sizes. A bundle that mounts `/` or passes every variable says so
 
 `--rulidot --licenses`: the notices. A release's archive has `LICENSE`, `THIRD-PARTY.md`, `COPYING` and
 `SOURCE.md` beside `rulic`, because the executable has the kernel in it (GPL-2.0, README.md, License). A bundle has
-nothing beside it, so they are in it and this prints them. The image's programs have licenses of their own, and
+nothing beside it, so they are in it (resources of `rulic`, so in every stub) and this prints them. The image's programs have licenses of their own, and
 handing a bundle to someone is distributing them too, as it is for the image; that is the maker's to see to, and
 the summary says so.
+
+## As built
+
+Milestones 1 to 3, in `Rulidot.Containers` (`Bundles/`: the file, the manifest, making a bundle and running its
+container) and `rulic` (`BundleCommands.cs`: `rulic bundle`; `BundleProgram.cs`: the options as a run reads them, and
+the program a bundle is).
+
+- **The file** is as designed: the stub byte for byte, the layers' disk from a multiple of 64 KiB (each layer at a
+  multiple of 4 KiB from the first, as `LayerDisk.Layout` lays a disk of layers out), the manifest at a multiple of
+  16, and a footer of 64 bytes with a mark at each end. The footer's payload offset is the stub's length, so a stub
+  taken back out of a bundle (`rulic bundle --stub other.exe`) is the stub that went in. A PE stub with a signature
+  goes in without its certificate table, the table's entry emptied; a PE bundle signed afterwards is read up to its
+  table. A Mach-O stub is refused. The notices (`LICENSE`, `THIRD-PARTY.md`, `kernel/COPYING`,
+  `kernel/SOURCE.md`) are resources of `rulic` itself, so every bundle has them in its stub and `--rulidot
+  --licenses` prints them: they are not in the payload.
+- **Running** is a `Sandbox` made by `ContainerBundle.StartAsync`, without `ContainerService`: the layers' disk is
+  a `LayerDisk` over stretches of the bundle's own file (`SandboxOptions.LayersInFile`), the root is made of them
+  alone (`Sandbox.PrepareLayersRootAsync`: no unpacking), and the network backend answers the host's names and goes
+  out through the host's sockets (`BundleNetworkBackend`; `--network none` reaches the host's loopback alone, as
+  `rulic run --network none` does). How a spec is laid over the image's config is the code that
+  `ContainerService.CreateAsync` has always used, moved where both call it (`ContainerConfigs.Resolve`). The
+  machine runs the linked kernel by a path where no file is, so that no `kernel/` near where it is run changes it.
+- **A run's things** are in the cache directory (`RULIDOT_CACHE_DIR`, else `~/.cache/rulidot`,
+  `%LOCALAPPDATA%\Rulidot\cache`): `bundles/runs/PID-XXXXXXXX/` for a run's disk and anonymous volumes, held by a lock
+  while it runs and removed after it (a run that was killed leaves one, which the next run of any bundle removes),
+  and `bundles/templates/` for the templates and grown disks, shared by every bundle of a build. Named volumes are
+  in the data directory, under `volumes/NAME/` as a store has them, and each is one run's at a time.
+- **The options** are `run`'s, parsed by `run`'s code (`ContainerFlags`) in a bundle's mode: a bind's host path and
+  `-e NAME` are kept as written when the bundle is made and resolved when it runs, `-e` takes patterns, `--mount
+  type=bind` takes `relative-to=cwd|exe|home`, `--entrypoint` takes a JSON array, `-p` takes `auto[:IP]`, and the
+  options a bundle cannot take (`-d`, `--restart`, the health checks, `--label`, `--network-alias`, `--ip`, other
+  networks) are refused with a reason. The manifest keeps them as words in the order they were written
+  (`["--publish", "8080:80", "--env", "A=1"]`), read again at each run, after them the environment's
+  (`RULIDOT_HYPERVISOR`, `RULIDOT_HYPERVISOR_MODE`, `RULIDOT_BUNDLE_OPTIONS`) and the command line's. `rulic bundle`
+  takes its options before or after the image, and the command after `--`.
+- **Not built:** `--target` (a release's stub fetched by runtime identifier), Mach-O, UDP for `-p auto`, a template
+  in the bundle, compression, and the start from a snapshot taken when the bundle is made.
+
+**Measured**, on the 4-core Linux x64 virtual machine of What was checked, with `rulic` of this branch published
+with Native AOT (55.1 MB) and the store of the measurements above. The machine was busier than when those were taken:
+the comparisons in turns are what count.
+
+| | | |
+|---|---|---|
+| `busybox.exe true` (a bundle of `busybox`, 59.3 MB) | 96.3 ms (86 to 124) | 31 runs, in turns with the next two |
+| `rulic run --rm busybox true` in the command's process | 112.3 ms (97 to 188) | |
+| `rulic run --rm busybox true` (a helper process) | 120.0 ms (99 to 167) | |
+| `busybox.exe --rulidot --version` (the manifest read, no machine) | 16.0 ms (13 to 28) | 31 runs |
+| `nginx.exe` (`nginx:alpine`, 124.2 MB) to its first `HTTP/1.1 200` | 180 ms (148 to 250) | 11 runs; `rulic run --rm` in process 178 ms (163 to 270) |
+| SIGTERM to `nginx.exe`'s exit | 32 ms | 11 runs |
+| A bundle of `nginx:alpine` with `-p auto`, to its first `200` on 127.0.0.1:80 | 190 ms (147 to 263) | 11 runs, in turns with `-p 127.0.0.1:8080:80`: 184 ms (156 to 216) |
+| `busybox.exe true` on a cache without templates, then the next runs | 280 to 413 ms, 258 to 344 ms, then 90 to 142 ms | 3 rounds |
+
+By hand: arguments, exit codes and standard input (`echo piped | busybox.exe wc -c`); a terminal when there is one
+(`script` gave `/dev/pts/0`, `24 80`, `TERM=xterm`) and none when standard input is not; `--rulidot -p ... --` and
+`RULIDOT_BUNDLE_OPTIONS="-e GREETING='hi there' -m 512m"`; `-P` with port 80 taken on the host (`web: port 80 is at
+127.0.0.1:8080`); `-v .:/work -w /work` on the current directory, and a named volume kept across runs; `--info`,
+`--verify`, `--version`, `--licenses`; `-p auto` with nginx (`web: port 80 is at 127.0.0.1:80`); the guide's
+`python:3-alpine` bundle with `--entrypoint python3 -v .:/work -w /work` running a script of the current directory
+with its arguments, its files, and `sys.exit(42)` as the exit code. Signals, from a parent that does not ignore them: `sleep` as PID 1 ignores a
+first SIGINT and a second ends it (137, in 30 ms); a shell that traps SIGINT or SIGTERM ends by its trap; SIGHUP
+stops `sleep` in 4.1 s (3 s, then SIGKILL). Tests (`BundleTests.cs`): the file's format, PE stubs with and without
+signatures, layers in one file read as layers in files, the options' layers and what a bundle refuses, and, in this
+process's machines, a bundle of the tests' image run to its end (streams, exit code, hostname, the layers' whiteouts),
+volumes kept and host directories mounted, published ports and the stop, ports published and closed as the container
+listens, a volume one run's at a time.
 
 ## Alternatives
 
@@ -494,20 +563,23 @@ the summary says so.
 
 ## Milestones
 
-1. **A bundle that runs** (Linux, then Windows). The file's format and `BundleFile`; `LayerDisk` over segments of
+1. **A bundle that runs** (Linux, then Windows). *Built, Linux; not run on Windows.* The file's format and `BundleFile`; `LayerDisk` over segments of
    one file; the bundle's program on `Sandbox` (arguments, streams, the terminal, signals with SIGHUP, the exit
    status, 125); `rulic bundle` with this executable as the stub and the options that need nothing deferred (`-e
    K=V`, `-p`, `-w`, `-u`, `--entrypoint`, `-m`, `--cpus`, `--hypervisor`, the command); the run's own disk and its
    cleaning up; templates in the cache; `--rulidot --info`, `--help`, `--version`, `--licenses`. Tests: bundles of
    busybox, alpine and nginx made and run by the release's Native AOT build on Linux; a smoke test of one on each
    Windows runner (which is also the first check of the 4 GB and the antivirus questions).
-2. **Options when it runs, and data.** `--rulidot ... --` and `RULIDOT_BUNDLE_OPTIONS`, `--runtime-options`;
+2. **Options when it runs, and data.** *Built.* `--rulidot ... --` and `RULIDOT_BUNDLE_OPTIONS`, `--runtime-options`;
    deferred binds (relative, `~`, `relative-to`), `-e NAME` and patterns; volumes and `--data-dir`; `-P` by the
    bundle's rule and the line that says where a port is.
 3. **Ports as they are listened on.** `rulidoc listeners`, forwards added and removed while the machine runs,
-   `-p auto`; then UDP.
+   `-p auto`; then UDP. *Built for TCP, by a process that reads the table (Ports, 3).*
 4. **Other targets.** `--target` and `--stub` with the release's stubs; Mach-O (the segment, the signature) on
-   macOS; a signed Windows bundle found and verified.
+   macOS; a signed Windows bundle found and verified. *In part: `--stub` takes another platform's executable (ELF
+   or PE, a signed PE's signature left out), and a signed bundle's footer is found before its certificate table
+   (both by tests of the format only); `--target`, which would fetch the release's, and Mach-O are not built (a
+   macOS stub is refused).*
 5. **Smaller and sooner.** A template in the bundle; the run's disk in memory; one erofs image; a compressed
    payload; the stub without what a bundle does not use. Then the start that has no `prepare` at all: a snapshot
    taken when the bundle is made, after the root is assembled (its disk as it was then, in the bundle, under a
@@ -515,21 +587,21 @@ the summary says so.
    come up. The second needs a main process whose streams can be attached to again after a restore, which kwtty's
    sessions cannot do today (architecture.md, Snapshots).
 
+## Decisions
+
+Taken as the design proposed them:
+
+1. **The reserved word** is `--rulidot`, as the first argument only (not a prefix on each option, not the
+   environment alone).
+2. **`-p 8080:80` in a bundle listens on every address**, as in Docker and `rulic run`: one meaning of `-p`
+   everywhere. `-P` and `-p auto` listen on 127.0.0.1 unless told otherwise.
+3. **`-p auto` is not a default**: the bundle's maker (or its runner) asks for it.
+4. **Volumes are in the user's data directory**, by the bundle's name, unless the bundle is made with `--data-dir
+   exe` or a path.
+5. **The stub is `rulic` whole.**
+6. **A bundle is not seen by `rulic`** (`ps`, `exec`, `logs`, `stop`): not in these milestones.
+
 ## Open questions
-
-Decisions the design asks for:
-
-1. **The reserved word.** `--rulidot` as the first argument only (proposed), a prefix on each option, or the
-   environment alone.
-2. **What `-p 8080:80` listens on in a bundle.** Every address, as Docker and `rulic run` (proposed, for one
-   meaning of `-p` everywhere), or 127.0.0.1 as `-P` and `-p auto` do here.
-3. **`-p auto` by default?** Proposed: no, the maker asks for it. With it as the default, `rulic bundle nginx -o
-   nginx.exe` alone would serve on a port, and every bundle would run the listeners' watcher.
-4. **Where volumes are** by default: the user's data directory by the bundle's name (proposed), or beside the
-   executable.
-5. **The stub**: `rulic` whole (proposed for milestone 1), or a runtime of its own from the start.
-6. **Whether a bundle is seen by `rulic`** (`ps`, `exec`, `logs`, `stop` from another terminal). Proposed: not
-   in these milestones.
 
 What is not known:
 
@@ -564,4 +636,11 @@ RULIDOT_CONTAINERS_IN_PROCESS=1 /tmp/rulic-plus run --rm alpine:3.21 cat /etc/al
 # A server in the command's process, and what it listens on
 RULIDOT_CONTAINERS_IN_PROCESS=1 $rulic run --rm -p 127.0.0.1:18080:80 nginx:alpine &   # poll :18080 for the first 200
 $rulic run -d --rm --name web nginx:alpine && $rulic exec web cat /proc/net/tcp && $rulic stop web
+
+# Bundles (As built)
+$rulic bundle busybox -o busybox.exe && ./busybox.exe uname -a && echo piped | ./busybox.exe wc -c
+$rulic bundle nginx:alpine -p 8080:80 -o nginx.exe && ./nginx.exe --rulidot --info
+./nginx.exe &          # poll :8080 for the first 200, then kill -TERM
+$rulic bundle nginx:alpine -p auto --name web -o web.exe && ./web.exe     # web: port 80 is at 127.0.0.1:80
+dotnet test --project tests/Rulidot.Containers.Test -c Release -- --filter-class '*Bundle*'
 ```

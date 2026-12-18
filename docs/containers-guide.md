@@ -164,6 +164,31 @@ rulic run --rm alpine wget -qO- http://host.docker.internal:8000/
 
 ---
 
+## Bundles: an Image as One Executable (`rulic bundle`)
+
+`rulic bundle` writes an executable that is Rulidot with an image in it: run, it runs the image's container in its own process, as `rulic run --rm` would, with its arguments as the container's command's, its standard streams (and terminal) as the container's, and the container's exit code as its own. Nothing is installed or extracted; the image's layers are read from the executable itself.
+
+```bash
+rulic bundle busybox -o busybox.exe
+./busybox.exe ls -la                       # the arguments replace the image's CMD (after its ENTRYPOINT)
+echo hi | ./busybox.exe wc -c              # stdin, stdout, exit codes; a terminal when it is run on one
+
+rulic bundle nginx:alpine -p 8080:80 -o nginx.exe
+./nginx.exe                                # Ctrl+C or SIGTERM stops it
+
+rulic bundle python:alpine --entrypoint python3 -v .:/work -w /work -o python.exe
+./python.exe script.py                     # python3 script.py, in the current directory
+```
+
+- **Making one.** `rulic bundle IMAGE [OPTIONS] -o FILE [-- COMMAND...]` takes `rulic run`'s options as the bundle's defaults (`-e`, `-p`, `-P`, `-v`, `--mount`, `--tmpfs`, `-w`, `-u`, `--entrypoint` (also a JSON array), `-m`, `--cpus`, `--network bridge|none`, `-i`, `-t`), plus `--name`, `--hypervisor`, `--runtime-options all|env|none`, `--data-dir user|exe|PATH` and `--stub`. The stub is this `rulic`, which must be the Native AOT executable (a release's, or the tool where it is Native AOT); `--stub` takes another platform's `rulic` (Linux or Windows) to make a bundle for it. macOS bundles are not made yet.
+- **Options when it runs.** Every argument is the container's, except a first `--rulidot`: `nginx.exe --rulidot -m 2g -p 9090:80 -- nginx -t` gives `rulic run` options (over the bundle's own) up to `--`, and the container's arguments after it. `RULIDOT_BUNDLE_OPTIONS="-e A=1 -m 512m"` does the same from the environment. `--rulidot --info`, `--help`, `--version`, `--licenses` and `--verify` tell about the bundle.
+- **Ports.** `-p 8080:80` as in Docker; `-P` publishes the image's exposed ports on 127.0.0.1 under their own numbers where they are free (80 as 8080 where it is not, and says so); `-p auto` (or `-p auto:0.0.0.0`) publishes whatever the container listens on, as it starts and stops listening.
+- **Data.** Host paths in `-v` are resolved where the bundle runs (`.` is the current directory; `--mount type=bind,...,relative-to=exe` is the executable's). `-e NAME` takes the variable from where it runs, `-e 'AWS_*'` every one that matches. The container's own disk is thrown away at each exit; named volumes are kept in `~/.local/share/rulidot/bundles/NAME/` (`%LOCALAPPDATA%\Rulidot\bundles\NAME` on Windows), or as `--data-dir` says. The first run on a machine makes the sandbox's template in the cache (0.2–0.3 s more, once).
+
+See [Bundles: Research & Design](bundles.md) for the file format and the design.
+
+---
+
 ## Docker Engine API Daemon (`rulic daemon`)
 
 `rulic daemon` exposes a Docker Engine API 1.48 server (over a Unix socket, Windows named pipe, or TCP) compatible with the standard `docker` CLI, Testcontainers, and Aspire:

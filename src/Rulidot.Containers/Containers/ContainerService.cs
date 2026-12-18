@@ -28,7 +28,6 @@ public sealed class ContainerNotFoundException(string nameOrId) : Exception($"no
 /// </summary>
 public sealed partial class ContainerService
 {
-    private const string DefaultPath = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
     private static readonly long ProcessStart = Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks;
 
     private readonly string _store;
@@ -128,28 +127,7 @@ public sealed partial class ContainerService
         if (healthCheck is { Test: null or [] }) healthCheck = null;
         var (networkMode, joins) = PlanNetworks(spec);
 
-        List<string> entrypoint, cmd;
-        if (spec.Entrypoint is not null)
-        {
-            entrypoint = [.. spec.Entrypoint];
-            cmd = [.. spec.Command ?? []];
-        }
-        else
-        {
-            entrypoint = [.. config.Entrypoint ?? []];
-            cmd = spec.Command is { Count: > 0 } command ? [.. command] : [.. config.Cmd ?? []];
-        }
-        if (entrypoint.Count + cmd.Count == 0) throw new ContainerException("no command specified");
-
-        var env = new List<string>(config.Env ?? []);
-        foreach (var (key, value) in spec.Environment)
-        {
-            if (key.Length == 0 || key.Contains('=')) throw new FormatException($"invalid environment variable name \"{key}\"");
-            int existing = env.FindIndex(e => e.StartsWith(key + "=", StringComparison.Ordinal) || e == key);
-            if (existing >= 0) env[existing] = $"{key}={value}";
-            else env.Add($"{key}={value}");
-        }
-        if (!env.Any(e => e.StartsWith("PATH=", StringComparison.Ordinal))) env.Insert(0, DefaultPath);
+        var resolved = ContainerConfigs.Resolve(spec, config);
 
         string id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         var labels = new Dictionary<string, string>(config.Labels ?? new Dictionary<string, string>());
@@ -172,15 +150,15 @@ public sealed partial class ContainerService
             ImageId = image.Id,
             Config = new ContainerConfigRecord
             {
-                Entrypoint = entrypoint,
-                Cmd = cmd,
-                Env = env,
-                WorkingDir = spec.WorkingDirectory is { Length: > 0 } w ? w : config.WorkingDir is { Length: > 0 } iw ? iw : "/",
-                User = spec.User ?? config.User ?? "",
+                Entrypoint = resolved.Entrypoint,
+                Cmd = resolved.Cmd,
+                Env = resolved.Env,
+                WorkingDir = resolved.WorkingDir,
+                User = resolved.User,
                 Hostname = spec.Hostname ?? id[..12],
                 Labels = labels,
                 ExposedPorts = exposed,
-                StopSignal = spec.StopSignal ?? config.StopSignal ?? "SIGTERM",
+                StopSignal = resolved.StopSignal,
                 StopTimeoutSeconds = (int)(spec.StopTimeout ?? TimeSpan.FromSeconds(10)).TotalSeconds,
                 OpenStdin = spec.OpenStdin,
                 Tty = spec.Tty,

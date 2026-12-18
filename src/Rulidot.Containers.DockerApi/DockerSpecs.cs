@@ -197,7 +197,11 @@ public static class DockerSpecs
     /// A bind as <c>-v</c> and <c>HostConfig.Binds</c> give it: <c>[SOURCE:]TARGET[:OPTIONS]</c>, the source a host
     /// path (made when missing, as Docker does for these) or a volume's name, none for an anonymous volume.
     /// </summary>
-    public static ContainerMount ParseBind(string text)
+    /// <param name="resolve">
+    /// Resolve a host path (<c>.</c>, <c>~</c>) and make its directory when it is missing, as Docker does; false keeps
+    /// it as written, to be resolved later (a bundle's options, read when it runs).
+    /// </param>
+    public static ContainerMount ParseBind(string text, bool resolve = true)
     {
         string source = "", rest = text;
         // C:\dir:/target on Windows
@@ -224,6 +228,7 @@ public static class DockerSpecs
         if (source.Length == 0) return ContainerMount.Volume(null, target, readOnly);
         if (IsHostPath(source))
         {
+            if (!resolve) return ContainerMount.Bind(source, target, readOnly);
             string hostPath = Path.GetFullPath(source.StartsWith('~') ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), source.TrimStart('~', '/', '\\')) : source);
             if (!File.Exists(hostPath)) Directory.CreateDirectory(hostPath);
             return ContainerMount.Bind(hostPath, target, readOnly);

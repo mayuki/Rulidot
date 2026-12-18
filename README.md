@@ -69,6 +69,10 @@ rulic exec cache redis-cli ping
 
 # Expose a Docker Engine API 1.48 socket for the standard `docker` CLI:
 rulic daemon &
+
+# Bundle an image and Rulidot into one executable (Native AOT rulic; not yet for macOS):
+rulic bundle nginx:alpine -p 8080:80 -o nginx.exe && ./nginx.exe
+rulic bundle busybox -o busybox.exe && ./busybox.exe ls -la
 ```
 
 #### Aspire — one line, zero Docker
@@ -181,6 +185,7 @@ Each Linux app window opens as a native window via Rulidot's C# Wayland composit
 | | Graphics (`virtio-gpu`) & Wayland GUI | ⚠️ Partial | Software 2D KMS + C# Wayland compositor with Avalonia (Windows, Linux, macOS) and WPF (Windows) desktop apps; 3D OpenGL via `virglrenderer` on Windows (verified on x64, built for arm64); clipboard and IME are not supported yet |
 | | Sound & other devices | ❌ Not supported | Audio devices are not implemented |
 | **Containers** | OCI container runtime (`rulic`) | ⚠️ Partial | `linux/arm64` images only, shared `erofs` layers, volumes, bind mounts, tmpfs, `cp`, DNS networks, TTY (`-it`), health checks, restart policies; `docker build` and `rulic top` are not supported yet |
+| | Bundles (`rulic bundle`) | ⚠️ Partial | An image and Rulidot as one executable: arguments to the container, `--rulidot` options, ports (`-p`, `-P`, `-p auto` as it listens), volumes and host directories; run on Linux only so far, not yet for macOS ([design](docs/bundles.md)) |
 | | Docker Engine API daemon | ✅ Supported | Docker Engine API 1.48 over Unix socket, Windows named pipe, or TCP, with built-in Testcontainers Ryuk emulation |
 | | Aspire (`Rulidot.Aspire.Hosting`) | ✅ Supported | In-process Dockerless `UseRulidotContainers()` with bundled Native AOT `docker` shim (`linux/arm64` images; container tunnel off) |
 | | Testcontainers (`Rulidot.Testcontainers`) | ✅ Supported | In-process auto-start module initializer with zero test changes (`linux/arm64` images; Testcontainers 4.14+) |
@@ -223,6 +228,7 @@ Each Linux app window opens as a native window via Rulidot's C# Wayland composit
 | [Architecture & Design Decisions](docs/architecture.md) | Wasm-to-CIL compiler, task switching, host devices, SMP, snapshots, and Wayland desktop |
 | [Guest CPU Engine](docs/guest-cpu-engine.md) | The AArch64-to-x64/ARM64/CIL engine (`kernel/cpu`), interpreter, benchmarks, and macOS/Windows notes |
 | [Containers: Research & Design](docs/containers.md) | Micro-VM-per-container design, erofs layers, guest agent, networking, and Engine API |
+| [Bundles: Research & Design](docs/bundles.md) | `rulic bundle`: an image and its runtime as one executable, its file format, options, ports, and data |
 | [Host Commands](docs/host-commands.md) | Exposing C# methods as guest programs (`kwcmd` over vsock) |
 | [Managed File Systems](docs/managed-file-systems.md) | Serving Plan 9-style C# file trees over 9P2000.L |
 | [Managed Devices](docs/managed-devices.md) | Serving guest `/dev/*` character devices from C# (`rlcdev`) |
