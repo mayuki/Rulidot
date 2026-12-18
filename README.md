@@ -37,7 +37,7 @@ Linux fb9a1de38536 7.3.8-rulidot-0.1.0-ga3e7a9dc4e16 #7ed72b0b7aa0 Mon Dec 14 05
 - **Dockerless Aspire & Testcontainers** — Runs `linux/arm64` OCI containers in template-restored micro-VMs with shared `erofs` layers and a built-in Docker Engine API 1.48 server.
 - **Programmable Linux from C#** — Mount Plan 9-style C# file systems, expose C# methods as guest executables, serve custom `/dev/*` devices, forward ports, and snapshot/restore live VMs.
 - **SMP & host memory reclamation** — Up to 16 guest CPUs, guarded memory, and `virtio_balloon` free page reporting to return freed memory to the host OS.
-- **Real workloads, CLI to GUI** — Runs .NET (CoreCLR, Native AOT, ASP.NET Core, SDK), Node.js, PostgreSQL, Redis, nginx, and Wayland GUI apps (GTK 3, `foot`, Chromium) on Windows, Linux, and macOS.
+- **Real workloads, CLI to GUI** — Runs .NET (CoreCLR, Native AOT, ASP.NET Core, SDK), Node.js, PostgreSQL, Redis, nginx, and Wayland GUI apps (GTK 3, `foot`, Chromium) on Windows, Linux, and macOS. (GUI support is currently experimental.)
 
 ## Quick Start
 
@@ -146,7 +146,7 @@ using var forward = machine.ForwardPort(8080, 80);
 
 See [Using Rulidot as a .NET Library](docs/library.md) for streaming processes, managed file systems, managed `/dev/*` devices, snapshots, and tuning.
 
-### 4. Linux GUI Apps (Windows, Linux & macOS)
+### 4. Linux GUI Apps (Windows, Linux & macOS) - Experimental
 
 ```bash
 # Windows, Linux or macOS (Avalonia)
