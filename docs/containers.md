@@ -332,30 +332,34 @@ other containers, in turns (the collection it no longer has was 4 to 8 ms on thi
 | `redis:7-alpine`, command to first PONG (21 runs) | 118.3 ms (110 to 150) | 113.6 ms (105 to 144) |
 | `exec true` in a running container (21 runs) | 13.5 ms (12 to 16) | 13.8 ms (12 to 18) |
 
-**No OpenSSL in a start, and fewer JSON contracts.** On Linux, .NET's hashes and random bytes are OpenSSL's, which a
-process starts (its two libraries and its configuration file) the first time it uses either: 2 to 3 ms in each of a
-start's processes, for 32 random bytes in the command (the container's ID) and, in the helper, the SHA-256 of the
-template's key (a few hundred bytes, and rulidoc's 28 KiB) and the guest's entropy (`random_get`). Neither process
-loads OpenSSL now. Random bytes are read from /dev/urandom through the runtime's own file calls (`HostRandom`; a
-getrandom(2) by P/Invoke took 0.15 to 0.3 ms to find the C library by its names first), and the SHA-256 of the
-names a start computes is managed code (`ManagedSha256`: the same digests, at some 200 MB/s, fine for names; an
-image's layers keep the platform's). Rulidoc is not hashed at all: the template's key has the engine's module
-version ID, which is a hash of its assembly, resources included. The JSON of a start cost each of its processes some
-5 ms of CPU, little of it reading or writing: under Native AOT, System.Text.Json looks for each type's polymorphism
-attributes and makes each type's converter by reflection, for every type a context has a contract of, in every
-process (some 85 types in the command, 70 in the helper). The store's files share one context now (`StoreJson`), so
-the types they share (strings, lists, dictionaries, times) have one contract, and the contexts generate only the
-metadata, not the writers of the fast path, which wrapped the converter of each object and collection in a second.
-That is 14 % of it: the contracts a start uses take 2.6 ms where they took 3.0 in a small Native AOT program (60
-runs in turns); the rest is per type, and stays while the files are read through System.Text.Json's contracts. The
-container tool's Native AOT executable, in turns with the one before (two rounds of each; CPU from `perf`, 12 runs):
+**No OpenSSL in a start, and JSON without the serializer.** On Linux, .NET's hashes and random bytes are OpenSSL's,
+which a process starts (its two libraries and its configuration file) the first time it uses either: 2 to 3 ms in
+each of a start's processes, for 32 random bytes in the command (the container's ID) and, in the helper, the SHA-256
+of the template's key (a few hundred bytes, and rulidoc's 28 KiB) and the guest's entropy (`random_get`). Neither
+process loads OpenSSL now. Random bytes are read from /dev/urandom through the runtime's own file calls
+(`HostRandom`; a getrandom(2) by P/Invoke took 0.15 to 0.3 ms to find the C library by its names first), and the
+SHA-256 of the names a start computes is managed code (`ManagedSha256`: the same digests, at some 200 MB/s, fine for
+names; an image's layers keep the platform's). Rulidoc is not hashed at all: the template's key has the engine's
+module version ID, which is a hash of its assembly, resources included. The JSON of a start (the store's files, the
+helper's messages, the image's config) cost each of its processes some 5 ms of CPU, little of it reading or writing:
+compiled ahead of time, System.Text.Json's serializer makes a contract of each type a process reads or writes, and
+for each it looks for the type's polymorphism attributes and makes the type's converter by reflection (some 85 types
+in the command, 70 in the helper; one context for the store's files, so that they shared their strings, lists and
+times, took only 14 % of it). No JSON goes through the serializer now: each type reads itself with `Utf8JsonReader`
+and writes itself with `Utf8JsonWriter` (`IJsonValue`, `Utf8Json`), the store's files and the helper's messages
+byte for byte as the serializer wrote them (`JsonFormatTests` holds what it wrote, and reads it back), images' and
+the registries' JSON as it read them (other properties skipped, comments and trailing commas passed over). A store
+file is written at once, as it is read, not by the writer's asynchronous flush, whose continuation took a thread
+pool's turn. A start's JSON is 0.2 ms of the command's CPU now, and 0.35 ms of the helper's. What the command-line
+tools print, and the Docker API, are of `JsonNode`, which has no contracts. The container tool's Native AOT
+executable, the three in turns (two rounds; CPU from `perf`, 12 runs):
 
-| | Before | Without OpenSSL, fewer contracts |
-|---|---|---|
-| `run --rm alpine:3.21 cat /etc/alpine-release`, process start to exit (31 runs) | 102.3 ms / 108.2 ms | 97.0 ms / 99.8 ms |
-| `redis:7-alpine`, command to first PONG (15 runs) | 186.1 ms / 175.0 ms | 181.3 ms / 174.9 ms |
-| `exec true` in a running container (21 runs) | 23.1 ms / 18.4 ms | 20.1 ms / 17.9 ms |
-| CPU of a `run --rm`: the command / the helper | 32.5 ms / 146.0 ms | 28.8 ms / 137.4 ms |
+| | Before | Without OpenSSL | And JSON without the serializer |
+|---|---|---|---|
+| `run --rm alpine:3.21 cat /etc/alpine-release`, process start to exit (31 runs) | 102.2 ms / 98.0 ms | 101.3 ms / 91.3 ms | 89.3 ms / 87.2 ms |
+| `redis:7-alpine`, command to first PONG (15 runs) | 171.7 ms / 156.4 ms | 188.6 ms / 152.8 ms | 175.6 ms / 152.4 ms |
+| `exec true` in a running container (21 runs) | 19.7 ms / 19.4 ms | 18.4 ms / 19.0 ms | 15.6 ms / 14.5 ms |
+| CPU of a `run --rm`: the command / the helper | 32.5 ms / 146.0 ms | 28.8 ms / 137.4 ms | 20.7 ms / 129.7 ms |
 
 Measured (4 cores, Release, the precompiled kernel, `alpine:3.21` with `cat /etc/alpine-release`; medians):
 

@@ -32,6 +32,8 @@
     <InternalsVisibleTo Include="Rulidot" />
     <!-- (the start trace: StartTrace) -->
     <InternalsVisibleTo Include="Rulidot.Containers" />
+    <!-- (the JSON of the store's files and messages: Utf8Json) -->
+    <InternalsVisibleTo Include="Rulidot.Containers.Test" />
     <InternalsVisibleTo Include="Rulidot.Host.Test" />
     <InternalsVisibleTo Include="Rulidot.Test" />
   </ItemGroup>
