@@ -156,6 +156,10 @@ internal sealed class Sandbox : IAsyncDisposable
                     .. layerDisk is null ? (IBlockDevice[])[] : [PlaceholderBlockDevice.For(layerDisk)],
                 ];
                 template = TemplateOf(templates, kernel, options, shapes);
+                // (the threads of the machine that resumes it are started while the disks are made: a restore wants
+                // one for every task of the template at once)
+                _ = template.Value.Template.ContinueWith(t => KernelHost.PrepareRestore(t.Result, options.Hypervisor, KernelOptions.DefaultTaskStackSize),
+                    CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
 
             // New disks are made of the template as a guest has grown it once, where the engine keeps such things

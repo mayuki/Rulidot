@@ -32,6 +32,13 @@ public sealed class KernelSnapshot
     /// <summary>The CPUs the machine had. A restore needs as many: each task is held on its CPU.</summary>
     public int Cpus { get; init; } = 1;
 
+    /// <summary>
+    /// The tasks the machine had parked, each on a thread of the host's, which a restore starts again all at once:
+    /// it has as many threads started ahead (<see cref="KernelHost.PrepareRestore"/>). 0 where it is not known (a
+    /// snapshot of an earlier host, or upstream's).
+    /// </summary>
+    public int Tasks { get; init; }
+
     /// <summary>All of the guest's memory; the pages the kernel reported free are zero.</summary>
     public required SnapshotMemory Memory { get; init; }
 
@@ -76,6 +83,7 @@ public sealed class KernelSnapshot
             json.WriteNumber("version", CurrentVersion);
             json.WriteString("fingerprint", Fingerprint);
             json.WriteNumber("cpus", Cpus);
+            json.WriteNumber("tasks", Tasks);
             json.WriteBoolean("memory64", false);
             json.WriteNumber("memoryBytes", Memory.Size);
             json.WriteNumber("freeBytes", FreeBytes);
@@ -173,6 +181,7 @@ public sealed class KernelSnapshot
         {
             Fingerprint = h.GetProperty("fingerprint").GetString() ?? "",
             Cpus = h.TryGetProperty("cpus", out var cpus) && cpus.TryGetInt32(out int c) && c > 1 ? c : 1,
+            Tasks = h.TryGetProperty("tasks", out var tasks) && tasks.TryGetInt32(out int t) && t > 0 ? t : 0,
             Memory = memory,
             FreeBytes = h.TryGetProperty("freeBytes", out var fb) && fb.TryGetInt64(out long f) ? f : 0,
             MonotonicNanoseconds = monotonic,

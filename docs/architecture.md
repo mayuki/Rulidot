@@ -362,6 +362,19 @@ Upstream suspends and resumes a Wasm stack per Linux task with JSPI. Rulidot fol
 - The thread of a dead task (or of a dropped stack) does not end: it waits for the next new task, up to 16 of them
   (`TaskSwitcher.MaxIdleThreads`). A loop of `fork` and `exec` otherwise starts a thread per process: a stack to map
   and unmap, and the runtime's set-up for a thread.
+- Nor does a machine's thread end with the machine (`TaskThreadPool`): one that its machine lets go of (it has 16
+  idle already, or it has stopped) waits for the next machine of the process, by its stack size, the last to come
+  first out, at most 64 of a size and for 30 s at most. A thread is given its next work with nothing of its last
+  machine's: the switcher clears what it keeps of a thread, and the thread allows itself the processors it may run
+  on again (a placed wake-up allows it one) before it leaves. A restore starts every task of the snapshot afresh at
+  once, so the host starts the threads it will want ahead, on a thread of its own, while it makes the machine
+  (`KernelHost.PrepareRestore`: one for each CPU, and one for each task the snapshot had parked, its header's
+  `tasks`, and four for a first program; a container's helper when its template is read). The threads of a machine
+  whose CPU may run the guest's code in a virtual machine (`--hypervisor`, `RULIDOT_HYPERVISOR`) are its own as
+  before: a hypervisor ties things to a thread (a virtual processor of its own on macOS, a placement on Windows on
+  arm64). `RULIDOT_TASK_POOL=0` keeps every machine's threads to it and starts none ahead. A new task's thread is
+  started, or taken from those that wait, outside the switcher's lock (Start-up, A restore's threads kept and started
+  ahead).
 - What a thread waits on (`TaskBaton`) is a futex on Linux and a `SemaphoreSlim` elsewhere. A parked task is not
   resumed soon, so the wait does not spin first, as a semaphore does (some hundred `sched_yield` calls each time).
 - On Linux the task that hands over first allows the sleeping thread only the processor it is on itself
@@ -945,11 +958,12 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   `MemoryBlockDevice` can be in one only until it is written, its blocks not being saved (an overlay over a
   read-only image that nothing wrote yet). A restore with a missing data disk is refused rather than given a new one.
 - **Format.** `KernelSnapshot.WriteTo` writes version 2: `KWSNAP1\n`, a u32 header length, a JSON header (version,
-  fingerprint, the memory's size, the chunk count, the disks, the devices), the input, the index of each chunk that is
-  kept (a u32 each), zeros up to the next multiple of 64 KiB, then the chunks' bytes one after another. The chunks so
-  start at a multiple of the system's page in the file. Version 1 is upstream's, with each chunk's index before its
-  bytes, and is still read (`ReadFrom`); upstream's readers refuse version 2 by its number. (A snapshot is of one
-  kernel build and one host either way: its fingerprint and `"host": "rulidot"` say which.)
+  fingerprint, the memory's size, the chunk count, the tasks it had parked, the disks, the devices), the input, the
+  index of each chunk that is kept (a u32 each), zeros up to the next multiple of 64 KiB, then the chunks' bytes one
+  after another. The chunks so start at a multiple of the system's page in the file. Version 1 is upstream's, with
+  each chunk's index before its bytes, and is still read (`ReadFrom`); upstream's readers refuse version 2 by its
+  number. (A snapshot is of one kernel build and one host either way: its fingerprint and `"host": "rulidot"` say
+  which.)
 - **A file's chunks stay in the file** (Linux; `KernelSnapshot.LoadAsync`, `SnapshotMemory.IsInFile`). Of a version 2
   file the header, the input and the indices are read, and the file is kept open. A restore into a guarded memory
   maps each run of chunks that are side by side from the file, private to the process (`mmap` with `MAP_PRIVATE` and
@@ -1696,6 +1710,36 @@ and 46.7 ms, 24 runs of each in turns, on main before #63): a file's chunks were
 parks and copies in 11 to 16 ms where it took 15 to 33, and writes the file in 15 to 24 ms where it took 12 to 15,
 the chunks now read through the mapping of the file in memory (six runs of each). Not measured: many machines
 restored from one snapshot at once (the pages they share), and anything but Linux x64.
+
+**A restore's threads kept and started ahead.** A restore starts every task of the snapshot afresh at once (the
+kernel resumes them from their park points, each on a fresh stack: Snapshots), and each task's stack is a thread of
+the host's (Task switching): the base shell's snapshot has 27 tasks, and the restore started 28 threads, its first
+program a few more. By the probes of a restore in a process that has run machines, the starts took 5.4 to 8.7 ms of
+a restore of 15 to 18 ms (the single file's JIT; 0.1 to 0.4 ms each, and up to 2.7 ms where the new thread, which
+starts on the starting one's processor, wanted the switcher's lock that the start held), and in the Native AOT
+executable some 4.5 ms of 14 (a temporary build that took every task's thread from threads kept across machines).
+A machine's threads are kept for the process's next machine now, a snapshot says how many tasks it had parked, and
+a restore has as many threads started ahead while it makes the machine (Task switching; `TaskThreadPool`,
+`KernelHost.PrepareRestore`). Restores in one process (31 of one snapshot after six machines, as
+`eng/start-bench.cs` takes them, five processes of each build in turns, medians; main 9940e40 against this):
+
+| | Before | Now |
+|---|---|---|
+| Native AOT, the base shell's snapshot | 11.8 to 14.3 ms | 8.9 to 9.6 ms |
+| Native AOT, the same, the interpreter (three processes) | 14.7 to 15.6 ms | 12.2 to 12.8 ms |
+| Native AOT, a snapshot of 136 MiB (three processes) | 11.2 to 12.3 ms | 8.7 to 9.0 ms |
+| The runtime's JIT, `eng/start-bench.cs machines --precompile` (three runs) | 23, 23, 25 ms | 14, 13, 15 ms |
+
+A process's first restore has no threads kept, and those started ahead are ready some 0 to 4 ms after the kernel is
+entered: `rulidot --restore` of the base shell's snapshot, `uname -r`, process start to exit, took 27.7 ms before and
+24.7 now (Native AOT, 40 runs of each in turns, medians), and a boot as long as before (66.9 and 66.4 ms). Two or
+three threads that start them side by side made it no shorter (26.0 and 26.4 ms where one took 25.2). A container's
+helper starts them when it has read the template: there the kernel's resume to the first program's server took 7.3 to
+8.7 ms before and 5.2 to 6.2 now (medians of 31 to 50 runs, five comparisons), and `rulic run --rm alpine cat
+/etc/alpine-release` as long as before within what its runs differ by (72.0 against 72.3 ms, 81.1 against 77.0),
+the container's own setup after it (its root, its main process) being most of the helper's 40 ms. Starting a new
+task's thread outside the switcher's lock or under it made no difference that the restores could tell (10.3 and 10.2
+ms). Not measured: Windows and macOS, where a thread's start costs more, and SMP machines.
 
 **What is left**, by what it would gain:
 
