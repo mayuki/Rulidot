@@ -248,6 +248,12 @@ container of that shape resumes the saved machine instead of booting:
   init found no disk labelled `kwdata` in the placeholder. After the restore the agent mounts it (`agent data DEV`:
   the init's own steps, `noatime,commit=1`, the file system grown to the disk, the dirty expiry), and everything
   after that is as after a boot.
+- **Several CPUs**: the template's machine stops at the snapshot's consistent point where it has one CPU. One of
+  more runs on after the snapshot, until a program has run in it, and is stopped then as any machine is: stopped
+  at the consistent point, or as soon as the kernel lets its other CPUs go on, they spun in a loop that the
+  machine's tear-down did not end, which gave up after 10 s with them spinning on in the process. A first
+  container of two CPUs took 17.8 s with the single file, and takes 1.3 s now; one with the kernel linked in,
+  which has its SMP kernel back only from a machine that is taken apart, could not resume the template at all.
 - **Where it is**: `templates/KEY.kwsnap` in the store, some 20 MiB (the memory a booted base uses, most of it the
   kernel's page structures for the machine's memory), made by the first container of a shape and taken by every
   engine on the store; a process keeps the ones it used in memory. The key is a hash of the shape, the agent's
@@ -927,7 +933,7 @@ the two processes' own start: the runtime compiles some 2,600 methods of the com
 file of a release is published so, and takes 0.50 s for the same command where it took 0.82 s without
 ([architecture.md](architecture.md), Start-up). A Native AOT executable of the CLI, with the kernel linked in, has
 neither to bring up (`eng/aot-rulic`, a spike: `dotnet publish eng/aot-rulic -c Release -r linux-x64`; its
-containers have one CPU, and it needs no kernel file): the same command takes 67 ms with it where the single file of the same sources takes
+the SMP kernel is linked in too, and it needs no kernel file): the same command takes 67 ms with it where the single file of the same sources takes
 313 ms, and the measurements of this document that say "the container tool's Native AOT spike" are of it.
 
 With `-t` (`run`, `create`, `exec`) the container gets a terminal the size of the CLI's window. `run -it`, `start -ai`,

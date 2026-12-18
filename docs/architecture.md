@@ -1708,9 +1708,13 @@ each, are the one workload that differs by more than its runs do among themselve
 
 What such an executable does not do, and what the spike leaves open:
 
-- One machine at a time, of one CPU. The UP kernel's code keeps its instance in static fields, a loaded assembly is
-  loaded again for another machine, and what is linked is there once. `--cpus 2` is refused, and
-  so is a second machine of the process until the first is taken apart.
+- One machine of each kernel at a time. The UP kernel's code keeps its instance in static fields, a loaded
+  assembly is loaded again for another machine, and what is linked is there once: a second machine of one CPU is
+  refused until the first is taken apart. The SMP kernel's saved assembly (`kernel/unkernel.smp.cil.dll`) is
+  linked beside it (`Rulidot.LinkedKernel.Smp` in the application's metadata), so that a machine of more than one
+  CPU runs it: its code takes its state as an object (see Several CPUs), and every CPU of the machine runs its
+  one compiled module (`LinuxMachine` takes its module for such a machine where the kernel file, or the lack of
+  one, is the linked kernel's). It too is one machine's at a time, as a loaded one is.
 - The kernel that is linked, and no other: no compiling at start-up, no `--precompile`, no `--kernel` of
   another build (the check says so). Neither executable needs a kernel file: without one (`LinuxMachine.FindKernel`
   then names where it would be beside the application) a machine runs the linked kernel as it is, and so do
@@ -1725,8 +1729,10 @@ What such an executable does not do, and what the spike leaves open:
 - Tried on Linux x64 only: the base shell and Alpine with the network, a host directory, the data disk, a host
   command, stdin and exit status, a snapshot saved and resumed. Not tried: arm64, Windows and macOS, the
   graphics card and the desktop, .NET in the guest, and the test suites, which run the other builds.
-- Their sizes are 29 MB (`rulidot`) and 36 MB (`rulic`; its single file is 64 MB), and nothing is to be beside
-  them (the kernel file is 12 MB).
+- Their sizes are 48 MB (`rulidot`) and 55 MB (`rulic`; its single file is 64 MB), of which the SMP kernel is
+  19 MB, and nothing is to be beside them (the kernel file is 12 MB). Without the SMP kernel they were 29 and 36 MB,
+  and they start as soon (`rulic version` 10.4 ms with it and 10.8 without, `ps` 11.0 and 11.6, `run --rm` of
+  Alpine 81 and 86 ms, in turns).
 
 **`rulic` that way** (`eng/aot-rulic`) is where it gains most, because a container's start is two processes,
 the command and its helper, and neither has a runtime to bring up or code to compile. Its sources are
@@ -1755,11 +1761,12 @@ its exit status; `uname -r` in a container; a detached container with `exec` (an
 `logs`, `stop` and `start` (its files kept); a new volume across two containers and a read-only host directory; a
 published port; `ps`, `images`, `inspect`, `network ls`, `volume ls`; the daemon on a Unix socket, with the kernel's
 version it tells and a container created, started, waited for (its exit code), read and deleted through the Docker
-Engine API. `--cpus 2` is refused
-with the reason (a linked kernel is one instance, and every CPU of an SMP kernel is one): that is what stands
-between this and how `rulic` is built, and what would lift it is the kernel's state somewhere a second instance
-can have its own (the generated code keeps it in static fields), or a helper that is the other build for the
-containers that ask for more than one CPU. Not run: the containers' test suites (they run the library in the test
+Engine API. Containers of 2, 4 and 8 CPUs: `nproc` in them, `exec`, work on all of their CPUs, `stop` and
+`start`, and `NanoCpus` through the API; a first container of each count, which makes its template, in 0.35 to
+1.2 s (twelve runs, each on a store without the template). `rulic run --rm --cpus 2` of Alpine took 109 ms
+(98–395) where the single file of the same sources took 354 (321–420), 15 runs in turns, and `rulidot --distro
+none --no-net --exec true` 72 ms on one CPU, 327 on two and 351 on four (nine runs; the kernel brings the other
+CPUs up once init has idled, and the shell's server answers once they are all online). Not run: the containers' test suites (they run the library in the test
 process, on the runtime's JIT), Testcontainers and Aspire through the daemon, arm64, Windows, macOS.
 
 ## Performance
@@ -2036,7 +2043,9 @@ Performance:
 - Several CPUs: the guest JIT per CPU makes programs that start and stop slower on two CPUs than on one (see Several
   CPUs). Sharing compiled code between CPUs is kwemu's to do: the host sees different modules. What the host could
   still do: ending the threads of CPUs that wait in the kernel when the session ends (they stay parked until
-  the process exits), and waits on Windows by address (`WaitOnAddress`) in place of the table
+  the process exits), and those of the CPUs that the kernel holds at a snapshot's consistent point when the machine
+  stops there, which spin on in a wait that the tear-down does not end (a container's template of several CPUs is
+  made without stopping there: containers.md, Templates), and waits on Windows by address (`WaitOnAddress`) in place of the table
   (`RULIDOT_PORTABLE_WAITS=1` runs the table's waits on Linux too, which is how that path is tested).
 
 Features:

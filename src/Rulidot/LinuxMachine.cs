@@ -663,6 +663,23 @@ public sealed class LinuxMachine : IAsyncDisposable
         public static ParsedKernel For(string path, LinuxMachineOptions options)
         {
             bool smp = (options.Restore?.Cpus ?? options.Cpus) > 1;
+            // An application with the kernel linked in (Native AOT) runs a machine of more than one CPU on the SMP
+            // kernel linked beside it (eng/update-kernel saves the two of one kernel file): where the kernel file, or
+            // the lack of one, is the linked kernel's, as the UP kernel's parse tells
+            if (smp && !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported && KernelHost.LinkedModule() is { } linked)
+            {
+                var up = For(path, options, smp: false);
+                if (!ReferenceEquals(up.Module, linked)
+                    && Rulidot.Runtime.Compilation.WasmCompiler.GetIdentity(up.Module).PieceDigests != Rulidot.Runtime.Compilation.WasmCompiler.GetIdentity(linked).PieceDigests)
+                    throw new InvalidDataException($"{path} is not the kernel that is linked into this application, which runs that kernel only");
+                return new ParsedKernel(KernelHost.LinkedSmpModule()
+                    ?? throw new NotSupportedException("this application has its kernel linked in (Native AOT) and no SMP kernel beside it: it runs machines of one CPU"), true, [], []);
+            }
+            return For(path, options, smp);
+        }
+
+        private static ParsedKernel For(string path, LinuxMachineOptions options, bool smp)
+        {
             // What identifies the file's kernel is noted where the precompiled kernels are, for a process that was
             // asked for one of those or that runs the kernel linked into it: the others compile or load for longer
             // than hashing the file takes, and keep nothing where nobody asked them to
