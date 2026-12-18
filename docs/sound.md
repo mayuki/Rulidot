@@ -570,8 +570,12 @@ Chromium playing a video, for how much of a CPU each takes and whether `MaxLag` 
     priming and the device's first period), the level as played (an RMS of 0.342 for 0.345), 99.6 % of the power at 1 kHz, the
     correction at 0 ppm. (With the tone at Pulse's default latency of two seconds the monitor delivered in bursts
     and the guest recorded two thirds silence: a source that bursty is the test's, not a microphone's.)
-  - *The CLI*: `--sound-wav` (a WAV of the guest's bytes), `--sound -v` through Pulse, `--sound-in=tone`.
-- **By hand, still to do** ([TODO](#todo)): WASAPI and AudioQueue, which are built and have never run; Debian with
+  - *The CLI*: `--sound-wav` (a WAV of the guest's bytes), `--sound -v` through Pulse, `--sound-in=tone`; and the
+    same through the CLI published as Native AOT (`-p:RulidotAot=true`, `Rulidot.Audio` linked in): three seconds
+    of the sine through Pulse without a gap, and the tone recorded.
+- **On real devices**: the guest's sound played on Windows (WASAPI) and on macOS (AudioQueue).
+- **By hand, still to do** ([TODO](#todo)): recording on Windows and macOS; the default device changed and a device
+  plugged in or out while playing; Debian with
   `alsa-utils` (`speaker-test -c 2 -t sine`, `aplay`, `arecord`), `mpv` playing a file, Chromium in the desktop app
   playing a video with its picture and sound in step; a device unplugged while playing; an hour of playback with
   the drift correction and underruns logged; the guest's CPU time for decoding media.
@@ -583,10 +587,12 @@ Chromium playing a video, for how much of a CPU each takes and whether `MaxLag` 
    tests. *Built and tested.*
 2. **Windows output.** `Rulidot.Audio` with the ring, the converter, the resampler and the drift control, and WASAPI
    output; `--sound` in the CLI and the WPF desktop app; the timer resolution while a stream runs (in `SoundDevice`,
-   so that every sink has it). *Built; WASAPI and the timer have not run on Windows yet.*
+   so that every sink has it). *Built; played on Windows. Not checked yet: the timer's effect on short periods, the
+   default device changed, a device plugged in or out.*
 3. **Linux and macOS output.** Pulse (simple API), ALSA, AudioQueue; the Avalonia desktop app. *Built; Pulse and
-   ALSA ran through a Pulse server (above), AudioQueue has not run on macOS yet.*
-4. **Recording.** WASAPI, AudioQueue, Pulse and ALSA capture; `--sound-in`. *Built; Pulse recording ran (above).*
+   ALSA ran through a Pulse server (above), AudioQueue played on macOS.*
+4. **Recording.** WASAPI, AudioQueue, Pulse and ALSA capture; `--sound-in`. *Built; Pulse recording ran (above),
+   WASAPI's and AudioQueue's not yet.*
 5. **The guest's side.** Permissions in the distro images, an `asound.conf` with `dmix`, `dsnoop` and `softvol` that
    the desktop app installs, notes for PipeWire in [desktop.md](desktop.md). *Not built.*
 6. **Later, if wanted.** virtio-snd ([below](#later-virtio-snd)), or a Pulse server on the host.
@@ -618,13 +624,13 @@ whether kwsnd stays (two cards, `hw:0` and `hw:1`) or the host stops offering it
 
 What is open, to be done or decided (the open questions of the design among them):
 
-- **Run WASAPI on Windows** (x64 and arm64): playback and recording in the CLI and the WPF and Avalonia apps, a
-  device unplugged and the default device changed while playing (the device is reopened after an error; a change of
-  the default endpoint without an error, `IMMNotificationClient`, is not followed yet), the microphone denied by the
-  privacy settings, and whether a guest's 2 to 5 ms periods keep their time with `timeBeginPeriod(1)` (`MaxLag`,
-  underruns).
-- **Run AudioQueue on macOS**: playback and recording, the microphone permission of a command-line program and of
-  the Avalonia app's bundle (`NSMicrophoneUsageDescription`).
+- **WASAPI on Windows** (playback ran): a device plugged in or out and the default device changed while playing (the
+  device is reopened after an error; a change of the default endpoint without an error, `IMMNotificationClient`, is
+  not followed yet); recording, and the microphone denied by the privacy settings; arm64; whether a guest's 2 to 5 ms
+  periods keep their time with `timeBeginPeriod(1)` (`MaxLag`, underruns).
+- **AudioQueue on macOS** (playback ran): a device plugged in or out and the default device changed while playing;
+  recording, and the microphone permission of a command-line program and of the Avalonia app's bundle
+  (`NSMicrophoneUsageDescription`).
 - **The guest's side** (milestone 5): which group `/dev/snd/*` has in the distro images and whether their user is in
   it; an `asound.conf` with `dmix`, `dsnoop` and `softvol` that the desktop app installs; whether alsa-lib's
   `default` is `plug:hw:0` on both images; notes for PipeWire and PulseAudio in the guest.
