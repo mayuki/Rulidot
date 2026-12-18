@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
-using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using Rulidot.Containers.Images;
 using Rulidot.Containers.Internal;
@@ -56,7 +55,7 @@ public sealed partial class ContainerService
         _directory = Path.Combine(storeDirectory, "containers");
         _images = images;
         _options = options;
-        _names = new StoreFile<ContainerNamesFile>(Path.Combine(_directory, "names.json"), ContainerJson.Default.ContainerNamesFile);
+        _names = new StoreFile<ContainerNamesFile>(Path.Combine(_directory, "names.json"));
         images.UsedBy = imageId => List(all: true).FirstOrDefault(c => c.ImageId == imageId)?.Name;
         if (options.SandboxTemplates) _templates = new SandboxTemplates(Path.Combine(storeDirectory, "templates"), options.Log);
         if (options is { SandboxHelper: { } helper, WarmSandboxHelpers: > 0 and var warm })
@@ -151,7 +150,7 @@ public sealed partial class ContainerService
         }
         if (!env.Any(e => e.StartsWith("PATH=", StringComparison.Ordinal))) env.Insert(0, DefaultPath);
 
-        string id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        string id = Convert.ToHexStringLower(HostRandom.GetBytes(32));
         var labels = new Dictionary<string, string>(config.Labels ?? new Dictionary<string, string>());
         foreach (var (key, value) in spec.Labels) labels[key] = value;
         var exposed = new List<string>(config.ExposedPorts?.Keys ?? []);
@@ -390,7 +389,7 @@ public sealed partial class ContainerService
     private string ContainerDirectory(string id) => Path.Combine(_directory, id);
     private string RecordPath(string id) => Path.Combine(_directory, id, "container.json");
     internal string LogPath(string id) => Path.Combine(_directory, id, "log.jsonl");
-    private StoreFile<ContainerRecord> RecordFile(string id) => new(RecordPath(id), ContainerJson.Default.ContainerRecord);
+    private StoreFile<ContainerRecord> RecordFile(string id) => new(RecordPath(id));
 
     internal ContainerInfo Inspect(string id) => TryInspect(id) ?? throw new ContainerNotFoundException(id);
 

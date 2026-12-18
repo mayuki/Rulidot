@@ -383,7 +383,7 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 
 - Arguments `["vmlinux", cmdline]`; the file `initrd` in a read-only preopened directory.
 - `fd_write` to 1 is console output. Writes to 2 keep the last 4 KiB, used as the exit reason of a panic.
-- `clock_time_get` (realtime from `DateTime.UtcNow`, monotonic from `Stopwatch`), `random_get` (`RandomNumberGenerator`),
+- `clock_time_get` (realtime from `DateTime.UtcNow`, monotonic from `Stopwatch`), `random_get` (`HostRandom`: /dev/urandom on Linux, `RandomNumberGenerator` elsewhere),
   `poll_oneoff` (clock waits; returns early when an IRQ is pending), `sched_yield`, `proc_exit`.
 - The monotonic clock is also told to the kernel's parts, as two numbers of the stopwatch (`WasiHost.MonotonicClock`,
   the part option `clock`): the kernel's CPU makes the counter that the guest's code reads that clock, and the

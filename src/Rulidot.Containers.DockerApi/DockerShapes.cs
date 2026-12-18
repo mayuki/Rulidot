@@ -1,7 +1,5 @@
 using System.Globalization;
-using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
 using Rulidot.Containers.Images;
 
 namespace Rulidot.Containers.DockerApi;
@@ -25,7 +23,7 @@ public static class DockerShapes
             ["Created"] = config.Created ?? "",
             ["DockerVersion"] = "",
             ["Author"] = config.Author ?? "",
-            ["Config"] = config.Config is null ? null : JsonSerializer.SerializeToNode(config.Config, DockerShapesJson.Default.ContainerConfig),
+            ["Config"] = config.Config is null ? null : ConfigNode(config.Config),
             ["Architecture"] = config.Architecture,
         };
         if (config.Variant is { Length: > 0 } variant) result["Variant"] = variant;
@@ -479,10 +477,40 @@ public static class DockerShapes
 
     internal static JsonArray Strings(IEnumerable<string> values) => new([.. values.Select(v => (JsonNode)v)]);
 
+    /// <summary>An image's config as the image has it (its properties as Docker names them), without what is null.</summary>
+    private static JsonObject ConfigNode(ContainerConfig config)
+    {
+        var node = new JsonObject();
+        if (config.User is { } user) node["User"] = user;
+        if (config.ExposedPorts is { } ports) node["ExposedPorts"] = Set(ports.Keys);
+        if (config.Env is { } env) node["Env"] = Strings(env);
+        if (config.Entrypoint is { } entrypoint) node["Entrypoint"] = Strings(entrypoint);
+        if (config.Cmd is { } cmd) node["Cmd"] = Strings(cmd);
+        if (config.Volumes is { } volumes) node["Volumes"] = Set(volumes.Keys);
+        if (config.WorkingDir is { } workingDir) node["WorkingDir"] = workingDir;
+        if (config.Labels is { } labels) node["Labels"] = Map(labels);
+        if (config.StopSignal is { } stopSignal) node["StopSignal"] = stopSignal;
+        if (config.ArgsEscaped is { } argsEscaped) node["ArgsEscaped"] = argsEscaped;
+        if (config.Healthcheck is { } health)
+        {
+            var check = new JsonObject();
+            if (health.Test is { } test) check["Test"] = Strings(test);
+            if (health.Interval is { } interval) check["Interval"] = interval;
+            if (health.Timeout is { } timeout) check["Timeout"] = timeout;
+            if (health.StartPeriod is { } startPeriod) check["StartPeriod"] = startPeriod;
+            if (health.StartInterval is { } startInterval) check["StartInterval"] = startInterval;
+            if (health.Retries is { } retries) check["Retries"] = retries;
+            node["Healthcheck"] = check;
+        }
+        if (config.OnBuild is { } onBuild) node["OnBuild"] = Strings(onBuild);
+        if (config.Shell is { } shell) node["Shell"] = Strings(shell);
+        return node;
+
+        // The {} of a set: its members' names, each with {}
+        static JsonObject Set(IEnumerable<string> names) => new([.. names.Select(n => KeyValuePair.Create(n, (JsonNode?)new JsonObject()))]);
+    }
+
     internal static JsonObject Map(IEnumerable<KeyValuePair<string, string>>? values)
         => new([.. (values ?? []).Select(l => KeyValuePair.Create(l.Key, (JsonNode?)l.Value))]);
 }
 
-[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
-[JsonSerializable(typeof(ContainerConfig))]
-internal sealed partial class DockerShapesJson : JsonSerializerContext;

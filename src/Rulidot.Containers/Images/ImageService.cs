@@ -20,7 +20,7 @@ public sealed class ImageService
     {
         _registry = registry;
         _blobs = new BlobStore(Path.Combine(storeDirectory, "blobs"));
-        _index = new StoreFile<ImageIndexFile>(Path.Combine(storeDirectory, "images.json"), StoreJson.Default.ImageIndexFile);
+        _index = new StoreFile<ImageIndexFile>(Path.Combine(storeDirectory, "images.json"));
         _pullsDirectory = Path.Combine(storeDirectory, "pulls");
         _layersDirectory = Path.Combine(storeDirectory, "layers");
         _shareLayers = shareLayers;
@@ -58,7 +58,7 @@ public sealed class ImageService
         string? indexDigest = null;
         if (MediaTypes.IsIndex(top.MediaType))
         {
-            var index = OciJson.Parse(top.Content, OciJson.Default.ImageIndex, "image index");
+            var index = OciJson.Parse(top.Content, OciJson.ReadImageIndex, "image index");
             var chosen = ImagePlatform.Select(index) ?? throw new ImagePlatformException(reference.FamiliarString, ImagePlatform.Available(index));
             manifestResponse = await _registry.GetManifestAsync(reference, chosen.Digest, cancellationToken);
             if (manifestResponse.Digest != chosen.Digest)
@@ -70,7 +70,7 @@ public sealed class ImageService
         if (!MediaTypes.IsManifest(manifestResponse.MediaType))
             throw new NotSupportedException($"{reference.FamiliarString} is not an image (its manifest is {manifestResponse.MediaType ?? "of no known type"})");
 
-        var manifest = OciJson.Parse(manifestResponse.Content, OciJson.Default.ImageManifest, "image manifest");
+        var manifest = OciJson.Parse(manifestResponse.Content, OciJson.ReadImageManifest, "image manifest");
         if (manifest.Config is not { Digest.Length: > 0 } configDescriptor)
             throw new InvalidDataException($"{reference.FamiliarString}: the manifest names no config");
         foreach (var layer in manifest.Layers)
@@ -110,7 +110,7 @@ public sealed class ImageService
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
             await _blobs.WriteAsync(configDescriptor.Digest, configDescriptor.Size, stream, null, cancellationToken);
         }
-        var config = OciJson.Parse(_blobs.ReadAllBytes(configDescriptor.Digest), OciJson.Default.ImageConfigFile, "image config");
+        var config = OciJson.Parse(_blobs.ReadAllBytes(configDescriptor.Digest), OciJson.ReadImageConfig, "image config");
         if (!ImagePlatform.Matches(config.Os, config.Architecture, config.Variant))
             throw new ImagePlatformException(reference.FamiliarString, [new Platform { Os = config.Os, Architecture = config.Architecture, Variant = config.Variant }.ToString()]);
         var diffIds = config.RootFs?.DiffIds ?? [];
@@ -231,7 +231,7 @@ public sealed class ImageService
 
     /// <summary>Reads an image's config (environment, entrypoint, command, ports, ...).</summary>
     public ImageConfigFile GetConfig(ContainerImage image)
-        => OciJson.Parse(_blobs.ReadAllBytes(image.Id), OciJson.Default.ImageConfigFile, "image config");
+        => OciJson.Parse(_blobs.ReadAllBytes(image.Id), OciJson.ReadImageConfig, "image config");
 
     /// <summary>The bytes of an image's config as pulled.</summary>
     public byte[] GetConfigBytes(ContainerImage image) => _blobs.ReadAllBytes(image.Id);

@@ -1,8 +1,8 @@
 using System.Net;
-using System.Security.Cryptography;
-using System.Text.Json.Serialization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Rulidot.Containers.Store;
+using Rulidot.Host;
 
 namespace Rulidot.Containers;
 
@@ -85,14 +85,14 @@ public sealed partial class NetworkService
 
     internal NetworkService(string storeDirectory)
     {
-        _file = new StoreFile<NetworkFile>(Path.Combine(storeDirectory, "networks", "networks.json"), NetworkJson.Default.NetworkFile);
+        _file = new StoreFile<NetworkFile>(Path.Combine(storeDirectory, "networks", "networks.json"));
         if (!_file.Read().Networks.Any(n => n.Name == BridgeName))
             _file.UpdateAsync(file =>
             {
                 if (!file.Networks.Any(n => n.Name == BridgeName))
                     file.Networks.Insert(0, new NetworkRecord
                     {
-                        Id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
+                        Id = Convert.ToHexStringLower(HostRandom.GetBytes(32)),
                         Name = BridgeName,
                         Subnet = "172.17.0.0/16",
                         Gateway = "172.17.0.1",
@@ -150,7 +150,7 @@ public sealed partial class NetworkService
                 throw new FormatException($"gateway {options.Gateway} is not an address of {Format(net, mask)}");
             var record = new NetworkRecord
             {
-                Id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
+                Id = Convert.ToHexStringLower(HostRandom.GetBytes(32)),
                 Name = name,
                 Subnet = Format(net, mask),
                 Gateway = ToAddress(gateway).ToString(),
@@ -311,33 +311,110 @@ public sealed partial class NetworkService
     private static partial Regex NamePattern();
 }
 
-internal sealed class NetworkFile
+internal sealed class NetworkFile : IJsonValue<NetworkFile>
 {
-    [JsonPropertyName("networks")] public List<NetworkRecord> Networks { get; set; } = [];
+    public List<NetworkRecord> Networks { get; set; } = [];
+
+    public static NetworkFile ReadJson(ref Utf8JsonReader reader)
+    {
+        var file = new NetworkFile();
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("networks"u8)) file.Networks = reader.ReadList<NetworkRecord>() ?? [];
+            else reader.SkipValue();
+        }
+        return file;
+    }
+
+    public void WriteJson(Utf8JsonWriter writer)
+    {
+        writer.WriteStartObject();
+        writer.WriteList("networks"u8, Networks);
+        writer.WriteEndObject();
+    }
 }
 
-internal sealed class NetworkRecord
+internal sealed class NetworkRecord : IJsonValue<NetworkRecord>
 {
-    [JsonPropertyName("id")] public string Id { get; set; } = "";
-    [JsonPropertyName("name")] public string Name { get; set; } = "";
-    [JsonPropertyName("driver")] public string Driver { get; set; } = "bridge";
-    [JsonPropertyName("subnet")] public string Subnet { get; set; } = "";
-    [JsonPropertyName("gateway")] public string Gateway { get; set; } = "";
-    [JsonPropertyName("created")] public DateTimeOffset Created { get; set; }
-    [JsonPropertyName("labels")] public Dictionary<string, string> Labels { get; set; } = [];
-    [JsonPropertyName("internal")] public bool Internal { get; set; }
-    [JsonPropertyName("attachable")] public bool Attachable { get; set; }
-    [JsonPropertyName("options")] public Dictionary<string, string> Options { get; set; } = [];
-    [JsonPropertyName("endpoints")] public List<EndpointRecord> Endpoints { get; set; } = [];
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Driver { get; set; } = "bridge";
+    public string Subnet { get; set; } = "";
+    public string Gateway { get; set; } = "";
+    public DateTimeOffset Created { get; set; }
+    public Dictionary<string, string> Labels { get; set; } = [];
+    public bool Internal { get; set; }
+    public bool Attachable { get; set; }
+    public Dictionary<string, string> Options { get; set; } = [];
+    public List<EndpointRecord> Endpoints { get; set; } = [];
+
+    public static NetworkRecord ReadJson(ref Utf8JsonReader reader)
+    {
+        var network = new NetworkRecord();
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("id"u8)) network.Id = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("name"u8)) network.Name = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("driver"u8)) network.Driver = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("subnet"u8)) network.Subnet = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("gateway"u8)) network.Gateway = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("created"u8)) network.Created = reader.ReadDateTimeOffset();
+            else if (reader.ValueTextEquals("labels"u8)) network.Labels = reader.ReadStringDictionary() ?? [];
+            else if (reader.ValueTextEquals("internal"u8)) network.Internal = reader.ReadBoolean();
+            else if (reader.ValueTextEquals("attachable"u8)) network.Attachable = reader.ReadBoolean();
+            else if (reader.ValueTextEquals("options"u8)) network.Options = reader.ReadStringDictionary() ?? [];
+            else if (reader.ValueTextEquals("endpoints"u8)) network.Endpoints = reader.ReadList<EndpointRecord>() ?? [];
+            else reader.SkipValue();
+        }
+        return network;
+    }
+
+    public void WriteJson(Utf8JsonWriter writer)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("id"u8, Id);
+        writer.WriteString("name"u8, Name);
+        writer.WriteString("driver"u8, Driver);
+        writer.WriteString("subnet"u8, Subnet);
+        writer.WriteString("gateway"u8, Gateway);
+        writer.WriteString("created"u8, Created);
+        writer.WriteStringDictionary("labels"u8, Labels);
+        writer.WriteBoolean("internal"u8, Internal);
+        writer.WriteBoolean("attachable"u8, Attachable);
+        writer.WriteStringDictionary("options"u8, Options);
+        writer.WriteList("endpoints"u8, Endpoints);
+        writer.WriteEndObject();
+    }
 }
 
-internal sealed class EndpointRecord
+internal sealed class EndpointRecord : IJsonValue<EndpointRecord>
 {
-    [JsonPropertyName("containerId")] public string ContainerId { get; set; } = "";
-    [JsonPropertyName("ipAddress")] public string IPAddress { get; set; } = "";
-    [JsonPropertyName("aliases")] public List<string> Aliases { get; set; } = [];
-}
+    public string ContainerId { get; set; } = "";
+    public string IPAddress { get; set; } = "";
+    public List<string> Aliases { get; set; } = [];
 
-[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, WriteIndented = true)]
-[JsonSerializable(typeof(NetworkFile))]
-internal sealed partial class NetworkJson : JsonSerializerContext;
+    public static EndpointRecord ReadJson(ref Utf8JsonReader reader)
+    {
+        var endpoint = new EndpointRecord();
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("containerId"u8)) endpoint.ContainerId = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("ipAddress"u8)) endpoint.IPAddress = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("aliases"u8)) endpoint.Aliases = reader.ReadStrings() ?? [];
+            else reader.SkipValue();
+        }
+        return endpoint;
+    }
+
+    public void WriteJson(Utf8JsonWriter writer)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("containerId"u8, ContainerId);
+        writer.WriteString("ipAddress"u8, IPAddress);
+        writer.WriteStrings("aliases"u8, Aliases);
+        writer.WriteEndObject();
+    }
+}

@@ -1,8 +1,8 @@
-using System.Security.Cryptography;
-using System.Text.Json.Serialization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Rulidot.Containers.Sandboxes;
 using Rulidot.Containers.Store;
+using Rulidot.Host;
 
 namespace Rulidot.Containers;
 
@@ -41,7 +41,7 @@ public sealed partial class VolumeService
     internal Func<string, IReadOnlyList<string>> UsedBy { get; set; } = _ => [];
 
     private string VolumeDirectory(string name) => Path.Combine(_directory, name);
-    private StoreFile<VolumeRecord> RecordFile(string name) => new(Path.Combine(VolumeDirectory(name), "volume.json"), VolumeJson.Default.VolumeRecord);
+    private StoreFile<VolumeRecord> RecordFile(string name) => new(Path.Combine(VolumeDirectory(name), "volume.json"));
     internal string DiskPath(string name) => Path.Combine(VolumeDirectory(name), "volume.img");
     internal string LockPath(string name) => Path.Combine(VolumeDirectory(name), "volume.lock");
 
@@ -51,7 +51,7 @@ public sealed partial class VolumeService
 
     internal async Task<VolumeInfo> CreateAsync(string? name, IReadOnlyDictionary<string, string>? labels, bool anonymous, CancellationToken cancellationToken)
     {
-        name ??= Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        name ??= Convert.ToHexStringLower(HostRandom.GetBytes(32));
         if (!NamePattern().IsMatch(name))
             throw new FormatException($"invalid volume name \"{name}\": only [a-zA-Z0-9][a-zA-Z0-9_.-] are allowed");
         if (Find(name) is { } existing) return existing;
@@ -139,14 +139,35 @@ public sealed partial class VolumeService
     private static partial Regex NamePattern();
 }
 
-internal sealed class VolumeRecord
+internal sealed class VolumeRecord : IJsonValue<VolumeRecord>
 {
-    [JsonPropertyName("name")] public string Name { get; set; } = "";
-    [JsonPropertyName("created")] public DateTimeOffset Created { get; set; }
-    [JsonPropertyName("labels")] public Dictionary<string, string> Labels { get; set; } = [];
-    [JsonPropertyName("anonymous")] public bool Anonymous { get; set; }
-}
+    public string Name { get; set; } = "";
+    public DateTimeOffset Created { get; set; }
+    public Dictionary<string, string> Labels { get; set; } = [];
+    public bool Anonymous { get; set; }
 
-[JsonSourceGenerationOptions(WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
-[JsonSerializable(typeof(VolumeRecord))]
-internal sealed partial class VolumeJson : JsonSerializerContext;
+    public static VolumeRecord ReadJson(ref Utf8JsonReader reader)
+    {
+        var record = new VolumeRecord();
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("name"u8)) record.Name = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("created"u8)) record.Created = reader.ReadDateTimeOffset();
+            else if (reader.ValueTextEquals("labels"u8)) record.Labels = reader.ReadStringDictionary() ?? [];
+            else if (reader.ValueTextEquals("anonymous"u8)) record.Anonymous = reader.ReadBoolean();
+            else reader.SkipValue();
+        }
+        return record;
+    }
+
+    public void WriteJson(Utf8JsonWriter writer)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("name"u8, Name);
+        writer.WriteString("created"u8, Created);
+        writer.WriteStringDictionary("labels"u8, Labels);
+        writer.WriteBoolean("anonymous"u8, Anonymous);
+        writer.WriteEndObject();
+    }
+}

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
+using Rulidot.Host;
 
 namespace Rulidot.Devices;
 
@@ -103,7 +104,7 @@ public sealed class FileBlockDevice : IBlockDevice, ISnapshotBlockDevice
             _file.Flush(flushToDisk: true);
             lock (_lock)
             {
-                _uid ??= Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+                _uid ??= Convert.ToHexStringLower(HostRandom.GetBytes(16));
                 WriteSidecar();
                 _sealed = true;
             }

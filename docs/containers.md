@@ -256,8 +256,9 @@ container of that shape resumes the saved machine instead of booting:
   which has its SMP kernel back only from a machine that is taken apart, could not resume the template at all.
 - **Where it is**: `templates/KEY.kwsnap` in the store, some 20 MiB (the memory a booted base uses, most of it the
   kernel's page structures for the machine's memory), made by the first container of a shape and taken by every
-  engine on the store; a process keeps the ones it used in memory. The key is a hash of the shape, the agent's
-  scripts and this build of the host and of the engine (a snapshot holds the host's side of the devices), so a
+  engine on the store; a process keeps the ones it used in memory. The key is a hash of the shape and of this
+  build of the host and of the engine (a snapshot holds the host's side of the devices, and the agent's scripts
+  are the engine's resources: a build's module version ID is a hash of its assembly, resources included), so a
   template is never resumed by another build; the least recently used are deleted past eight.
 - **When there is none, or it fails**: a template that cannot be made, read or resumed is no error. The machine
   boots as it did before there were templates, the log says why, and the next sandbox of the shape makes the
@@ -330,6 +331,35 @@ other containers, in turns (the collection it no longer has was 4 to 8 ms on thi
 | `run --rm alpine:3.21 cat /etc/alpine-release`, process start to exit (31 runs) | 75.7 ms (68 to 140) | 69.5 ms (63 to 117) |
 | `redis:7-alpine`, command to first PONG (21 runs) | 118.3 ms (110 to 150) | 113.6 ms (105 to 144) |
 | `exec true` in a running container (21 runs) | 13.5 ms (12 to 16) | 13.8 ms (12 to 18) |
+
+**No OpenSSL in a start, and JSON without the serializer.** On Linux, .NET's hashes and random bytes are OpenSSL's,
+which a process starts (its two libraries and its configuration file) the first time it uses either: 2 to 3 ms in
+each of a start's processes, for 32 random bytes in the command (the container's ID) and, in the helper, the SHA-256
+of the template's key (a few hundred bytes, and rulidoc's 28 KiB) and the guest's entropy (`random_get`). Neither
+process loads OpenSSL now. Random bytes are read from /dev/urandom through the runtime's own file calls
+(`HostRandom`; a getrandom(2) by P/Invoke took 0.15 to 0.3 ms to find the C library by its names first), and the
+SHA-256 of the names a start computes is managed code (`ManagedSha256`: the same digests, at some 200 MB/s, fine for
+names; an image's layers keep the platform's). Rulidoc is not hashed at all: the template's key has the engine's
+module version ID, which is a hash of its assembly, resources included. The JSON of a start (the store's files, the
+helper's messages, the image's config) cost each of its processes some 5 ms of CPU, little of it reading or writing:
+compiled ahead of time, System.Text.Json's serializer makes a contract of each type a process reads or writes, and
+for each it looks for the type's polymorphism attributes and makes the type's converter by reflection (some 85 types
+in the command, 70 in the helper; one context for the store's files, so that they shared their strings, lists and
+times, took only 14 % of it). No JSON goes through the serializer now: each type reads itself with `Utf8JsonReader`
+and writes itself with `Utf8JsonWriter` (`IJsonValue`, `Utf8Json`), the store's files and the helper's messages
+byte for byte as the serializer wrote them (`JsonFormatTests` holds what it wrote, and reads it back), images' and
+the registries' JSON as it read them (other properties skipped, comments and trailing commas passed over). A store
+file is written at once, as it is read, not by the writer's asynchronous flush, whose continuation took a thread
+pool's turn. A start's JSON is 0.2 ms of the command's CPU now, and 0.35 ms of the helper's. What the command-line
+tools print, and the Docker API, are of `JsonNode`, which has no contracts. The container tool's Native AOT
+executable, the three in turns (two rounds; CPU from `perf`, 12 runs):
+
+| | Before | Without OpenSSL | And JSON without the serializer |
+|---|---|---|---|
+| `run --rm alpine:3.21 cat /etc/alpine-release`, process start to exit (31 runs) | 102.2 ms / 98.0 ms | 101.3 ms / 91.3 ms | 89.3 ms / 87.2 ms |
+| `redis:7-alpine`, command to first PONG (15 runs) | 171.7 ms / 156.4 ms | 188.6 ms / 152.8 ms | 175.6 ms / 152.4 ms |
+| `exec true` in a running container (21 runs) | 19.7 ms / 19.4 ms | 18.4 ms / 19.0 ms | 15.6 ms / 14.5 ms |
+| CPU of a `run --rm`: the command / the helper | 32.5 ms / 146.0 ms | 28.8 ms / 137.4 ms | 20.7 ms / 129.7 ms |
 
 Measured (4 cores, Release, the precompiled kernel, `alpine:3.21` with `cat /etc/alpine-release`; medians):
 
@@ -450,9 +480,9 @@ over kwtty as root on the base initramfs: a static AArch64 program without a C l
 `Rulidot.Containers` embeds. It does with system
 calls what a container runtime's low-level part does (mounts, namespaces, the root, the user), in one process. The
 binary holds the hash of the source it was built from (`rulidoc version`), and `TheRepositorysRulidocIsBuiltFromItsSource`
-says when it is stale; a template's key has the binary's hash, so a new build makes new templates. What goes by tar
-(a root unpacked from layers that are not erofs images, and copying into and out of a container that is not
-running) stays shell, on the base's BusyBox (`agent.sh`). Its commands:
+says when it is stale; a template's key has the engine's build, which a new binary changes, so a new build makes new
+templates. What goes by tar (a root unpacked from layers that are not erofs images, and copying into and out of a
+container that is not running) stays shell, on the base's BusyBox (`agent.sh`). Its commands:
 
 - **`prepare`**: what a container's machine needs before the container's process runs, in one call. The host
   collects it as it is asked for (`Sandbox.SetupAsync`, `MountAsync`, the disks of `BootAsync`) and sends it with

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Rulidot.Host;
 
 namespace Rulidot.Containers.Images;
 
@@ -167,24 +168,217 @@ public sealed class EmptyObject
     public static readonly EmptyObject Instance = new();
 }
 
-[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, WriteIndented = false,
-    ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true)]
-[JsonSerializable(typeof(ImageIndex))]
-[JsonSerializable(typeof(ImageManifest))]
-[JsonSerializable(typeof(ImageConfigFile))]
-[JsonSerializable(typeof(ContainerConfig))]
-internal sealed partial class OciJson : JsonSerializerContext
+/// <summary>
+/// An image's JSON as registries and builders write it (an index, a manifest, a config), read with
+/// <see cref="Utf8JsonReader"/> into the types above: the names of their properties as their attributes say, in that
+/// case only; comments and trailing commas passed over; what is not known skipped.
+/// </summary>
+internal static class OciJson
 {
+    private static readonly JsonReaderOptions Options = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
+
     /// <summary>Reads a manifest, index or config, saying which when it is not valid JSON of that shape.</summary>
-    public static T Parse<T>(byte[] json, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type, string what)
+    public static T Parse<T>(byte[] json, JsonValueReader<T> read, string what) where T : class
     {
         try
         {
-            return JsonSerializer.Deserialize(json, type) ?? throw new InvalidDataException($"the {what} is empty");
+            return Utf8Json.Parse(json, (ref Utf8JsonReader reader) => reader.TokenType == JsonTokenType.Null ? null : read(ref reader), Options)
+                ?? throw new InvalidDataException($"the {what} is empty");
         }
         catch (JsonException e)
         {
             throw new InvalidDataException($"the {what} is not valid: {e.Message}", e);
         }
+    }
+
+    public static ImageIndex ReadImageIndex(ref Utf8JsonReader reader)
+    {
+        int schemaVersion = 0;
+        string? mediaType = null;
+        IReadOnlyList<Descriptor> manifests = [];
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("schemaVersion"u8)) schemaVersion = reader.ReadInt32();
+            else if (reader.ValueTextEquals("mediaType"u8)) mediaType = reader.ReadString();
+            else if (reader.ValueTextEquals("manifests"u8)) manifests = reader.ReadList(ReadDescriptor) ?? [];
+            else reader.SkipValue();
+        }
+        return new ImageIndex { SchemaVersion = schemaVersion, MediaType = mediaType, Manifests = manifests };
+    }
+
+    public static ImageManifest ReadImageManifest(ref Utf8JsonReader reader)
+    {
+        int schemaVersion = 0;
+        string? mediaType = null;
+        Descriptor? config = null;
+        IReadOnlyList<Descriptor> layers = [];
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("schemaVersion"u8)) schemaVersion = reader.ReadInt32();
+            else if (reader.ValueTextEquals("mediaType"u8)) mediaType = reader.ReadString();
+            else if (reader.ValueTextEquals("config"u8)) config = reader.ReadObject(ReadDescriptor);
+            else if (reader.ValueTextEquals("layers"u8)) layers = reader.ReadList(ReadDescriptor) ?? [];
+            else reader.SkipValue();
+        }
+        return new ImageManifest { SchemaVersion = schemaVersion, MediaType = mediaType, Config = config, Layers = layers };
+    }
+
+    public static ImageConfigFile ReadImageConfig(ref Utf8JsonReader reader)
+    {
+        string? created = null, author = null, variant = null, osVersion = null;
+        string architecture = "", os = "";
+        ContainerConfig? config = null;
+        RootFs? rootFs = null;
+        IReadOnlyList<HistoryEntry>? history = null;
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("created"u8)) created = reader.ReadString();
+            else if (reader.ValueTextEquals("author"u8)) author = reader.ReadString();
+            else if (reader.ValueTextEquals("architecture"u8)) architecture = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("os"u8)) os = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("variant"u8)) variant = reader.ReadString();
+            else if (reader.ValueTextEquals("os.version"u8)) osVersion = reader.ReadString();
+            else if (reader.ValueTextEquals("config"u8)) config = reader.ReadObject(ReadContainerConfig);
+            else if (reader.ValueTextEquals("rootfs"u8)) rootFs = reader.ReadObject(ReadRootFs);
+            else if (reader.ValueTextEquals("history"u8)) history = reader.ReadList(ReadHistoryEntry);
+            else reader.SkipValue();
+        }
+        return new ImageConfigFile
+        {
+            Created = created, Author = author, Architecture = architecture, Os = os, Variant = variant, OsVersion = osVersion,
+            Config = config, RootFs = rootFs, History = history,
+        };
+    }
+
+    private static Descriptor ReadDescriptor(ref Utf8JsonReader reader)
+    {
+        string? mediaType = null, artifactType = null;
+        string digest = "";
+        long size = 0;
+        IReadOnlyList<string>? urls = null;
+        IReadOnlyDictionary<string, string>? annotations = null;
+        Platform? platform = null;
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("mediaType"u8)) mediaType = reader.ReadString();
+            else if (reader.ValueTextEquals("digest"u8)) digest = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("size"u8)) size = reader.ReadInt64();
+            else if (reader.ValueTextEquals("urls"u8)) urls = reader.ReadStrings();
+            else if (reader.ValueTextEquals("annotations"u8)) annotations = reader.ReadStringDictionary();
+            else if (reader.ValueTextEquals("platform"u8)) platform = reader.ReadObject(ReadPlatform);
+            else if (reader.ValueTextEquals("artifactType"u8)) artifactType = reader.ReadString();
+            else reader.SkipValue();
+        }
+        return new Descriptor { MediaType = mediaType, Digest = digest, Size = size, Urls = urls, Annotations = annotations, Platform = platform, ArtifactType = artifactType };
+    }
+
+    private static Platform ReadPlatform(ref Utf8JsonReader reader)
+    {
+        string architecture = "", os = "";
+        string? variant = null, osVersion = null;
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("architecture"u8)) architecture = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("os"u8)) os = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("variant"u8)) variant = reader.ReadString();
+            else if (reader.ValueTextEquals("os.version"u8)) osVersion = reader.ReadString();
+            else reader.SkipValue();
+        }
+        return new Platform { Architecture = architecture, Os = os, Variant = variant, OsVersion = osVersion };
+    }
+
+    private static ContainerConfig ReadContainerConfig(ref Utf8JsonReader reader)
+    {
+        string? user = null, workingDir = null, stopSignal = null;
+        IReadOnlyDictionary<string, EmptyObject>? exposedPorts = null, volumes = null;
+        IReadOnlyList<string>? env = null, entrypoint = null, cmd = null, onBuild = null, shell = null;
+        IReadOnlyDictionary<string, string>? labels = null;
+        bool? argsEscaped = null;
+        HealthConfig? healthcheck = null;
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("User"u8)) user = reader.ReadString();
+            else if (reader.ValueTextEquals("ExposedPorts"u8)) exposedPorts = reader.ReadDictionary(ReadEmptyObject);
+            else if (reader.ValueTextEquals("Env"u8)) env = reader.ReadStrings();
+            else if (reader.ValueTextEquals("Entrypoint"u8)) entrypoint = reader.ReadStrings();
+            else if (reader.ValueTextEquals("Cmd"u8)) cmd = reader.ReadStrings();
+            else if (reader.ValueTextEquals("Volumes"u8)) volumes = reader.ReadDictionary(ReadEmptyObject);
+            else if (reader.ValueTextEquals("WorkingDir"u8)) workingDir = reader.ReadString();
+            else if (reader.ValueTextEquals("Labels"u8)) labels = reader.ReadStringDictionary();
+            else if (reader.ValueTextEquals("StopSignal"u8)) stopSignal = reader.ReadString();
+            else if (reader.ValueTextEquals("ArgsEscaped"u8)) argsEscaped = reader.ReadBooleanOrNull();
+            else if (reader.ValueTextEquals("Healthcheck"u8)) healthcheck = reader.ReadObject(ReadHealthConfig);
+            else if (reader.ValueTextEquals("OnBuild"u8)) onBuild = reader.ReadStrings();
+            else if (reader.ValueTextEquals("Shell"u8)) shell = reader.ReadStrings();
+            else reader.SkipValue();
+        }
+        return new ContainerConfig
+        {
+            User = user, ExposedPorts = exposedPorts, Env = env, Entrypoint = entrypoint, Cmd = cmd, Volumes = volumes, WorkingDir = workingDir,
+            Labels = labels, StopSignal = stopSignal, ArgsEscaped = argsEscaped, Healthcheck = healthcheck, OnBuild = onBuild, Shell = shell,
+        };
+    }
+
+    // The {} of a set: whatever it holds
+    private static EmptyObject ReadEmptyObject(ref Utf8JsonReader reader)
+    {
+        reader.Skip();
+        return EmptyObject.Instance;
+    }
+
+    private static HealthConfig ReadHealthConfig(ref Utf8JsonReader reader)
+    {
+        IReadOnlyList<string>? test = null;
+        long? interval = null, timeout = null, startPeriod = null, startInterval = null;
+        int? retries = null;
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("Test"u8)) test = reader.ReadStrings();
+            else if (reader.ValueTextEquals("Interval"u8)) interval = reader.ReadInt64OrNull();
+            else if (reader.ValueTextEquals("Timeout"u8)) timeout = reader.ReadInt64OrNull();
+            else if (reader.ValueTextEquals("StartPeriod"u8)) startPeriod = reader.ReadInt64OrNull();
+            else if (reader.ValueTextEquals("StartInterval"u8)) startInterval = reader.ReadInt64OrNull();
+            else if (reader.ValueTextEquals("Retries"u8)) retries = reader.ReadInt32OrNull();
+            else reader.SkipValue();
+        }
+        return new HealthConfig { Test = test, Interval = interval, Timeout = timeout, StartPeriod = startPeriod, StartInterval = startInterval, Retries = retries };
+    }
+
+    private static RootFs ReadRootFs(ref Utf8JsonReader reader)
+    {
+        string type = "layers";
+        IReadOnlyList<string> diffIds = [];
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("type"u8)) type = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("diff_ids"u8)) diffIds = reader.ReadStrings() ?? [];
+            else reader.SkipValue();
+        }
+        return new RootFs { Type = type, DiffIds = diffIds };
+    }
+
+    private static HistoryEntry ReadHistoryEntry(ref Utf8JsonReader reader)
+    {
+        string? created = null, createdBy = null, author = null, comment = null;
+        bool? emptyLayer = null;
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("created"u8)) created = reader.ReadString();
+            else if (reader.ValueTextEquals("created_by"u8)) createdBy = reader.ReadString();
+            else if (reader.ValueTextEquals("author"u8)) author = reader.ReadString();
+            else if (reader.ValueTextEquals("comment"u8)) comment = reader.ReadString();
+            else if (reader.ValueTextEquals("empty_layer"u8)) emptyLayer = reader.ReadBooleanOrNull();
+            else reader.SkipValue();
+        }
+        return new HistoryEntry { Created = created, CreatedBy = createdBy, Author = author, Comment = comment, EmptyLayer = emptyLayer };
     }
 }

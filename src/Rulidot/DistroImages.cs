@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Rulidot.Host;
 
 namespace Rulidot;
 
@@ -20,8 +21,6 @@ public sealed record DistroIndex(
     [property: JsonPropertyName("distros")] IReadOnlyList<DistroIndexEntry> Distros);
 
 /// <summary>distros.json read by generated code, not by reflection (an application that is trimmed or compiled ahead has none for it).</summary>
-[JsonSerializable(typeof(DistroIndex))]
-internal sealed partial class DistroJson : JsonSerializerContext;
 
 /// <summary>What <see cref="DistroImages.FetchAsync"/> is doing.</summary>
 public sealed record DistroFetchProgress(string Stage, string Name, long Loaded = 0, long? Total = null);
@@ -238,7 +237,42 @@ public static class DistroImages
     }
 
     private static DistroIndex Parse(byte[] json)
-        => JsonSerializer.Deserialize(json, DistroJson.Default.DistroIndex) ?? throw new InvalidDataException("distros.json is empty");
+        => Utf8Json.Parse(json, static (ref Utf8JsonReader reader) => reader.TokenType == JsonTokenType.Null ? null : ReadIndex(ref reader))
+            ?? throw new InvalidDataException("distros.json is empty");
+
+    // distros.json, with Utf8JsonReader (Utf8Json): the names its records' attributes give, what is not known skipped
+    private static DistroIndex ReadIndex(ref Utf8JsonReader reader)
+    {
+        int? abi = null;
+        string? @base = null;
+        IReadOnlyList<DistroIndexEntry> distros = [];
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("abi"u8)) abi = reader.ReadInt32OrNull();
+            else if (reader.ValueTextEquals("base"u8)) @base = reader.ReadString();
+            else if (reader.ValueTextEquals("distros"u8)) distros = reader.ReadList(ReadEntry) ?? [];
+            else reader.SkipValue();
+        }
+        return new DistroIndex(abi, @base, distros);
+    }
+
+    private static DistroIndexEntry ReadEntry(ref Utf8JsonReader reader)
+    {
+        string name = "", file = "", sha256 = "", image = "";
+        long size = 0;
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("name"u8)) name = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("file"u8)) file = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("size"u8)) size = reader.ReadInt64();
+            else if (reader.ValueTextEquals("sha256"u8)) sha256 = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("image"u8)) image = reader.ReadString() ?? "";
+            else reader.SkipValue();
+        }
+        return new DistroIndexEntry(name, file, size, sha256, image);
+    }
 
     // Fetches of this process and of others share the cache. On Windows a file is not replaced while another fetch
     // replaces it or reads it, and while it is replaced it can be neither opened nor, for a moment, found: whoever

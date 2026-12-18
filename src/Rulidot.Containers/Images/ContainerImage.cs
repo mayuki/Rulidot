@@ -1,5 +1,6 @@
-using System.Text.Json.Serialization;
+using System.Text.Json;
 using Rulidot.Containers.Internal;
+using Rulidot.Host;
 
 namespace Rulidot.Containers.Images;
 
@@ -120,36 +121,117 @@ public sealed class ImageNotFoundException(string nameOrId) : Exception($"no suc
 public sealed class ImageConflictException(string message) : Exception(message);
 
 // The store's record of images (images.json)
-internal sealed class ImageIndexFile
+internal sealed class ImageIndexFile : IJsonValue<ImageIndexFile>
 {
-    [JsonPropertyName("images")] public List<ImageRecord> Images { get; set; } = [];
+    public List<ImageRecord> Images { get; set; } = [];
 
     /// <summary>Layers by the digest of their blob, checked against their diff IDs once.</summary>
-    [JsonPropertyName("layers")] public Dictionary<string, LayerRecord> Layers { get; set; } = [];
+    public Dictionary<string, LayerRecord> Layers { get; set; } = [];
+
+    public static ImageIndexFile ReadJson(ref Utf8JsonReader reader)
+    {
+        var file = new ImageIndexFile();
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("images"u8)) file.Images = reader.ReadList<ImageRecord>() ?? [];
+            else if (reader.ValueTextEquals("layers"u8)) file.Layers = reader.ReadDictionary(LayerRecord.ReadJson) ?? [];
+            else reader.SkipValue();
+        }
+        return file;
+    }
+
+    public void WriteJson(Utf8JsonWriter writer)
+    {
+        writer.WriteStartObject();
+        writer.WriteList("images"u8, Images);
+        writer.WriteDictionary("layers"u8, Layers, static (writer, layer) => layer.WriteJson(writer));
+        writer.WriteEndObject();
+    }
 }
 
-internal sealed class ImageRecord
+internal sealed class ImageRecord : IJsonValue<ImageRecord>
 {
-    [JsonPropertyName("id")] public string Id { get; set; } = "";
-    [JsonPropertyName("manifest")] public string Manifest { get; set; } = "";
-    [JsonPropertyName("indexes")] public List<string> Indexes { get; set; } = [];
-    [JsonPropertyName("repoTags")] public List<string> RepoTags { get; set; } = [];
-    [JsonPropertyName("repoDigests")] public List<string> RepoDigests { get; set; } = [];
-    [JsonPropertyName("created")] public string? Created { get; set; }
-    [JsonPropertyName("architecture")] public string Architecture { get; set; } = "";
-    [JsonPropertyName("os")] public string Os { get; set; } = "";
-    [JsonPropertyName("variant")] public string? Variant { get; set; }
-    [JsonPropertyName("layers")] public List<string> Layers { get; set; } = [];
-    [JsonPropertyName("pulled")] public DateTimeOffset Pulled { get; set; }
-    [JsonPropertyName("lastTagTime")] public DateTimeOffset? LastTagTime { get; set; }
+    public string Id { get; set; } = "";
+    public string Manifest { get; set; } = "";
+    public List<string> Indexes { get; set; } = [];
+    public List<string> RepoTags { get; set; } = [];
+    public List<string> RepoDigests { get; set; } = [];
+    public string? Created { get; set; }
+    public string Architecture { get; set; } = "";
+    public string Os { get; set; } = "";
+    public string? Variant { get; set; }
+    public List<string> Layers { get; set; } = [];
+    public DateTimeOffset Pulled { get; set; }
+    public DateTimeOffset? LastTagTime { get; set; }
+
+    public static ImageRecord ReadJson(ref Utf8JsonReader reader)
+    {
+        var image = new ImageRecord();
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("id"u8)) image.Id = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("manifest"u8)) image.Manifest = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("indexes"u8)) image.Indexes = reader.ReadStrings() ?? [];
+            else if (reader.ValueTextEquals("repoTags"u8)) image.RepoTags = reader.ReadStrings() ?? [];
+            else if (reader.ValueTextEquals("repoDigests"u8)) image.RepoDigests = reader.ReadStrings() ?? [];
+            else if (reader.ValueTextEquals("created"u8)) image.Created = reader.ReadString();
+            else if (reader.ValueTextEquals("architecture"u8)) image.Architecture = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("os"u8)) image.Os = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("variant"u8)) image.Variant = reader.ReadString();
+            else if (reader.ValueTextEquals("layers"u8)) image.Layers = reader.ReadStrings() ?? [];
+            else if (reader.ValueTextEquals("pulled"u8)) image.Pulled = reader.ReadDateTimeOffset();
+            else if (reader.ValueTextEquals("lastTagTime"u8)) image.LastTagTime = reader.ReadDateTimeOffsetOrNull();
+            else reader.SkipValue();
+        }
+        return image;
+    }
+
+    public void WriteJson(Utf8JsonWriter writer)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("id"u8, Id);
+        writer.WriteString("manifest"u8, Manifest);
+        writer.WriteStrings("indexes"u8, Indexes);
+        writer.WriteStrings("repoTags"u8, RepoTags);
+        writer.WriteStrings("repoDigests"u8, RepoDigests);
+        writer.WriteStringUnlessNull("created"u8, Created);
+        writer.WriteString("architecture"u8, Architecture);
+        writer.WriteString("os"u8, Os);
+        writer.WriteStringUnlessNull("variant"u8, Variant);
+        writer.WriteStrings("layers"u8, Layers);
+        writer.WriteString("pulled"u8, Pulled);
+        writer.WriteStringUnlessNull("lastTagTime"u8, LastTagTime);
+        writer.WriteEndObject();
+    }
 }
 
-internal sealed record LayerRecord(
-    [property: JsonPropertyName("mediaType")] string MediaType,
-    [property: JsonPropertyName("size")] long Size,
-    [property: JsonPropertyName("diffId")] string DiffId,
-    [property: JsonPropertyName("unpackedSize")] long UnpackedSize);
+internal sealed record LayerRecord(string MediaType, long Size, string DiffId, long UnpackedSize) : IJsonValue<LayerRecord>
+{
+    public static LayerRecord ReadJson(ref Utf8JsonReader reader)
+    {
+        string mediaType = "", diffId = "";
+        long size = 0, unpackedSize = 0;
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("mediaType"u8)) mediaType = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("size"u8)) size = reader.ReadInt64();
+            else if (reader.ValueTextEquals("diffId"u8)) diffId = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("unpackedSize"u8)) unpackedSize = reader.ReadInt64();
+            else reader.SkipValue();
+        }
+        return new LayerRecord(mediaType, size, diffId, unpackedSize);
+    }
 
-[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, WriteIndented = true)]
-[JsonSerializable(typeof(ImageIndexFile))]
-internal sealed partial class StoreJson : JsonSerializerContext;
+    public void WriteJson(Utf8JsonWriter writer)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("mediaType"u8, MediaType);
+        writer.WriteNumber("size"u8, Size);
+        writer.WriteString("diffId"u8, DiffId);
+        writer.WriteNumber("unpackedSize"u8, UnpackedSize);
+        writer.WriteEndObject();
+    }
+}

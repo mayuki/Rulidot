@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
+using Rulidot.Host;
 
 namespace Rulidot.Containers.Registry;
 
@@ -53,8 +53,7 @@ public sealed class DockerConfigCredentials : IRegistryCredentialProvider
         DockerConfigFile? config;
         try
         {
-            await using var stream = File.OpenRead(_configPath);
-            config = await JsonSerializer.DeserializeAsync(stream, CredentialsJson.Default.DockerConfigFile, cancellationToken);
+            config = CredentialsJson.Parse(await File.ReadAllBytesAsync(_configPath, cancellationToken), CredentialsJson.ReadDockerConfig);
         }
         catch (JsonException)
         {
@@ -151,7 +150,7 @@ public sealed class DockerConfigCredentials : IRegistryCredentialProvider
             await process.WaitForExitAsync(cancellationToken);
             if (process.ExitCode != 0) return null;    // "credentials not found in native keychain"
             HelperCredential? found;
-            try { found = JsonSerializer.Deserialize(await output, CredentialsJson.Default.HelperCredential); }
+            try { found = CredentialsJson.Parse(Encoding.UTF8.GetBytes(await output), CredentialsJson.ReadHelperCredential); }
             catch (JsonException) { return null; }
             _ = await error;
             if (found is null || string.IsNullOrEmpty(found.Secret)) return null;
@@ -164,18 +163,18 @@ public sealed class DockerConfigCredentials : IRegistryCredentialProvider
 
 internal sealed record DockerConfigFile
 {
-    [JsonPropertyName("auths")] public Dictionary<string, DockerAuthEntry>? Auths { get; init; }
-    [JsonPropertyName("credHelpers")] public Dictionary<string, string>? CredHelpers { get; init; }
-    [JsonPropertyName("credsStore")] public string? CredsStore { get; init; }
+    public Dictionary<string, DockerAuthEntry>? Auths { get; init; }
+    public Dictionary<string, string>? CredHelpers { get; init; }
+    public string? CredsStore { get; init; }
 }
 
 internal sealed record DockerAuthEntry
 {
-    [JsonPropertyName("auth")] public string? Auth { get; init; }
-    [JsonPropertyName("username")] public string? Username { get; init; }
-    [JsonPropertyName("password")] public string? Password { get; init; }
-    [JsonPropertyName("identitytoken")] public string? IdentityToken { get; init; }
-    [JsonPropertyName("registrytoken")] public string? RegistryToken { get; init; }
+    public string? Auth { get; init; }
+    public string? Username { get; init; }
+    public string? Password { get; init; }
+    public string? IdentityToken { get; init; }
+    public string? RegistryToken { get; init; }
 }
 
 internal sealed record HelperCredential
@@ -187,24 +186,117 @@ internal sealed record HelperCredential
 
 internal sealed record TokenResponse
 {
-    [JsonPropertyName("token")] public string? Token { get; init; }
-    [JsonPropertyName("access_token")] public string? AccessToken { get; init; }
+    public string? Token { get; init; }
+    public string? AccessToken { get; init; }
 }
 
 internal sealed record RegistryErrors
 {
-    [JsonPropertyName("errors")] public IReadOnlyList<RegistryError>? Errors { get; init; }
+    public IReadOnlyList<RegistryError>? Errors { get; init; }
 }
 
 internal sealed record RegistryError
 {
-    [JsonPropertyName("code")] public string? Code { get; init; }
-    [JsonPropertyName("message")] public string? Message { get; init; }
+    public string? Code { get; init; }
+    public string? Message { get; init; }
 }
 
-[JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true)]
-[JsonSerializable(typeof(DockerConfigFile))]
-[JsonSerializable(typeof(HelperCredential))]
-[JsonSerializable(typeof(TokenResponse))]
-[JsonSerializable(typeof(RegistryErrors))]
-internal sealed partial class CredentialsJson : JsonSerializerContext;
+/// <summary>
+/// The JSON of credentials and of the registries' answers (the Docker CLI's config.json, a credential helper's answer,
+/// a token, the errors of the registry API), read with <see cref="Utf8JsonReader"/>: the names of properties whatever
+/// the case of their letters, comments and trailing commas passed over, what is not known skipped.
+/// </summary>
+internal static class CredentialsJson
+{
+    private static readonly JsonReaderOptions Options = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
+
+    /// <summary>The document's value; null when it is <c>null</c>.</summary>
+    public static T? Parse<T>(ReadOnlySpan<byte> json, JsonValueReader<T> read) where T : class
+        => Utf8Json.Parse(json, (ref Utf8JsonReader reader) => reader.TokenType == JsonTokenType.Null ? null : read(ref reader), Options);
+
+    public static DockerConfigFile ReadDockerConfig(ref Utf8JsonReader reader)
+    {
+        Dictionary<string, DockerAuthEntry>? auths = null;
+        Dictionary<string, string>? credHelpers = null;
+        string? credsStore = null;
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.NameIsIgnoringCase("auths")) auths = reader.ReadDictionary(ReadAuthEntry);
+            else if (reader.NameIsIgnoringCase("credHelpers")) credHelpers = reader.ReadStringDictionary();
+            else if (reader.NameIsIgnoringCase("credsStore")) credsStore = reader.ReadString();
+            else reader.SkipValue();
+        }
+        return new DockerConfigFile { Auths = auths, CredHelpers = credHelpers, CredsStore = credsStore };
+    }
+
+    // (an entry that is null is one with nothing in it)
+    private static DockerAuthEntry ReadAuthEntry(ref Utf8JsonReader reader)
+    {
+        string? auth = null, username = null, password = null, identityToken = null, registryToken = null;
+        if (reader.TokenType == JsonTokenType.Null) return new DockerAuthEntry();
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.NameIsIgnoringCase("auth")) auth = reader.ReadString();
+            else if (reader.NameIsIgnoringCase("username")) username = reader.ReadString();
+            else if (reader.NameIsIgnoringCase("password")) password = reader.ReadString();
+            else if (reader.NameIsIgnoringCase("identitytoken")) identityToken = reader.ReadString();
+            else if (reader.NameIsIgnoringCase("registrytoken")) registryToken = reader.ReadString();
+            else reader.SkipValue();
+        }
+        return new DockerAuthEntry { Auth = auth, Username = username, Password = password, IdentityToken = identityToken, RegistryToken = registryToken };
+    }
+
+    public static HelperCredential ReadHelperCredential(ref Utf8JsonReader reader)
+    {
+        string? serverUrl = null, username = null, secret = null;
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.NameIsIgnoringCase("ServerURL")) serverUrl = reader.ReadString();
+            else if (reader.NameIsIgnoringCase("Username")) username = reader.ReadString();
+            else if (reader.NameIsIgnoringCase("Secret")) secret = reader.ReadString();
+            else reader.SkipValue();
+        }
+        return new HelperCredential { ServerURL = serverUrl, Username = username, Secret = secret };
+    }
+
+    public static TokenResponse ReadTokenResponse(ref Utf8JsonReader reader)
+    {
+        string? token = null, accessToken = null;
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.NameIsIgnoringCase("token")) token = reader.ReadString();
+            else if (reader.NameIsIgnoringCase("access_token")) accessToken = reader.ReadString();
+            else reader.SkipValue();
+        }
+        return new TokenResponse { Token = token, AccessToken = accessToken };
+    }
+
+    public static RegistryErrors ReadRegistryErrors(ref Utf8JsonReader reader)
+    {
+        IReadOnlyList<RegistryError>? errors = null;
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.NameIsIgnoringCase("errors")) errors = reader.ReadList(ReadRegistryError);
+            else reader.SkipValue();
+        }
+        return new RegistryErrors { Errors = errors };
+    }
+
+    private static RegistryError ReadRegistryError(ref Utf8JsonReader reader)
+    {
+        string? code = null, message = null;
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.NameIsIgnoringCase("code")) code = reader.ReadString();
+            else if (reader.NameIsIgnoringCase("message")) message = reader.ReadString();
+            else reader.SkipValue();
+        }
+        return new RegistryError { Code = code, Message = message };
+    }
+}
