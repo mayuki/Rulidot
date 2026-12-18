@@ -1683,9 +1683,19 @@ consistent point took 16 ms before and 15 to 18 ms now for the first snapshot of
 to 9 now, for the ones after it (four processes of each, four snapshots each), the arrays of the copy no longer
 allocated. A first version wrote the chunks through a shared mapping of the file, which took a fault for each of its
 pages: `SnapshotMemory.Copy` alone of 136 MiB took 98 to 104 ms where the arrays took 51 to 54 (medians of 15), so
-they are written with `pwrite` (52.9 and 55.8 ms), the file mapped for reading once they are all there. Not
-measured: the Native AOT executable, many machines restored from one snapshot at once (the pages they share), and
-anything but Linux x64.
+they are written with `pwrite` (52.9 and 55.8 ms), the file mapped for reading once they are all there.
+
+In a Native AOT executable with the kernel linked in (the same steps, published as the start-up program of docs/perf
+is, 31 restores in a process, five processes of each build in turns, on main as it is with this and without;
+medians), a restore of the base shell's snapshot took 15.2 to 15.5 ms before and 13.1 to 13.8 now (1.7 to 1.9 ms of
+it before the kernel is entered, where it was 4.9 to 8.9), and of the snapshot of 136 MiB 27.1 to 30.7 ms before and
+14.6 to 15.0 now (three processes of each). The process's largest resident set was 132 to 157 MiB before and 92 to 96
+now with the small snapshot, 396 to 399 and 217 to 219 with the large one, of which taking the snapshot took 86 to
+134 ms before and 55 to 63 now. `rulidot --restore` of a file, `uname -r`, process start to exit, is as it was (46.6
+and 46.7 ms, 24 runs of each in turns, on main before #63): a file's chunks were mapped before. Its `{suspend=FILE}`
+parks and copies in 11 to 16 ms where it took 15 to 33, and writes the file in 15 to 24 ms where it took 12 to 15,
+the chunks now read through the mapping of the file in memory (six runs of each). Not measured: many machines
+restored from one snapshot at once (the pages they share), and anything but Linux x64.
 
 **What is left**, by what it would gain:
 
