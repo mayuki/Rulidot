@@ -600,7 +600,8 @@ internal sealed record CliOptions
                              Default: RULIDOT_HYPERVISOR, else off
           --hypervisor-mode latency|efficiency
                              with a hypervisor: latency (no exits; a core beside the kernel's while the guest
-                             runs) or efficiency (microseconds for each system call and fault; no core waits).
+                             runs) or efficiency (no core waits; microseconds for each exit, which on macOS
+                             the code between system calls has none of: it runs on the engine's own code).
                              Default: RULIDOT_HYPERVISOR_MODE, else latency
           --cpus N           the guest's CPUs (default 1; at most 16). More than one run the bundle's SMP kernel, a
                              CPU on threads of its own each: guest programs run at the same time

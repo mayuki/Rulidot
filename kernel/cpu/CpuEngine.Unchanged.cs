@@ -54,6 +54,7 @@ public sealed unsafe partial class CpuEngine
         public int Asid, Root;
         public readonly List<int> Tables = [], Leaves = []; // every table but the first; and of them, those of pages
         public long Used;
+        public int Skip, Backoff; // (stretches) how many returns of the kernel's go to the machine straight; how many the next long stretch skips
     }
 
     private readonly Dictionary<ulong, Shadow> _shadows = [];
@@ -90,10 +91,14 @@ public sealed unsafe partial class CpuEngine
         // keep what they made of it, and none sees those of a virtual machine's processor
         if (Opt.Peers is { } peers && !peers.AllUnchanged(out _vmRefused)) return;
         var memory = _pages.Memory;
+        _stretchMost = StretchMost;
+        bool stretches = Opt.HypervisorEfficiency && _stretchMost > 0 && Opt.Backend == CpuBackend.Native && Supports(Opt.HostArchitecture);
         try
         {
             if (Arm64Machine.IsHost) MakeUnchangedWindows();
-            else _apple = new AppleProcessor((byte*)memory.Address, memory.Bytes, spins: !Opt.HypervisorEfficiency);
+            // (with several CPUs and stretches, the IC IVAU of the guest's code in the machine is to reach the other
+            // engines, as one on the engine's code does: the machine leaves for it)
+            else _apple = new AppleProcessor((byte*)memory.Address, memory.Bytes, spins: !Opt.HypervisorEfficiency, trapsCacheMaintenance: stretches && Opt.Peers is not null);
         }
         catch (InvalidOperationException e) when (!Opt.HypervisorRequired && Opt.Peers?.NoneUnchanged(e.Message) != false)
         {
@@ -106,6 +111,7 @@ public sealed unsafe partial class CpuEngine
         }
         Opt.Peers?.SomeUnchanged();
         if (_machine is not null) return;
+        _stretching = stretches;
         // (the ASID 0 is the processor's, for no address space)
         _shadowsMost = Math.Clamp(Opt.Spaces, 1, (1 << AppleHypervisor.AsidBits) - 1);
         _asidsFree = (2UL << _shadowsMost) - 2;
@@ -116,7 +122,153 @@ public sealed unsafe partial class CpuEngine
 
     // ---- running ----
 
+    // Stretches (docs/hypervisor-exits.md, B5): in the efficiency mode, from a return of the kernel's (a system call's,
+    // a fault's) on, the guest's code runs on the engine's own machine code, up to RULIDOT_CPU_HVF_STRETCH instructions
+    // (16,384; 0: never); where it calls the kernel again within them, the machine was not entered for it at all, and
+    // an exit is most of what a system call costs otherwise. A stretch that is longer goes on in the machine, and the
+    // next returns of its address space's go there straight, the more of them the more such stretches come in a row.
+    // What the engine makes code of the machine may not write (AppleProcessor.Watch.cs): a store there all the same
+    // leaves the machine, and is to the engine what a store of its own into its code is. Where that comes often (a
+    // guest's JIT that writes beside code that the engine has made), stretches stop for a while.
+    // (tests set it, for the engines they make next)
+    internal static long StretchMost = long.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_HVF_STRETCH"), out long most) ? most : 16384;
+    private const int StretchSkipMost = 64;
+    // (stretches are counted by windows: where the machine wrote into the engine's code in more than one of eight of a
+    // window's, a store costs more than a stretch saves, and the next returns go to the machine straight)
+    private const int StretchWindow = 256, StretchPause = 4096;
+    // (code that has no block yet ends the stretch, and the machine runs it, until stretches have come to it so often:
+    // most of a program's start runs a few times, and a block costs some 0.4 µs an instruction to make, an exit 0.7)
+    private const int StretchHot = 4;
+    private readonly Block _cold = new();
+    private long _stretchMost; // (StretchMost as it was when the engine was made)
+    private bool _stretching, _cameBack;
+    private int _windowStretches, _windowWritten, _paused;
+    private long _stretches, _stretchesLong, _stretchesCold, _stretchesSkipped, _stretchInstructions, _writtenPages, _pauses;
+
+    /// <summary>Whether stretches between the kernel's calls run on the engine's own code.</summary>
+    internal bool Stretching => _stretching;
+
+    /// <summary>Stretches run on the engine's code; of them, those that went on in the machine, for their length and at code not made yet; pages of code that the machine wrote into; pauses for that.</summary>
+    internal (long Run, long Long, long Cold, long Written, long Pauses) StretchCounts => (_stretches, _stretchesLong, _stretchesCold, _writtenPages, _pauses);
+
     private CpuExit RunUnchanged(byte* regs, ref long budget)
+    {
+        if (!_stretching) return RunMachine(regs, ref budget);
+        if (_cameBack && Stretch(regs, ref budget, out CpuExit way))
+        {
+            _cameBack = way is CpuExit.Syscall or CpuExit.Fault;
+            return way;
+        }
+        CpuExit exit = RunMachine(regs, ref budget);
+        _cameBack = exit is CpuExit.Syscall or CpuExit.Fault;
+        return exit;
+    }
+
+    /// <summary>A stretch on the engine's code; false: it was not run, or not to its end, and the machine goes on.</summary>
+    private bool Stretch(byte* regs, ref long budget, out CpuExit exit)
+    {
+        exit = CpuExit.Stop;
+        if (*(int*)(_state + SPoll) != 0) TakeAnnounced();
+        if (_paused > 0)
+        {
+            // (the machine's stores of the pause are not the next window's)
+            if (--_paused == 0) _windowWritten = 0;
+            _stretchesSkipped++;
+            return false;
+        }
+        Shadow s = _shadow;
+        if (s.Skip > 0)
+        {
+            s.Skip--;
+            _stretchesSkipped++;
+            return false;
+        }
+        if (budget <= 0 || **(uint**)(_state + SIrq) != 0) return false;
+        long most = Math.Min(budget, _stretchMost), left = most, run = _runBudget;
+        // (the guest's counter counts from the run's start, which had as many more as the run has more than the stretch)
+        _runBudget -= budget - most;
+        exit = RunBlocks(regs, ref left);
+        _runBudget = run;
+        budget -= most - left;
+        _stretches++;
+        _stretchInstructions += most - left;
+        if (++_windowStretches == StretchWindow)
+        {
+            if (_windowWritten * 8 > StretchWindow)
+            {
+                _paused = StretchPause;
+                _pauses++;
+            }
+            _windowStretches = _windowWritten = 0;
+        }
+        // (code that is not made yet: the machine runs it)
+        if (exit == CpuExit.NoBlock)
+        {
+            _stretchesCold++;
+            return false;
+        }
+        if (exit == CpuExit.Stop && left <= 0 && budget > 0)
+        {
+            _stretchesLong++;
+            s.Backoff = Math.Min(s.Backoff * 2 + 1, StretchSkipMost);
+            s.Skip = s.Backoff;
+            return false;
+        }
+        if (exit is CpuExit.Syscall or CpuExit.Fault) s.Backoff >>= 1;
+        return true;
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentQueue<nint> _written = new();
+    private Action<nint>? _writtenTold;
+
+    /// <summary><see cref="Written"/>, as the virtual processors tell it.</summary>
+    private Action<nint> WrittenTold => _writtenTold ??= Written;
+
+    /// <summary>
+    /// From any thread: the machine has written into a page of the host's (of 16 KiB) that the engine had made code
+    /// of. As of a store of its own, its pages in it are compared with their code before that runs again.
+    /// </summary>
+    internal void Written(nint page)
+    {
+        // (as many as announcements at most: a CPU that runs no guest code for long is told "every page" once its list is long)
+        if (Interlocked.Increment(ref _writtenCount) <= AnnouncedMost) _written.Enqueue(page);
+        else
+        {
+            Interlocked.Decrement(ref _writtenCount);
+            Volatile.Write(ref _writtenAll, true);
+        }
+        Volatile.Write(ref *(int*)(_state + SPoll), 1);
+    }
+
+    private int _writtenCount;
+    private bool _writtenAll;
+
+    /// <summary>Whether a stretch is to leave code that has no block for the machine, as it has not come to it so often yet: it is counted.</summary>
+    private static bool Cold(PageCode page, ulong pc)
+    {
+        byte[] arrivals = page.Arrivals ??= new byte[1024];
+        ref byte n = ref arrivals[(int)(pc >> 2) & 0x3FF];
+        if (n >= StretchHot) return false;
+        n++;
+        return true;
+    }
+
+    private void TakeWritten()
+    {
+        bool all = Interlocked.Exchange(ref _writtenAll, false);
+        while (_written.TryDequeue(out nint written))
+        {
+            Interlocked.Decrement(ref _writtenCount);
+            _windowWritten++;
+            for (nint page = written, end = written + (nint)AppleHypervisor.PageSize; page < end; page += 4096)
+                if (_bySource.ContainsKey(page)) { Unprotect((byte*)page); _writtenPages++; }
+        }
+        if (!all) return;
+        _windowWritten += StretchWindow;
+        foreach (nint page in _bySource.Keys.ToArray()) { Unprotect((byte*)page); _writtenPages++; }
+    }
+
+    private CpuExit RunMachine(byte* regs, ref long budget)
     {
         ulong* x = (ulong*)regs;
         AppleProcessor apple = _apple!;
@@ -338,6 +490,9 @@ public sealed unsafe partial class CpuEngine
         }
         _faultedAt = ulong.MaxValue;
         _apple!.FlushCode();
+        // (with stretches the engine's code of the guest's pages is what the machine's instruction cache is, and it goes
+        // as that does: every page of it is compared with what it was made from before it runs again, CpuEngine.Refill)
+        if (_stretching) _codeTrustedAt = NextFlush();
         if (_shadow.Key == key && Opt.Spaces > 0) { RecheckShadow(_shadow); return; }
         if (Opt.Spaces <= 0)
         {
@@ -426,6 +581,7 @@ public sealed unsafe partial class CpuEngine
 
     private string UnchangedReport => _machine is not null ? _machine.Report() + $"; {_unchangedSingle:N0} instructions by the interpreter" : $"[host] cpu: the guest's code ran unchanged in a virtual machine of Hypervisor.framework ({(Opt.HypervisorEfficiency ? "efficiency" : "latency")}): "
         + (_apple!.Laned ? $"{_apple.LaneRuns:N0} runs by the threads' own processors (set up {_apple.LaneSetUps:N0} times, {AppleHypervisor.LanesMade:N0} made in the process, {_apple.LaneRefusals:N0} refused) and the rest handed over; " : "")
+        + (_stretching ? $"{_stretches:N0} stretches on the engine's code ({_stretchInstructions:N0} instructions, {_stretchesLong:N0} longer than {_stretchMost:N0}, {_stretchesCold:N0} to code not made yet, {_stretchesSkipped:N0} returns straight to the machine, {_pauses:N0} pauses), {_apple.Watched:N0} pages of 16 KiB made read-only and {_apple.WatchHits:N0} written all the same ({_writtenPages:N0} of code); " : "")
         + $"{_apple.Entries:N0} entries for {_unchangedSystemCalls:N0} system calls, {_unchangedFaults:N0} faults ({_faults:N0} the guest's) and {_apple.Interrupts:N0} interrupts; {_unchangedSingle:N0} instructions by the interpreter; "
         + $"{_tlbFills:N0} pages mapped for an access, {_unchangedAround:N0} around them and {_unchangedAhead:N0} before the guest asked again, {_unchangedCode:N0} with code new to the instruction cache; "
         + $"{_unchangedRechecked:N0} looked up again with their address space and {_unchangedGone:N0} found changed, the tables dropped {_unchangedDropped:N0} times; "

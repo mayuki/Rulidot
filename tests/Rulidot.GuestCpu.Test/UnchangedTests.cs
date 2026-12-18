@@ -101,10 +101,13 @@ public unsafe class UnchangedTests
         Assert.Equal((address, address, true), (jumps.Pc, jumps.Engine.FaultAddress, jumps.Engine.FaultExec));
     }
 
-    [Fact]
-    public void AFlushTakesThePageThatWasThere()
+    // (the efficiency mode: with stretches on the engine's own code, which must see the same)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFlushTakesThePageThatWasThere(bool efficiency)
     {
-        using var m = NewMachine(Options(), 0xF9400020, Svc);
+        using var m = NewMachine(Options(efficiency), 0xF9400020, Svc);
         *(ulong*)m.Page(TestMachine.DataPage) = 1;
         *(ulong*)m.Page(TestMachine.SparePage + 1) = 2;
         ulong Load()
@@ -138,10 +141,12 @@ public unsafe class UnchangedTests
         Assert.True(m.Engine.FaultWrite);
     }
 
-    [Fact]
-    public void CodeThatTheKernelWroteRunsAfterItsFlush()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CodeThatTheKernelWroteRunsAfterItsFlush(bool efficiency)
     {
-        using var m = NewMachine(Options(), 0xD2800020, Svc); // MOVZ X0, #1
+        using var m = NewMachine(Options(efficiency), 0xD2800020, Svc); // MOVZ X0, #1
         for (uint n = 1; n < 200; n++)
         {
             ((uint*)m.Page(TestMachine.SparePage))[0] = 0xD2800000 | n << 5;
@@ -152,11 +157,13 @@ public unsafe class UnchangedTests
         }
     }
 
-    [Fact]
-    public void CodeThatTheGuestWroteRunsAfterItsOwnCacheMaintenance()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CodeThatTheGuestWroteRunsAfterItsOwnCacheMaintenance(bool efficiency)
     {
         // STR W0, [X1]; DC CVAU, X1; DSB ISH; IC IVAU, X1; DSB ISH; ISB; BR X1, where an SVC follows
-        using var m = NewMachine(Options(), 0xB9000020, 0xD50B7B21, 0xD5033B9F, 0xD50B7521, 0xD5033B9F, 0xD5033FDF, 0xD61F0020);
+        using var m = NewMachine(Options(efficiency), 0xB9000020, 0xD50B7B21, 0xD5033B9F, 0xD50B7521, 0xD5033B9F, 0xD5033FDF, 0xD61F0020);
         m.Map(0x60_0000, TestMachine.SparePage + 1, write: true, execute: true);
         ((uint*)m.Page(TestMachine.SparePage + 1))[1] = Svc;
         for (uint n = 1; n < 200; n++)
@@ -235,13 +242,15 @@ public unsafe class UnchangedTests
     }
 
     [Theory]
-    [InlineData(16)]
-    [InlineData(2)]
-    [InlineData(1)]
-    [InlineData(0)]
-    public void AnAddressSpaceComesBackAsItsTablesHaveItThen(int spaces)
+    [InlineData(16, false)]
+    [InlineData(2, false)]
+    [InlineData(1, false)]
+    [InlineData(0, false)]
+    [InlineData(16, true)]
+    [InlineData(0, true)]
+    public void AnAddressSpaceComesBackAsItsTablesHaveItThen(int spaces, bool efficiency)
     {
-        using var m = NewMachine(Options(spaces: spaces), 0xF9400020, Svc);
+        using var m = NewMachine(Options(efficiency, spaces: spaces), 0xF9400020, Svc);
         ulong Load()
         {
             m.Pc = At; m.X(1) = Data;
@@ -267,10 +276,12 @@ public unsafe class UnchangedTests
         Assert.Equal(CpuExit.Fault, m.Run(out _));
     }
 
-    [Fact]
-    public void CodeThatWasWrittenWhileItsSpaceWasAwayIsNewAfterItsFlush()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CodeThatWasWrittenWhileItsSpaceWasAwayIsNewAfterItsFlush(bool efficiency)
     {
-        using var m = NewMachine(Options(), 0xD2800020, Svc);
+        using var m = NewMachine(Options(efficiency), 0xD2800020, Svc);
         m.Engine.SwitchSpace(1);
         for (uint n = 1; n < 50; n++)
         {
@@ -285,12 +296,15 @@ public unsafe class UnchangedTests
         }
     }
 
-    [Fact]
-    public void CodeThatChangedWhileItsSpaceWasAwayIsNewWithNoFlushAtAll()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CodeThatChangedWhileItsSpaceWasAwayIsNewWithNoFlushAtAll(bool efficiency)
     {
         // As when a process ends and another has its first table, and one of its pages at the same address: nothing
-        // says so but that the address space is the CPU's again, and the entry is as it was
-        using var m = NewMachine(Options(), 0xD2800020, Svc);
+        // says so but that the address space is the CPU's again, and the entry is as it was. (The efficiency mode:
+        // after the first run, each on the engine's own code, which must not run what it made of the page before)
+        using var m = NewMachine(Options(efficiency), 0xD2800020, Svc);
         int wrong = 0;
         for (uint n = 1; n < 2000; n++)
         {
@@ -342,13 +356,208 @@ public unsafe class UnchangedTests
         });
     }
 
+    // ---- stretches: in the efficiency mode, from a return of the kernel's on, the engine's own code ----
+
+    private static TestMachine StretchingMachine(long most, params uint[] words)
+    {
+        Assert.SkipUnless(AppleHypervisor.IsHost && CpuEngine.IsSupported, "stretches are macOS's, where the engine makes machine code");
+        TestMachine m = EfficiencyMachine(most, words);
+        Assert.True(m.Engine.Stretching);
+        return m;
+    }
+
+    /// <summary>A machine of the efficiency mode, with stretches of so many instructions at most (0: none, and every run enters the machine).</summary>
+    private static TestMachine EfficiencyMachine(long stretchMost, params uint[] words)
+    {
+        long was = CpuEngine.StretchMost;
+        CpuEngine.StretchMost = stretchMost;
+        try
+        {
+            return NewMachine(Options(efficiency: true), words);
+        }
+        finally
+        {
+            CpuEngine.StretchMost = was;
+        }
+    }
+
+    [Fact]
+    public void WhatComesAfterASystemCallRunsOnTheEnginesCode()
+    {
+        using var m = StretchingMachine(4096, 0x91000400, Svc, 0x17FFFFFE); // ADD X0, X0, #1; SVC; B .-8
+        // (the first run is the machine's: no call of the kernel's came before it; and the first stretches that come to
+        // code with no block yet leave it to the machine, four times for each of the two)
+        Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        long entries = m.Engine.Apple!.Entries;
+        for (int i = 1; i < 10; i++) Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        Assert.Equal(entries + 8, m.Engine.Apple.Entries);
+        Assert.Equal(8, m.Engine.StretchCounts.Cold);
+        long stretches = m.Engine.StretchCounts.Run;
+        for (int i = 10; i < 1000; i++) Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        Assert.Equal(1000UL, m.X(0));
+        Assert.Equal(stretches + 990, m.Engine.StretchCounts.Run);
+        Assert.Equal(entries + 8, m.Engine.Apple.Entries);
+    }
+
+    [Fact]
+    public void AStretchLongerThanItsMostGoesOnInTheMachine()
+    {
+        // MOV X3, X4; SUBS X3, X3, #1; B.NE .-4; ADD X0, X0, #1; SVC; B .-20
+        using var m = StretchingMachine(1000, 0xAA0403E3, 0xF1000463, 0x54FFFFE1, 0x91000400, Svc, 0x17FFFFFB);
+        m.X(4) = 100;
+        for (int i = 0; i < 100; i++) Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        long before = m.Engine.StretchCounts.Long, entries = m.Engine.Apple!.Entries;
+        m.X(4) = 10_000;
+        for (int i = 0; i < 100; i++) Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        Assert.Equal(200UL, m.X(0));
+        Assert.Equal(0UL, m.X(3));
+        // (each that is tried is long, and after each the next ones go to the machine straight, more of them each time)
+        long tried = m.Engine.StretchCounts.Long - before;
+        Assert.InRange(tried, 2, 20);
+        Assert.Equal(100, m.Engine.Apple.Entries - entries);
+    }
+
+    [Fact]
+    public void CodeThatTheMachineWroteIsNewOnTheEnginesCodeToo()
+    {
+        // At: STR W0, [X1]; DC CVAU, X1; DSB ISH; IC IVAU, X1; DSB ISH; ISB; SVC (in the machine);
+        // At + 28: BR X1, to code that it wrote and an SVC (on the engine's code); At + 32: B .
+        using var m = StretchingMachine(4096, 0xB9000020, 0xD50B7B21, 0xD5033B9F, 0xD50B7521, 0xD5033B9F, 0xD5033FDF, Svc, 0xD61F0020, Self);
+        m.Map(0x60_0000, TestMachine.SparePage + 1, write: true, execute: true);
+        ((uint*)m.Page(TestMachine.SparePage + 1))[1] = Svc;
+        for (uint n = 1; n < 100; n++)
+        {
+            // A slice that ends (shorter than a stretch: not one that sends the next to the machine): the next run is the machine's
+            m.Pc = At + 32;
+            Assert.Equal(CpuExit.Stop, m.Run(out _, budget: 1000));
+            long stretches = m.Engine.StretchCounts.Run;
+            m.Pc = At; m.X(0) = 0xD2800002 | n << 5; m.X(1) = 0x60_0000; // MOVZ X2, #n
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            Assert.Equal(stretches, m.Engine.StretchCounts.Run);
+            // and after its system call the engine's
+            m.Pc = At + 28;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            Assert.Equal(stretches + 1, m.Engine.StretchCounts.Run);
+            Assert.Equal(n, m.X(2));
+        }
+        // (from the time the engine has made code of the page on, the machine wrote into it: after its first four
+        // stretches there, which the machine ran; and maybe more, of the same page of the host's)
+        Assert.True(m.Engine.Apple!.WatchHits >= 94, $"{m.Engine.Apple.WatchHits} stores into watched pages");
+        Assert.True(m.Engine.StretchCounts.Written >= 94, $"{m.Engine.StretchCounts.Written} pages of code written");
+    }
+
+    [Fact]
+    public void StretchesPauseWhereTheMachineWritesIntoTheirCodeOften()
+    {
+        // As above, over and over: in every second stretch the code has had a store of the machine's since
+        using var m = StretchingMachine(4096, 0xB9000020, 0xD50B7B21, 0xD5033B9F, 0xD50B7521, 0xD5033B9F, 0xD5033FDF, Svc, 0xD61F0020, Self);
+        m.Map(0x60_0000, TestMachine.SparePage + 1, write: true, execute: true);
+        ((uint*)m.Page(TestMachine.SparePage + 1))[1] = Svc;
+        long pausedAt = -1;
+        for (uint n = 1; n < 400; n++)
+        {
+            m.Pc = At + 32;
+            Assert.Equal(CpuExit.Stop, m.Run(out _, budget: 1000));
+            m.Pc = At; m.X(0) = 0xD2800002 | (n & 0xFFFF) << 5; m.X(1) = 0x60_0000; // MOVZ X2, #n
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            m.Pc = At + 28;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            Assert.Equal(n, m.X(2));
+            if (pausedAt < 0 && m.Engine.StretchCounts.Pauses != 0) pausedAt = m.Engine.StretchCounts.Run;
+        }
+        // (a window of 256 stretches, the half of them after a store: then none for the rest)
+        Assert.Equal(1, m.Engine.StretchCounts.Pauses);
+        Assert.Equal(pausedAt, m.Engine.StretchCounts.Run);
+        Assert.InRange(pausedAt, 256, 300);
+    }
+
+    [Fact]
+    public void CodeThatTheEngineWroteIsNewInTheMachineToo()
+    {
+        // At: STR W0, [X1]; DC CVAU, X1; DSB ISH; IC IVAU, X1; DSB ISH; ISB; SVC (on the engine's code, after a call);
+        // At + 28: BR X1, to code that it wrote and an SVC (in the machine, after a slice that ended); At + 32: B .
+        using var m = StretchingMachine(4096, 0xB9000020, 0xD50B7B21, 0xD5033B9F, 0xD50B7521, 0xD5033B9F, 0xD5033FDF, Svc, 0xD61F0020, Self);
+        m.Map(0x60_0000, TestMachine.SparePage + 1, write: true, execute: true);
+        ((uint*)m.Page(TestMachine.SparePage + 1))[1] = Svc;
+        m.Pc = At + 24;
+        Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        for (uint n = 1; n < 100; n++)
+        {
+            long stretches = m.Engine.StretchCounts.Run;
+            m.Pc = At; m.X(0) = 0xD2800002 | n << 5; m.X(1) = 0x60_0000; // MOVZ X2, #n
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            Assert.Equal(stretches + 1, m.Engine.StretchCounts.Run);
+            // (a slice that ends, on the engine's code too: the next run is the machine's)
+            m.Pc = At + 32;
+            Assert.Equal(CpuExit.Stop, m.Run(out _, budget: 1000));
+            m.Pc = At + 28;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            Assert.Equal(stretches + 2, m.Engine.StretchCounts.Run);
+            Assert.Equal(n, m.X(2));
+        }
+    }
+
+    [Fact]
+    public void MoreStoresOfTheMachineThanAreKeptAreAStoreIntoEveryPageOfCode()
+    {
+        // (a CPU that runs nothing while the others' machines write is told of every page, past so many)
+        using var m = StretchingMachine(4096, 0xD2800020, Svc, 0x17FFFFFE); // MOVZ X0, #1; SVC; B .-8
+        for (int i = 0; i < 3; i++) Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        Assert.Equal(1UL, m.X(0));
+        // The kernel's write that nothing says (as the next address space's would be: the test above), and then
+        // stores into other pages, more of them than the engine keeps
+        ((uint*)m.Page(TestMachine.SparePage))[0] = 0xD2800040; // MOVZ X0, #2
+        for (int i = 0; i < 5000; i++) m.Engine.Written((nint)m.Page(TestMachine.DataPage) + (nint)(i % 2) * 0x10_0000);
+        long written = m.Engine.StretchCounts.Written;
+        m.Pc = At;
+        Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        Assert.Equal(2UL, m.X(0));
+        Assert.True(m.Engine.StretchCounts.Written > written);
+    }
+
+    [Fact]
+    public void CodeThatAnotherCpuWroteOnItsEnginesCodeIsNewAfterItsCacheMaintenanceInTheMachine()
+    {
+        // The store on one CPU's engine (a stretch that ends right after it), the IC IVAU in its machine; the other
+        // CPU's engine has code of the page, which it must compare before it runs it again.
+        // At: STR W0, [X1]; DC CVAU, X1; DSB ISH; IC IVAU, X1; DSB ISH; ISB; SVC; At + 28: BR X1, to that code and an SVC
+        var peers = new CpuEnginePeers();
+        using var a = NewMachine(Options(efficiency: true, peers: peers), 0xB9000020, 0xD50B7B21, 0xD5033B9F, 0xD50B7521, 0xD5033B9F, 0xD5033FDF, Svc, 0xD61F0020);
+        using var b = new TestMachine(a, Options(efficiency: true, peers: peers)) { Budget = a.Budget };
+        Assert.SkipUnless(a.Engine.Stretching && b.Engine.Stretching, "stretches are macOS's, and RULIDOT_CPU_HVF_STRETCH=0 has none");
+        a.Map(0x60_0000, TestMachine.SparePage + 1, write: true, execute: true);
+        ((uint*)a.Page(TestMachine.SparePage + 1))[0] = 0xD2800002; // MOVZ X2, #0
+        ((uint*)a.Page(TestMachine.SparePage + 1))[1] = Svc;
+        // (a run each that ends in a call of the kernel's: the next is a stretch)
+        a.Pc = At + 24; Assert.Equal(CpuExit.Syscall, a.Run(out _));
+        b.Pc = At + 24; Assert.Equal(CpuExit.Syscall, b.Run(out _));
+        for (uint n = 1; n < 100; n++)
+        {
+            // The other CPU runs the page's code on its engine
+            b.Pc = At + 28; b.X(1) = 0x60_0000;
+            Assert.Equal(CpuExit.Syscall, b.Run(out _));
+            Assert.Equal(n - 1, b.X(2));
+            // This one stores on its engine, and its stretch ends there; the rest, the IC IVAU, is the machine's
+            a.Pc = At; a.X(0) = 0xD2800002 | n << 5; a.X(1) = 0x60_0000; // MOVZ X2, #n
+            long stretches = a.Engine.StretchCounts.Run;
+            Assert.Equal(CpuExit.Stop, a.Run(out _, budget: 1));
+            Assert.Equal(At + 4, a.Pc);
+            Assert.Equal(stretches + 1, a.Engine.StretchCounts.Run);
+            Assert.Equal(CpuExit.Syscall, a.Run(out _));
+            Assert.Equal(stretches + 1, a.Engine.StretchCounts.Run);
+        }
+        b.Pc = At + 28;
+        Assert.Equal(CpuExit.Syscall, b.Run(out _));
+        Assert.Equal(99UL, b.X(2));
+    }
+
     // ---- lanes: in the efficiency mode a thread's own processor ----
 
     [Fact]
     public void AThreadsOwnProcessorRunsItsRuns()
     {
         Assert.SkipUnless(AppleHypervisor.IsHost && AppleProcessor.LanesOn, "lanes are macOS's, and RULIDOT_CPU_HVF_LANES=0 has none");
-        using var m = NewMachine(Options(efficiency: true), 0x91000400, Svc, 0x17FFFFFE); // ADD X0, X0, #1; SVC; B .-8
+        using var m = EfficiencyMachine(0, 0x91000400, Svc, 0x17FFFFFE); // ADD X0, X0, #1; SVC; B .-8
         AppleProcessor apple = m.Engine.Apple!;
         Assert.True(apple.Laned);
         for (int i = 0; i < 1000; i++) Assert.Equal(CpuExit.Syscall, m.Run(out _));
@@ -362,7 +571,7 @@ public unsafe class UnchangedTests
     {
         Assert.SkipUnless(AppleHypervisor.IsHost && AppleProcessor.LanesOn, "lanes are macOS's, and RULIDOT_CPU_HVF_LANES=0 has none");
         // As a thread that the process had no processor left for: its runs and a lane's by turns, on one box
-        using var m = NewMachine(Options(efficiency: true), 0x91000400, Svc, 0x17FFFFFE); // ADD X0, X0, #1; SVC; B .-8
+        using var m = EfficiencyMachine(0, 0x91000400, Svc, 0x17FFFFFE); // ADD X0, X0, #1; SVC; B .-8
         AppleProcessor apple = m.Engine.Apple!;
         const int Turns = 500;
         using var go = new SemaphoreSlim(0);
@@ -403,7 +612,7 @@ public unsafe class UnchangedTests
     {
         Assert.SkipUnless(AppleHypervisor.IsHost && AppleProcessor.LanesOn, "lanes are macOS's, and RULIDOT_CPU_HVF_LANES=0 has none");
         // More threads than the process has processors, one after another: each makes its own, and destroys it as it ends
-        using var m = NewMachine(Options(efficiency: true), 0x91000400, Svc, 0x17FFFFFE); // ADD X0, X0, #1; SVC; B .-8
+        using var m = EfficiencyMachine(0, 0x91000400, Svc, 0x17FFFFFE); // ADD X0, X0, #1; SVC; B .-8
         AppleProcessor apple = m.Engine.Apple!;
         long made = AppleHypervisor.LanesMade;
         const int Threads = 100;

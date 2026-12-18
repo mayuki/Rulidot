@@ -153,7 +153,7 @@ public sealed unsafe partial class CpuEngine
         {
             int pages = Opt.DecodedPages;
             if (pages < 0) pages = _alone ? 2048 : 512;
-            if (RunsUnchanged) pages = 0; // (the guest's stores do not come by the engine: every instruction from its word)
+            if (RunsUnchanged && !_stretching) pages = 0; // (the guest's stores do not come by the engine: every instruction from its word)
             _fromWords = pages == 0;
             _opsMost = pages;
             _ops = new nint[pages];
@@ -169,6 +169,8 @@ public sealed unsafe partial class CpuEngine
             }
         }
         if (_fromWords) return _slowOps;
+        // (with stretches: read-only in the virtual machine before the page is read, CpuEngine.Make)
+        if (_stretching) _apple!.Watch(page.Source);
         SourcePage of = page.Of;
         if (of.Ops == 0)
         {
