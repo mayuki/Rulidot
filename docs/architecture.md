@@ -956,12 +956,15 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   `MAP_FIXED`: a page is read when the guest first touches it and copied when the guest first writes to it), so
   nothing of the memory is read or copied when the machine starts, and machines restored from one file share the
   pages none of them has written. A memory that is not guarded, or a mapping that is refused, has the chunks read
-  from the file straight into their places; `RULIDOT_SNAPSHOT_MAP=0` asks for that. Elsewhere, and for a snapshot
-  read from a stream, the chunks are read into arrays and copied as before. What follows from the mapping: the
-  mapped part of the guest's memory has the system's small pages, not the large ones the rest asks for; the pages
-  the guest gives back there (free page reporting) read as the file has them again, not as zero, which the guest
-  does not rely on; and the file is to stay as it is while a machine restored from it runs (`SaveAsync` replaces a
-  file and leaves the one that is open as it was).
+  from the file straight into their places; `RULIDOT_SNAPSHOT_MAP=0` asks for that. A snapshot that is taken
+  (`SnapshotAsync`), or read from a stream, has its chunks in an anonymous file in memory (Linux, `memfd_create`:
+  `SnapshotMemoryFile`, `SnapshotMemory.IsInMemoryFile`), written to it as they are copied (`pwrite`, a run of chunks
+  side by side in one write) and mapped from it as a snapshot file's are. Elsewhere, where the system gives no such
+  file, and with `RULIDOT_SNAPSHOT_MAP=0`, they are in arrays and copied as before. What follows from the mapping: the
+  mapped part of the guest's memory has the system's small pages, not the large ones the rest asks for; the pages the
+  guest gives back there (free page reporting) read as the file has them again, not as zero, which the guest does not
+  rely on; and the file is to stay as it is while a machine restored from it runs (`SaveAsync` replaces a file and
+  leaves the one that is open as it was).
 - **Mounts** survive a restore, as upstream's (`mounts.ts`, `9p.ts`): of host directories and of managed file systems
   ([managed-file-systems.md](managed-file-systems.md), Snapshots). At the consistent point every 9p session must
   be quiet: no request runs or waits, its reader has answered every byte the guest sent (`P9Server` counts the bytes
@@ -1657,6 +1660,32 @@ resumes the machine when it did (68 ms): the start waits for the container's dis
 grown disk image of 9 MB is read into memory, written to the container's file and synced (23 ms). Not measured: a
 restore in a process that has run machines, a snapshot of hundreds of megabytes, whose small pages a long-running
 guest would feel more, and anything but Linux x64.
+
+**A snapshot in memory mapped as a file's is.** A snapshot taken in a process (`SnapshotAsync`) kept its chunks in
+arrays, and each restore of it copied them into the new machine's memory: 4 ms of its start for the booted base
+shell's 11 MiB, on four threads, and 27 to 29 ms for a snapshot of 136 MiB. The chunks are in an anonymous file in
+memory now (Linux: Snapshots, A file's chunks stay in the file), mapped into each restored machine as a snapshot
+file's are. In one process (Release, the precompiled kernel), from `LinuxMachine.Create` to the result of
+`/bin/true` as `eng/start-bench.cs` takes it, 30 restores of one snapshot after three machines, three runs of each
+build in turns (medians):
+
+| | Before | Now |
+|---|---|---|
+| The base shell's snapshot, 11 MiB kept | 26.1, 24.6, 23.0 ms | 21.5, 21.3, 21.9 ms |
+| Of which before the kernel is entered | 6.9, 6.7, 6.1 ms | 3.2, 3.3, 3.0 ms |
+| Of which the kernel's resume and the first program | 18.7, 17.6, 16.0 ms | 18.3, 18.3, 19.1 ms |
+| With 125 MB written to a tmpfs before the snapshot, 136.5 MiB kept | 49.7, 46.7, 47.6 ms | 24.2, 24.3, 25.2 ms |
+
+What the copy took is gone from the start; the guest takes back a part of it for the small snapshot, whose pages it
+now faults in as it touches them, and small ones, where the copy had given it large pages that were there already.
+The larger a snapshot, the more of it a restore does not touch. Taking a snapshot is as it was: the copy at the
+consistent point took 16 ms before and 15 to 18 ms now for the first snapshot of a process, and 6 to 13 ms before, 4
+to 9 now, for the ones after it (four processes of each, four snapshots each), the arrays of the copy no longer
+allocated. A first version wrote the chunks through a shared mapping of the file, which took a fault for each of its
+pages: `SnapshotMemory.Copy` alone of 136 MiB took 98 to 104 ms where the arrays took 51 to 54 (medians of 15), so
+they are written with `pwrite` (52.9 and 55.8 ms), the file mapped for reading once they are all there. Not
+measured: the Native AOT executable, many machines restored from one snapshot at once (the pages they share), and
+anything but Linux x64.
 
 **What is left**, by what it would gain:
 
