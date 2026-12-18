@@ -1367,6 +1367,16 @@ the result of its first program, and a restore of a snapshot 80 ms. Of those:
   them now (`Wasm.Stub`, above), with nothing compiled or interpreted.
 - 10 ms of a restore were its copy of the snapshot's memory where that is 24 MiB (a machine of 1 GiB: most of it
   the kernel's page structures). Several threads copy it now, a share of the chunks each (4 ms).
+- 7 ms of a container's start compiled ahead of time (Native AOT) were the kernel's instantiation by reflection:
+  from the template's load to `kw_resume`, 10.3 ms, of which the imports (and their stubs, interpreted) were 2.9,
+  the instance (fields found by their names and set, the fill invoked) 3.8, and the parts' exports and the rest
+  2.5. The generated code's binding does it now (`Wasm.Binding`, above): 3.1 ms, most of it the data segments'
+  copy into the memory and the snapshot's mapping. And the kernel's CPU engine no longer asks for its loops' and
+  forms' methods when there is nothing to compile, which had the runtime make a table of every method whose
+  address the executable takes (5 ms of CPU while the guest resumed); taking the machine apart is 3 ms less (its
+  state cleared by the binding). `rulic run --rm alpine:3.21 cat /etc/alpine-release`, in turns with the build
+  before (31 runs, two rounds): 91.9 and 94.4 ms before, 83.5 and 80.4 after; `redis:7-alpine` to its first
+  `PONG`, 163.2 and 158.4 before, 160.1 and 143.8 after.
 
 What is left is the guest. Its kernel is at `/init` 27 ms after it is entered, of which 5 to 10 ms are the CPU
 engine's start (below). User space then takes 70 ms to the first program's result: the base's init and its
