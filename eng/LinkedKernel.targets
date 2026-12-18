@@ -1,0 +1,55 @@
+<Project>
+
+  <!--
+    A Native AOT executable with the kernel linked into it (docs/architecture.md, Start-up; eng/aot and
+    eng/aot-rulic import this). The kernel is the repository's saved assembly (kernel/unkernel.cil.dll: the kernel
+    compiled to CIL, with its CPU engine in it), referenced and kept whole, so that the compiler that makes the
+    application's code makes the kernel's too: nothing is loaded, compiled or bound when a machine starts
+    (Rulidot.Host's LinkedKernel). The engine still makes machine code of the guest's code as it runs: it writes
+    that code itself and asks nothing of a runtime's JIT.
+
+    The executable finds kernel/unkernel.wasm as every host does (RULIDOT_KERNEL, or kernel/ beside it or above the
+    current directory) and reads it once: the linked assembly keeps the kernel's module, and a file that is noted
+    as the one it was saved from is not read. A publish lays the file beside the executable: rulidot runs the
+    linked kernel as it is without one, and rulic's containers do not (a container's machine, its template and its
+    disks are told by the kernel's file).
+
+    What such an executable cannot do: more than one machine at a time, more than one CPU (each is an instance of
+    the kernel, and one is linked), a kernel other than the one linked (compiling at start-up, the precompiled
+    image), and blocks as CIL where the engine makes no machine code.
+  -->
+  <PropertyGroup>
+    <PublishAot>true</PublishAot>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <!-- The engine makes x64 code for AVX2, LZCNT and BMI1 and asks the runtime whether the CPU has them, which code
+         that is compiled ahead for the least x64 CPU answers with no. The executable is for such a CPU (x86-64-v3). -->
+    <IlcInstructionSet Condition="$(RuntimeIdentifier.EndsWith('-x64'))">x86-64-v3</IlcInstructionSet>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <!-- The host binds the kernel by reflection over an assembly that is kept whole: the analysis has nothing to say of it -->
+    <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
+    <NoWarn>$(NoWarn);IL2026;IL2104;IL3000;IL3050;IL3053</NoWarn>
+    <!-- The saved assembly is named as its file (unkernel.cil.dll, the extension included: eng/update-kernel), and the
+         compiler finds a reference by its file's name without the extension -->
+    <_RulidotLinkedKernelName>unkernel.cil.dll</_RulidotLinkedKernelName>
+    <_RulidotLinkedKernel>$(MSBuildProjectDirectory)/obj/kernel/$(_RulidotLinkedKernelName).dll</_RulidotLinkedKernel>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The kernel's saved assembly: kept whole, and named for the host to find it (LinkedKernel) -->
+    <Reference Include="$(_RulidotLinkedKernelName)" HintPath="$(_RulidotLinkedKernel)" />
+    <TrimmerRootAssembly Include="$(_RulidotLinkedKernelName)" />
+    <AssemblyMetadata Include="Rulidot.LinkedKernel" Value="$(_RulidotLinkedKernelName)" />
+  </ItemGroup>
+
+  <Target Name="CopyLinkedKernel" BeforeTargets="ResolveAssemblyReferences;BeforeBuild"
+          Inputs="$(MSBuildThisFileDirectory)../kernel/unkernel.cil.dll" Outputs="$(_RulidotLinkedKernel)">
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)../kernel/unkernel.cil.dll" DestinationFiles="$(_RulidotLinkedKernel)" />
+  </Target>
+
+  <!-- The kernel file beside the executable, where every host looks for it (rulic's containers need it) -->
+  <Target Name="LayLinkedKernelFile" AfterTargets="Publish">
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)../kernel/unkernel.wasm" DestinationFolder="$(PublishDir)kernel" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

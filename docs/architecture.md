@@ -1662,9 +1662,10 @@ guest would feel more, and anything but Linux x64.
   container's start is two such processes (the command and its helper), of whose 400 ms the machine's own
   start is 25. Below that is only a process that is there already (the daemon and its helpers kept ready) or
   code that is linked ahead of time with nothing to bind, which the kernel as a loaded assembly is not: the
-  spike below, which would do most for `rulic`.
+  spike below, with which `rulic run` takes 67 ms and `rulic ps` 10.
 
-**The kernel linked ahead of time** (a spike: `eng/aot`, `dotnet publish eng/aot -c Release -r linux-x64`).
+**The kernel linked ahead of time** (a spike: `eng/aot` for `rulidot` and `eng/aot-rulic` for `rulic`,
+`dotnet publish eng/aot -c Release -r linux-x64`; what the two share is `eng/LinkedKernel.targets`).
 `rulidot` as a Native AOT executable that references the kernel's saved assembly (`kernel/unkernel.cil.dll`, the
 CPU engine in it) and keeps all of it, so that the compiler that makes the program's machine code makes the
 kernel's with it. Nothing is loaded, compiled or bound to its callers when a machine starts, and the runtime is
@@ -1711,8 +1712,10 @@ What such an executable does not do, and what the spike leaves open:
   loaded again for another machine, and what is linked is there once. `--cpus 2` is refused, and
   so is a second machine of the process until the first is taken apart.
 - The kernel that is linked, and no other: no compiling at start-up, no `--precompile`, no `--kernel` of
-  another build (the check says so). The kernel file is to be there and is the one the linked kernel was saved
-  from; nothing of it is read once that is noted (The kernel file is not read, above).
+  another build (the check says so). A kernel file, where there is one, is the one the linked kernel was saved
+  from, and nothing of it is read once that is noted (The kernel file is not read, above). `rulidot` runs
+  without one; `rulic`'s containers do not (their machines, templates and disks are told by the kernel's file),
+  and a publish lays the file beside the executable.
 - Machine code or the interpreter for the guest: the engine's blocks as CIL (`--cpu-engine il`) need the runtime's
   JIT. The engine's x64 back end asks for AVX2, LZCNT and BMI1, which code compiled ahead of time for the least
   x64 CPU answers with no, so the executable is built for x86-64-v3 (`IlcInstructionSet`) and does not start on
@@ -1720,10 +1723,40 @@ What such an executable does not do, and what the spike leaves open:
 - Tried on Linux x64 only: the base shell and Alpine with the network, a host directory, the data disk, a host
   command, stdin and exit status, a snapshot saved and resumed. Not tried: arm64, Windows and macOS, the
   graphics card and the desktop, .NET in the guest, and the test suites, which run the other builds.
-- `rulic` was not tried. It is the larger gain (a container's start is two such processes, the command and its
-  helper, and a helper per container suits one machine per process as it is), with more code to prove under a
-  compiler that trims what it does not see used.
-- Its size is 25 MB (the single file is 56 MB), with the kernel file beside it (12 MB).
+- Their sizes are 29 MB (`rulidot`) and 36 MB (`rulic`; its single file is 64 MB), with the kernel file beside
+  them (12 MB).
+
+**`rulic` that way** (`eng/aot-rulic`) is where it gains most, because a container's start is two processes,
+the command and its helper, and neither has a runtime to bring up or code to compile. Its sources are
+`src/Rulidot.Containers.Cli`'s as they are, and nothing of the libraries had to change. A helper per container
+suits one machine per process as it is: the helper is the executable again (`rulic-aot __sandbox`). The single
+file (`eng/publish-binary.sh rulic`) against the Native AOT executable, the same sources, 15 runs of each in turns
+on a store with no other containers (medians, and the range):
+
+| | Single file | Native AOT |
+|---|---|---|
+| `rulic run --rm alpine:3.21 cat /etc/alpine-release` | 313 ms (285–372) | 67 ms (61–83) |
+| `rulic run -d redis:7-alpine`, to its first `PONG` (9 runs) | 386 ms (361–401) | 124 ms (117–129) |
+| `rulic create` | 138 ms (122–158) | 18 ms (15–20) |
+| `rulic ps` | 82 ms (75–94) | 10 ms (10–12) |
+
+Where the time of a container's start goes in this build, and what was done about it, is in
+[containers.md](containers.md) (The sandbox, The guest agent): its measurements "in the container tool's Native AOT
+spike" are of it. The containers run no slower: workloads in an Alpine container, timed in the guest, three runs
+of each build in turns (medians, the single file first) took 1.88 and 1.83 s (a shell loop), 0.30 and 0.28 s
+(20,000 reads of `/proc/uptime`), 3.30 and 3.21 s (`sort` of 300,000 numbers), 0.64 and 0.62 s (`sha256sum` of
+64 MB) and 0.06 and 0.05 s (300 runs of `/bin/true`).
+
+Run with it by hand on Linux x64, from a directory with no kernel above it and on a new store: `pull`; `run --rm`
+with `-e`, `-w`, `-i` and standard input, and its exit status; a detached container with `exec` (and `-e`, `-w`),
+`cp` both ways, `logs`, `stop` and `start` (its files kept); a volume across two containers and a read-only host
+directory; `ps`, `images`, `inspect`, `network ls`, `volume ls`; the daemon on a Unix socket with a container
+created, started, waited for (its exit code), read and deleted through the Docker Engine API. `--cpus 2` is refused
+with the reason (a linked kernel is one instance, and every CPU of an SMP kernel is one): that is what stands
+between this and how `rulic` is built, and what would lift it is the kernel's state somewhere a second instance
+can have its own (the generated code keeps it in static fields), or a helper that is the other build for the
+containers that ask for more than one CPU. Not run: the containers' test suites (they run the library in the test
+process, on the runtime's JIT), Testcontainers and Aspire through the daemon, arm64, Windows, macOS.
 
 ## Performance
 
@@ -1963,7 +1996,8 @@ Performance:
 - Start-up: what a start still costs and what would take it away is in Start-up, What is left (the code a start
   runs once, the CPU engine's tables, a restore's copy, a boot kept for machines that are no containers', the
   processes' own start, what a new process's runtime still compiles), and what a Native AOT executable with the
-  kernel linked in gains is measured there (`eng/aot`, a spike: the CLIs are not built that way).
+  kernel linked in gains is measured there (`eng/aot` and `eng/aot-rulic`, spikes: the CLIs are not built that
+  way).
 - The guest CPU engine (`kernel/cpu`; `--cpu-native` then, the only CPU now): AArch64 translated straight to the host's machine
   code, in place of kwemu's Wasm modules and of nearly all its interpreter runs. It is there for x64 Linux (and for
   x64 Windows, run under Wine and not yet on a Windows machine; for arm64 hosts a first stage of a back end that

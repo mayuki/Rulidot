@@ -924,7 +924,10 @@ answers its first `PING` 1.23 s after `rulic run -d` (1.78 s before). What is le
 the two processes' own start: the runtime compiles some 2,600 methods of the command and 3,500 of the helper
 (0.2 s and 0.45 s of the JIT's time), which the tools with their own code precompiled spare in part: the single
 file of a release is published so, and takes 0.50 s for the same command where it took 0.82 s without
-([architecture.md](architecture.md), Start-up).
+([architecture.md](architecture.md), Start-up). A Native AOT executable of the CLI, with the kernel linked in, has
+neither to bring up (`eng/aot-rulic`, a spike: `dotnet publish eng/aot-rulic -c Release -r linux-x64`; its
+containers have one CPU): the same command takes 67 ms with it where the single file of the same sources takes
+313 ms, and the measurements of this document that say "the container tool's Native AOT spike" are of it.
 
 With `-t` (`run`, `create`, `exec`) the container gets a terminal the size of the CLI's window. `run -it`, `start -ai`,
 `attach` and `exec -it` then put the CLI's terminal in raw mode (`cfmakeraw` on Unix, VT input on Windows), so keys,
