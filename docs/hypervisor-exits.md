@@ -1,0 +1,182 @@
+# Exits of the hypervisor modes
+
+With `--hypervisor` the guest's code runs in a virtual machine of the host's hypervisor
+([guest-cpu-engine.md](guest-cpu-engine.md): Generated code in a virtual machine on x64, The guest's code unchanged on
+macOS and on Windows on Arm). Whatever the guest's code needs of the kernel takes it out of the machine: a system call,
+a page fault that the machine cannot answer, the end of a slice. The latency mode never leaves: the virtual processor
+stays in the machine on a thread of its own, the two sides hand work to each other through memory, and a second core
+of the host's waits while the guest runs. The efficiency mode leaves by an exit, and on some hosts an exit takes tens of
+microseconds.
+
+This document gathers the ways to make the efficiency mode's exits cheaper or fewer, the latency mode's own way left
+out, and says what has been done of them: a virtual processor for each thread on macOS (Lanes on macOS, below). What it
+says of a way not tried is an estimate, and says so.
+
+## In short
+
+- **"An exit is slow" is three problems, one for each kind of host.** On macOS an exit is cheap (0.62 to 0.65 µs), and
+  the efficiency mode was slow because it handed every run to the processor's thread and back, two wakeups of a thread
+  for each: 5.4 µs a system call. On Windows x64 an exit is 2.9 to 3.0 µs, about the platform's own floor: what helps
+  there is fewer of them and less work around each. On Windows on Arm (22 to 26 µs) and on KVM nested in another
+  virtual machine (23 to 28 µs) only not leaving helps.
+- **Done: lanes on macOS.** In the efficiency mode a thread that runs the guest's code runs a virtual processor of its
+  own, and a run is one exit with no thread woken: a system call takes 0.8 µs, code that computes runs as fast as in the
+  latency mode, and the whole takes less of the host's time than any other way of running it.
+- **Next**: running stretches of the guest's code that make many system calls on the engine's own code instead of
+  entering the machine again (B5, below), which is the one way that helps on every host; answering page faults inside
+  the machine (B1); and further on, the kernel itself inside the machine (D1), which takes the exits and the hand-overs
+  between threads away together.
+
+## What an exit costs
+
+Measured (guest-cpu-engine.md, `eng/whp-arm64/README.md`, and Lanes on macOS below for macOS's last column):
+
+| Host | An exit and the run again | System calls, efficiency mode | latency mode | no machine |
+|---|---|---|---|---|
+| macOS, Apple M4 (Hypervisor.framework) | 0.62 to 0.65 µs | 5.4 µs each; 0.8 with lanes | 0.23 µs | 0.10 µs |
+| Windows x64, Ryzen 7 255 (WHP, VBS on) | 2.9 to 3.0 µs | 200,000 in 700 to 740 ms | 80 to 90 ms | 40 to 50 ms |
+| Windows on Arm, Snapdragon X Elite (WHP) | 22 to 26 µs, of which 12 setting the PC past the HVC | 200,000 in 6.3 s | 84 ms | 27 ms |
+| KVM nested in Azure's Hyper-V | 23 to 28 µs | the SDK's `dotnet build`: 20.7 s | 7.8 s | 6.2 s |
+| KVM on hardware | not measured | | | |
+
+On x64 an efficiency mode's call sets seven registers on WHP (one call of the platform, batched) and none on KVM,
+where a loop at CPL 0 reads them from the mailbox. On Windows on Arm the platform's calls for registers take 12 to 21
+µs each: arm64's Hyper-V has no page of registers shared with the host, as x64's has, and every access is a hypercall
+(an inference from QEMU's and Linux's code for Hyper-V, not measured apart).
+
+## The ways
+
+### A. A cheaper exit
+
+- **A1. macOS: a virtual processor for each thread (lanes). Done**, below. Hypervisor.framework runs a processor on
+  the thread that made it and on no other, and the kernel's tasks are threads of the host each: so each CPU had a
+  processor on a thread of its own, and a run took two wakeups. A thread that makes its own runs it itself.
+- **A2. Windows on Arm: no setting of the PC.** Half of an exit is `WHvSetVirtualProcessorRegisters` for the PC past
+  the HVC. The host could make the HVC a NOP in the machine's page of code after it exits instead (the Snapdragon's
+  caches need no maintenance for it: CTR_EL0 has IDC and DIC), or ask for an interrupt (`WHvRequestInterrupt`, 3.1 µs
+  for the call) so that the guest leaves by its vector. An estimate: 12 to 15 µs an exit, still two hundred times the
+  mailbox's 77 ns. Not worth it alone.
+- **A3. Windows x64: no registers set for a call.** KVM's way on WHP too: the loop at CPL 0 reads a call from the
+  mailbox, and an exit (OUT) says that it is done. It saves the setting of seven registers, not measured apart (an
+  estimate: 0.3 to 1 µs). Whether an exit can leave RIP past its instruction (HLT), so that nothing is set at all, is
+  to be found out.
+- **A4. KVM on hardware: measure it first.** A call is one `KVM_RUN` already, with no ioctl for registers; there is
+  little left to take away.
+- **A5. A cheaper hand-over between the two threads** (Mach's `semaphore_wait_signal`, a thread woken on the core of
+  the one that wakes it as `TaskBaton` does on Linux). Below lanes in every way; only where a thread can have no
+  processor of its own.
+
+### B. Fewer exits
+
+- **B1. Page faults answered inside the machine.** The code at EL1 of Windows on Arm walks the kernel's tables (Sv48)
+  itself and leaves only for the guest's own faults. The same could be done by macOS's code at EL1 and by a handler at
+  CPL 0 on x64, where it also has to know which pages hold code that the engine translated (those are kept
+  write-protected).
+- **B2. Page tables for each address space** on x64 (a change of the address space a change of CR3), and **B3. linked
+  and indirect jumps looked up inside the machine**: both in guest-cpu-engine.md's Still to do. The SDK's build on
+  nested KVM left the machine 1.4 million times, 237,000 of them for page faults.
+- **B4. The simplest system calls answered by the code at EL1** (`getpid`, `gettid`, `getuid`, `rt_sigprocmask` that
+  changes nothing pending). It depends on the kernel's structures, and gains little.
+- **B5. Stretches of system calls run on the engine's own code.** After an exit the guest goes on in the engine's
+  machine code or interpreter for a while instead of entering the machine again; a stretch with no system call in it
+  enters the machine. A task's own record of how often it leaves chooses. Entering costs an exit E and the stretch's
+  time T; the engine takes k·T for it. With E = 25 µs and k = 3.5 (Windows on Arm) the engine is ahead for stretches
+  shorter than 10 µs; with E = 3 µs, 1.2 µs; with E = 0.65 µs, 0.26 µs. On an arm64 host the engine and the machine run
+  on the same `struct kw_regs`, and snapshots already go from one to the other; a flush has to reach both. On x64 the
+  machine's code (memory at `[R15 + address]`) is not the engine's (memory through the TLB): a second cache of code, or
+  the interpreter for those stretches. Prior work: VMware's translation of instructions that exit, in clusters
+  (Agesen et al., USENIX ATC 2012). It does not help where system calls come every 10 to 50 µs, but it makes the
+  efficiency mode never slower than no machine.
+- **B6. The mode chosen by an exit measured when the machine is made** (in Still to do too).
+
+### C. Variants of the latency mode
+
+Not this document's subject, noted for completeness: the waiting side on the other hardware thread of the same core
+with MONITORX/MWAITX (AMD, at CPL 3) or UMWAIT/TPAUSE (Intel's WAITPKG), so that it takes little of the core; KVM's
+halt polling; WHP's doorbell (`WHvRegisterPartitionDoorbellEvent`), which may wake the host without an exit of the
+processor (not documented either way).
+
+### D. Other designs
+
+- **D1. The kernel inside the machine.** `unkernel.wasm` compiled to the host's machine code and run at EL1 (CPL 0):
+  system calls, page faults and task switches stay in the machine, with neither an exit nor a second core, and .NET is
+  the monitor and the devices; the machine leaves only for the kernel's imports of devices (block, vsock, network,
+  console) and when it idles. It needs a compiler of Wasm to machine code (one of the engine's own, on `Asm.cs` and
+  `Arm64Asm.cs`, or wasm2c and clang when the repository is built), task switches as switches of stacks inside the
+  machine in place of `TaskSwitcher`'s threads, and the 83 imports parted into those inside and those outside.
+  Snapshots fit: a parked task has all of its state in memory already. Against it: two ways to run the kernel, a
+  compiler that would not be crossgen2's, and code that is not .NET's. The same machine code outside a machine, on
+  stacks of its own, would switch tasks without handing over between threads. Prior work: gVisor's KVM platform,
+  Solo5's hvt.
+- **D2. A real arm64 Linux kernel in the machine** on arm64 hosts, as WSL 2 and Lima have it: the fastest, and not
+  this project. A point of comparison.
+- **D3. No machine, and the host's MMU**: a mirror of the guest's addresses in the host's (tried on a branch on Windows
+  on Arm, guest-cpu-engine.md): no exits at all, but address spaces are dear (300 processes took 311 ms where the
+  machine code took 69).
+- **D4. The whole process in the machine** (Dune, gVisor's bluepill): CoreCLR's own system calls, its threads and its
+  suspensions for the collector would all be the machine's to answer, on Windows and macOS. Not realistic.
+
+## Lanes on macOS
+
+`kernel/cpu/AppleProcessor.Lanes.cs`; on in the efficiency mode, off with `RULIDOT_CPU_HVF_LANES=0`; guest-cpu-engine.md
+has how it is made.
+
+- A thread that runs the guest's code makes a processor at its first run, sets it up for the CPU's code and box
+  (again whenever it runs another CPU's), and runs it itself: the code at EL1 is the same, and its HVC that parks once
+  the box's word is written is where the run returns. The lanes of a CPU run one at a time and share its box and tables;
+  the code at EL1 keeps nothing but what is in the box, so any of them goes on from where another left.
+- **What Hypervisor.framework does**, found with a program of a few lines: a thread has one processor at most (a second
+  is refused as busy); neither the thread's end nor `hv_vm_destroy` gives a processor back (a process whose threads
+  left 64 so has none, for ever, even in a virtual machine made again); `hv_vm_destroy` is refused while a thread that
+  has a processor lives. So each thread destroys its own as it ends: a key of the thread's (`pthread_key_create`) whose
+  destructor is `hv_vcpu_destroy` itself, called with the processor's number. (A key's value of 0 is none: the
+  processor 0, if a lane has it, stays the process's, and then no other is 0. With the key 200 threads one after
+  another made one each.) The virtual machine stays for the process's next machine while threads have processors.
+- **64 processors.** A guest's thread is a thread of the host's, so a busy guest has more threads than the process has
+  processors, and so have several machines at once (the tests run a dozen). Lanes leave 16 of the 64 for the
+  processors of CPUs yet to be made, the CPUs' that there are counted too: without that, a machine made after others
+  found none for its CPU and ran without the virtual machine, and an SMP machine one of whose CPUs had one and the
+  other none could not start. A lane is counted until its thread has ended, which is all that can be known of it. A
+  thread that finds none for it hands its runs over to the CPU's processor, which each CPU has on its own thread as
+  before, and asks again a tenth of a second later. The two kinds share the box: the processor's thread goes
+  on only for a run handed over to it, and a lane runs only while that thread sleeps.
+- **Measured** on an Apple M4 (macOS 27.2): the base shell's programs (`eng/a64x/bench/programs.sh base 3`: three
+  rounds in one boot, the median), ms, one CPU; the same output from each:
+
+| | `jit` | latency | efficiency, handed over | efficiency, lanes |
+|---|---|---|---|---|
+| `dd`, 200,000 system calls | 20.4 | 47.1 | 1,100 | 170 |
+| `dd` to `dd` through a pipe | 12.6 | 28.8 | 468 | 75.9 |
+| Shell loop | 43.5 | 18.4 | 30.4 | 18.7 |
+| awk | 275 | 111 | 164 | 113 |
+| sort | 147 | 70.3 | 107 | 70.3 |
+| md5sum of 32 MiB through a pipe | 136 | 67.2 | 77.7 | 59.4 |
+| gzip | 78.2 | 33.2 | 43.0 | 33.0 |
+| 300 processes | 23.1 | 41.1 | 280 | 70.0 |
+| The process's CPU time (user and system), boot and all | 3.17 s | 3.22 s | 8.61 s | 2.74 s |
+
+  On four CPUs, 200,000 system calls took 1,113 ms handed over and 169 with lanes, the pipe 279 and 47, 300 processes
+  258 and 70, and the process's CPU time was 9.6 s and 3.3 s (the latency mode's 4.0 s, `jit`'s 4.0 s).
+
+- **What is left** is the exit itself: a system call takes 0.8 µs with a lane against the latency mode's 0.23, and
+  the HVC and the run again are 0.62 to 0.65 of it. Another CPU's interrupt is seen when the slice's timer next looks
+  (every 30 µs), as before in the efficiency mode; the processor's run could be ended for it by `hv_vcpus_exit`.
+
+## Next, by host
+
+| Host | Next |
+|---|---|
+| macOS | B5 for programs of many system calls; B1 |
+| Windows x64 | B2 and B3; then B5; A3 measured |
+| Linux x64, KVM on hardware | an exit measured; B2 and B3 |
+| Windows on Arm, KVM nested | B5; A2; D1 in the long run |
+
+## References
+
+- Apple, Hypervisor: `hv_vcpu_create` and vCPU management:
+  <https://developer.apple.com/documentation/hypervisor/vcpu-management>
+- O. Agesen, J. Mattson, R. Rugina, J. Sheldon, Software Techniques for Avoiding Hardware Virtualization Exits, USENIX
+  ATC 2012: <https://www.usenix.org/conference/atc12/technical-sessions/presentation/agesen>
+- gVisor's platforms (ptrace, systrap, KVM): <https://gvisor.dev/docs/architecture_guide/platforms>
+- Solo5 (hvt): <https://github.com/Solo5/solo5>
+- A. Belay et al., Dune: Safe User-level Access to Privileged CPU Features, OSDI 2012: <https://www.usenix.org/node/170864>

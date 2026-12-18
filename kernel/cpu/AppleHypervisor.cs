@@ -140,10 +140,112 @@ internal static unsafe partial class AppleHypervisor
         lock (AppDomain.CurrentDomain)
         {
             if (Share is not { } share || --((long[])share[0])[0] != 0) return;
+            // (a machine whose threads made processors of their own (lanes) has them still, and only those threads can
+            // destroy them: the virtual machine stays then, for the process's next user)
+            if (hv_vm_destroy() != 0) return;
             Share = null;
-            hv_vm_destroy();
         }
     }
+
+    // ---- a thread's own virtual processor (a lane, AppleProcessor.Lanes.cs) ----
+
+    private const string LanesKey = "Rulidot.Kernel.Cpu.AppleHypervisor.Lanes";
+
+    /// <summary>The words of a lane: its processor, its exit's information, the serial of the processor of a CPU that it is set up for (<see cref="Serial"/>), whether an interrupt is pending, whether the timer is masked.</summary>
+    public const int LaneVcpu = 0, LaneExit = 1, LaneOwner = 2, LaneInterrupt = 3, LaneMasked = 4, LaneWords = 5;
+
+    /// <summary>The processors that macOS gives a process.</summary>
+    public const int ProcessorsMost = 64;
+
+    /// <summary>
+    /// How many of them lanes leave for the processors of CPUs yet to be made (the processors of CPUs that there are
+    /// count too): a busy guest has more threads than the process has processors, and a machine whose CPU has none
+    /// runs without the virtual machine, or not at all where another of its CPUs has one.
+    /// </summary>
+    public const int ProcessorsKept = 16;
+
+    // The process's: { the key of a thread's processor (its number, for the thread's end), the key of its lane (the
+    // block of LaneWords), how many lanes were made, the last serial, how many CPUs' processors there are }, and the
+    // threads that have lanes. Of the runtime's own types, as Share, and never dropped: a thread keeps its lane from one
+    // machine to the next, and a load of the kernel's assembly to the next
+    private const string LaneThreadsKey = "Rulidot.Kernel.Cpu.AppleHypervisor.LaneThreads";
+
+    private static long[] Lanes
+    {
+        get
+        {
+            if (AppDomain.CurrentDomain.GetData(LanesKey) is long[] known) return known;
+            lock (AppDomain.CurrentDomain)
+            {
+                if (AppDomain.CurrentDomain.GetData(LanesKey) is long[] made) return made;
+                // A processor is the thread's that made it: none other can destroy it, and macOS gives it back neither when
+                // the thread ends nor with the virtual machine (a process that leaves 64 so has none for ever). The thread
+                // destroys it as it ends: the key's destructor is hv_vcpu_destroy itself, called with the key's value, the
+                // processor's number. (A value of 0 is none, and has no destructor: the processor 0, if a lane has it,
+                // stays the process's. Then no other is 0.)
+                nuint processorKey, laneKey;
+                nint destroy = NativeLibrary.GetExport(NativeLibrary.Load(Framework), "hv_vcpu_destroy");
+                nint free = NativeLibrary.GetExport(NativeLibrary.Load(LibSystem), "free");
+                if (pthread_key_create(&processorKey, destroy) != 0 || pthread_key_create(&laneKey, free) != 0)
+                    throw new InvalidOperationException("pthread_key_create failed");
+                long[] lanes = [(long)processorKey, (long)laneKey, 0, 0, 0];
+                AppDomain.CurrentDomain.SetData(LaneThreadsKey, new List<Thread>());
+                AppDomain.CurrentDomain.SetData(LanesKey, lanes);
+                return lanes;
+            }
+        }
+    }
+
+    /// <summary>A number that no other processor of a CPU in the process has had (what a lane knows it by).</summary>
+    public static ulong Serial() => (ulong)Interlocked.Increment(ref Lanes[3]);
+
+    /// <summary>How many lanes the process has made.</summary>
+    public static long LanesMade => Interlocked.Read(ref Lanes[2]);
+
+    /// <summary>A processor of a CPU's (not a lane) is made (1), or destroyed (-1).</summary>
+    public static void CountProcessor(int change) => Interlocked.Add(ref Lanes[4], change);
+
+    /// <summary>The calling thread's lane (<see cref="LaneWords"/> words), or null where it has none.</summary>
+    public static ulong* ThreadLane() => (ulong*)pthread_getspecific((nuint)Lanes[1]);
+
+    /// <summary>
+    /// A virtual processor for the calling thread, which destroys it as it ends; null where lanes would leave fewer than
+    /// <see cref="ProcessorsKept"/> of the process's, where the process has none left, or where the thread has one already
+    /// of other code's.
+    /// </summary>
+    public static ulong* NewThreadLane()
+    {
+        long[] lanes = Lanes;
+        ulong vcpu;
+        Exit* exit;
+        lock (AppDomain.CurrentDomain)
+        {
+            // (a thread that has ended has destroyed its own, or is about to: the framework says nothing of how many there are)
+            var threads = (List<Thread>)AppDomain.CurrentDomain.GetData(LaneThreadsKey)!;
+            threads.RemoveAll(thread => !thread.IsAlive);
+            if (threads.Count + Interlocked.Read(ref lanes[4]) >= ProcessorsMost - ProcessorsKept) return null;
+            if (hv_vcpu_create(&vcpu, &exit, 0) != 0) return null;
+            threads.Add(Thread.CurrentThread);
+        }
+        pthread_setspecific((nuint)lanes[0], (void*)vcpu);
+        var lane = (ulong*)NativeMemory.AllocZeroed(LaneWords * sizeof(ulong)); // (calloc: the key's destructor is free)
+        lane[LaneVcpu] = vcpu;
+        lane[LaneExit] = (ulong)exit;
+        pthread_setspecific((nuint)lanes[1], lane);
+        Interlocked.Increment(ref lanes[2]);
+        return lane;
+    }
+
+    private const string LibSystem = "/usr/lib/libSystem.B.dylib";
+
+    [LibraryImport(LibSystem)]
+    private static partial int pthread_key_create(nuint* key, nint destructor);
+
+    [LibraryImport(LibSystem), SuppressGCTransition]
+    private static partial void* pthread_getspecific(nuint key);
+
+    [LibraryImport(LibSystem)]
+    private static partial int pthread_setspecific(nuint key, void* value);
 
     private static string Refusal(int result) => unchecked((uint)result) switch
     {

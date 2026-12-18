@@ -236,6 +236,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | [Sound](docs/sound.md) | Playing and recording through the guest's sound card (kwsnd) on the host's audio devices |
 | [.NET Guest Performance Study](docs/dotnet-guest-performance.md) | Profiling and performance investigation of .NET workloads in the guest |
 | [Process Starts & System Calls](docs/process-start-performance.md) | Profiling and optimizing process creation, syscalls, and task hand-overs on the CPU engine |
+| [Exits of the Hypervisor Modes](docs/hypervisor-exits.md) | What a hypervisor exit costs on each host, ways to make the efficiency mode's exits cheaper or fewer, and lanes on macOS |
 | [Kernel Source & Build](kernel/SOURCE.md) | Upstream `unkernel` pinning, patches, GPL-2.0 source, and kernel build steps |
 
 ## Requirements

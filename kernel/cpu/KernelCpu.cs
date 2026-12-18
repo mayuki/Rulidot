@@ -112,7 +112,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
     /// "latency", the virtual processor stays in the machine on a thread of its own, and the two hand calls and
     /// faults to each other through memory without exits, which takes a core of the host's beside the kernel's
     /// while the guest runs; "efficiency", every way out of the engine's code and every page fault is an exit, of
-    /// microseconds each, and no core waits (on macOS: each side sleeps while the other works). Null: what
+    /// microseconds each, and no core waits (on macOS: a thread that runs the guest's code runs a virtual processor of
+    /// its own, as far as the process has them, and each side sleeps while the other works where it has none). Null: what
     /// RULIDOT_HYPERVISOR_MODE says, or "latency".
     /// </param>
     public KernelCpu(bool severalCpus = false, string? engine = null, object? shared = null, int cpus = 1, string? hypervisor = null, string? hypervisorMode = null)
@@ -290,7 +291,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
     };
 
     /// <summary>How the engine and the virtual machine hand work to each other (the constructor's hypervisorMode).</summary>
-    private string HypervisorMode => RunsUnchanged && AppleHypervisor.IsHost ? (_options.HypervisorEfficiency ? "efficiency: each side sleeps while the other works" : "latency: without exits")
+    private string HypervisorMode => RunsUnchanged && AppleHypervisor.IsHost ? (_options.HypervisorEfficiency ? AppleProcessor.LanesOn ? "efficiency: with exits, a virtual processor for each thread" : "efficiency: each side sleeps while the other works" : "latency: without exits")
         : _options.HypervisorEfficiency ? $"efficiency: with exits{(GuestCpu.Hypervisor.ProcessorPerThread ? ", a virtual processor for each thread" : "")}"
         : "latency: without exits";
 

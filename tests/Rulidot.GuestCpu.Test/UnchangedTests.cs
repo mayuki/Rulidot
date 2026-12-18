@@ -167,10 +167,12 @@ public unsafe class UnchangedTests
         }
     }
 
-    [Fact]
-    public void ASliceEndsWhereItsTimeDoes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASliceEndsWhereItsTimeDoes(bool efficiency)
     {
-        using var m = NewMachine(Options(), 0x91000400, 0x17FFFFFF); // ADD X0, X0, #1; B .-4
+        using var m = NewMachine(Options(efficiency), 0x91000400, 0x17FFFFFF); // ADD X0, X0, #1; B .-4
         long t = System.Diagnostics.Stopwatch.GetTimestamp();
         for (int i = 0; i < 50; i++)
         {
@@ -209,10 +211,12 @@ public unsafe class UnchangedTests
         Assert.True(m.X(2) - m.X(1) > 100_000, $"a million turns in {m.X(2) - m.X(1)} ns");
     }
 
-    [Fact]
-    public void AnotherCpusInterruptEndsASlice()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnotherCpusInterruptEndsASlice(bool efficiency)
     {
-        using var m = NewMachine(Options(peers: new CpuEnginePeers()), Self);
+        using var m = NewMachine(Options(efficiency, peers: new CpuEnginePeers()), Self);
         uint* word = (uint*)(m.Page(TestMachine.DataPage) + 64);
         m.Engine.InterruptWord = word;
         for (int after = 0; after < 3; after++)
@@ -316,14 +320,17 @@ public unsafe class UnchangedTests
         }
     }
 
-    [Fact]
-    public void MachinesOfOneProcessRunAtTheSameTime()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MachinesOfOneProcessRunAtTheSameTime(bool efficiency)
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows gives a process's memory to one virtual machine at a time");
         NewMachine(Options(), Nop).Dispose(); // (skips)
         Parallel.For(0, 12, new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = TestContext.Current.CancellationToken }, n =>
         {
-            using var m = NewMachine(Options(), 0xF9400020, 0x91000400, 0xF9000020, Svc); // LDR X0, [X1]; ADD X0, X0, #1; STR X0, [X1]; SVC
+            // (with lanes, a thread's own processor runs one machine's CPU and then another's)
+            using var m = NewMachine(Options(efficiency), 0xF9400020, 0x91000400, 0xF9000020, Svc); // LDR X0, [X1]; ADD X0, X0, #1; STR X0, [X1]; SVC
             m.Map(Data, TestMachine.DataPage, write: true);
             *(ulong*)m.Page(TestMachine.DataPage) = (ulong)n << 32;
             for (int i = 0; i < 2000; i++)
@@ -333,6 +340,94 @@ public unsafe class UnchangedTests
             }
             Assert.Equal(((ulong)n << 32) + 2000, *(ulong*)m.Page(TestMachine.DataPage));
         });
+    }
+
+    // ---- lanes: in the efficiency mode a thread's own processor ----
+
+    [Fact]
+    public void AThreadsOwnProcessorRunsItsRuns()
+    {
+        Assert.SkipUnless(AppleHypervisor.IsHost && AppleProcessor.LanesOn, "lanes are macOS's, and RULIDOT_CPU_HVF_LANES=0 has none");
+        using var m = NewMachine(Options(efficiency: true), 0x91000400, Svc, 0x17FFFFFE); // ADD X0, X0, #1; SVC; B .-8
+        AppleProcessor apple = m.Engine.Apple!;
+        Assert.True(apple.Laned);
+        for (int i = 0; i < 1000; i++) Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        Assert.Equal(1000UL, m.X(0));
+        Assert.Equal(apple.Entries, apple.LaneRuns);
+        Assert.Equal(0, apple.EngineSleeps);
+    }
+
+    [Fact]
+    public void AThreadWithNoProcessorOfItsOwnHandsItsRunsOverBetweenALanesRuns()
+    {
+        Assert.SkipUnless(AppleHypervisor.IsHost && AppleProcessor.LanesOn, "lanes are macOS's, and RULIDOT_CPU_HVF_LANES=0 has none");
+        // As a thread that the process had no processor left for: its runs and a lane's by turns, on one box
+        using var m = NewMachine(Options(efficiency: true), 0x91000400, Svc, 0x17FFFFFE); // ADD X0, X0, #1; SVC; B .-8
+        AppleProcessor apple = m.Engine.Apple!;
+        const int Turns = 500;
+        using var go = new SemaphoreSlim(0);
+        using var done = new SemaphoreSlim(0);
+        Exception? failed = null;
+        var other = new Thread(() =>
+        {
+            AppleProcessor.NoLaneHere = true;
+            for (int i = 0; i < Turns; i++)
+            {
+                go.Wait();
+                try
+                {
+                    Assert.Equal(CpuExit.Syscall, m.Run(out _));
+                }
+                catch (Exception e)
+                {
+                    failed ??= e;
+                }
+                done.Release();
+            }
+        });
+        other.Start();
+        for (int i = 0; i < Turns; i++)
+        {
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            go.Release();
+            done.Wait();
+        }
+        other.Join();
+        Assert.Null(failed);
+        Assert.Equal(2UL * Turns, m.X(0));
+        Assert.InRange(apple.LaneRuns, Turns, apple.Entries - Turns);
+    }
+
+    [Fact]
+    public void ThreadsGiveTheirProcessorsBackAsTheyEnd()
+    {
+        Assert.SkipUnless(AppleHypervisor.IsHost && AppleProcessor.LanesOn, "lanes are macOS's, and RULIDOT_CPU_HVF_LANES=0 has none");
+        // More threads than the process has processors, one after another: each makes its own, and destroys it as it ends
+        using var m = NewMachine(Options(efficiency: true), 0x91000400, Svc, 0x17FFFFFE); // ADD X0, X0, #1; SVC; B .-8
+        AppleProcessor apple = m.Engine.Apple!;
+        long made = AppleHypervisor.LanesMade;
+        const int Threads = 100;
+        for (int i = 0; i < Threads; i++)
+        {
+            Exception? failed = null;
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    Assert.Equal(CpuExit.Syscall, m.Run(out _));
+                }
+                catch (Exception e)
+                {
+                    failed = e;
+                }
+            });
+            thread.Start();
+            thread.Join();
+            Assert.Null(failed);
+        }
+        Assert.Equal((ulong)Threads, m.X(0));
+        Assert.Equal(Threads, AppleHypervisor.LanesMade - made);
+        Assert.Equal(0, apple.LaneRefusals);
     }
 
     [Fact]
@@ -345,8 +440,23 @@ public unsafe class UnchangedTests
         {
             var peers = new CpuEnginePeers();
             all.Add(NewMachine(Options(peers: peers), Nop, Svc));
-            while (all.Count < 64) all.Add(NewMachine(Options(), Nop, Svc));
+            // (as many as the process has left: the threads that ran the guest's code by lanes before have theirs still)
+            while (true)
+            {
+                Assert.InRange(all.Count, 1, 64);
+                try
+                {
+                    all.Add(NewMachine(Options(), Nop, Svc));
+                }
+                catch (InvalidOperationException e)
+                {
+                    Assert.Contains("64", e.Message);
+                    break;
+                }
+            }
             Assert.Contains("64", Assert.Throws<InvalidOperationException>(() => new TestMachine(Options())).Message);
+            // A machine of the efficiency mode has none either: its CPU's processor is made as the machine is
+            Assert.Contains("64", Assert.Throws<InvalidOperationException>(() => new TestMachine(Options(efficiency: true))).Message);
             // Where it is not required, the engine makes its own code
             using (var other = new TestMachine(new CpuEngineOptions { Hypervisor = true }))
             {
@@ -398,13 +508,15 @@ public unsafe class UnchangedTests
         Assert.Equal(CpuExit.Syscall, again.Run(out _));
     }
 
-    [Fact]
-    public void TwoCpusAddToOneWordWithoutLosingAny()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TwoCpusAddToOneWordWithoutLosingAny(bool efficiency)
     {
         var peers = new CpuEnginePeers();
         // LDXR X0, [X1]; ADD X0, X0, #1; STXR W2, X0, [X1]; CBNZ W2, .-12; LDADD X4, X5, [X6]; SUBS X3, X3, #1; B.NE .-24; SVC
-        using var a = NewMachine(Options(peers: peers), 0xC85F7C20, 0x91000400, 0xC8027C20, 0x35FFFFA2, 0xF82400C5, 0xF1000463, 0x54FFFF41, Svc);
-        using var b = new TestMachine(a, Options(peers: peers));
+        using var a = NewMachine(Options(efficiency, peers: peers), 0xC85F7C20, 0x91000400, 0xC8027C20, 0x35FFFFA2, 0xF82400C5, 0xF1000463, 0x54FFFF41, Svc);
+        using var b = new TestMachine(a, Options(efficiency, peers: peers));
         const int Turns = 300_000;
         void Go(TestMachine m)
         {
