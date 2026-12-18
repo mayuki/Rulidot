@@ -47,7 +47,8 @@ or macOS, and what the design says of those is from their documentation and is m
   runs (`-v .:/work -w /work` makes a command that works on the current directory). `-e NAME` passes the host's
   variable when the bundle runs, `-e 'AWS_*'` every one that matches.
 - **What it costs.** The stub is 55 MB and the image is not compressed: `busybox.exe` is 59 MB, `nginx.exe` (Alpine)
-  124 MB, PostgreSQL 361 MB. The first run on a machine makes the sandbox's template (0.2 s, then 70 to 80 ms).
+  124 MB, PostgreSQL 361 MB. Its machine boots at each run (0.2 s for a command, measured); a bundle made or run
+  with `--templates` resumes one from a template in the cache instead (0.09 s), which its first run makes.
   Only linux/arm64 images, emulated. The image is as it was when the bundle was made. macOS needs the executable's
   headers changed and a new signature, and Windows may not start an executable past 4 GB.
 
@@ -256,6 +257,7 @@ rulic bundle IMAGE [OPTIONS] -o FILE [-- COMMAND [ARG...]]      (options before 
   -m, --memory   --cpus   --network bridge|none   --stop-signal   --stop-timeout   -i   -t
   --hypervisor off|auto|required   --hypervisor-mode latency|efficiency
 
+  --templates                      resume its machine from a template in the cache (default: boot it); a run's too
   --runtime-options all|env|none   what a run may change with --rulidot and RULIDOT_BUNDLE_OPTIONS (default all)
   --data-dir user|exe|PATH         where its volumes are kept (default user)
 ```
@@ -316,11 +318,15 @@ What differs from a container of `rulic run`:
   whose it is). It is the code path of today (the grown image copied file to file, beside the machine's resume).
   Later, a copy-on-write disk in memory over the grown image (`KwsparseImage.ToMemoryDevice`), which writes no file
   at all and spares the 12 ms the file takes, with a limit to what it holds, for bundles that are commands.
-- *The template and the grown disk image* are the cache's (`RULIDOT_CACHE_DIR`, `bundles/templates/`), keyed as
-  today. The key has the linked kernel's identity and the build, not the image, and the layers' disk is 1 TiB for
-  every image, so all bundles of one Rulidot build and one shape (memory, CPUs, volumes) share one template: the
-  first run of any of them makes it (0.2 s), and a cache that cannot be written means a boot every time (0.2 s),
-  not a failure. A template in the bundle itself (2.7 MB more in a zip, 24.5 MB in the file) would make the first
+- *The template and the grown disk image*, with `--templates` only (when the bundle is made, as its default, or when
+  it runs, over that), are the cache's (`RULIDOT_CACHE_DIR`, `bundles/templates/`), keyed as today. The key has the
+  linked kernel's identity and the build, not the image, and the layers' disk is 1 TiB for every image, so all
+  bundles of one Rulidot build and one shape (memory, CPUs, volumes) share one template: the first run of any of
+  them makes it (0.2 s), and a cache that cannot be written means a boot every time (0.2 s), not a failure. By
+  default a bundle's machine boots and nothing stays in the cache after a run: a template is some 25 MB of a
+  machine's memory and a grown disk of 9 MB written where the user did not ask for anything to be kept, every
+  machine resumed from it shares what the first one's boot made up (the kernel's hash seeds; containers.md,
+  Templates), and a program that is run now and then gains little from 0.1 s. A template in the bundle itself (2.7 MB more in a zip, 24.5 MB in the file) would make the first
   run like the others; it waits for the check that a template resumes on another machine than the one that made
   it (in the hypervisor's modes that run the guest's code unchanged, that code may see the host's CPU).
 - *Volumes* are in the bundle's data directory: `%LOCALAPPDATA%\Rulidot\bundles\NAME\volumes\` or
@@ -498,7 +504,8 @@ the program a bundle is).
 - **A run's things** are in the cache directory (`RULIDOT_CACHE_DIR`, else `~/.cache/rulidot`,
   `%LOCALAPPDATA%\Rulidot\cache`): `bundles/runs/PID-XXXXXXXX/` for a run's disk and anonymous volumes, held by a lock
   while it runs and removed after it (a run that was killed leaves one, which the next run of any bundle removes),
-  and `bundles/templates/` for the templates and grown disks, shared by every bundle of a build. Named volumes are
+  and, with `--templates`, `bundles/templates/` for the templates and grown disks, shared by every bundle of a build
+  (`BundleRunOptions.SandboxTemplates`, false by default). Named volumes are
   in the data directory, under `volumes/NAME/` as a store has them, and each is one run's at a time.
 - **The options** are `run`'s, parsed by `run`'s code (`ContainerFlags`) in a bundle's mode: a bind's host path and
   `-e NAME` are kept as written when the bundle is made and resolved when it runs, `-e` takes patterns, `--mount
@@ -513,11 +520,12 @@ the program a bundle is).
 
 **Measured**, on the 4-core Linux x64 virtual machine of What was checked, with `rulic` of this branch published
 with Native AOT (55.1 MB) and the store of the measurements above. The machine was busier than when those were taken:
-the comparisons in turns are what count.
+the comparisons in turns are what count. The first table was taken when bundles had templates by default, as
+`rulic run` has them: it compares like with like.
 
 | | | |
 |---|---|---|
-| `busybox.exe true` (a bundle of `busybox`, 59.3 MB) | 96.3 ms (86 to 124) | 31 runs, in turns with the next two |
+| `busybox.exe true` (a bundle of `busybox`, 59.3 MB), resumed from a template | 96.3 ms (86 to 124) | 31 runs, in turns with the next two |
 | `rulic run --rm busybox true` in the command's process | 112.3 ms (97 to 188) | |
 | `rulic run --rm busybox true` (a helper process) | 120.0 ms (99 to 167) | |
 | `busybox.exe --rulidot --version` (the manifest read, no machine) | 16.0 ms (13 to 28) | 31 runs |
@@ -525,6 +533,14 @@ the comparisons in turns are what count.
 | SIGTERM to `nginx.exe`'s exit | 32 ms | 11 runs |
 | A bundle of `nginx:alpine` with `-p auto`, to its first `200` on 127.0.0.1:80 | 190 ms (147 to 263) | 11 runs, in turns with `-p 127.0.0.1:8080:80`: 184 ms (156 to 216) |
 | `busybox.exe true` on a cache without templates, then the next runs | 280 to 413 ms, 258 to 344 ms, then 90 to 142 ms | 3 rounds |
+
+Templates off (the default) and on, with the Native AOT `rulic` of the change that turned them off, in turns:
+
+| | Boots (default) | `--templates` | |
+|---|---|---|---|
+| `busybox.exe true` | 198.8 ms (180 to 229) | 86.7 ms (79 to 99) | 31 runs |
+| `nginx.exe` to its first `HTTP/1.1 200` | 253 ms (238 to 289) | 156 ms (144 to 202) | 11 runs |
+| What stays in the cache after a run | nothing (`bundles/runs/` empty) | 2 files, some 34 MB | |
 
 By hand: arguments, exit codes and standard input (`echo piped | busybox.exe wc -c`); a terminal when there is one
 (`script` gave `/dev/pts/0`, `24 80`, `TERM=xterm`) and none when standard input is not; `--rulidot -p ... --` and
@@ -600,6 +616,10 @@ Taken as the design proposed them:
    exe` or a path.
 5. **The stub is `rulic` whole.**
 6. **A bundle is not seen by `rulic`** (`ps`, `exec`, `logs`, `stop`): not in these milestones.
+7. **Templates are off by default** (decided after the first build, which had them on as `rulic`'s containers do):
+   a bundle's machine boots, and `--templates` asks for a template in the cache, when the bundle is made (its
+   default) or when it runs (`--rulidot --templates`, `--rulidot --templates=false`, or
+   `RULIDOT_BUNDLE_OPTIONS`), each over the one before.
 
 ## Open questions
 
@@ -639,6 +659,7 @@ $rulic run -d --rm --name web nginx:alpine && $rulic exec web cat /proc/net/tcp 
 
 # Bundles (As built)
 $rulic bundle busybox -o busybox.exe && ./busybox.exe uname -a && echo piped | ./busybox.exe wc -c
+$rulic bundle busybox --templates -o busybox-t.exe    # or: ./busybox.exe --rulidot --templates -- true
 $rulic bundle nginx:alpine -p 8080:80 -o nginx.exe && ./nginx.exe --rulidot --info
 ./nginx.exe &          # poll :8080 for the first 200, then kill -TERM
 $rulic bundle nginx:alpine -p auto --name web -o web.exe && ./web.exe     # web: port 80 is at 127.0.0.1:80

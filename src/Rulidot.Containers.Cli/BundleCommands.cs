@@ -31,7 +31,8 @@ internal static class BundleCommands
         };
         var hypervisor = new Option<string?>("--hypervisor") { Description = "Its machine's: off, auto or required (default: RULIDOT_HYPERVISOR where it runs, else off)", HelpName = "off|auto|required" };
         var hypervisorMode = new Option<string?>("--hypervisor-mode") { Description = "Its machine's with a hypervisor: latency or efficiency", HelpName = "latency|efficiency" };
-        foreach (Option option in (Option[])[output, stub, runtimeOptions, dataDirectory, hypervisor, hypervisorMode]) command.Options.Add(option);
+        var templates = BundleRunFlags.TemplatesOption();
+        foreach (Option option in (Option[])[output, stub, runtimeOptions, dataDirectory, hypervisor, hypervisorMode, templates]) command.Options.Add(option);
         flags.Name.Description = "The bundle's name: its messages', its hostname's, its data directory's (default: the output's name)";
 
         command.SetAction((parse, cancellationToken) => Cli.RunAsync(async engine =>
@@ -56,7 +57,7 @@ internal static class BundleCommands
             foreach (string file in parse.GetValue(flags.EnvFile) ?? [])
                 foreach (string line in File.ReadAllLines(file))
                     if (line.Trim() is { Length: > 0 } entry && !entry.StartsWith('#')) options.AddRange(["--env", line]);
-            options.AddRange(Serialize(parse, [.. flags.ContainerOptions.Where(o => o != flags.EnvFile), hypervisor, hypervisorMode]));
+            options.AddRange(Serialize(parse, [.. flags.ContainerOptions.Where(o => o != flags.EnvFile), hypervisor, hypervisorMode, templates]));
             string[] containerCommand = parse.GetValue(flags.Command) ?? [];
             var manifest = new BundleManifest
             {

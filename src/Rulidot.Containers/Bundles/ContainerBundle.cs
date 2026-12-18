@@ -56,8 +56,14 @@ public sealed record BundleRunOptions
     /// <inheritdoc cref="ContainerEngineOptions.HypervisorMode"/>
     public GuestCpuHypervisorMode HypervisorMode { get; init; }
 
-    /// <inheritdoc cref="ContainerEngineOptions.SandboxTemplates"/>
-    public bool SandboxTemplates { get; init; } = Environment.GetEnvironmentVariable("RULIDOT_CONTAINERS_TEMPLATES") is not ("0" or "false");
+    /// <summary>
+    /// Resume the container's machine from a template instead of booting it (as
+    /// <see cref="ContainerEngineOptions.SandboxTemplates"/> does for a store's containers): the first run of a shape
+    /// boots a machine, saves it in <see cref="CacheDirectory"/> (<c>templates/</c>, some 25 MB, and the grown disk's
+    /// image, 9 MB) and resumes it, and the next runs resume it. Default: false, the machine boots, and nothing is
+    /// kept in the cache beyond a run.
+    /// </summary>
+    public bool SandboxTemplates { get; init; }
 
     /// <summary>
     /// Publish the image's exposed ports that are not published otherwise, on 127.0.0.1, each under its own number

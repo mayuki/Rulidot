@@ -275,6 +275,20 @@ public sealed class BundleSettingsTests
     }
 
     [Fact]
+    public void TemplatesAreOffUnlessTheBundleOrTheRunAsksForThem()
+    {
+        Assert.False(BundleSettings.Resolve(Manifest(), [], Environment()).Templates);
+        Assert.True(BundleSettings.Resolve(Manifest(BundleRuntimeOptions.All, null, "--templates"), [], Environment()).Templates);
+        Assert.True(BundleSettings.Resolve(Manifest(), [], Environment(("RULIDOT_BUNDLE_OPTIONS", "--templates"))).Templates);
+        Assert.True(BundleSettings.Resolve(Manifest(), ["--rulidot", "--templates"], Environment()).Templates);
+        // A run's over the bundle's, either way
+        Assert.False(BundleSettings.Resolve(Manifest(BundleRuntimeOptions.All, null, "--templates"), ["--rulidot", "--templates=false"], Environment()).Templates);
+        Assert.False(BundleSettings.Resolve(Manifest(BundleRuntimeOptions.All, null, "--templates"), [], Environment(("RULIDOT_BUNDLE_OPTIONS", "--templates=false"))).Templates);
+        // (an option the bundle did not give is not a run's to unset)
+        Assert.True(BundleSettings.Resolve(Manifest(BundleRuntimeOptions.All, null, "--templates"), ["--rulidot", "-m", "1g"], Environment()).Templates);
+    }
+
+    [Fact]
     public void PortsCanBeWhatTheContainerListensOn()
     {
         var settings = BundleSettings.Resolve(Manifest(BundleRuntimeOptions.All, null, "-p", "auto", "-p", "8080:80"), [], Environment());
@@ -364,9 +378,9 @@ public sealed class BundleTests : IAsyncLifetime
     private static ContainerSpec Spec(params string[] command) => new() { Image = "", Command = command, MemoryMiB = 256 };
 
     /// <summary>Runs a bundle's container to its end: its exit code, standard output and standard error.</summary>
-    private async Task<(int ExitCode, string Output, string Error)> RunAsync(ContainerBundle bundle, ContainerSpec spec, string? input = null)
+    private async Task<(int ExitCode, string Output, string Error)> RunAsync(ContainerBundle bundle, ContainerSpec spec, string? input = null, BundleRunOptions? run = null)
     {
-        await using var container = await bundle.StartAsync(spec with { OpenStdin = input is not null }, Run, Token);
+        await using var container = await bundle.StartAsync(spec with { OpenStdin = input is not null }, run ?? Run, Token);
         var output = new MemoryStream();
         var error = new MemoryStream();
         var copies = Task.WhenAll(container.StandardOutput.CopyToAsync(output, Token), container.StandardError.CopyToAsync(error, Token));
@@ -419,9 +433,25 @@ public sealed class BundleTests : IAsyncLifetime
         // (the image's root: both layers, the second's whiteout over the first's file)
         Assert.Equal(["out image hello-world", "from stdin", "/etc/kept", "ls: /etc/removed: No such file or directory"], output.TrimEnd().Split('\n'));
         Assert.Equal("err\n", error);
-        // The run's own directory is gone with it, its template kept
+        // The run's own directory is gone with it; its machine booted, and nothing else is in the cache
         Assert.Empty(Directory.EnumerateDirectories(Path.Combine(Cache, "runs")));
-        Assert.NotEmpty(Directory.EnumerateFiles(Path.Combine(Cache, "templates"), "*.kwsnap"));
+        Assert.False(Directory.Exists(Path.Combine(Cache, "templates")));
+    }
+
+    [Fact]
+    public async Task ResumesItsMachineFromATemplateWhenAskedTo()
+    {
+        var bundle = await MakeAsync();
+        var run = Run with { SandboxTemplates = true };
+        // The first run makes the template (and the grown disk) in the cache, the second resumes it
+        Assert.Equal((0, "one\n", ""), await RunAsync(bundle, Spec("echo", "one"), run: run));
+        string templates = Path.Combine(Cache, "templates");
+        Assert.Single(Directory.EnumerateFiles(templates, "*.kwsnap"));
+        Assert.Single(Directory.EnumerateFiles(templates, "disk-*.kwsparse"));
+        var written = File.GetLastWriteTimeUtc(Directory.EnumerateFiles(templates, "*.kwsnap").Single());
+        Assert.Equal((0, "two\n", ""), await RunAsync(bundle, Spec("echo", "two"), run: run));
+        Assert.Equal(written, File.GetLastWriteTimeUtc(Directory.EnumerateFiles(templates, "*.kwsnap").Single()));
+        Assert.Empty(Directory.EnumerateDirectories(Path.Combine(Cache, "runs")));
     }
 
     [Fact]

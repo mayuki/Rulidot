@@ -20,7 +20,7 @@ internal sealed class BundleRunFlags
     {
         Flags = new ContainerFlags { Bundle = true, Validating = validating };
         Command = Flags.AddOptionsTo(new Command("bundle"), detachable: true);
-        foreach (Option option in (Option[])[Hypervisor, HypervisorMode, DataDirectory, Info, Help, Version, Licenses, Verify, Verbose])
+        foreach (Option option in (Option[])[Hypervisor, HypervisorMode, Templates, DataDirectory, Info, Help, Version, Licenses, Verify, Verbose])
             Command.Options.Add(option);
     }
 
@@ -35,7 +35,18 @@ internal sealed class BundleRunFlags
         HelpName = "off|auto|required",
     };
     public readonly Option<string?> HypervisorMode = new("--hypervisor-mode") { Description = "With a hypervisor: latency or efficiency", HelpName = "latency|efficiency" };
+    public readonly Option<bool> Templates = TemplatesOption();
     public readonly Option<string?> DataDirectory = new("--data-dir") { Description = "Where its volumes are kept, for this run" };
+
+    /// <summary>
+    /// <c>--templates</c>, a bundle's when it is made and when it runs: resume the machine from a template in the cache
+    /// instead of booting it (<see cref="BundleRunOptions.SandboxTemplates"/>); off unless asked for.
+    /// </summary>
+    public static Option<bool> TemplatesOption() => new("--templates")
+    {
+        Description = "Resume its machine from a template kept in the cache (made by the first run: some 35 MB) instead of booting it; "
+            + "--templates=false: boot it (the default)",
+    };
     public readonly Option<bool> Info = new("--info") { Description = "Tell what the bundle is and what it runs" };
     public readonly Option<bool> Help = new("--help") { Description = "Show this" };
     public readonly Option<bool> Version = new("--version") { Description = "Show the bundle's and Rulidot's versions" };
@@ -66,6 +77,7 @@ internal sealed record BundleSettings
     public bool? Interactive { get; init; }
     public bool? Tty { get; init; }
     public bool PublishAll { get; init; }
+    public bool Templates { get; init; }
     public System.Net.IPAddress? PublishListening { get; init; }
     public GuestCpuHypervisor Hypervisor { get; init; }
     public GuestCpuHypervisorMode HypervisorMode { get; init; }
@@ -135,6 +147,7 @@ internal sealed record BundleSettings
         TimeSpan? stopTimeout = null;
         bool? interactive = null, tty = null;
         System.Net.IPAddress? listening = null;
+        bool templates = false;
         bool publishAll = false, info = false, help = false, version = false, licenses = false, verify = false, verbose = false;
         var hypervisor = GuestCpuHypervisor.Default;
         var hypervisorMode = GuestCpuHypervisorMode.Default;
@@ -165,6 +178,7 @@ internal sealed record BundleSettings
             if (parse.GetResult(flags.Flags.Interactive) is { Implicit: false }) interactive = parse.GetValue(flags.Flags.Interactive);
             if (parse.GetResult(flags.Flags.Tty) is { Implicit: false }) tty = parse.GetValue(flags.Flags.Tty);
             publishAll |= parse.GetValue(flags.Flags.PublishAll);
+            if (parse.GetResult(flags.Templates) is { Implicit: false }) templates = parse.GetValue(flags.Templates);
             foreach (string publish in parse.GetValue(flags.Flags.Publish) ?? [])
                 if (ContainerFlags.IsAutomatic(publish)) listening = ContainerFlags.AutomaticAddress(publish);
             if (parse.GetValue(flags.Hypervisor) is { } h) hypervisor = ParseEnum<GuestCpuHypervisor>(h, "--hypervisor", "off, auto or required");
@@ -200,6 +214,7 @@ internal sealed record BundleSettings
             Interactive = interactive,
             Tty = tty,
             PublishAll = publishAll,
+            Templates = templates,
             PublishListening = listening,
             Hypervisor = hypervisor,
             HypervisorMode = hypervisorMode,
@@ -351,6 +366,7 @@ internal static class BundleProgram
             Hypervisor = settings.Hypervisor,
             HypervisorMode = settings.HypervisorMode,
             PublishAll = settings.PublishAll,
+            SandboxTemplates = settings.Templates,
             PublishListening = settings.PublishListening,
             ListeningChanged = (port, published) => Console.Error.WriteLine(published
                 ? $"{name}: port {port.ContainerPort} is at {port.HostIp}:{port.HostPort}"
@@ -512,6 +528,9 @@ internal static class BundleProgram
         Line("Mounts", string.Join(", ", settings.Spec.Mounts.Select(m => $"{m.Type.ToString().ToLowerInvariant()} {m.Source ?? ""}{(m.Source is null ? "" : " ")}on {m.Target}{(m.ReadOnly ? " (ro)" : "")}")));
         Line("Image volumes", string.Join(", ", config.Volumes?.Keys ?? []));
         Line("Data", settings.DataDirectory ?? bundle.GetDataDirectory());
+        Line("Templates", settings.Templates
+            ? "on: its machine is resumed from a template in the cache, which the first run makes"
+            : "off: its machine boots (--templates resumes one from the cache instead)");
         Line("Runtime options", manifest.RuntimeOptions switch
         {
             BundleRuntimeOptions.All => $"{BundleSettings.Variable} and {BundleSettings.Reserved} ... -- as the first arguments",
