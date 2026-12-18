@@ -95,7 +95,7 @@ internal sealed class HttpServer(Func<HttpContext, Task> handler, Action<string>
                 catch (HttpProtocolException e)
                 {
                     await new HttpResponse(connection, null).WriteAsync(e.StatusCode, "application/json",
-                        System.Text.Encoding.UTF8.GetBytes($"{{\"message\":{System.Text.Json.JsonSerializer.Serialize(e.Message, HttpJson.Default.String)}}}\n"), close: true);
+                        System.Text.Encoding.UTF8.GetBytes(new System.Text.Json.Nodes.JsonObject { ["message"] = e.Message }.ToJsonString() + "\n"), close: true);
                     break;
                 }
                 if (request is null) break;
@@ -151,6 +151,3 @@ internal sealed class HttpProtocolException(int statusCode, string message) : Ex
 {
     public int StatusCode { get; } = statusCode;
 }
-
-[System.Text.Json.Serialization.JsonSerializable(typeof(string))]
-internal sealed partial class HttpJson : System.Text.Json.Serialization.JsonSerializerContext;

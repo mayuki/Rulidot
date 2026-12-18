@@ -1,0 +1,85 @@
+<Project>
+
+  <!--
+    A Native AOT executable with the kernel linked into it (docs/architecture.md, Start-up; eng/RulidotTool.targets
+    imports this for the CLIs published or packed with -p:RulidotAot=true and a runtime identifier). The kernel is the repository's saved assembly (kernel/unkernel.cil.dll: the kernel
+    compiled to CIL, with its CPU engine in it), referenced and kept whole, so that the compiler that makes the
+    application's code makes the kernel's too: nothing is loaded, compiled or bound when a machine starts
+    (Rulidot.Host's LinkedKernel). The SMP kernel's saved assembly (kernel/unkernel.smp.cil.dll) is linked beside
+    it, for machines of more than one CPU, whose CPUs all run its one compiled module (it takes its state as an
+    object). The engine still makes machine code of the guest's code as it runs: it writes that code itself and
+    asks nothing of a runtime's JIT.
+
+    The executable needs no kernel file: the linked assembly keeps the kernel's module, and without a file it runs
+    the linked kernel as it is (rulic's containers too: their templates and disks are told by the linked kernel,
+    Rulidot.Containers' SandboxKernel). Where it finds one as every host does (RULIDOT_KERNEL, or kernel/ beside it
+    or above the current directory), the file is to be the one the linked kernel was saved from, and it is read
+    once: a file that is noted as that one is not read again.
+
+    What such an executable cannot do: more than one machine of a kernel at a time (the UP kernel's state is in
+    static fields, and a linked assembly is there once), a kernel other than the ones linked (compiling at
+    start-up, the precompiled image), and blocks as CIL where the engine makes no machine code.
+  -->
+  <PropertyGroup>
+    <PublishAot>true</PublishAot>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <!-- The engine makes x64 code for AVX2, LZCNT and BMI1 and asks the runtime whether the CPU has them, which code
+         that is compiled ahead for the least x64 CPU answers with no. The executable is for such a CPU (x86-64-v3). -->
+    <IlcInstructionSet Condition="$(RuntimeIdentifier.EndsWith('-x64'))">x86-64-v3</IlcInstructionSet>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <!-- The host binds the kernel by reflection over an assembly that is kept whole: the analysis has nothing to say of it -->
+    <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
+    <NoWarn>$(NoWarn);IL2026;IL2104;IL3000;IL3050;IL3053</NoWarn>
+    <!-- The saved assembly is named as its file (unkernel.cil.dll, the extension included: eng/update-kernel), and the
+         compiler finds a reference by its file's name without the extension -->
+    <_RulidotLinkedKernelName>unkernel.cil.dll</_RulidotLinkedKernelName>
+    <_RulidotLinkedKernel>$(MSBuildProjectDirectory)/obj/kernel/$(_RulidotLinkedKernelName).dll</_RulidotLinkedKernel>
+    <_RulidotLinkedSmpKernelName>unkernel.smp.cil.dll</_RulidotLinkedSmpKernelName>
+    <_RulidotLinkedSmpKernel>$(MSBuildProjectDirectory)/obj/kernel/$(_RulidotLinkedSmpKernelName).dll</_RulidotLinkedSmpKernel>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The kernels' saved assemblies: kept whole, and named for the host to find them (LinkedKernel) -->
+    <Reference Include="$(_RulidotLinkedKernelName)" HintPath="$(_RulidotLinkedKernel)" />
+    <TrimmerRootAssembly Include="$(_RulidotLinkedKernelName)" />
+    <AssemblyMetadata Include="Rulidot.LinkedKernel" Value="$(_RulidotLinkedKernelName)" />
+    <Reference Include="$(_RulidotLinkedSmpKernelName)" HintPath="$(_RulidotLinkedSmpKernel)" />
+    <TrimmerRootAssembly Include="$(_RulidotLinkedSmpKernelName)" />
+    <AssemblyMetadata Include="Rulidot.LinkedKernel.Smp" Value="$(_RulidotLinkedSmpKernelName)" />
+  </ItemGroup>
+
+  <!--
+    The profile of what the code does (static PGO): eng/aot-pgo.mibc, which eng/aot-pgo.cs makes from workloads run
+    by the same build where the runtime's JIT counts (docs/architecture.md, Start-up: The profile of the linked
+    kernel). The compiler lays out and inlines by it as the JIT's last tier does by its own counts, which an
+    executable without a JIT has no other way to. eng/update-kernel makes it again whenever it saves the kernel's
+    assemblies, and eng/aot-pgo.cs alone when the host's code has changed much: a method whose IL is no longer the
+    one counted gets less of it, or none, and nothing is wrong for it, only slower. -p:RulidotAotPgo=false leaves
+    it out; -p:RulidotAotPgoFile=FILE names another.
+  -->
+  <PropertyGroup>
+    <RulidotAotPgo Condition="'$(RulidotAotPgo)' == ''">true</RulidotAotPgo>
+    <RulidotAotPgoFile Condition="'$(RulidotAotPgoFile)' == ''">$(MSBuildThisFileDirectory)aot-pgo.mibc</RulidotAotPgoFile>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(RulidotAotPgo)' == 'true' and Exists('$(RulidotAotPgoFile)')">
+    <MibcFile Include="$(RulidotAotPgoFile)" />
+    <_RulidotAotPgoFile Include="$(RulidotAotPgoFile)" />
+  </ItemGroup>
+
+  <!-- The compiler's target tells a change of its inputs by the assemblies and its arguments, not by the profile's
+       content: a profile made again compiles the executable again -->
+  <Target Name="RulidotAotPgoChanged" BeforeTargets="IlcCompile" Condition="'@(_RulidotAotPgoFile)' != ''"
+          Inputs="@(_RulidotAotPgoFile)" Outputs="%(ManagedBinary.IlcOutputFile)">
+    <Delete Files="%(ManagedBinary.IlcOutputFile)" />
+  </Target>
+
+  <Target Name="CopyLinkedKernel" BeforeTargets="ResolveAssemblyReferences;BeforeBuild"
+          Inputs="$(MSBuildThisFileDirectory)../kernel/unkernel.cil.dll;$(MSBuildThisFileDirectory)../kernel/unkernel.smp.cil.dll"
+          Outputs="$(_RulidotLinkedKernel);$(_RulidotLinkedSmpKernel)">
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)../kernel/unkernel.cil.dll" DestinationFiles="$(_RulidotLinkedKernel)" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)../kernel/unkernel.smp.cil.dll" DestinationFiles="$(_RulidotLinkedSmpKernel)" />
+  </Target>
+
+</Project>

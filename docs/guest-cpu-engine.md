@@ -2428,7 +2428,10 @@ starts on Debian, half of them in the shell's workloads), since the runtime wait
 for the first time and a kernel that boots has none. It is compiled once, with every optimization, as
 `LoopAlone` is. And the loops are compiled on another thread while the kernel boots (`CompileLoops`): `LoopAlone`
 takes the runtime's JIT a hundred milliseconds and `Loop` fifteen, which the guest's first instruction waited
-for (the attribute alone made a boot on machine code 14 ms longer). `kw_run` of a boot and `true`, medians of
+for (the attribute alone made a boot on machine code 14 ms longer). Compiled ahead of time (Native AOT), there is
+nothing to compile, and the loops and the forms are not asked for by their methods (`.Method` of a delegate, which
+there has the runtime make a table of every method whose address the executable takes, some 5 ms of a machine's
+start): the forms' places are their addresses as they are. `kw_run` of a boot and `true`, medians of
 eight in turns: the interpreter alone 172 ms and 52 ms, blocks as CIL 186 and 130, machine code 115 and 111;
 300 process starts on Debian, three rounds, 1.03 s and 0.90 s for the interpreter alone and 1.69 and 1.22 on CIL.
 
@@ -2452,8 +2455,9 @@ method had it on the stack, and the host has a jump of its own to predict at eac
   them) from `Loop`'s forms, as it writes `LoopAlone`, and fails when the file is not what the loop makes. What
   the loop's forms share (`taken`, `other`, `on`, a page's end, the ways back) is methods of its own, `GoOn`
   first among them, which takes the pc it goes on at in the op's argument, in a register.
-- *Where a form's code is, the op says* (`Op.Form`, the code's distance from a base): one load and an addition
-  before the jump, where a table by the op's kind was two loads. The word an op was made from, which only the
+- *Where a form's code is, the op says* (`Op.Form`, the code's distance from a base): a load of it, one of the
+  base (from the lap, `Lap.Forms`, independent of the first: Compiled ahead of time, below) and an addition
+  before the jump, where a table by the op's kind was two loads one behind the other. The word an op was made from, which only the
   comparison with the page asks for, is in its place no more: a page's words are kept behind its ops (20 KiB a
   page where it was 16).
 - *The code itself.* The address the runtime gives for a method is of a few instructions of its own that jump
@@ -2504,6 +2508,42 @@ forms of loads and stores save one register. On Linux four took what six took (e
 nothing of it ran either: `CodeOf` reads the runtime's instructions there as they are in its source. Node.js
 and a browser, where a twentieth of the instructions are run from their words, were not measured.
 
+**Compiled ahead of time** (Native AOT, the kernel linked into the executable: the CLIs with `-p:RulidotAot=true`, as a release builds them). There the
+forms were the JIT's no more, and the interpreter alone took a third to a half again as long as with the JIT (the
+same sources on the same runtime, 10.0.16). `Form_Add64` was 207 bytes where the JIT makes 78:
+
+- The base that `Op.Form` counts from, and `GoOn`'s code, were static readonly fields, which the JIT, compiling a
+  form once the type is initialized, has as constants. Compiled ahead of time, a form read them from the type's
+  statics behind a check that its static constructor had run, and for the call into the runtime that the check
+  makes, rarely as it is taken, all but two of the 209 forms saved six registers and restored them before their
+  jump. They are in the lap now (`Lap.Forms`, `Lap.GoOn`), which `LoopThreaded` fills from those fields every
+  time it starts the forms, and a form reads them by the state as it reads the guest's registers.
+- A call through a function pointer there first looks whether the pointer is a "fat" one (a method with a
+  generic context), and the form kept the op on its stack across that branch, in a frame of its own. The call is
+  in a method of a type named `RawCalliHelper` now, out of whose methods the compiler leaves that look (the
+  framework's own way to ask for it, known by the type's name alone: ILCompiler's `IsFatPointerCandidate`). A
+  form's pointer is never fat (a static method, not generic); a compiler that did not know the name would make
+  the look again, and change nothing else.
+
+`Form_Add64` is 71 bytes now, the JIT's 75 (78 when it had the base as a constant), and the forms that
+save a register (`rbx`, or `rbp` for a frame) are the same 133 in both, four of which save one fewer compiled
+ahead of time. The interpreter alone, the Native AOT
+executable before and after and the JIT in turns (four rounds, the median of each workload's later runs):
+
+| | Native AOT before | Native AOT now | The JIT |
+|---|---|---|---|
+| A shell loop of 20,000 | 1.93 s | 1.51 s (0.78) | 1.53 s |
+| 4,000 reads of `/proc/uptime` | 0.64 s | 0.51 s (0.80) | 0.49 s |
+| `awk` of 30,000 lines | 1.00 s | 0.79 s (0.79) | 0.71 s |
+| `sort -r` of 20,000 | 0.64 s | 0.40 s (0.62) | 0.39 s |
+| `sha256sum` of 2 MiB | 0.34 s | 0.24 s (0.69) | 0.23 s |
+| `gzip` of 110 KB | 0.085 s | 0.060 s (0.71) | 0.060 s |
+
+On two CPUs (the SMP kernel) the same, 0.60 to 0.80 of the time. With the JIT the base's load costs nothing that
+the runs tell: the build before and after in turns, eight rounds, 0.99 to 1.02 in every workload. Guest code on
+machine code takes what it took (0.96 to 1.03): its interpreter of code that is not hot yet is `Loop`, one method,
+which the change does not touch.
+
 ## The guest's clocks without a system call
 
 The kernel had no vDSO, so every `clock_gettime()`, `gettimeofday()` and `time()` of a C library was a system call:
@@ -2539,6 +2579,8 @@ time out of generated code and in again by way of the run loop. Where the counte
 - x64 code on Linux calls the runtime's own function for the stopwatch's ticks from generated code
   (`SystemNative_GetTimestamp` of libSystem.Native, found by name and checked once against the stopwatch; a stub
   of the engine's puts the six registers by that System V lets a function change and computes the nanoseconds).
+  Compiled ahead of time, the runtime's native part is linked into the executable, which does not export the
+  function, and it is not looked for (that took a fifth of a millisecond): the counter leaves the block there, as below.
   The instruction is a part of its block like any other.
 - Other generated code leaves at the instruction with it retired (`ExitCounter`), the engine writes the register,
   and the next block is entered: arm64 code, x64 code on Windows and in a virtual machine, and blocks made as CIL.
@@ -3518,14 +3560,17 @@ machine, as Rulidot's is, can do nothing with it. Hypervisor.framework is what i
 
 **Who may have it.** A process whose executable is signed with the entitlement `com.apple.security.hypervisor`. It
 needs no certificate: an ad hoc signature does. `Directory.Build.targets` signs the executables of the repository's
-builds so (`eng/hypervisor.entitlements`), a published single file too. What others make is for them to sign:
+builds so (`eng/hypervisor.entitlements`), a published single file too, and a Native AOT executable as soon as it is
+linked: the release's archives for `osx-arm64` and the tools' packages for it (`Rulidot.Cli.osx-arm64`, `rulic.osx-arm64`)
+carry it signed, so a tool that a .NET SDK installs on Apple silicon has it with nothing more done. What others make is
+for them to sign:
 
 ```bash
 codesign --force --sign - --entitlements eng/hypervisor.entitlements ~/.dotnet/tools/rulidot
 ```
 
-is for an installed .NET tool (again after each update), and an application that has Rulidot as a library signs its own
-executable the same way. `dotnet app.dll` cannot have one, since the process is the `dotnet` command's. Where there is no
+is for a tool that was installed framework-dependent (its package for any, or one packed with `RULIDOT_AOT=false`;
+again after each update), and an application that has Rulidot as a library signs its own executable the same way. `dotnet app.dll` cannot have one, since the process is the `dotnet` command's. Where there is no
 virtual machine, `auto` says why in the log and the engine runs as ever; `required` does not start.
 
 **How it is made.**

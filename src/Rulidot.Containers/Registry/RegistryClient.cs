@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Rulidot.Containers.Images;
@@ -207,7 +206,7 @@ public sealed class RegistryClient
                     ? new RegistryException($"{image.Registry} refused the credentials for {image.FamiliarName}{(detail is null ? "" : ": " + detail)}", response.StatusCode, "UNAUTHORIZED")
                     : new RegistryException($"getting a token for {image.FamiliarName} from {realm.Host} failed: {(int)response.StatusCode} {response.ReasonPhrase}{(detail is null ? "" : ": " + detail)}", response.StatusCode);
             }
-            var token = await response.Content.ReadFromJsonAsync(CredentialsJson.Default.TokenResponse, cancellationToken);
+            var token = CredentialsJson.Parse(await response.Content.ReadAsByteArrayAsync(cancellationToken), CredentialsJson.ReadTokenResponse);
             return token?.Token ?? token?.AccessToken ?? throw new RegistryException($"{realm.Host} answered without a token");
         }
     }
@@ -253,7 +252,7 @@ public sealed class RegistryClient
         {
             try
             {
-                var errors = JsonSerializer.Deserialize(body, CredentialsJson.Default.RegistryErrors);
+                var errors = CredentialsJson.Parse(Encoding.UTF8.GetBytes(body), CredentialsJson.ReadRegistryErrors);
                 if (errors?.Errors is [var first, ..])
                 {
                     code = first.Code;

@@ -93,6 +93,16 @@ WACS and the other existing compilers were not evaluated. They remain candidates
   are then methods of an object per instance, which the type's `Open()` gives. The SMP kernel is compiled so (see
   Several CPUs); the UP kernel, of which a machine has one instance, keeps the static fields, which are faster.
 - `Wasm.F{n}`: the Wasm functions as static methods, 2,048 per class. Method names come from the name section, so stack traces show kernel function names.
+- `Wasm.Binding`: the generated code's `WasmBinding`, which does what instantiation and a host ask of the code with
+  the state's fields and the functions' methods themselves: it makes the state object, sets the memory, an import
+  (a switch on its index, with the delegate checked to be of its type), a global (boxed), the table and the
+  passive data, fills the table's entry points, calls the start function, makes an export's delegate (`ldftn` and
+  the delegate's constructor) and clears the state for another instance. `WasmCompiler.Load` makes one, and
+  nothing of the generated types is looked up by name: by reflection, finding a field among a hundred by its name
+  and setting it, or invoking a method, was tens of microseconds each, compiled ahead of time above all, and most of
+  a kernel's instantiation (4 to 5 ms). `Wasm.Stub` is the class of the stubs for imports that a host does not
+  serve (`WasmImports.AddTrap`, `AddConstant`): an object holds the trap's message or the constant, and the class has
+  a method of each kind per delegate type, which the binding makes the import's delegate of.
 - The Wasm operand stack maps onto the CIL evaluation stack. Values are spilled to temporary locals only when a branch must drop extra operands.
 - Memory accesses, checked (`WasmCompilerOptions.GuardedMemory` off, the compiler's default): they compute
   `ea = (ulong)(uint)addr + offset`, compare it with `MemLimitN` and trap when out of bounds; nothing wraps around.
@@ -383,7 +393,7 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 
 - Arguments `["vmlinux", cmdline]`; the file `initrd` in a read-only preopened directory.
 - `fd_write` to 1 is console output. Writes to 2 keep the last 4 KiB, used as the exit reason of a panic.
-- `clock_time_get` (realtime from `DateTime.UtcNow`, monotonic from `Stopwatch`), `random_get` (`RandomNumberGenerator`),
+- `clock_time_get` (realtime from `DateTime.UtcNow`, monotonic from `Stopwatch`), `random_get` (`HostRandom`: /dev/urandom on Linux, `RandomNumberGenerator` elsewhere),
   `poll_oneoff` (clock waits; returns early when an IRQ is pending), `sched_yield`, `proc_exit`.
 - The monotonic clock is also told to the kernel's parts, as two numbers of the stopwatch (`WasiHost.MonotonicClock`,
   the part option `clock`): the kernel's CPU makes the counter that the guest's code reads that clock, and the
@@ -1353,10 +1363,22 @@ the result of its first program, and a restore of a snapshot 80 ms. Of those:
   kernel back for the next (Tear-down), and the next looked up the assembly's 14,000 methods by name anew. What is
   handed back now is the compiled module as it is bound (`CompiledModule.MarkReleased`, `KernelLoadContext`).
 - 5 ms (and 27 ms in a new process, where it was the first use of the expression compiler) were the stubs for
-  the fifty imports the host does not serve, compiled for every machine. They are made once for the process
-  (`ImportStubs`), and as IL written out, not as expression trees.
+  the fifty imports the host does not serve, compiled for every machine. They were made once for the process, and
+  as IL written out, not as expression trees; compiled ahead of time, where IL cannot be compiled, they were
+  expression trees after all, interpreted, and 2.5 ms of a container's start. The generated code's binding makes
+  them now (`Wasm.Stub`, above), with nothing compiled or interpreted.
 - 10 ms of a restore were its copy of the snapshot's memory where that is 24 MiB (a machine of 1 GiB: most of it
   the kernel's page structures). Several threads copy it now, a share of the chunks each (4 ms).
+- 7 ms of a container's start compiled ahead of time (Native AOT) were the kernel's instantiation by reflection:
+  from the template's load to `kw_resume`, 10.3 ms, of which the imports (and their stubs, interpreted) were 2.9,
+  the instance (fields found by their names and set, the fill invoked) 3.8, and the parts' exports and the rest
+  2.5. The generated code's binding does it now (`Wasm.Binding`, above): 3.1 ms, most of it the data segments'
+  copy into the memory and the snapshot's mapping. And the kernel's CPU engine no longer asks for its loops' and
+  forms' methods when there is nothing to compile, which had the runtime make a table of every method whose
+  address the executable takes (5 ms of CPU while the guest resumed); taking the machine apart is 3 ms less (its
+  state cleared by the binding). `rulic run --rm alpine:3.21 cat /etc/alpine-release`, in turns with the build
+  before (31 runs, two rounds): 98.7 and 95.1 ms before, 87.1 and 84.8 after; `redis:7-alpine` to its first
+  `PONG` (15 runs), 167.9 and 179.9 before, 159.0 and 171.4 after.
 
 What is left is the guest. Its kernel is at `/init` 27 ms after it is entered, of which 5 to 10 ms are the CPU
 engine's start (below). User space then takes 70 ms to the first program's result: the base's init and its
@@ -1664,9 +1686,11 @@ guest would feel more, and anything but Linux x64.
   container's start is two such processes (the command and its helper), of whose 400 ms the machine's own
   start is 25. Below that is only a process that is there already (the daemon and its helpers kept ready) or
   code that is linked ahead of time with nothing to bind, which the kernel as a loaded assembly is not: the
-  spike below, which would do most for `rulic`.
+  spike below, with which `rulic run` takes 67 ms and `rulic ps` 10.
 
-**The kernel linked ahead of time** (a spike: `eng/aot`, `dotnet publish eng/aot -c Release -r linux-x64`).
+**The kernel linked ahead of time** (first a spike, `eng/aot` for `rulidot` and `eng/aot-rulic` for `rulic`; now how
+the CLIs are released: `dotnet publish src/Rulidot.Cli -c Release -r linux-x64 -p:RulidotAot=true`, with
+`eng/LinkedKernel.targets` imported by `eng/RulidotTool.targets`, and docs/development.md, Native AOT Tools & Binaries).
 `rulidot` as a Native AOT executable that references the kernel's saved assembly (`kernel/unkernel.cil.dll`, the
 CPU engine in it) and keeps all of it, so that the compiler that makes the program's machine code makes the
 kernel's with it. Nothing is loaded, compiled or bound to its callers when a machine starts, and the runtime is
@@ -1709,23 +1733,126 @@ each, are the one workload that differs by more than its runs do among themselve
 
 What such an executable does not do, and what the spike leaves open:
 
-- One machine at a time, of one CPU. The UP kernel's code keeps its instance in static fields, a loaded assembly is
-  loaded again for another machine, and what is linked is there once. `--cpus 2` is refused, and
-  so is a second machine of the process until the first is taken apart.
+- One machine of each kernel at a time. The UP kernel's code keeps its instance in static fields, a loaded
+  assembly is loaded again for another machine, and what is linked is there once: a second machine of one CPU is
+  refused until the first is taken apart. The SMP kernel's saved assembly (`kernel/unkernel.smp.cil.dll`) is
+  linked beside it (`Rulidot.LinkedKernel.Smp` in the application's metadata), so that a machine of more than one
+  CPU runs it: its code takes its state as an object (see Several CPUs), and every CPU of the machine runs its
+  one compiled module (`LinuxMachine` takes its module for such a machine where the kernel file, or the lack of
+  one, is the linked kernel's). It too is one machine's at a time, as a loaded one is.
 - The kernel that is linked, and no other: no compiling at start-up, no `--precompile`, no `--kernel` of
-  another build (the check says so). The kernel file is to be there and is the one the linked kernel was saved
-  from; nothing of it is read once that is noted (The kernel file is not read, above).
+  another build (the check says so). Neither executable needs a kernel file: without one (`LinuxMachine.FindKernel`
+  then names where it would be beside the application) a machine runs the linked kernel as it is, and so do
+  `rulic`'s containers, whose templates and grown disks are then told by the linked kernel's identity and whose
+  data disk's template and kernel release are its module's (`SandboxKernel` in Rulidot.Containers). A kernel
+  file, where one is found, is to be the one the linked kernel was saved from, and nothing of it is read once
+  that is noted (The kernel file is not read, above).
 - Machine code or the interpreter for the guest: the engine's blocks as CIL (`--cpu-engine il`) need the runtime's
   JIT. The engine's x64 back end asks for AVX2, LZCNT and BMI1, which code compiled ahead of time for the least
   x64 CPU answers with no, so the executable is built for x86-64-v3 (`IlcInstructionSet`) and does not start on
-  an older CPU.
+  an older CPU. The interpreter alone (`--cpu-engine interpreter`) runs as fast here as where the JIT compiles the
+  same code; it took a third to a half again as long, till its forms read nothing from static fields (The
+  interpreter's forms compiled ahead of time, below).
 - Tried on Linux x64 only: the base shell and Alpine with the network, a host directory, the data disk, a host
   command, stdin and exit status, a snapshot saved and resumed. Not tried: arm64, Windows and macOS, the
-  graphics card and the desktop, .NET in the guest, and the test suites, which run the other builds.
-- `rulic` was not tried. It is the larger gain (a container's start is two such processes, the command and its
-  helper, and a helper per container suits one machine per process as it is), with more code to prove under a
-  compiler that trims what it does not see used.
-- Its size is 25 MB (the single file is 56 MB), with the kernel file beside it (12 MB).
+  graphics card and the desktop, .NET in the guest, and the test suites, which run the other builds. A release
+  builds and starts them on each of its platforms (`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64`,
+  `win-arm64`: a command in the base shell, and `rulic version`), and on macOS checks that they are signed with the
+  hypervisor's entitlement (`.github/workflows/release.yml`); a release of them is the first run on those.
+- Their sizes are 48 MB (`rulidot`) and 55 MB (`rulic`; its single file is 64 MB), of which the SMP kernel is
+  19 MB, and nothing is to be beside them (the kernel file is 12 MB). Without the SMP kernel they were 29 and 36 MB,
+  and they start as soon (`rulic version` 10.4 ms with it and 10.8 without, `ps` 11.0 and 11.6, `run --rm` of
+  Alpine 81 and 86 ms, in turns).
+
+**`rulic` that way** (then `eng/aot-rulic`, now `src/Rulidot.Containers.Cli` with `-p:RulidotAot=true`) is where it gains most, because a container's start is two processes,
+the command and its helper, and neither has a runtime to bring up or code to compile. Its sources are
+`src/Rulidot.Containers.Cli`'s as they are, and nothing of the libraries had to change. A helper per container
+suits one machine per process as it is: the helper is the executable again (`rulic __sandbox`). The single
+file (`eng/publish-binary.sh rulic`) against the Native AOT executable, the same sources, 15 runs of each in turns
+on a store with no other containers (medians, and the range):
+
+| | Single file | Native AOT |
+|---|---|---|
+| `rulic run --rm alpine:3.21 cat /etc/alpine-release` | 313 ms (285–372) | 67 ms (61–83) |
+| `rulic run -d redis:7-alpine`, to its first `PONG` (9 runs) | 386 ms (361–401) | 124 ms (117–129) |
+| `rulic create` | 138 ms (122–158) | 18 ms (15–20) |
+| `rulic ps` | 82 ms (75–94) | 10 ms (10–12) |
+
+Where the time of a container's start goes in this build, and what was done about it, is in
+[containers.md](containers.md) (The sandbox, The guest agent): its measurements "in the container tool's Native AOT
+spike" are of it. The containers run no slower: workloads in an Alpine container, timed in the guest, three runs
+of each build in turns (medians, the single file first) took 1.88 and 1.83 s (a shell loop), 0.30 and 0.28 s
+(20,000 reads of `/proc/uptime`), 3.30 and 3.21 s (`sort` of 300,000 numbers), 0.64 and 0.62 s (`sha256sum` of
+64 MB) and 0.06 and 0.05 s (300 runs of `/bin/true`).
+
+Run with it by hand on Linux x64, the executable alone in a directory, run from one with no kernel above it and
+on a new store (so with no kernel file anywhere): `pull`; `run --rm` with `-e`, `-w`, `-i` and standard input, and
+its exit status; `uname -r` in a container; a detached container with `exec` (and `-e`, `-w`), `cp` both ways,
+`logs`, `stop` and `start` (its files kept); a new volume across two containers and a read-only host directory; a
+published port; `ps`, `images`, `inspect`, `network ls`, `volume ls`; the daemon on a Unix socket, with the kernel's
+version it tells and a container created, started, waited for (its exit code), read and deleted through the Docker
+Engine API. Containers of 2, 4 and 8 CPUs: `nproc` in them, `exec`, work on all of their CPUs, `stop` and
+`start`, and `NanoCpus` through the API; a first container of each count, which makes its template, in 0.35 to
+1.2 s (twelve runs, each on a store without the template). `rulic run --rm --cpus 2` of Alpine took 109 ms
+(98–395) where the single file of the same sources took 354 (321–420), 15 runs in turns, and `rulidot --distro
+none --no-net --exec true` 72 ms on one CPU, 327 on two and 351 on four (nine runs; the kernel brings the other
+CPUs up once init has idled, and the shell's server answers once they are all online). Not run: the containers' test suites (they run the library in the test
+process, on the runtime's JIT), Testcontainers and Aspire through the daemon, arm64, Windows, macOS.
+
+**The profile of the linked kernel** (static PGO: `eng/aot-pgo.mibc`, which `eng/LinkedKernel.targets` gives the
+compiler, so `rulidot` and `rulic` have it as a release builds them, for every runtime identifier; `eng/aot-pgo.cs`
+makes it, and `eng/update-kernel` runs that once it has saved the kernel's assemblies; `-p:RulidotAotPgo=false`
+leaves it out). Code
+compiled ahead of time is compiled once, from its IL alone: what the runtime's tiers learn as a process runs (the
+counts of dynamic PGO, by which the last tier lays out blocks, inlines and guesses the targets of calls) is not
+there to learn. A profile gives the compiler those counts from a run of the same IL where a JIT counts them: the
+build that the publish compiles (`dotnet build src/Rulidot.Cli -r RID --self-contained -p:RulidotAot=true`: the same assemblies, the kernel's
+saved assemblies as references and linked as in the executable, the switches of the executable, and the runtime of
+the compiler's own version, 10.0.16 here, whose JIT is the compiler's) runs workloads in the base shell, with the
+tiers instrumenting every method at their first tier (`DOTNET_TieredPGO_InstrumentOnlyHotCode=0`, and
+`DOTNET_ReadyToRun=0` for the framework), and the runtime writes the JIT's events with the counts to an EventPipe
+trace (`DOTNET_EnableEventPipe`, `Microsoft-Windows-DotNETRuntime:0x1F000080018:5`). `dotnet-pgo`, the runtime's
+tool for it, makes a profile of each trace and merges them; it is not on nuget.org, and the script installs the
+build of the runtime's version from the .NET team's public feed (`dotnet10-transport`). The workloads: guest code
+on machine code, on the interpreter alone, on two CPUs (the SMP kernel) and through a host directory, BusyBox's
+shell, `awk`, `sort`, the digests, `gzip` and `bzip2`, hundreds of processes, pipes and files; about a minute in
+all, four traces of 16 to 19 MiB, a profile of 680 KB. Made on Linux x64, it has nothing of what only another
+platform runs (the engine's arm64 back end, the hosts of Windows and macOS), which those builds compile as they
+would without it; the rest of it is theirs too.
+
+- The kernel's saved assemblies ask the JIT to optimize 13 of their methods at once (14 in the SMP kernel: the split
+  functions and their parts, the engine's loops), and the tiers neither instrument nor count such a method. The
+  copies that the run uses have the flag taken off as the precompiler takes it off for crossgen2 (`KernelPrecompiler`);
+  their IL and tokens are unchanged, so the counts are the executable's methods' too. The interpreter's forms keep
+  it (`JitOnly`): they jump from one to the next only where they are optimized, and are straight code.
+- Of the 70,000 methods that the compiler makes, 3,000 have the profile as it was counted ("Static PGO" by
+  `--codegenopt JitDisasmSummary=1`), and 4,000 more had it and kept its branches' likelihoods while their weights
+  were made consistent again after inlining ("Synthesized PGO", which is not a profile thrown away: the engine's
+  `Loop`, `Interpret` and `Decode` are among them, `Decode` with the 9,929 calls that the run counted). Four fifths
+  of them are the kernel's (its functions and its engine). The executable is 0.3 MB larger (48.6 MB).
+- What it changed, the executable without and with the profile in turns (medians, and the ratio of each pair of
+  adjacent runs, median): the kernel's own work gains most, 1,000 `sh -c true` in 0.84 of the time (shorter in
+  every one of ten pairs) and 50,000 reads of `/proc/uptime` in 0.93 (eight of ten); the guest's own code on
+  machine code is as it was (a shell loop 1.00 to 1.02, `awk` 0.98 to 1.01, `sha256sum` 1.00, `gzip` 1.02; `sort`
+  and `md5sum` 0.93 and 0.94, within what the runs differ by); `--distro none --no-net --exec true` from the
+  process's start to its exit 94 ms for 95 (98 for 105 with the network, 25 runs each). The interpreter alone is
+  as it was (0.99 to 1.03 in every workload long enough to tell; so too with its forms as they are now, below).
+
+**The interpreter's forms compiled ahead of time.** In the build that the profile is made with (the same sources
+and runtime, and the runtime's JIT) the interpreter alone took 0.64 to 0.77 of the Native AOT executable's time,
+where guest code on machine code took the same in both. The difference was in the forms
+(CpuEngine.Interpreter.Threaded.cs), which run once for every guest instruction: `Form_Add64` was 207 bytes of
+machine code compiled ahead of time and 78 from the JIT. A form read where the forms' code is counted from, and
+`GoOn`'s code, from static readonly fields, which the JIT has as constants and code compiled ahead of time reads
+behind a check that the type's static constructor has run, whose call into the runtime, rarely taken, made 207
+of the 209 forms save six registers around their few instructions; and a call through a function pointer looked
+first whether the pointer was a "fat" one (a method with a generic context), keeping the op on the stack across
+that branch. A profile changed neither (and has nothing of the forms, which are not counted). The forms read
+both from the interpreter's lap now (`Lap.Forms`, `Lap.GoOn`, which `LoopThreaded` fills), and their call is in a
+type named `RawCalliHelper`, which the compiler makes no such look in: `Form_Add64` is 71 bytes, the JIT's 75,
+and the interpreter alone takes 0.62 to 0.80 of the time it took, as long as with the JIT, on one CPU and on two.
+The JIT's build takes what it took, and so does guest code on machine code. The details and the numbers are in
+[guest-cpu-engine.md](guest-cpu-engine.md) (The forms as methods that jump to one another: Compiled ahead of time).
 
 ## Performance
 
@@ -1965,7 +2092,7 @@ Performance:
 - Start-up: what a start still costs and what would take it away is in Start-up, What is left (the code a start
   runs once, the CPU engine's tables, a restore's copy, a boot kept for machines that are no containers', the
   processes' own start, what a new process's runtime still compiles), and what a Native AOT executable with the
-  kernel linked in gains is measured there (`eng/aot`, a spike: the CLIs are not built that way).
+  kernel linked in gains is measured there (the CLIs of a release are built that way: `-p:RulidotAot=true`).
 - The guest CPU engine (`kernel/cpu`; `--cpu-native` then, the only CPU now): AArch64 translated straight to the host's machine
   code, in place of kwemu's Wasm modules and of nearly all its interpreter runs. It is there for x64 Linux (and for
   x64 Windows, run under Wine and not yet on a Windows machine; for arm64 hosts a first stage of a back end that
@@ -2000,7 +2127,9 @@ Performance:
 - Several CPUs: the guest JIT per CPU makes programs that start and stop slower on two CPUs than on one (see Several
   CPUs). Sharing compiled code between CPUs is kwemu's to do: the host sees different modules. What the host could
   still do: ending the threads of CPUs that wait in the kernel when the session ends (they stay parked until
-  the process exits), and waits on Windows by address (`WaitOnAddress`) in place of the table
+  the process exits), and those of the CPUs that the kernel holds at a snapshot's consistent point when the machine
+  stops there, which spin on in a wait that the tear-down does not end (a container's template of several CPUs is
+  made without stopping there: containers.md, Templates), and waits on Windows by address (`WaitOnAddress`) in place of the table
   (`RULIDOT_PORTABLE_WAITS=1` runs the table's waits on Linux too, which is how that path is tested).
 
 Features:

@@ -81,6 +81,9 @@ public sealed unsafe partial class CpuEngine
             try
             {
                 if (which == 2) CompileForms();
+                // (compiled ahead of time there is nothing to compile, and a delegate's method is found by a table of
+                // every method whose address the executable takes, which the runtime makes when it is first asked)
+                else if (!RuntimeFeature.IsDynamicCodeSupported) return;
                 else if (which == 1) RuntimeHelpers.PrepareMethod(new LoopCode(LoopAlone).Method.MethodHandle);
                 if (which != 2) RuntimeHelpers.PrepareMethod(new LoopCode(Loop).Method.MethodHandle);
             }
@@ -536,6 +539,8 @@ public sealed unsafe partial class CpuEngine
         public ulong Target;    // where a branch was taken to, and the pc when the loop is done
         public byte* Heat;      // PageCode.Heat, or null
         public Reached* Pages;  // (an engine that makes no blocks) the pages of code the loop may go on in, or null
+        public nint Forms;      // (the forms as methods) where their code is counted from (s_formsBase), and
+        public nint GoOn;       // GoOn's code (*s_goOn): found here, and not in those static fields (Threaded.cs)
         public int Left;
         public uint F;          // NZCV (N 8, Z 4, C 2, V 1)
         public int More;        // stretches after the first

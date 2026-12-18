@@ -14,9 +14,20 @@ namespace Rulidot.GuestCpu;
 //
 // What an interpreter costs is the jumps by the next op's form that the host does not predict: a third of them
 // in real programs, each some twenty cycles, of which the way from the op to the jump's target is a part. Here
-// that way is one load and an addition; in the loops of one method (CpuEngine.Interpreter.cs,
+// that way is a load of the op's place, a load of the base it is counted from (independent of the first: the
+// lap's, by the state) and an addition; in the loops of one method (CpuEngine.Interpreter.cs,
 // CpuEngine.Interpreter.Alone.g.cs) it is two loads, an addition and the bounds of a table, and the forms share
 // what registers the method has.
+//
+// The base and GoOn's code are read from the lap (Lap.Forms, Lap.GoOn), which LoopThreaded fills from the static
+// fields that hold them, and never by a form from those fields. The runtime's JIT compiles a form once the type is
+// initialized, and has a static readonly field as a constant; code compiled ahead of time (Native AOT, where the
+// kernel is linked into the executable) reads such a field from the type's statics behind a check that its
+// static constructor has run, and the call into the runtime that the check makes, rarely as it is taken, made
+// every form save six registers and restore them before its jump: 207 bytes of code for an ADD where the JIT
+// made 78, and the interpreter a third to a half slower there than with the JIT. By the lap (and by the jump of
+// RawCalliHelper, below) the form is 71 bytes there, and the interpreter as fast as with the JIT
+// (docs/architecture.md, Start-up: The interpreter's forms compiled ahead of time).
 //
 // The forms' methods are made from the loop itself (CpuEngine.Interpreter.Threaded.g.cs, by
 // tests/Rulidot.GuestCpu.Test/LoopSourceTests.cs), so that they are no other forms than the loop's. What the
@@ -103,23 +114,28 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int FindForm(Kind kind)
     {
-        try
+        // (compiled ahead of time, the place a form has from its address is its code's: and a delegate's method is
+        // found by a table that the runtime makes of every method whose address the executable takes, some 5 ms)
+        if (RuntimeFeature.IsDynamicCodeSupported)
         {
-            FormCode?[]? codes = s_formCodes;
-            if (codes is null)
+            try
             {
-                codes = new FormCode?[256];
-                foreach (var (of, code) in FormMethods()) codes[(int)of] = code;
-                s_formCodes = codes;
+                FormCode?[]? codes = s_formCodes;
+                if (codes is null)
+                {
+                    codes = new FormCode?[256];
+                    foreach (var (of, code) in FormMethods()) codes[(int)of] = code;
+                    s_formCodes = codes;
+                }
+                RuntimeMethodHandle form = (codes[(int)kind] ?? LeftSlow).Method.MethodHandle;
+                RuntimeHelpers.PrepareMethod(form);
+                long from = CodeOf(form.GetFunctionPointer()) - s_formsBase;
+                if (from == (int)from) s_formAt[(int)kind] = (int)from;
             }
-            RuntimeMethodHandle form = (codes[(int)kind] ?? LeftSlow).Method.MethodHandle;
-            RuntimeHelpers.PrepareMethod(form);
-            long from = CodeOf(form.GetFunctionPointer()) - s_formsBase;
-            if (from == (int)from) s_formAt[(int)kind] = (int)from;
-        }
-        catch (Exception)
-        {
-            // (a runtime that prepares nothing, or tells nothing of a method: the place the form had is right as it is)
+            catch (Exception)
+            {
+                // (a runtime that prepares nothing, or tells nothing of a method: the place the form had is right as it is)
+            }
         }
         ((byte*)(s_formAt + 256))[(int)kind] = 1;
         return s_formAt[(int)kind];
@@ -132,15 +148,42 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Lap* LapOf(byte* state) => (Lap*)(state + SLap);
 
-    /// <summary>On at an op: its form.</summary>
+    /// <summary>On at an op: its form (counted from the lap's <see cref="Lap.Forms"/>, not from <see cref="s_formsBase"/>: above).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Why NextForm(Op* op, byte* state, uint f, int left)
-        => ((delegate*<Op*, byte*, uint, int, Why>)(s_formsBase + op->Form))(op, state, f, left);
+        => RawCalliHelper.Jump(LapOf(state)->Forms + op->Form, op, state, f, left);
 
-    /// <summary><see cref="GoOn"/>, as the forms reach it.</summary>
+    /// <summary><see cref="GoOn"/>, as the forms reach it (the lap's <see cref="Lap.GoOn"/>).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Why Go(Op* op, byte* state, uint f, int left)
-        => ((delegate*<Op*, byte*, uint, int, Why>)(*s_goOn))(op, state, f, left);
+        => RawCalliHelper.Jump(LapOf(state)->GoOn, op, state, f, left);
+
+    /// <summary>
+    /// The call of a form by where its code is, named for the ahead-of-time compiler (Native AOT). There a call
+    /// through a function pointer first looks whether the pointer is a "fat" one (that of a method with a generic
+    /// context, which is called otherwise), and the form kept the op on its stack across that branch, in a frame
+    /// of its own: a store, a load and a frame made and taken down for every guest instruction. The compiler
+    /// leaves the look out of the methods of a type named RawCalliHelper, which is how the framework's own code
+    /// asks for a plain call (ILCompiler's Compilation.IsFatPointerCandidate: by the type's name alone). A form is a
+    /// static method that is not generic, and its pointer is never fat, so the look is one that would never find
+    /// one; should a compiler not know the name, the look is back and nothing else is changed. The runtime's JIT
+    /// has no fat pointers, and nothing to do with the name.
+    /// </summary>
+    private static class RawCalliHelper
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Why Jump(nint code, Op* op, byte* state, uint f, int left)
+            => ((delegate*<Op*, byte*, uint, int, Why>)code)(op, state, f, left);
+    }
+
+    /// <summary>What the forms find in the lap and not in static fields: where their code is counted from, and GoOn's code.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void LapForForms(Lap* lap)
+    {
+        lap->Forms = s_formsBase;
+        // (GoOn's own code once CompileForms has found it, which is later than the first laps may be)
+        lap->GoOn = *s_goOn;
+    }
 
     /// <summary>
     /// The interpreter's loop for an engine that makes no blocks, by forms that jump to one another: as
@@ -152,6 +195,7 @@ public sealed unsafe partial class CpuEngine
     {
         // (the forms find both by the state: the lap is in it, FormLap, and the registers are named there)
         *(ulong**)(state + SRegs) = x;
+        LapForForms(lap);
         int run = Math.Min(lap->Left, FormsMost), held = lap->Left - run;
         Why why;
         if (lap->Jump)
@@ -305,6 +349,7 @@ public sealed unsafe partial class CpuEngine
         byte* state = (byte*)NativeMemory.Alloc((nuint)(SLap + sizeof(Lap)));
         try
         {
+            LapForForms(LapOf(state));
             ops[0].Form = (int)asked;
             nint alone = Asked(ops, state);
             for (int i = 0; i < Row; i++)
@@ -348,6 +393,14 @@ public sealed unsafe partial class CpuEngine
     {
         foreach (var (kind, _) in FormMethods()) FormOf(kind);
         FormOf(Kind.Slow);
+        if (!RuntimeFeature.IsDynamicCodeSupported)
+        {
+            // Compiled ahead of time: nothing is to be compiled, and the address the runtime gives is the code's. A
+            // delegate's method is found by a table of every method whose address the executable takes, which the
+            // runtime makes the first time it is asked (some 5 ms, of a machine's start)
+            *s_goOn = CodeOf((nint)(delegate*<Op*, byte*, uint, int, Why>)&GoOn);
+            return;
+        }
         RuntimeMethodHandle goOn = new FormCode(GoOn).Method.MethodHandle;
         RuntimeHelpers.PrepareMethod(goOn);
         *s_goOn = CodeOf(goOn.GetFunctionPointer());

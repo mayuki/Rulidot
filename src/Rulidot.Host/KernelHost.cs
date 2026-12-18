@@ -537,6 +537,9 @@ public sealed class KernelHost : IDisposable
     /// <summary>The module that the kernel linked into the application keeps, for a process that has no kernel file (<see cref="LinkedKernel.KeptModule()"/>).</summary>
     public static WasmModule? LinkedModule() => LinkedKernel.KeptModule();
 
+    /// <summary>The module that the SMP kernel linked into the application beside the kernel keeps, for machines of more than one CPU (<see cref="LinkedKernel.KeptSmpModule"/>).</summary>
+    public static WasmModule? LinkedSmpModule() => LinkedKernel.KeptSmpModule();
+
     /// <summary>
     /// The module that the kernel assembly at <paramref name="kernelAssemblyPath"/> keeps
     /// (<see cref="WasmCompilerOptions.KeepModule"/>): the assembly is loaded for it and kept for the machine's
@@ -594,8 +597,13 @@ public sealed class KernelHost : IDisposable
         if (LinkedKernel.IsTheOnlyWay)
         {
             // Nothing can be loaded or compiled in this process: the kernel is the one linked into the application
-            if (Cpus > 1) throw new NotSupportedException("an application with its kernel linked in (Native AOT) has one instance of it, and every CPU of an SMP kernel is one: it runs machines of one CPU");
+            // (the SMP kernel's, for an SMP kernel: LinuxMachine gives its module for more than one CPU)
             compiled = LinkedKernel.Take(_module);
+            if (Cpus > 1 && compiled.StateMode != WasmStateMode.Argument)
+            {
+                LinkedKernel.Return(compiled);
+                throw new NotSupportedException("the kernel linked into this application keeps its state in static fields, of which there is one instance: it runs machines of one CPU");
+            }
             _linked = true;
             if (compiled.GuardedMemory && !_memory.IsGuarded)
             {
@@ -636,7 +644,12 @@ public sealed class KernelHost : IDisposable
         // SMP kernel's assembly saved so, by another's hand): every CPU then needs its own copy, another load of
         // the image, made while CPU 0 boots
         Func<CompiledModule> another;
-        if (_linked) another = () => throw new NotSupportedException("a linked kernel has one instance");
+        if (_linked)
+        {
+            // (a linked SMP kernel's CPUs run CPU 0's compiled module, as a loaded one's do)
+            var first = compiled!;
+            another = () => first;
+        }
         else if (compiled is not null)
         {
             _kernelAssemblyPath = precompiledKernelPath;
@@ -1333,12 +1346,14 @@ public sealed class KernelHost : IDisposable
         foreach (var imp in _module.FunctionImports)
         {
             if (imports.TryGetFunction(imp.Module, imp.Name, out _)) continue;
-            var ft = _module.Types[imp.TypeIndex];
+            // (the generated code's binding makes the stubs: WasmBinding.SetImportStub)
             bool isProbe = imp.Module == "unkernel" && imp.Name.StartsWith("wasm_driver_", StringComparison.Ordinal) && imp.Name.EndsWith("_init", StringComparison.Ordinal);
-            imports.AddFunction(imp.Module, imp.Name, isProbe
-                ? ImportStubs.Constant(ft, -ENODEV)
-                : ImportStubs.Throwing(ft, $"{imp.Module}.{imp.Name}"));
-            if (!isProbe) stubbed.Add($"{imp.Module}.{imp.Name}");
+            if (isProbe) imports.AddConstant(imp.Module, imp.Name, -ENODEV);
+            else
+            {
+                imports.AddTrap(imp.Module, imp.Name);
+                stubbed.Add($"{imp.Module}.{imp.Name}");
+            }
         }
         if (stubbed.Count > 0)
             Trace($"[host] imports without a device (trap if called): {stubbed.Count}");
@@ -1484,22 +1499,12 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>
     /// Clears the static fields that a compiled module's generated code keeps its instance's state in (the memory's
-    /// address and size, the imports, the table, the globals): what the imports reach can then be collected, and the
-    /// module can be bound for another instance (<see cref="WasmCompiler.Load"/>; instantiation sets every one of
-    /// them again). No thread may run the module's code.
+    /// address and size, the imports, the table, the globals), by its binding (<see cref="WasmBinding.Clear"/>): what the
+    /// imports reach can then be collected, and the module can be bound for another instance
+    /// (<see cref="WasmCompiler.Load"/>; instantiation sets every one of them again). No thread may run the module's
+    /// code. (A module whose state is an object per instance has nothing static to clear.)
     /// </summary>
-    internal static unsafe void ReleaseState(CompiledModule compiled)
-    {
-        foreach (var type in (IEnumerable<Type>)[compiled.StateType, .. compiled.FunctionClasses])
-            foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly))
-            {
-                if (field.IsLiteral || field.IsInitOnly) continue;
-                object? empty = field.FieldType.IsPointer ? Pointer.Box(null, field.FieldType)
-                    : field.FieldType.IsValueType ? Activator.CreateInstance(field.FieldType)
-                    : null;
-                field.SetValue(null, empty);
-            }
-    }
+    internal static void ReleaseState(CompiledModule compiled) => compiled.Binding.Clear(null);
 
     public void Dispose()
     {

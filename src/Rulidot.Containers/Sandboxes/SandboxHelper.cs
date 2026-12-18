@@ -251,6 +251,7 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
     private readonly TaskCompletionSource<int> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ContainerEngine _engine = engine;
     private int _startRequested;
+    private int _withoutCollections;    // (StartWithoutCollections's region: from the start's request to the exit's report)
     private bool _exited;
     private int _answering;    // requests whose answer is not written yet (stop, kill, resize)
 
@@ -374,7 +375,7 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
         var gate = new SemaphoreSlim(1, 1);
         try
         {
-            var request = await HelperFrames.ReadLineAsync(stream, HelperJson.Default.HelperRequest);
+            var request = await HelperFrames.ReadLineAsync<HelperRequest>(stream);
             if (request is null) return;
             bool answer = request.Op is "kill" or "stop" or "resize";
             if (answer) Interlocked.Increment(ref _answering);
@@ -431,7 +432,7 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
     }
 
     private static Task RespondAsync(Stream stream, SemaphoreSlim gate, HelperResponse response)
-        => HelperFrames.WriteLineAsync(stream, gate, response, HelperJson.Default.HelperResponse);
+        => HelperFrames.WriteLineAsync(stream, gate, response);
 
     private async Task StartAsync(Stream stream, SemaphoreSlim gate)
     {
@@ -443,12 +444,16 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
         }
         // Precompile progress goes to the starting client
         Progress = p => RespondAsync(stream, gate, new HelperResponse { Progress = p.Stage, Loaded = p.Loaded, Total = p.Total }).GetAwaiter().GetResult();
+        // No garbage collection from here to the report of the main process's exit, for a second at most
+        // (StartWithoutCollections)
+        _withoutCollections = StartWithoutCollections.Begin();
         try
         {
             await _engine.Containers.StartHereAsync(id, Broadcast, CancellationToken.None);
         }
         catch (Exception e)
         {
+            StartWithoutCollections.End(_withoutCollections);
             Progress = null;
             try { await RespondAsync(stream, gate, HelperResponse.From(e)); }
             catch (Exception) { }
@@ -470,7 +475,7 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
             ContainerExitStatus exit;
             try { exit = await _engine.Containers.WaitAsync(id, CancellationToken.None); }
             catch (Exception) { exit = new ContainerExitStatus(255); }
-            byte[] status = JsonSerializer.SerializeToUtf8Bytes(new HelperExit { ExitCode = exit.ExitCode, Signal = exit.Signal }, HelperJson.Default.HelperExit);
+            byte[] status = Utf8Json.ToUtf8Bytes(new HelperExit { ExitCode = exit.ExitCode, Signal = exit.Signal });
             Task[] handlers;
             lock (_lock)
             {
@@ -484,6 +489,7 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
             }
             try { await Task.WhenAll(handlers).WaitAsync(TimeSpan.FromSeconds(5)); }
             catch (Exception) { }
+            StartWithoutCollections.End(_withoutCollections);
             if (!await _engine.Containers.WaitForRestartAsync(id)) break;
             lock (_lock) _exited = false;    // clients attach to the new run
         }
@@ -668,7 +674,7 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
                 exit = new HelperExit { ExitCode = 255 };
             }
             try { await output.WaitAsync(TimeSpan.FromSeconds(5)); } catch (Exception) { }
-            await HelperFrames.WriteAsync(stream, gate, HelperFrames.Exit, JsonSerializer.SerializeToUtf8Bytes(exit, HelperJson.Default.HelperExit));
+            await HelperFrames.WriteAsync(stream, gate, HelperFrames.Exit, Utf8Json.ToUtf8Bytes(exit));
             // Closing with unread input can reset the socket and discard the exit frame. The client
             // shuts down its send side on receipt. Bound the wait for clients that keep it open.
             try { await input.WaitAsync(TimeSpan.FromSeconds(5)); }
@@ -753,10 +759,10 @@ internal static class HelperClient
 
     private static async Task<HelperResponse> SendAsync(Stream stream, SemaphoreSlim gate, HelperRequest request, Action<KernelPrecompileProgress>? progress, CancellationToken cancellationToken)
     {
-        await HelperFrames.WriteLineAsync(stream, gate, request, HelperJson.Default.HelperRequest, cancellationToken);
+        await HelperFrames.WriteLineAsync(stream, gate, request, cancellationToken);
         while (true)
         {
-            var response = await HelperFrames.ReadLineAsync(stream, HelperJson.Default.HelperResponse, cancellationToken)
+            var response = await HelperFrames.ReadLineAsync<HelperResponse>(stream, cancellationToken)
                 ?? throw new ContainerException("the container's sandbox helper ended without an answer");
             if (response.Progress is { } stage)
             {
@@ -799,7 +805,7 @@ internal static class HelperClient
                             catch (Exception) { }
                             break;
                         case HelperFrames.Exit:
-                            var exit = JsonSerializer.Deserialize(data, HelperJson.Default.HelperExit)!;
+                            var exit = Utf8Json.Parse<HelperExit>(data)!;
                             return new ContainerExitStatus(exit.ExitCode, exit.Signal);
                     }
                 }
@@ -889,7 +895,7 @@ internal static class HelperClient
                         case HelperFrames.Stdout: await stdout.Writer.WriteAsync(data); break;
                         case HelperFrames.Stderr: await stderr.Writer.WriteAsync(data); break;
                         case HelperFrames.Exit:
-                            var exit = JsonSerializer.Deserialize(data, HelperJson.Default.HelperExit)!;
+                            var exit = Utf8Json.Parse<HelperExit>(data)!;
                             try { stream.Socket.Shutdown(SocketShutdown.Send); }
                             catch (Exception e) when (e is SocketException or ObjectDisposedException) { }
                             return new ContainerExitStatus(exit.ExitCode, exit.Signal);

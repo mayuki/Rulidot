@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using Rulidot.Runtime.Execution;
 
@@ -192,7 +191,7 @@ internal sealed class WasiHost
 
     private int RandomGet(int buf, int len)
     {
-        RandomNumberGenerator.Fill(Mem.GetSpan((uint)buf, len));
+        HostRandom.Fill(Mem.GetSpan((uint)buf, len));
         return ErrnoSuccess;
     }
 

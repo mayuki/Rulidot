@@ -6,6 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <!-- Nullability warnings (CS86xx and the rest of the set) are errors -->
+    <WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>
     <!-- Run on the latest installed runtime (.NET 10 or later) -->
     <RollForward>LatestMajor</RollForward>
     <Authors>Mayuki Sawatari</Authors>

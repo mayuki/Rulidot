@@ -5,8 +5,10 @@
 # Run it after eng/build-kernel.sh, or when Rulidot.Runtime or kernel/cpu has changed and the saved assemblies
 # should be current again (the integration tests TheRepositorysKernelAssemblyIsCurrent,
 # TheRepositorysSmpKernelAssemblyIsCurrent and TheRepositorysKernelAssembliesHoldTheKernelsCpu report stale ones). It refuses
-# a kernel file that is not the one upstream/manifest.json names (kernel.sha256). Commit kernel/ and
-# upstream/manifest.json together.
+# a kernel file that is not the one upstream/manifest.json names (kernel.sha256), and puts nothing into kernel/ that is
+# not saved on the runtime it is to be saved on (eng/kernel-runtime.cs, below). Then it makes the profile of the
+# Native AOT executables again (eng/aot-pgo.mibc, by eng/aot-pgo.cs: about a minute), which is of the code it was
+# counted on and so of these assemblies. Commit kernel/, eng/aot-pgo.mibc and upstream/manifest.json together.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $wasm = Join-Path $root 'kernel/unkernel.wasm'
@@ -17,30 +19,52 @@ if ($have -ne $want) {
     throw "kernel/unkernel.wasm ($have) is not the kernel upstream/manifest.json names ($want): build it with eng/build-kernel.sh (on Linux), which records its hash, or restore the file"
 }
 # On the oldest runtime the project supports (.NET 10): the assembly references the System.Private.CoreLib it is
-# saved on, and one saved on a newer runtime would not load on an older one
+# saved on, and what of a newer one is not in an older one may fail there when the code that uses it is first
+# compiled (an assembly saved on a newer runtime loads on an older one all the same, and the kernel boots)
 $env:DOTNET_ROLL_FORWARD = 'Major'
+# Where dotnet run finds no such runtime, the roll forward runs the CLI on a newer one, and the assemblies saved
+# are for that one, without a word. eng/kernel-runtime.cs, an application of the projects' TargetFramework that
+# dotnet run starts as it starts the CLI, says whether it runs on that .NET before anything is saved, and whether
+# what was saved references that .NET's System.Private.CoreLib before anything is put into kernel/
+$saved = Join-Path ([System.IO.Path]::GetTempPath()) ([System.IO.Path]::GetRandomFileName())
 try {
-    dotnet run --project (Join-Path $root 'src/Rulidot.Cli') -c Release -- --kernel $wasm --save-assembly (Join-Path $root 'kernel/unkernel.cil.dll') --cpu-in-assembly
+    dotnet run --file (Join-Path $root 'eng/kernel-runtime.cs')
+    if ($LASTEXITCODE -ne 0) { throw "the kernel's assemblies would not be saved on the projects' TargetFramework's .NET (above)" }
+    New-Item -ItemType Directory -Path $saved | Out-Null
+    dotnet run --project (Join-Path $root 'src/Rulidot.Cli') -c Release -- --kernel $wasm --save-assembly (Join-Path $saved 'unkernel.cil.dll') --cpu-in-assembly
     if ($LASTEXITCODE -ne 0) { throw "saving the kernel assembly failed ($LASTEXITCODE)" }
-    dotnet run --project (Join-Path $root 'src/Rulidot.Cli') -c Release --no-build -- --kernel $wasm --cpus 2 --save-assembly (Join-Path $root 'kernel/unkernel.smp.cil.dll') --cpu-in-assembly
+    dotnet run --project (Join-Path $root 'src/Rulidot.Cli') -c Release --no-build -- --kernel $wasm --cpus 2 --save-assembly (Join-Path $saved 'unkernel.smp.cil.dll') --cpu-in-assembly
     if ($LASTEXITCODE -ne 0) { throw "saving the SMP kernel's assembly failed ($LASTEXITCODE)" }
     # The kernel's CPU for guest code (kernel/cpu, as the build above laid it beside the application) into each:
     # the kernel and its CPU are one file (ILRepack, a tool of the build alone: .config/dotnet-tools.json)
     $bin = Join-Path $root 'src/Rulidot.Cli/bin/Release/net10.0'
     $last = (dotnet --list-runtimes | Where-Object { $_ -like 'Microsoft.NETCore.App *' } | Select-Object -Last 1) -split ' '
     $runtime = Join-Path $last[2].Trim('[', ']') $last[1]
+    # (ILRepack names the assembly after its output's file without the extension, and the saved assembly is named as
+    # its file, extension and all: so the output is NAME.one, and becomes NAME once it is checked)
+    $names = 'unkernel.cil.dll', 'unkernel.smp.cil.dll'
     Push-Location $root
     try {
         dotnet tool restore
-        foreach ($assembly in 'kernel/unkernel.cil.dll', 'kernel/unkernel.smp.cil.dll') {
-            $path = Join-Path $root $assembly
-            dotnet tool run ilrepack "/out:$path.one" "/lib:$runtime" "/lib:$bin" $path (Join-Path $bin 'Rulidot.Kernel.Cpu.dll') | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "putting the kernel's CPU into $assembly failed ($LASTEXITCODE)" }
-            Move-Item -Force "$path.one" $path
+        foreach ($name in $names) {
+            $out = Join-Path $saved "$name.one"
+            dotnet tool run ilrepack "/out:$out" "/lib:$runtime" "/lib:$bin" (Join-Path $saved $name) (Join-Path $bin 'Rulidot.Kernel.Cpu.dll') | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "putting the kernel's CPU into $name failed ($LASTEXITCODE)" }
         }
     }
     finally { Pop-Location }
+    $merged = $names | ForEach-Object { Join-Path $saved "$_.one" }
+    dotnet run --file (Join-Path $root 'eng/kernel-runtime.cs') -- @merged
+    if ($LASTEXITCODE -ne 0) { throw "the kernel's assemblies are not saved on the projects' TargetFramework's .NET (above): kernel/ is as it was" }
+    foreach ($name in $names) { Move-Item -Force (Join-Path $saved "$name.one") (Join-Path $root "kernel/$name") }
+    # The profile of the Native AOT executables (eng/LinkedKernel.targets), counted on the assemblies just saved: the
+    # workloads run the build that the publish compiles, which links them
+    dotnet run --file (Join-Path $root 'eng/aot-pgo.cs') -c Release
+    if ($LASTEXITCODE -ne 0) {
+        throw "the kernel's assemblies are saved, but the profile of the Native AOT executables is not made again ($LASTEXITCODE): run dotnet run --file eng/aot-pgo.cs -c Release"
+    }
 }
 finally {
     Remove-Item Env:DOTNET_ROLL_FORWARD
+    if (Test-Path $saved) { Remove-Item -Recurse -Force $saved }
 }

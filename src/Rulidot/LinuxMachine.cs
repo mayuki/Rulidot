@@ -358,9 +358,7 @@ public sealed class LinuxMachine : IAsyncDisposable
     public static LinuxMachine Create(LinuxMachineOptions? options = null)
     {
         options ??= new LinuxMachineOptions();
-        // (a process with the kernel linked into it, module and all, needs no file: the name is where one would be)
         string path = options.KernelPath ?? FindKernel()
-            ?? (KernelHost.LinkedModule() is not null ? Path.Combine(AppContext.BaseDirectory, "kernel", "unkernel.wasm") : null)
             ?? throw new FileNotFoundException("unkernel.wasm was not found: set LinuxMachineOptions.KernelPath or RULIDOT_KERNEL, reference the Rulidot.Kernel package (kernel/unkernel.wasm beside the application), or run from the repository (kernel/unkernel.wasm)");
         return new LinuxMachine(path, options);
     }
@@ -370,7 +368,9 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// repository's, or the one the Rulidot.Kernel package lays beside the application) or artifacts/unkernel.wasm in
     /// the current directory or the application directory or any of their parents. Where there is no kernel file but
     /// the kernel's saved assembly (unkernel.cil.dll, which keeps the kernel's module), the kernel file's name
-    /// beside it: a machine of that path runs with the assembly alone (<see cref="IsKernelThere"/>).
+    /// beside it: a machine of that path runs with the assembly alone (<see cref="IsKernelThere"/>). Where there is
+    /// neither and the process has the kernel linked into it with its module (Native AOT), where the file would be
+    /// beside the application: a machine of that path runs the linked kernel as it is.
     /// </summary>
     public static string? FindKernel()
     {
@@ -390,7 +390,7 @@ public sealed class LinuxMachine : IAsyncDisposable
                 }
             }
         }
-        return alone;
+        return alone ?? (KernelHost.LinkedModule() is not null ? Path.Combine(AppContext.BaseDirectory, "kernel", "unkernel.wasm") : null);
     }
 
     /// <summary>
@@ -673,6 +673,23 @@ public sealed class LinuxMachine : IAsyncDisposable
         public static ParsedKernel For(string path, LinuxMachineOptions options)
         {
             bool smp = (options.Restore?.Cpus ?? options.Cpus) > 1;
+            // An application with the kernel linked in (Native AOT) runs a machine of more than one CPU on the SMP
+            // kernel linked beside it (eng/update-kernel saves the two of one kernel file): where the kernel file, or
+            // the lack of one, is the linked kernel's, as the UP kernel's parse tells
+            if (smp && !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported && KernelHost.LinkedModule() is { } linked)
+            {
+                var up = For(path, options, smp: false);
+                if (!ReferenceEquals(up.Module, linked)
+                    && Rulidot.Runtime.Compilation.WasmCompiler.GetIdentity(up.Module).PieceDigests != Rulidot.Runtime.Compilation.WasmCompiler.GetIdentity(linked).PieceDigests)
+                    throw new InvalidDataException($"{path} is not the kernel that is linked into this application, which runs that kernel only");
+                return new ParsedKernel(KernelHost.LinkedSmpModule()
+                    ?? throw new NotSupportedException("this application has its kernel linked in (Native AOT) and no SMP kernel beside it: it runs machines of one CPU"), true, [], []);
+            }
+            return For(path, options, smp);
+        }
+
+        private static ParsedKernel For(string path, LinuxMachineOptions options, bool smp)
+        {
             // What identifies the file's kernel is noted where the precompiled kernels are, for a process that was
             // asked for one of those or that runs the kernel linked into it: the others compile or load for longer
             // than hashing the file takes, and keep nothing where nobody asked them to

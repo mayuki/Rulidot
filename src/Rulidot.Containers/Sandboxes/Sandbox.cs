@@ -62,16 +62,35 @@ internal static class SandboxDefaults
 
 /// <summary>
 /// A container's Linux machine: the bundled kernel on its base root (<c>kw.root=base</c>), the container's disk at
-/// <c>/data</c>, a user-mode network of its own, and the shell agent (<c>Agent/agent.sh</c>) that makes the
-/// container's root at <c>/data/rootfs</c> (the image's layers under an overlay, or unpacked there) and runs the
-/// container's processes in namespaces with that root.
+/// <c>/data</c>, a user-mode network of its own, and the agent that makes the container's root at <c>/data/rootfs</c>
+/// (the image's layers under an overlay, or unpacked there) and runs the container's processes in namespaces with
+/// that root: rulidoc, rulidot-container (the c is runc's), the low-level part of the container runtime, a program
+/// of the guest's (<c>Agent/rulidoc.c</c>), and <c>Agent/agent.sh</c> for what goes by tar.
 /// </summary>
+/// <remarks>
+/// What the agent does before the container's process starts (the disks mounted, the hosts written, the mounts
+/// listed, the root made) is collected as it is asked for (<see cref="SetupAsync"/>, <see cref="MountAsync"/>, the
+/// disks of <see cref="BootAsync"/>) and done in one call of the agent when the root is asked for
+/// (<see cref="PrepareRootAsync"/>): every call is a process that the host starts in the guest, a millisecond and
+/// more in a machine that has just been resumed.
+/// </remarks>
 internal sealed class Sandbox : IAsyncDisposable
 {
     private const string Busybox = "/bin/busybox";
     private const string AgentPath = "/run/kw-ctr/agent";
+    private const string Rulidoc = "/run/kw-ctr/rulidoc";
     private const string VolumeLabel = "kwvol";
-    private static readonly Lazy<(string Agent, string Exec)> Scripts = new(() => (ReadScript("agent.sh"), ReadScript("exec.sh")));
+    private static readonly Lazy<(string Agent, byte[] Rulidoc)> Scripts = new(() => (ReadScript("agent.sh"), ReadResource("rulidoc")));
+
+    // What PrepareRootAsync does in one call of the agent, collected as it is asked for: the container's disk to
+    // mount (a machine resumed from a template), its volumes' disks, the setup and the mounts
+    private string? _dataDevice;
+    private readonly List<(string Device, int Index, bool Fresh, string Name)> _volumes = [];
+    private (string Hostname, string? Address, IReadOnlyList<string> ExtraHosts)? _setup;
+    private string? _mountLines;
+    private bool _prepared;
+    // The disks that are made beside the machine (DeferredDisk): what failed in making one is the start's failure
+    private readonly List<Task> _making = [];
 
     private readonly LinuxMachine _machine;
     private readonly NetStack _network;
@@ -196,15 +215,13 @@ internal sealed class Sandbox : IAsyncDisposable
             }
             sandbox ??= await StartAsync(kernel, options, [.. disks], layers, template: null, cancellationToken);
             StartTrace.Mark("sandbox: agent ready");
-            // (the disk is there by now: the agent has mounted it. What failed in making it is this start's failure)
-            // The volumes' disks, mounted in the machine (the container's init binds them into its root)
+            // The volumes' disks, to be mounted in the machine (the container's init binds them into its root), and
+            // the disks still being made, which the agent's mounting them waits for
             for (int i = 0; i < fresh.Length; i++)
-                ThrowIfFailed(await sandbox.AgentAsync(["volume", $"/dev/wd{(char)('b' + i)}", i.ToString(), fresh[i] ? "1" : "0"], cancellationToken: cancellationToken),
-                    $"mounting volume {Path.GetFileName(Path.GetDirectoryName(options.Volumes[i]))}");
-            // (the disks are there by now: the agent has mounted them. What failed in making one is this start's failure)
-            if (making is not null) await making;
+                sandbox._volumes.Add(($"/dev/wd{(char)('b' + i)}", i, fresh[i], Path.GetFileName(Path.GetDirectoryName(options.Volumes[i])) ?? i.ToString()));
+            if (making is not null) sandbox._making.Add(making);
             foreach (var volume in makingVolumes)
-                if (volume is not null) await volume;
+                if (volume is not null) sandbox._making.Add(volume);
             return sandbox;
         }
         catch
@@ -268,8 +285,10 @@ internal sealed class Sandbox : IAsyncDisposable
             StartTrace.Mark("sandbox: machine created");
             await machine.StartAsync(cancellationToken);
             StartTrace.Mark("sandbox: machine started");
+            // (a machine resumed from a template booted without the container's disk: the agent mounts it, as the
+            // base's init does at a boot)
             if (template is null) await InstallAgentAsync(machine, cancellationToken);
-            else ThrowIfFailed(await sandbox.AgentAsync(["data", "/dev/wda"], cancellationToken: cancellationToken), "mounting the container's disk");
+            else sandbox._dataDevice = "/dev/wda";
             return sandbox;
         }
         catch
@@ -290,8 +309,7 @@ internal sealed class Sandbox : IAsyncDisposable
     /// <summary>The template of a sandbox with disks of these shapes, being read or made (<see cref="SandboxTemplates.GetAsync"/>), and its key.</summary>
     private static (string Key, Task<KernelSnapshot> Template) TemplateOf(SandboxTemplates templates, string kernel, SandboxOptions options, IBlockDevice[] shapes)
     {
-        var (agent, exec) = Scripts.Value;
-        string key = SandboxTemplates.Key(kernel, options.MemoryMiB, options.Cpus, shapes, agent + "\0" + exec);
+        string key = SandboxTemplates.Key(kernel, options.MemoryMiB, options.Cpus, shapes);
         return (key, templates.GetAsync(key, () => MakeTemplateAsync(kernel, options, shapes)));
     }
 
@@ -339,17 +357,35 @@ internal sealed class Sandbox : IAsyncDisposable
         await using var machine = LinuxMachine.Create(MachineOptions(kernel, options, placeholders, network, template: null));
         await machine.StartAsync(CancellationToken.None);
         await InstallAgentAsync(machine, CancellationToken.None);
-        return await machine.SnapshotAsync(new SnapshotOptions { Stop = true });
+        // A machine of more than one CPU runs on after the snapshot, until a program has run in it, and is stopped then
+        // as any machine is. Stopped at the consistent point, or as soon as the kernel lets its other CPUs go on, they
+        // wait in a loop that its tear-down does not end, which gives up after 10 s with them spinning (a first
+        // container of the shape took that much longer, and an application with the kernel linked in, which has
+        // its one SMP kernel back only from a machine taken apart, could not resume the template). The snapshot is
+        // the same: it is taken at the consistent point either way, and the template's file caches are dropped (its
+        // disks are placeholders)
+        var snapshot = await machine.SnapshotAsync(new SnapshotOptions { Stop = options.Cpus <= 1 });
+        if (options.Cpus > 1) await machine.ExecuteAsync(Busybox, ["true"], Root());
+        return snapshot;
     }
 
     private static async Task InstallAgentAsync(LinuxMachine machine, CancellationToken cancellationToken)
     {
-        var (agent, exec) = Scripts.Value;
+        var (agent, rulidoc) = Scripts.Value;
         var result = await machine.ExecuteAsync(Busybox, ["sh", "-c", "mkdir -p /run/kw-ctr && cat > /run/kw-ctr/agent"],
             Root(Encoding.UTF8.GetBytes(agent), TimeSpan.FromMinutes(2)), cancellationToken);
         ThrowIfFailed(result, "installing the agent");
-        result = await machine.ExecuteAsync(Busybox, ["sh", "-c", "cat > /run/kw-ctr/exec.sh"], Root(Encoding.UTF8.GetBytes(exec)), cancellationToken);
+        result = await machine.ExecuteAsync(Busybox, ["sh", "-c", $"cat > {Rulidoc}.new && chmod 755 {Rulidoc}.new && mv {Rulidoc}.new {Rulidoc}"], Root(rulidoc), cancellationToken);
         ThrowIfFailed(result, "installing the agent");
+    }
+
+    private static byte[] ReadResource(string name)
+    {
+        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("agent/" + name)
+            ?? throw new InvalidOperationException($"the agent's {name} is not in the assembly");
+        var bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        return bytes;
     }
 
     private static string ReadScript(string name)
@@ -379,8 +415,8 @@ internal sealed class Sandbox : IAsyncDisposable
     /// </summary>
     public async Task SetupAsync(string hostname, IReadOnlyList<string> extraHosts, string? address, CancellationToken cancellationToken)
     {
-        string hosts = string.Concat(extraHosts.Select(h => h + "\n"));
-        ThrowIfFailed(await AgentAsync(["setup", hostname, address ?? ""], Encoding.UTF8.GetBytes(hosts), cancellationToken), "setting the container up");
+        _setup = (hostname, address, [.. extraHosts]);
+        if (_prepared) await PrepareAsync(root: null, cancellationToken);
     }
 
     /// <summary>
@@ -412,7 +448,57 @@ internal sealed class Sandbox : IAsyncDisposable
                     break;
             }
         }
-        ThrowIfFailed(await AgentAsync(["mounts"], Encoding.UTF8.GetBytes(lines.ToString()), cancellationToken), "writing the container's mounts");
+        _mountLines = lines.ToString();
+        if (_prepared) await PrepareAsync(root: null, cancellationToken);
+    }
+
+    /// <summary>
+    /// What was collected for the agent (the container's disk, the volumes' disks, the setup, the mounts) and the
+    /// root's step, in one call of the agent (<c>rulidoc prepare</c>); what it said of the root.
+    /// </summary>
+    private async Task<string> PrepareAsync(string? root, CancellationToken cancellationToken)
+    {
+        var steps = new StringBuilder();
+        if (_dataDevice is { } data) steps.Append($"data\t{data}\n");
+        foreach (var (device, index, fresh, _) in _volumes) steps.Append($"volume\t{device}\t{index}\t{(fresh ? 1 : 0)}\n");
+        if (_setup is var (hostname, address, extraHosts))
+        {
+            steps.Append($"setup\t{hostname}\t{address}\n");
+            foreach (string line in extraHosts) steps.Append($"host\t{line.ReplaceLineEndings(" ")}\n");
+        }
+        if (_mountLines is { } mounts)
+            foreach (string line in mounts.Split('\n', StringSplitOptions.RemoveEmptyEntries)) steps.Append($"mount\t{line}\n");
+        if (root is not null) steps.Append(root).Append('\n');
+        _dataDevice = null;
+        _volumes.Clear();
+        _setup = null;
+        _mountLines = null;
+        _prepared = true;
+        GuestExecResult result;
+        try
+        {
+            result = await _machine.ExecuteAsync(Rulidoc, ["prepare"], Root(Encoding.UTF8.GetBytes(steps.ToString()), TimeSpan.FromMinutes(2)), cancellationToken);
+        }
+        finally
+        {
+            // (the disks are there by now, the agent having mounted them, or their making failed, which is what failed)
+            var making = _making.ToArray();
+            _making.Clear();
+            foreach (var task in making) await task;
+        }
+        StartTrace.Mark("sandbox: prepared");
+        if (result.ExitCode == 0) return result.StandardOutput.Trim();
+        string detail = result.StandardError.Trim();
+        string what = result.ExitCode switch
+        {
+            10 => "mounting the container's disk",
+            11 => "mounting a volume",
+            12 => "setting the container up",
+            13 => "writing the container's mounts",
+            14 => "mounting the image's layers",
+            _ => "preparing the container",
+        };
+        throw new ContainerException($"{what} failed (exit code {result.ExitCode}){(detail.Length > 0 ? ": " + detail : "")}");
     }
 
     /// <summary>Extracts a tar into a directory of the container's root (the container not running: its root at <c>/data/rootfs</c>).</summary>
@@ -465,14 +551,15 @@ internal sealed class Sandbox : IAsyncDisposable
     /// <returns>Whether the root was made now (not the disk's from before).</returns>
     public async Task<bool> PrepareRootAsync(ImageService images, ContainerImage image, CancellationToken cancellationToken)
     {
-        var ready = await AgentAsync(["ready", image.Id], cancellationToken: cancellationToken);
-        if (ready.ExitCode == 0) return false;
-        if (_layers is var (device, offsets))
+        string root = _layers is var (device, offsets) ? $"root\t{image.Id}\t{device}\t{string.Join('\t', offsets)}" : $"root\t{image.Id}";
+        switch (await PrepareAsync(root, cancellationToken))
         {
-            ThrowIfFailed(await AgentAsync(["layers", device, .. offsets.Select(o => o.ToString())], cancellationToken: cancellationToken), "mounting the image's layers");
-            return ready.ExitCode != 4;
+            case "kept": return false;
+            case "made": return true;
+            case "no-layers": throw new ContainerException("the container's root is its image's layers, which its machine does not have");
+            case "unpack": break;
+            case var other: throw new ContainerException($"preparing the container's root: the agent said \"{other}\"");
         }
-        if (ready.ExitCode == 4) throw new ContainerException("the container's root is its image's layers, which its machine does not have");
         foreach (var layer in image.Layers)
         {
             // OCI whiteouts: what the layer removes from those below goes before it is unpacked, the whiteout files after
@@ -563,10 +650,10 @@ internal sealed class Sandbox : IAsyncDisposable
     public async Task<GuestProcess> StartAsync(string hostname, ExecSpec exec, GuestTerminal? terminal, CancellationToken cancellationToken)
     {
         if (Main is not null) throw new InvalidOperationException("the container's main process has started already");
-        Main = await _machine.SpawnAsync(Busybox, ["sh", AgentPath, "start", hostname, .. exec.ToArguments()], Root() with { Timeout = null, Terminal = terminal }, cancellationToken);
-        // Started once its init is in the container's root (after its mounts, and a new volume's copy-up), as
+        Main = await _machine.SpawnAsync(Rulidoc, ["start", hostname, .. exec.ToArguments()], Root() with { Timeout = null, Terminal = terminal }, cancellationToken);
+        // Started once its init runs the container's command (after its mounts, and a new volume's copy-up), as
         // docker start returns once exec can run in it; not if it ended before
-        var init = await AgentAsync(["init-pid", Main.Pid.ToString()], cancellationToken: cancellationToken, timeout: TimeSpan.FromMinutes(10));
+        var init = await _machine.ExecuteAsync(Rulidoc, ["init-pid", Main.Pid.ToString()], Root(timeout: TimeSpan.FromMinutes(10)), cancellationToken);
         if (init.ExitCode == 0 && int.TryParse(init.StandardOutput.Trim(), out int pid)) InitPid = pid;
         return Main;
     }
@@ -575,7 +662,7 @@ internal sealed class Sandbox : IAsyncDisposable
     public Task<GuestProcess> ExecAsync(ExecSpec exec, GuestTerminal? terminal, CancellationToken cancellationToken)
     {
         if (InitPid is not { } pid) throw new ContainerException("the container is not running");
-        return _machine.SpawnAsync(Busybox, ["sh", AgentPath, "exec", pid.ToString(), .. exec.ToArguments()], Root() with { Timeout = null, Terminal = terminal }, cancellationToken);
+        return _machine.SpawnAsync(Rulidoc, ["exec", pid.ToString(), .. exec.ToArguments()], Root() with { Timeout = null, Terminal = terminal }, cancellationToken);
     }
 
     /// <summary>Sends a signal to the container's init.</summary>
@@ -586,7 +673,7 @@ internal sealed class Sandbox : IAsyncDisposable
         GuestExecResult result;
         try
         {
-            result = await AgentAsync(["signal", name.ToUpperInvariant(), pid.ToString()], cancellationToken: cancellationToken);
+            result = await _machine.ExecuteAsync(Rulidoc, ["signal", name.ToUpperInvariant(), pid.ToString()], Root(), cancellationToken);
         }
         catch (Exception e) when (e is GuestProcessException or InvalidOperationException or ObjectDisposedException
             && (Main.Exited.IsCompleted || _machine.State != LinuxMachineState.Running))

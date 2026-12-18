@@ -139,9 +139,9 @@ Rulidot.Host   SoundDevice (new): the imports, state, counters; never blocks, ne
 
 `SoundDevice` is a device of `KernelHost` like `NetDevice` and `ShmDevice`: made in the constructor from
 `KernelOptions.Sound` (null: none), its methods bound in `KernelHost`'s import table next to the others, and the
-`wasm_driver_sound_*` imports taken out of the stubs (the host fills every import it does not implement with
-`ImportStubs`: `-ENODEV` for a `wasm_driver_*_init` probe, a trap for the four others, which a kernel without a card
-never calls).
+`wasm_driver_sound_*` imports taken out of the stubs (the host fills every import it does not implement with the
+generated binding's stubs, `WasmImports.AddConstant` and `AddTrap`: `-ENODEV` for a `wasm_driver_*_init` probe, a
+trap for the four others, which a kernel without a card never calls).
 
 ```csharp
 imports.AddFunction(M, "wasm_driver_sound_init", new Func<long>(_sound.Init));

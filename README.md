@@ -10,7 +10,7 @@
 # Rulidot
 
 **Run Linux — and Dockerless OCI containers — natively on .NET.**  
-No Docker. No WSL. No native runtime. No hypervisor required.
+No Docker. No WSL. No native runtime. No hypervisor required. It runs anywhere .NET runs including Windows, macOS, and Linux.
 
 Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/pithings/unkernel) straight to CIL on CoreCLR and runs AArch64 Linux user space (Alpine, Debian, BusyBox, or OCI container images) through a custom C# CPU engine (`kernel/cpu`) that translates AArch64 instructions directly to x64/ARM64 machine code — or CIL on any other host.
 
@@ -23,6 +23,10 @@ Welcome to Alpine Linux v3.24 on unkernel (aarch64)
 ~ ⇒ uname -a
 Linux unkernel 7.3.8-rulidot-gf23d7e64f8d0 #f4f23b1ef649 Thu Dec 10 17:13:54 UTC 2026 aarch64 Linux
 ```
+```text
+C:\>dnx rulic run -it --rm busybox uname -a
+Linux fb9a1de38536 7.3.8-rulidot-0.1.0-ga3e7a9dc4e16 #7ed72b0b7aa0 Mon Dec 14 05:51:58 UTC 2026 aarch64 GNU/Linux
+```
 
 ![Chromium (Debian arm64) and foot running as native windows via Rulidot Desktop on Windows](docs/images/desktop-chromium.png)
 
@@ -33,15 +37,13 @@ Linux unkernel 7.3.8-rulidot-gf23d7e64f8d0 #f4f23b1ef649 Thu Dec 10 17:13:54 UTC
 - **Dockerless Aspire & Testcontainers** — Runs `linux/arm64` OCI containers in template-restored micro-VMs with shared `erofs` layers and a built-in Docker Engine API 1.48 server.
 - **Programmable Linux from C#** — Mount Plan 9-style C# file systems, expose C# methods as guest executables, serve custom `/dev/*` devices, forward ports, and snapshot/restore live VMs.
 - **SMP & host memory reclamation** — Up to 16 guest CPUs, guarded memory, and `virtio_balloon` free page reporting to return freed memory to the host OS.
-- **Real workloads, CLI to GUI** — Runs .NET (CoreCLR, Native AOT, ASP.NET Core, SDK), Node.js, PostgreSQL, Redis, nginx, and Wayland GUI apps (GTK 3, `foot`, Chromium) on Windows, Linux, and macOS.
-
----
+- **Real workloads, CLI to GUI** — Runs .NET (CoreCLR, Native AOT, ASP.NET Core, SDK), Node.js, PostgreSQL, Redis, nginx, and Wayland GUI apps (GTK 3, `foot`, Chromium) on Windows, Linux, and macOS. (GUI support is currently experimental.)
 
 ## Quick Start
 
 ### 1. Boot Linux from the terminal (`rulidot`)
 
-Install as a global .NET tool (requires .NET 10 SDK+), download a standalone single-file binary from [GitHub Releases](https://github.com/mayuki/Rulidot/releases), or run from source:
+Install as a global .NET tool (requires .NET 10 SDK+; a Native AOT executable with the kernel linked in on Linux x64/Arm64, macOS Apple silicon and Windows x64/Arm64, framework-dependent elsewhere), download a standalone Native AOT binary from [GitHub Releases](https://github.com/mayuki/Rulidot/releases), or run from source:
 
 ```bash
 dotnet tool install -g Rulidot.Cli
@@ -54,6 +56,22 @@ From a clone of this repository: `dotnet run --project src/Rulidot.Cli -c Releas
 See the full [CLI Reference](docs/cli.md) for all options, snapshots, and running .NET apps inside the guest.
 
 ### 2. Run Containers Without Docker (`rulic`, Aspire & Testcontainers)
+
+#### Docker-like CLI & Engine API Daemon (`rulic`)
+
+```bash
+# Run directly without installing (.NET 10+):
+dnx rulic -- run --rm -it alpine
+
+# Or install globally:
+dotnet tool install -g rulic
+rulic run --rm -it alpine
+rulic run -d --name cache -p 6379:6379 --health-cmd 'redis-cli ping' redis:7-alpine
+rulic exec cache redis-cli ping
+
+# Expose a Docker Engine API 1.48 socket for the standard `docker` CLI:
+rulic daemon &
+```
 
 #### Aspire — one line, zero Docker
 
@@ -85,22 +103,6 @@ Reference `Rulidot.Testcontainers` from your test project; a generated module in
 ```csharp
 await using var postgres = new PostgreSqlBuilder("postgres:17-alpine").Build();
 await postgres.StartAsync(); // runs on Rulidot; set RULIDOT_TESTCONTAINERS=false for Docker
-```
-
-#### Docker-like CLI & Engine API Daemon (`rulic`)
-
-```bash
-# Run directly without installing (.NET 10+):
-dnx rulic -- run --rm -it alpine
-
-# Or install globally:
-dotnet tool install -g rulic
-rulic run --rm -it alpine
-rulic run -d --name cache -p 6379:6379 --health-cmd 'redis-cli ping' redis:7-alpine
-rulic exec cache redis-cli ping
-
-# Expose a Docker Engine API 1.48 socket for the standard `docker` CLI:
-rulic daemon &
 ```
 
 See [Containers, Aspire & Testcontainers](docs/containers-guide.md) for volumes, networks, `cp`, daemon usage, and the `ContainerEngine` .NET API.
@@ -144,7 +146,7 @@ using var forward = machine.ForwardPort(8080, 80);
 
 See [Using Rulidot as a .NET Library](docs/library.md) for streaming processes, managed file systems, managed `/dev/*` devices, snapshots, and tuning.
 
-### 4. Linux GUI Apps (Windows, Linux & macOS)
+### 4. Linux GUI Apps (Windows, Linux & macOS) - Experimental
 
 ```bash
 # Windows, Linux or macOS (Avalonia)
@@ -158,7 +160,14 @@ dotnet run --project src/Rulidot.Desktop.Windows -c Release -- \
 
 Each Linux app window opens as a native window via Rulidot's C# Wayland compositor, with optional host GPU 3D acceleration through `virglrenderer` on Windows. See [Linux GUI Apps](docs/desktop.md).
 
----
+## Performance
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/perf/benchmark-dark.svg">
+  <img alt="Rulidot vs go-linux vs cs-linux on one x64 host: an Alpine container's start-up from the CLI, the .NET SDK's new, restore and build, and Redis SET throughput, each sorted best first" src="docs/perf/benchmark-light.svg">
+</picture>
+
+Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` images: an Alpine container started from the CLI, the .NET SDK creating and building a console app, and Redis's SET throughput. Each is a single run; every number measured, the method, and the script that draws this chart are in [docs/perf](docs/perf/README.md).
 
 ## Feature Matrix
 
@@ -186,8 +195,6 @@ Each Linux app window opens as a native window via Rulidot's C# Wayland composit
 | | Aspire (`Rulidot.Aspire.Hosting`) | ✅ Supported | In-process Dockerless `UseRulidotContainers()` with bundled Native AOT `docker` shim (`linux/arm64` images; container tunnel off) |
 | | Testcontainers (`Rulidot.Testcontainers`) | ✅ Supported | In-process auto-start module initializer with zero test changes (`linux/arm64` images; Testcontainers 4.14+) |
 
----
-
 ## Packages
 
 | Package | Description | License |
@@ -204,8 +211,6 @@ Each Linux app window opens as a native window via Rulidot's C# Wayland composit
 | `Rulidot.Cli` | `rulidot` global .NET tool (bundles the kernel) | MIT + GPL-2.0 |
 | `rulic` | `rulic` global .NET tool (bundles the kernel) | MIT + GPL-2.0 |
 
----
-
 ## Documentation
 
 ### User Guides
@@ -216,7 +221,7 @@ Each Linux app window opens as a native window via Rulidot's C# Wayland composit
 | [Containers, Aspire & Testcontainers](docs/containers-guide.md) | `rulic` CLI, `rulic daemon`, Aspire, Testcontainers, and `ContainerEngine` .NET API |
 | [Using Rulidot as a .NET Library](docs/library.md) | `LinuxMachine`, processes, mounts, managed file systems, host commands, managed devices, snapshots, tuning |
 | [Linux GUI Apps](docs/desktop.md) | `Rulidot.Desktop.Avalonia` (Windows, Linux, macOS), `Rulidot.Desktop.Windows` (WPF), options, and 3D OpenGL setup |
-| [Building, Testing & Packaging](docs/development.md) | Repository layout, running tests, rebuilding/updating the kernel, NuGet packing, and single-file releases |
+| [Building, Testing & Packaging](docs/development.md) | Repository layout, running tests, rebuilding/updating the kernel, NuGet packing, and Native AOT releases |
 
 ### Architecture & Deep Dives
 
@@ -233,14 +238,10 @@ Each Linux app window opens as a native window via Rulidot's C# Wayland composit
 | [Process Starts & System Calls](docs/process-start-performance.md) | Profiling and optimizing process creation, syscalls, and task hand-overs on the CPU engine |
 | [Kernel Source & Build](kernel/SOURCE.md) | Upstream `unkernel` pinning, patches, GPL-2.0 source, and kernel build steps |
 
----
-
 ## Requirements
 
 - **.NET 10 SDK or later** (not required when using the standalone single-file `rulidot` / `rulic` binaries from [GitHub Releases](https://github.com/mayuki/Rulidot/releases)).
 - Optional: `eng/fetch-virglrenderer.ps1` for host-GPU 3D OpenGL acceleration on Windows. See the [Feature Matrix](#feature-matrix) above for current platform and feature support.
-
----
 
 ## License
 

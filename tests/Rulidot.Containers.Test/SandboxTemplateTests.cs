@@ -102,6 +102,29 @@ public sealed class SandboxTemplateTests : IAsyncLifetime
         Assert.Equal((0, 1), (other.Containers.Templates!.Made, other.Containers.Templates.Resumed));
     }
 
+    /// <summary>
+    /// A container of two CPUs has a template of its own, and the machine that made it is taken apart at once: stopped
+    /// at the snapshot's consistent point, its other CPUs spun in a wait that its tear-down did not end, which gave up
+    /// after 10 s (<c>KernelHost.DefaultTearDownTimeout</c>), and the first container of the shape waited for that.
+    /// </summary>
+    [Fact]
+    public async Task AContainerOfTwoCpusHasATemplateMadeWithoutWaitingForItsMachine()
+    {
+        var engine = await OpenAsync();
+        var templates = engine.Containers.Templates!;
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        // (the CPUs the kernel has brought up; the image has no nproc)
+        ContainerSpec cpus = new() { Image = Image, Cpus = 2, Command = ["sh", "-c", "grep -c ^processor /proc/cpuinfo"] };
+        var first = await RunAsync(engine, cpus);
+        var took = started.Elapsed;
+        Assert.SkipWhen(first.Output == "1\n", "the kernel file carries no SMP kernel");
+        Assert.Equal((0, "2\n"), first);
+        Assert.Equal((1, 1), (templates.Made, templates.Resumed));
+        Assert.True(took < TimeSpan.FromSeconds(10), $"the first container of two CPUs took {took.TotalSeconds:F1} s");
+        Assert.Equal((0, "2\n"), await RunAsync(engine, cpus));
+        Assert.Equal((1, 2), (templates.Made, templates.Resumed));
+    }
+
     [Fact]
     public async Task AnotherShapeHasATemplateOfItsOwn()
     {
