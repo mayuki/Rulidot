@@ -5,8 +5,9 @@
 # Run it after eng/build-kernel.sh, or when Rulidot.Runtime or kernel/cpu has changed and the saved assemblies
 # should be current again (the integration tests TheRepositorysKernelAssemblyIsCurrent,
 # TheRepositorysSmpKernelAssemblyIsCurrent and TheRepositorysKernelAssembliesHoldTheKernelsCpu report stale ones). It refuses
-# a kernel file that is not the one upstream/manifest.json names (kernel.sha256). Commit kernel/ and
-# upstream/manifest.json together.
+# a kernel file that is not the one upstream/manifest.json names (kernel.sha256). Then it makes the profile of the
+# Native AOT executables again (eng/aot-pgo.mibc, by eng/aot-pgo.cs: about a minute), which is of the code it was
+# counted on and so of these assemblies. Commit kernel/, eng/aot-pgo.mibc and upstream/manifest.json together.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $wasm = Join-Path $root 'kernel/unkernel.wasm'
@@ -40,6 +41,12 @@ try {
         }
     }
     finally { Pop-Location }
+    # The profile of the Native AOT executables (eng/LinkedKernel.targets), counted on the assemblies just saved: the
+    # workloads run the build that the publish compiles, which links them
+    dotnet run --file (Join-Path $root 'eng/aot-pgo.cs') -c Release
+    if ($LASTEXITCODE -ne 0) {
+        throw "the kernel's assemblies are saved, but the profile of the Native AOT executables is not made again ($LASTEXITCODE): run dotnet run --file eng/aot-pgo.cs -c Release"
+    }
 }
 finally {
     Remove-Item Env:DOTNET_ROLL_FORWARD

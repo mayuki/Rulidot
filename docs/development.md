@@ -83,7 +83,7 @@ eng/update-kernel.sh
 eng/update-kernel.ps1
 ```
 
-The Native AOT executables (`eng/aot`, `eng/aot-rulic`) are compiled with a profile of the code they run (`eng/aot-pgo.mibc`, static PGO; see [Architecture](architecture.md), The profile of the linked kernel). It is of the code as it was when it was counted: after the saved assemblies are updated, or the host's code has changed much, make it again (tried on Linux x64; it installs `dotnet-pgo` from the .NET team's public feed once, under `artifacts/aot-pgo`):
+The script then makes the profile that the Native AOT executables (`eng/aot`, `eng/aot-rulic`) are compiled with again (`eng/aot-pgo.mibc`, static PGO; see [Architecture](architecture.md), The profile of the linked kernel), about a minute more: it is of the code it was counted on, and so of the assemblies just saved. Commit it with them. It installs `dotnet-pgo` from the .NET team's public feed once, under `artifacts/aot-pgo` (tried on Linux x64). When only the host's code has changed much, make the profile alone:
 
 ```bash
 dotnet run --file eng/aot-pgo.cs -c Release

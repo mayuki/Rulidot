@@ -1772,7 +1772,8 @@ CPUs up once init has idled, and the shell's server answers once they are all on
 process, on the runtime's JIT), Testcontainers and Aspire through the daemon, arm64, Windows, macOS.
 
 **The profile of the linked kernel** (static PGO: `eng/aot-pgo.mibc`, which `eng/LinkedKernel.targets` gives the
-compiler, so both executables have it; `eng/aot-pgo.cs` makes it; `-p:RulidotAotPgo=false` leaves it out). Code
+compiler, so both executables have it; `eng/aot-pgo.cs` makes it, and `eng/update-kernel` runs that once it has
+saved the kernel's assemblies; `-p:RulidotAotPgo=false` leaves it out). Code
 compiled ahead of time is compiled once, from its IL alone: what the runtime's tiers learn as a process runs (the
 counts of dynamic PGO, by which the last tier lays out blocks, inlines and guesses the targets of calls) is not
 there to learn. A profile gives the compiler those counts from a run of the same IL where a JIT counts them: the

@@ -6,8 +6,9 @@
 # Run it after eng/build-kernel.sh, or when Rulidot.Runtime or kernel/cpu has changed and the saved assemblies
 # should be current again (the integration tests TheRepositorysKernelAssemblyIsCurrent,
 # TheRepositorysSmpKernelAssemblyIsCurrent and TheRepositorysKernelAssembliesHoldTheKernelsCpu report stale ones). It refuses
-# a kernel file that is not the one upstream/manifest.json names (kernel.sha256). Commit kernel/ and
-# upstream/manifest.json together.
+# a kernel file that is not the one upstream/manifest.json names (kernel.sha256). Then it makes the profile of the
+# Native AOT executables again (eng/aot-pgo.mibc, by eng/aot-pgo.cs: about a minute), which is of the code it was
+# counted on and so of these assemblies. Commit kernel/, eng/aot-pgo.mibc and upstream/manifest.json together.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 wasm="$root/kernel/unkernel.wasm"
@@ -32,3 +33,10 @@ for assembly in "$root/kernel/unkernel.cil.dll" "$root/kernel/unkernel.smp.cil.d
   (cd "$root" && dotnet tool run ilrepack "/out:$assembly.one" "/lib:$runtime" "/lib:$bin" "$assembly" "$bin/Rulidot.Kernel.Cpu.dll") > /dev/null
   mv "$assembly.one" "$assembly"
 done
+# The profile of the Native AOT executables (eng/LinkedKernel.targets), counted on the assemblies just saved: the
+# workloads run the build that the publish compiles, which links them
+if ! dotnet run --file "$root/eng/aot-pgo.cs" -c Release; then
+  echo "the kernel's assemblies are saved, but the profile of the Native AOT executables is not made again: run" >&2
+  echo "  dotnet run --file eng/aot-pgo.cs -c Release" >&2
+  exit 1
+fi

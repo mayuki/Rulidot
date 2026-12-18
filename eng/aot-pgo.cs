@@ -7,6 +7,9 @@
 //
 //   dotnet run --file eng/aot-pgo.cs -c Release [-- --out FILE] [--work DIR] [--dotnet-pgo PATH] [--only NAME,...]
 //
+// eng/update-kernel runs it once it has saved the kernel's assemblies, since the profile is of the code it was
+// counted on; run it alone when the host's code has changed much.
+//
 // A Native AOT executable has no JIT to compile its code again by what it does: the runtime's tiers, with their
 // profile (dynamic PGO), are not there, and the compiler knows of a method only its IL. So the same IL runs first
 // where there is a JIT: the build that the publish compiles (dotnet build eng/aot -r RID --self-contained: the

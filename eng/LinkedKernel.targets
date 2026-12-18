@@ -53,9 +53,10 @@
     The profile of what the code does (static PGO): eng/aot-pgo.mibc, which eng/aot-pgo.cs makes from workloads run
     by the same build where the runtime's JIT counts (docs/architecture.md, Start-up: The profile of the linked
     kernel). The compiler lays out and inlines by it as the JIT's last tier does by its own counts, which an
-    executable without a JIT has no other way to. Made again when the kernel's saved assemblies or the host's code
-    change much: a method whose IL is no longer the one counted gets less of it, or none, and nothing is wrong for
-    it, only slower. -p:RulidotAotPgo=false leaves it out; -p:RulidotAotPgoFile=FILE names another.
+    executable without a JIT has no other way to. eng/update-kernel makes it again whenever it saves the kernel's
+    assemblies, and eng/aot-pgo.cs alone when the host's code has changed much: a method whose IL is no longer the
+    one counted gets less of it, or none, and nothing is wrong for it, only slower. -p:RulidotAotPgo=false leaves
+    it out; -p:RulidotAotPgoFile=FILE names another.
   -->
   <PropertyGroup>
     <RulidotAotPgo Condition="'$(RulidotAotPgo)' == ''">true</RulidotAotPgo>
