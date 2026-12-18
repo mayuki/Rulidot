@@ -19,6 +19,17 @@ if ($have -ne $want) {
 }
 # On the oldest runtime the project supports (.NET 10): the assembly references the System.Private.CoreLib it is
 # saved on, and one saved on a newer runtime would not load on an older one
+# Where that runtime is not installed, the roll forward runs the CLI on a newer one, and the assemblies saved are
+# for that one, without a word: refused here instead, before anything is saved. Its version is the TargetFramework
+# of Directory.Build.props, and it is looked for where dotnet looks (dotnet --list-runtimes)
+$props = Get-Content (Join-Path $root 'Directory.Build.props') -Raw
+if ($props -notmatch '<TargetFramework>net(\d+)\.\d+</TargetFramework>') {
+    throw "no TargetFramework of the form netN.M in Directory.Build.props: the runtime to save on is not known"
+}
+$major = $Matches[1]
+if (-not (dotnet --list-runtimes | Where-Object { $_ -like "Microsoft.NETCore.App $major.*" })) {
+    throw "no .NET $major runtime (Microsoft.NETCore.App $major.x) in dotnet --list-runtimes: the assemblies would be saved on a newer runtime, and reference a System.Private.CoreLib that .NET $major does not load. Install the .NET $major runtime beside the SDK, and run this again"
+}
 $env:DOTNET_ROLL_FORWARD = 'Major'
 try {
     dotnet run --project (Join-Path $root 'src/Rulidot.Cli') -c Release -- --kernel $wasm --save-assembly (Join-Path $root 'kernel/unkernel.cil.dll') --cpu-in-assembly

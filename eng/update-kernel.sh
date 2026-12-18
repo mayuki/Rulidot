@@ -22,6 +22,22 @@ fi
 # On the oldest runtime the project supports (.NET 10): the assembly references the System.Private.CoreLib it is
 # saved on, and one saved on a newer runtime would not load on an older one
 export DOTNET_ROLL_FORWARD=Major
+# Where that runtime is not installed, the roll forward runs the CLI on a newer one, and the assemblies saved are
+# for that one, without a word: refused here instead, before anything is saved. Its version is the TargetFramework
+# of Directory.Build.props, and it is looked for where dotnet looks (dotnet --list-runtimes)
+major=$(sed -n 's|.*<TargetFramework>net\([0-9][0-9]*\)\.[0-9][0-9]*</TargetFramework>.*|\1|p' "$root/Directory.Build.props")
+if [[ -z "$major" ]]; then
+  echo "no TargetFramework of the form netN.M in Directory.Build.props: the runtime to save on is not known" >&2
+  exit 1
+fi
+# (the list taken whole first: grep -q may end before dotnet has written it, which pipefail would count as no match)
+runtimes=$(dotnet --list-runtimes)
+if ! grep -q "^Microsoft\.NETCore\.App $major\." <<< "$runtimes"; then
+  echo "no .NET $major runtime (Microsoft.NETCore.App $major.x) in dotnet --list-runtimes: the assemblies would be saved on a" >&2
+  echo "  newer runtime, and reference a System.Private.CoreLib that .NET $major does not load. Install the .NET $major" >&2
+  echo "  runtime beside the SDK, and run this again" >&2
+  exit 1
+fi
 dotnet run --project "$root/src/Rulidot.Cli" -c Release -- --kernel "$wasm" --save-assembly "$root/kernel/unkernel.cil.dll" --cpu-in-assembly
 dotnet run --project "$root/src/Rulidot.Cli" -c Release --no-build -- --kernel "$wasm" --cpus 2 --save-assembly "$root/kernel/unkernel.smp.cil.dll" --cpu-in-assembly
 # The kernel's CPU into each: its assembly as the build above laid it beside the application (ILRepack, a tool
