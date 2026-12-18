@@ -12,6 +12,8 @@
 **Run Linux — and Dockerless OCI containers — natively on .NET.**  
 No Docker. No WSL. No native runtime. No hypervisor required.
 
+It runs anywhere .NET runs including Windows, macOS, and Linux.
+
 Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/pithings/unkernel) straight to CIL on CoreCLR and runs AArch64 Linux user space (Alpine, Debian, BusyBox, or OCI container images) through a custom C# CPU engine (`kernel/cpu`) that translates AArch64 instructions directly to x64/ARM64 machine code — or CIL on any other host.
 
 ```text
@@ -34,8 +36,6 @@ Linux unkernel 7.3.8-rulidot-gf23d7e64f8d0 #f4f23b1ef649 Thu Dec 10 17:13:54 UTC
 - **Programmable Linux from C#** — Mount Plan 9-style C# file systems, expose C# methods as guest executables, serve custom `/dev/*` devices, forward ports, and snapshot/restore live VMs.
 - **SMP & host memory reclamation** — Up to 16 guest CPUs, guarded memory, and `virtio_balloon` free page reporting to return freed memory to the host OS.
 - **Real workloads, CLI to GUI** — Runs .NET (CoreCLR, Native AOT, ASP.NET Core, SDK), Node.js, PostgreSQL, Redis, nginx, and Wayland GUI apps (GTK 3, `foot`, Chromium) on Windows, Linux, and macOS.
-
----
 
 ## Quick Start
 
@@ -158,8 +158,6 @@ dotnet run --project src/Rulidot.Desktop.Windows -c Release -- \
 
 Each Linux app window opens as a native window via Rulidot's C# Wayland compositor, with optional host GPU 3D acceleration through `virglrenderer` on Windows. See [Linux GUI Apps](docs/desktop.md).
 
----
-
 ## Performance
 
 <picture>
@@ -168,8 +166,6 @@ Each Linux app window opens as a native window via Rulidot's C# Wayland composit
 </picture>
 
 Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` images: an Alpine container started from the CLI, the .NET SDK creating and building a console app, and Redis's SET throughput. Each is a single run; every number measured, the method, and the script that draws this chart are in [docs/perf](docs/perf/README.md).
-
----
 
 ## Feature Matrix
 
@@ -196,8 +192,6 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | | Aspire (`Rulidot.Aspire.Hosting`) | ✅ Supported | In-process Dockerless `UseRulidotContainers()` with bundled Native AOT `docker` shim (`linux/arm64` images; container tunnel off) |
 | | Testcontainers (`Rulidot.Testcontainers`) | ✅ Supported | In-process auto-start module initializer with zero test changes (`linux/arm64` images; Testcontainers 4.14+) |
 
----
-
 ## Packages
 
 | Package | Description | License |
@@ -212,8 +206,6 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | `Rulidot.Testcontainers` | Dockerless Testcontainers integration (auto-start module initializer) | MIT |
 | `Rulidot.Cli` | `rulidot` global .NET tool (bundles the kernel) | MIT + GPL-2.0 |
 | `rulic` | `rulic` global .NET tool (bundles the kernel) | MIT + GPL-2.0 |
-
----
 
 ## Documentation
 
@@ -241,14 +233,10 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | [Process Starts & System Calls](docs/process-start-performance.md) | Profiling and optimizing process creation, syscalls, and task hand-overs on the CPU engine |
 | [Kernel Source & Build](kernel/SOURCE.md) | Upstream `unkernel` pinning, patches, GPL-2.0 source, and kernel build steps |
 
----
-
 ## Requirements
 
 - **.NET 10 SDK or later** (not required when using the standalone single-file `rulidot` / `rulic` binaries from [GitHub Releases](https://github.com/mayuki/Rulidot/releases)).
 - Optional: `eng/fetch-virglrenderer.ps1` for host-GPU 3D OpenGL acceleration on Windows. See the [Feature Matrix](#feature-matrix) above for current platform and feature support.
-
----
 
 ## License
 
