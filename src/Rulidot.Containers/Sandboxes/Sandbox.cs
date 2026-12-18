@@ -358,7 +358,16 @@ internal sealed class Sandbox : IAsyncDisposable
         await using var machine = LinuxMachine.Create(MachineOptions(kernel, options, placeholders, network, template: null));
         await machine.StartAsync(CancellationToken.None);
         await InstallAgentAsync(machine, CancellationToken.None);
-        return await machine.SnapshotAsync(new SnapshotOptions { Stop = true });
+        // A machine of more than one CPU runs on after the snapshot, until a program has run in it, and is stopped then
+        // as any machine is. Stopped at the consistent point, or as soon as the kernel lets its other CPUs go on, they
+        // wait in a loop that its tear-down does not end, which gives up after 10 s with them spinning (a first
+        // container of the shape took that much longer, and an application with the kernel linked in, which has
+        // its one SMP kernel back only from a machine taken apart, could not resume the template). The snapshot is
+        // the same: it is taken at the consistent point either way, and the template's file caches are dropped (its
+        // disks are placeholders)
+        var snapshot = await machine.SnapshotAsync(new SnapshotOptions { Stop = options.Cpus <= 1 });
+        if (options.Cpus > 1) await machine.ExecuteAsync(Busybox, ["true"], Root());
+        return snapshot;
     }
 
     private static async Task InstallAgentAsync(LinuxMachine machine, CancellationToken cancellationToken)

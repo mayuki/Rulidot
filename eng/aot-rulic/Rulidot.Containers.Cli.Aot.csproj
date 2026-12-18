@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    A spike: rulic as a Native AOT executable with the kernel linked into it (docs/architecture.md, Start-up;
+    eng/LinkedKernel.targets says how, where the kernel file is, and what such an executable cannot do).
+
+      dotnet publish eng/aot-rulic -c Release -r linux-x64 -o artifacts/aot-rulic
+
+    The program is src/Rulidot.Containers.Cli's. A container's machine runs in a helper process, which is this
+    executable again (rulic-aot __sandbox): one machine to a process is what a linked kernel has. A container of
+    more than one CPU does not start.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>rulic-aot</AssemblyName>
+    <RootNamespace>Rulidot.Containers.Cli</RootNamespace>
+    <PackageId>Rulidot.Containers.Cli.Aot</PackageId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="Rulidot.Containers.DockerApi" />
+    <Compile Include="../../src/Rulidot.Containers.Cli/*.cs" LinkBase="Cli" />
+    <PackageReference Include="System.CommandLine" />
+    <ProjectReference Include="../../src/Rulidot.Containers/Rulidot.Containers.csproj" />
+    <ProjectReference Include="../../src/Rulidot.Containers.DockerApi/Rulidot.Containers.DockerApi.csproj" />
+  </ItemGroup>
+
+  <Import Project="../LinkedKernel.targets" />
+
+</Project>

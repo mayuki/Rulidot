@@ -526,6 +526,9 @@ public sealed class KernelHost : IDisposable
     /// <summary>The module that the kernel linked into the application keeps, for a process that has no kernel file (<see cref="LinkedKernel.KeptModule()"/>).</summary>
     public static WasmModule? LinkedModule() => LinkedKernel.KeptModule();
 
+    /// <summary>The module that the SMP kernel linked into the application beside the kernel keeps, for machines of more than one CPU (<see cref="LinkedKernel.KeptSmpModule"/>).</summary>
+    public static WasmModule? LinkedSmpModule() => LinkedKernel.KeptSmpModule();
+
     /// <summary>
     /// The module that the kernel assembly at <paramref name="kernelAssemblyPath"/> keeps
     /// (<see cref="WasmCompilerOptions.KeepModule"/>): the assembly is loaded for it and kept for the machine's
@@ -583,8 +586,13 @@ public sealed class KernelHost : IDisposable
         if (LinkedKernel.IsTheOnlyWay)
         {
             // Nothing can be loaded or compiled in this process: the kernel is the one linked into the application
-            if (Cpus > 1) throw new NotSupportedException("an application with its kernel linked in (Native AOT) has one instance of it, and every CPU of an SMP kernel is one: it runs machines of one CPU");
+            // (the SMP kernel's, for an SMP kernel: LinuxMachine gives its module for more than one CPU)
             compiled = LinkedKernel.Take(_module);
+            if (Cpus > 1 && compiled.StateMode != WasmStateMode.Argument)
+            {
+                LinkedKernel.Return(compiled);
+                throw new NotSupportedException("the kernel linked into this application keeps its state in static fields, of which there is one instance: it runs machines of one CPU");
+            }
             _linked = true;
             if (compiled.GuardedMemory && !_memory.IsGuarded)
             {
@@ -625,7 +633,12 @@ public sealed class KernelHost : IDisposable
         // SMP kernel's assembly saved so, by another's hand): every CPU then needs its own copy, another load of
         // the image, made while CPU 0 boots
         Func<CompiledModule> another;
-        if (_linked) another = () => throw new NotSupportedException("a linked kernel has one instance");
+        if (_linked)
+        {
+            // (a linked SMP kernel's CPUs run CPU 0's compiled module, as a loaded one's do)
+            var first = compiled!;
+            another = () => first;
+        }
         else if (compiled is not null)
         {
             _kernelAssemblyPath = precompiledKernelPath;

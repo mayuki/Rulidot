@@ -47,18 +47,18 @@ internal sealed class SandboxTemplates(string directory, Action<string>? log)
     private readonly Dictionary<string, Task<KwsparseImage>> _grown = [];
 
     /// <summary>
-    /// What names the template of a sandbox: the kernel file as it is now, the machine's memory and CPUs, the shapes
-    /// of its disks in their order, the agent's scripts (they are in the template), and this build of the host,
-    /// whose devices' state the snapshot holds.
+    /// What names the template of a sandbox: the kernel as it is now (its file, or the linked kernel where there is
+    /// none: <see cref="SandboxKernel.Identity"/>), the machine's memory and CPUs, the shapes of its disks in their
+    /// order, the agent's scripts (they are in the template), and this build of the host, whose devices' state the
+    /// snapshot holds.
     /// </summary>
     public static string Key(string kernelPath, int memoryMiB, int cpus, IReadOnlyList<IBlockDevice> disks, string agent)
     {
-        var kernel = new FileInfo(kernelPath);
         var text = new StringBuilder()
             .Append(CultureInfo.InvariantCulture, $"format={Format}\n")
             .Append(CultureInfo.InvariantCulture, $"host={typeof(KernelHost).Module.ModuleVersionId:N}\n")
             .Append(CultureInfo.InvariantCulture, $"containers={typeof(SandboxTemplates).Module.ModuleVersionId:N}\n")
-            .Append(CultureInfo.InvariantCulture, $"kernel={kernel.FullName}|{kernel.Length}|{kernel.LastWriteTimeUtc.Ticks}\n")
+            .Append(CultureInfo.InvariantCulture, $"kernel={SandboxKernel.Identity(kernelPath)}\n")
             .Append(CultureInfo.InvariantCulture, $"memory={memoryMiB}\ncpus={cpus}\n")
             .Append("agent=").Append(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(agent)))).Append('\n');
         foreach (var disk in disks)
@@ -87,8 +87,7 @@ internal sealed class SandboxTemplates(string directory, Action<string>? log)
     /// </summary>
     public Task<KwsparseImage> GrownDiskAsync(string kernelPath, long size, Func<Task<KwsparseImage>> make)
     {
-        var kernel = new FileInfo(kernelPath);
-        string identity = string.Create(CultureInfo.InvariantCulture, $"grown={Format}\nkernel={kernel.FullName}|{kernel.Length}|{kernel.LastWriteTimeUtc.Ticks}\nsize={size}\n");
+        string identity = string.Create(CultureInfo.InvariantCulture, $"grown={Format}\nkernel={SandboxKernel.Identity(kernelPath)}\nsize={size}\n");
         string key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..32];
         lock (_lock)
         {

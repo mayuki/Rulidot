@@ -12,45 +12,81 @@ namespace Rulidot.Host;
 /// functions by their names) and names it in its own assembly's metadata (<see cref="MetadataKey"/>: the saved
 /// assembly's name, which is its file's as eng/update-kernel leaves it, <c>unkernel.cil.dll</c>). The compiler that
 /// makes the application's code then makes the kernel's with it: nothing is loaded, compiled or bound to its
-/// callers when a machine starts.
+/// callers when a machine starts. The SMP kernel's saved assembly (<c>kernel/unkernel.smp.cil.dll</c>) may be linked
+/// beside it the same way (<see cref="SmpMetadataKey"/>), for machines of more than one CPU.
 /// </summary>
 /// <remarks>
-/// The kernel's code keeps its instance's state in static fields, and a linked assembly is there once: such a
-/// process runs one machine at a time, on one CPU (every CPU of an SMP kernel is an instance of its own). A machine
-/// that is taken apart leaves the kernel for the next. The linked assembly must be the one that was saved from the
-/// kernel file; where it keeps the kernel's module and the file is noted as that one, nothing of the file is read
-/// (<see cref="KeptModule"/>).
+/// The UP kernel's code keeps its instance's state in static fields, and a linked assembly is there once: a machine
+/// of one CPU at a time. The SMP kernel's code takes its state as an object (<see cref="WasmStateMode.Argument"/>),
+/// so all of a machine's CPUs are instances of its one compiled module; a machine at a time has that too, as it has
+/// a loaded one (<c>KernelLoadContext</c>). A machine that is taken apart leaves its kernel for the next. The linked
+/// assemblies must be the ones that were saved from the kernel file (eng/update-kernel saves the two of one file);
+/// where they keep the kernel's modules and the file is noted as that one, nothing of the file is read
+/// (<see cref="KeptModule(long, string)"/>).
 /// </remarks>
 internal static class LinkedKernel
 {
     /// <summary>The key of the assembly metadata by which an application names the kernel assembly that is linked into it.</summary>
     public const string MetadataKey = "Rulidot.LinkedKernel";
 
+    /// <summary>The key of the assembly metadata by which an application names the SMP kernel's assembly that is linked into it beside the kernel's.</summary>
+    public const string SmpMetadataKey = "Rulidot.LinkedKernel.Smp";
+
     private static readonly Lock s_lock = new();
-    private static CompiledModule? s_bound;
-    private static bool s_taken;
+    private static readonly Linked s_up = new(MetadataKey), s_smp = new(SmpMetadataKey);
 
     /// <summary>Whether this process can run only a kernel that is linked into it: it has no way to load or compile one.</summary>
     public static bool IsTheOnlyWay => !RuntimeFeature.IsDynamicCodeSupported;
 
-    private static Assembly? s_assembly;
-    private static WasmModule? s_kept;
-    private static bool s_asked;
-    private static int s_keptOf;
-
-    private static Assembly Linked()
+    // One of the linked kernels: its assembly, the module it keeps, and the compiled module a machine has of it
+    private sealed class Linked(string key)
     {
-        if (s_assembly is { } linked) return linked;
-        const string how = $"the application references the kernel's saved assembly, keeps all of it (TrimmerRootAssembly) and names it in its assembly metadata ({MetadataKey})";
-        string name = Assembly.GetEntryAssembly()?.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == MetadataKey)?.Value
-            ?? throw new PlatformNotSupportedException($"this process can neither load nor compile a kernel (Native AOT), and names none that is linked into it: {how}");
+        public string Key { get; } = key;
+        public Assembly? Assembly;
+        public WasmModule? Kept;
+        public bool Asked;
+        public int KeptOf;
+        public CompiledModule? Bound;
+        public bool Taken;
+    }
+
+    private const string How = $"the application references the kernel's saved assembly, keeps all of it (TrimmerRootAssembly) and names it in its assembly metadata ({MetadataKey}; {SmpMetadataKey} for the SMP kernel's)";
+
+    private static string? NameOf(Linked linked)
+        => Assembly.GetEntryAssembly()?.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == linked.Key)?.Value;
+
+    private static Assembly AssemblyOf(Linked linked)
+    {
+        if (linked.Assembly is { } assembly) return assembly;
+        string name = NameOf(linked)
+            ?? throw new PlatformNotSupportedException(linked == s_smp
+                ? $"this process can neither load nor compile a kernel (Native AOT), and has no SMP kernel linked into it: it runs machines of one CPU ({How})"
+                : $"this process can neither load nor compile a kernel (Native AOT), and names none that is linked into it: {How}");
         try
         {
-            return s_assembly = Assembly.Load(new AssemblyName(name));
+            return linked.Assembly = Assembly.Load(new AssemblyName(name));
         }
         catch (Exception ex) when (ex is FileNotFoundException or FileLoadException or BadImageFormatException)
         {
-            throw new PlatformNotSupportedException($"this process can neither load nor compile a kernel (Native AOT), and the kernel it names, {name}, is not linked into it: {how}", ex);
+            throw new PlatformNotSupportedException($"this process can neither load nor compile a kernel (Native AOT), and the kernel it names, {name}, is not linked into it: {How}", ex);
+        }
+    }
+
+    private static WasmModule? KeptModuleOf(Linked linked)
+    {
+        if (!IsTheOnlyWay) return null;
+        lock (s_lock)
+        {
+            if (!linked.Asked)
+            {
+                linked.Asked = true;
+                if (linked == s_up || NameOf(linked) is not null)
+                {
+                    try { linked.Kept = WasmCompiler.OpenKeptModule(AssemblyOf(linked), out linked.KeptOf); }
+                    catch (PlatformNotSupportedException) { }
+                }
+            }
+            return linked.Kept;
         }
     }
 
@@ -61,39 +97,33 @@ internal static class LinkedKernel
     /// in, it keeps no module, or it is another's.
     /// </summary>
     public static WasmModule? KeptModule(long length, string pieceDigests)
-        => KeptModule() is { } kept && s_keptOf == length && WasmCompiler.GetIdentity(kept).PieceDigests == pieceDigests ? kept : null;
+        => KeptModule() is { } kept && s_up.KeptOf == length && WasmCompiler.GetIdentity(kept).PieceDigests == pieceDigests ? kept : null;
 
     /// <summary>The module that the linked kernel keeps, whatever kernel file there is: for a process that has none. Null where no kernel is linked in or it keeps no module.</summary>
-    public static WasmModule? KeptModule()
-    {
-        if (!IsTheOnlyWay) return null;
-        lock (s_lock)
-        {
-            if (!s_asked)
-            {
-                s_asked = true;
-                try { s_kept = WasmCompiler.OpenKeptModule(Linked(), out s_keptOf); }
-                catch (PlatformNotSupportedException) { }
-            }
-            return s_kept;
-        }
-    }
+    public static WasmModule? KeptModule() => KeptModuleOf(s_up);
 
-    /// <summary>The linked kernel for a machine of <paramref name="module"/>, until <see cref="Return"/> gives it back.</summary>
-    /// <exception cref="PlatformNotSupportedException">No kernel is linked into the application.</exception>
+    /// <summary>
+    /// The module that the SMP kernel linked beside the kernel keeps: the kernel file's SMP kernel, where the linked
+    /// kernel is that file's (eng/update-kernel saves the two of one file). Null where no SMP kernel is linked in.
+    /// </summary>
+    public static WasmModule? KeptSmpModule() => KeptModuleOf(s_smp);
+
+    /// <summary>The linked kernel for a machine of <paramref name="module"/> (the SMP kernel's for an SMP kernel), until <see cref="Return"/> gives it back.</summary>
+    /// <exception cref="PlatformNotSupportedException">No kernel, or no SMP kernel for an SMP module, is linked into the application.</exception>
     /// <exception cref="InvalidOperationException">Another machine of the process has it.</exception>
     /// <exception cref="InvalidDataException">The linked kernel was not saved from this kernel file by this build of the compiler.</exception>
     public static CompiledModule Take(WasmModule module)
     {
+        var linked = KernelHost.IsSmpKernel(module) ? s_smp : s_up;
         lock (s_lock)
         {
-            if (s_taken) throw new InvalidOperationException("this application has its kernel linked in, of which there is one instance: it runs one machine at a time");
-            if (s_bound is null || !ReferenceEquals(s_bound.Module, module))
+            if (linked.Taken) throw new InvalidOperationException($"this application has its {(linked == s_smp ? "SMP " : "")}kernel linked in, of which there is one: it runs one machine of it at a time");
+            if (linked.Bound is null || !ReferenceEquals(linked.Bound.Module, module))
             {
-                s_bound = WasmCompiler.Load(module, Linked());
+                linked.Bound = WasmCompiler.Load(module, AssemblyOf(linked));
             }
-            s_taken = true;
-            return s_bound;
+            linked.Taken = true;
+            return linked.Bound;
         }
     }
 
@@ -102,10 +132,14 @@ internal static class LinkedKernel
     {
         lock (s_lock)
         {
-            if (!ReferenceEquals(compiled, s_bound)) return false;
-            compiled.MarkReleased();
-            s_taken = false;
-            return true;
+            foreach (var linked in (ReadOnlySpan<Linked>)[s_up, s_smp])
+            {
+                if (!ReferenceEquals(compiled, linked.Bound)) continue;
+                compiled.MarkReleased();
+                linked.Taken = false;
+                return true;
+            }
+            return false;
         }
     }
 }

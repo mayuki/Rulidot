@@ -233,7 +233,8 @@ a tenth of a second, and in a new one (a container's helper process) several tim
 runs once. So the first container of a shape boots a machine that is no container's and saves it, and every
 container of that shape resumes the saved machine instead of booting:
 
-- **The shape** is what a snapshot is bound to: the kernel file, the memory, the CPUs, and the disks' sizes and
+- **The shape** is what a snapshot is bound to: the kernel file (or the kernel linked into a Native AOT
+  executable where there is no file: `SandboxKernel`), the memory, the CPUs, and the disks' sizes and
   kinds in their order (so the number of volumes). A machine's disks are attached when it boots and none can be
   added afterwards, so the template's machine boots with a placeholder for each (`PlaceholderBlockDevice` of
   `Rulidot.Host`: zeros, never written), and a restore takes any disk of a placeholder's shape in its place where
@@ -247,6 +248,12 @@ container of that shape resumes the saved machine instead of booting:
   init found no disk labelled `kwdata` in the placeholder. After the restore the agent mounts it (`agent data DEV`:
   the init's own steps, `noatime,commit=1`, the file system grown to the disk, the dirty expiry), and everything
   after that is as after a boot.
+- **Several CPUs**: the template's machine stops at the snapshot's consistent point where it has one CPU. One of
+  more runs on after the snapshot, until a program has run in it, and is stopped then as any machine is: stopped
+  at the consistent point, or as soon as the kernel lets its other CPUs go on, they spun in a loop that the
+  machine's tear-down did not end, which gave up after 10 s with them spinning on in the process. A first
+  container of two CPUs took 17.8 s with the single file, and takes 1.3 s now; one with the kernel linked in,
+  which has its SMP kernel back only from a machine that is taken apart, could not resume the template at all.
 - **Where it is**: `templates/KEY.kwsnap` in the store, some 20 MiB (the memory a booted base uses, most of it the
   kernel's page structures for the machine's memory), made by the first container of a shape and taken by every
   engine on the store; a process keeps the ones it used in memory. The key is a hash of the shape, the agent's
@@ -267,7 +274,7 @@ A container's new disk is the other thing every start repeated: `rw.img` is the 
 ext4 of 4 GiB) in a file of 16 GiB, and the base grew the file system to the file when it first mounted it, 60 ms
 of a start. With templates the engine keeps the template as a guest has grown it once (`DataDisk.GrowAsync`: a
 machine boots on a disk in memory that holds the template, its init mounts and grows it, the disk is unmounted,
-and what the disk holds is saved, `templates/disk-KEY.kwsparse`, 9 MiB, by the kernel file and the size; the
+and what the disk holds is saved, `templates/disk-KEY.kwsparse`, 9 MiB, by the kernel and the size; the
 four last used are kept), and new disks and new volumes are made of that.
 
 That image is copied into a new disk file to file. Every start read its 9 MB into memory, of a helper process
@@ -924,7 +931,10 @@ answers its first `PING` 1.23 s after `rulic run -d` (1.78 s before). What is le
 the two processes' own start: the runtime compiles some 2,600 methods of the command and 3,500 of the helper
 (0.2 s and 0.45 s of the JIT's time), which the tools with their own code precompiled spare in part: the single
 file of a release is published so, and takes 0.50 s for the same command where it took 0.82 s without
-([architecture.md](architecture.md), Start-up).
+([architecture.md](architecture.md), Start-up). A Native AOT executable of the CLI, with the kernel linked in, has
+neither to bring up (`eng/aot-rulic`, a spike: `dotnet publish eng/aot-rulic -c Release -r linux-x64`; its
+the SMP kernel is linked in too, and it needs no kernel file): the same command takes 67 ms with it where the single file of the same sources takes
+313 ms, and the measurements of this document that say "the container tool's Native AOT spike" are of it.
 
 With `-t` (`run`, `create`, `exec`) the container gets a terminal the size of the CLI's window. `run -it`, `start -ai`,
 `attach` and `exec -it` then put the CLI's terminal in raw mode (`cfmakeraw` on Unix, VT input on Windows), so keys,
