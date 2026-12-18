@@ -10,9 +10,7 @@
 # Rulidot
 
 **Run Linux — and Dockerless OCI containers — natively on .NET.**  
-No Docker. No WSL. No native runtime. No hypervisor required.
-
-It runs anywhere .NET runs including Windows, macOS, and Linux.
+No Docker. No WSL. No native runtime. No hypervisor required. It runs anywhere .NET runs including Windows, macOS, and Linux.
 
 Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/pithings/unkernel) straight to CIL on CoreCLR and runs AArch64 Linux user space (Alpine, Debian, BusyBox, or OCI container images) through a custom C# CPU engine (`kernel/cpu`) that translates AArch64 instructions directly to x64/ARM64 machine code — or CIL on any other host.
 
@@ -24,6 +22,10 @@ $ rulidot
 Welcome to Alpine Linux v3.24 on unkernel (aarch64)
 ~ ⇒ uname -a
 Linux unkernel 7.3.8-rulidot-gf23d7e64f8d0 #f4f23b1ef649 Thu Dec 10 17:13:54 UTC 2026 aarch64 Linux
+```
+```text
+C:\>dnx rulic run -it --rm busybox uname -a
+Linux fb9a1de38536 7.3.8-rulidot-0.1.0-ga3e7a9dc4e16 #7ed72b0b7aa0 Mon Dec 14 05:51:58 UTC 2026 aarch64 GNU/Linux
 ```
 
 ![Chromium (Debian arm64) and foot running as native windows via Rulidot Desktop on Windows](docs/images/desktop-chromium.png)
