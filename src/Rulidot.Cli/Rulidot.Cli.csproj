@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Rulidot\Rulidot.csproj" />
+    <ProjectReference Include="..\Rulidot.Audio\Rulidot.Audio.csproj" />
   </ItemGroup>
 
   <Import Project="..\..\eng\RulidotTool.targets" />

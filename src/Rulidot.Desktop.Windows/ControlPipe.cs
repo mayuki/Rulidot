@@ -23,7 +23,7 @@ namespace Rulidot.Desktop.Windows;
 /// <item><c>wheel [@N] X Y VALUE120 [COUNT [INTERVAL]]</c>: wheel turns over a point of a window, COUNT of them INTERVAL ms apart.</item>
 /// </list>
 /// </summary>
-internal sealed class ControlPipe(Dispatcher dispatcher, CompositorHost host, Func<string, bool, Task> run, Func<string, Task<string>> exec, Func<string> machineCounters)
+internal sealed class ControlPipe(Dispatcher dispatcher, CompositorHost host, Func<string, bool, Task> run, Func<string, Task<string>> exec, Func<string> machineCounters, Func<string>? sound = null)
 {
     public const string Name = "rulidot-desktop";
 
@@ -75,6 +75,8 @@ internal sealed class ControlPipe(Dispatcher dispatcher, CompositorHost host, Fu
                 return await dispatcher.InvokeAsync(() => host.Compositor.Statistics);
             case "counters":
                 return await dispatcher.InvokeAsync(() => $"{host.Counters()} {machineCounters()}");
+            case "sound":
+                return sound?.Invoke() ?? "no sound card";
             case "wheel":
                 return await WheelAsync(arg).ConfigureAwait(false);
             case "type":

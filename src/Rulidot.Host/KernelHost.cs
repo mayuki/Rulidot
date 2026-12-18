@@ -145,6 +145,12 @@ public sealed record KernelOptions
     /// <summary>The guest's Ethernet device (kwnet), e.g. a <see cref="NetStack"/>; null for no network.</summary>
     public INetworkDevice? Network { get; init; }
     /// <summary>
+    /// Offer a sound card (kwsnd, <see cref="SoundDevice"/>: ALSA card 0 and OSS /dev/dsp in the guest) whose playback
+    /// goes to <see cref="SoundOptions.Output"/> and, with <see cref="SoundOptions.Input"/>, whose capture comes from
+    /// it; null, the default, for none.
+    /// </summary>
+    public SoundOptions? Sound { get; init; }
+    /// <summary>
     /// What the kernel's CPU engine makes of the guest's code (docs/guest-cpu-engine.md; the kernel's side brings
     /// the engine: <see cref="KernelPart"/>). With an SMP kernel every CPU has an engine of its own.
     /// </summary>
@@ -167,7 +173,7 @@ public sealed record KernelOptions
     /// <summary>
     /// Resume this snapshot (<see cref="KernelHost.SnapshotAsync"/>) instead of booting: the same kernel build, the same
     /// disks unchanged (<see cref="DiskSnapshots.Mismatch"/>), the same devices configured (vsock, network with the same
-    /// MAC, shm; no graphics card, no managed devices) and the same number of CPUs. The memory size, command line and
+    /// MAC, shm, a sound card with or without capture; no graphics card, no managed devices) and the same number of CPUs. The memory size, command line and
     /// initramfs are the snapshot's: <see cref="MemoryMiB"/>, <see cref="CommandLine"/> and <see cref="Initrd"/> do not
     /// apply.
     /// </summary>
@@ -230,6 +236,7 @@ public sealed class KernelHost : IDisposable
     private readonly NetDevice _net;
     private readonly ShmDevice _shm;
     private readonly VirtioHost _virtio;
+    private readonly SoundDevice? _sound;
     private readonly VirtioBalloon? _balloon;
     private readonly int _balloonIndex;
     // The parts of the kernel that its side brings (KernelPart): CPU 0's instance's; every other CPU has its own
@@ -272,6 +279,7 @@ public sealed class KernelHost : IDisposable
         _vsockDevice = new VsockDevice(options.EnableVsock, () => Memory, RaiseIrq);
         _net = new NetDevice(options.Network, () => Memory, RaiseIrq);
         _shm = new ShmDevice(options.EnableShm, () => Memory, RaiseIrq);
+        if (options.Sound is { } sound) _sound = new SoundDevice(sound, () => Memory, Log);
         _virtio = new VirtioHost(() => Memory, RaiseIrq, Log);
         if (options.Gpu is { } gpu)
         {
@@ -457,6 +465,9 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>The virtio-gpu device, or null when the kernel is offered none (<see cref="KernelOptions.Gpu"/>).</summary>
     public VirtioGpu? Gpu { get; }
+
+    /// <summary>The host's end of the sound card, or null when the kernel is offered none (<see cref="KernelOptions.Sound"/>).</summary>
+    public SoundDevice? Sound => _sound;
 
     /// <summary>The nodes of rlcdev, or null when the kernel is offered none (<see cref="KernelOptions.ManagedDevices"/>).</summary>
     public ManagedDeviceCollection? ManagedDevices { get; }
@@ -763,6 +774,7 @@ public sealed class KernelHost : IDisposable
         ManagedDevices?.Stop(result.Reason);
         _net.Close();
         _shm.Close();
+        _sound?.Close();
         _wake.Set();
         HostProfile.Report();
         _exited.TrySetResult(result);
@@ -1077,6 +1089,8 @@ public sealed class KernelHost : IDisposable
                 Network = _net.SaveState(),
                 Shm = _shm.SaveState(),
                 Balloon = _balloon is not null ? new BalloonSnapshot(_virtio.SaveState(_balloonIndex), _balloon.Actual) : null,
+                Sound = _sound?.SaveState(),
+                SoundIn = _sound?.SaveCaptureState(),
             },
         };
         Trace($"[host] snapshot: {snapshot.Memory.StoredBytes / 1048576.0:F1} MiB of {snapshot.Memory.Size / 1048576} MiB kept ({freeBytes / 1048576.0:F1} MiB free left out), copied in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F0} ms");
@@ -1154,7 +1168,7 @@ public sealed class KernelHost : IDisposable
         if (DiskSnapshots.Mismatch(snapshot.Disks, _options.Disks) is { } disks) throw new SnapshotException($"snapshot: {disks}");
         var network = _options.Network;
         if (snapshot.Devices.Mismatch(_options.EnableVsock, network is not null, network is not null ? network.MacAddress : default, _options.EnableShm,
-            _options.FreePageReporting) is { } devices)
+            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true) is { } devices)
             throw new SnapshotException($"snapshot: {devices}");
         if (_options.Gpu is not null) throw new SnapshotException("snapshot: the snapshot has no graphics card, but this machine is given one");
         if (_options.ManagedDevices is not null) throw new SnapshotException("snapshot: the snapshot has no managed devices, but this machine is given some");
@@ -1205,6 +1219,7 @@ public sealed class KernelHost : IDisposable
             _vsockDevice.KeepConnections(vsock.Mounts.Select(m => (m.Connection.RemotePort, m.Connection.LocalPort)));
         }
         if (snapshot.Devices.Network is { } network) _net.RestoreState(network);
+        _sound?.RestoreState(snapshot.Devices.Sound, snapshot.Devices.SoundIn);
         if (snapshot.Devices.Shm is { } shm) _shm.RestoreState(shm);
         if (snapshot.Devices.Balloon is { } balloon && _balloon is not null)
         {
@@ -1262,6 +1277,16 @@ public sealed class KernelHost : IDisposable
         imports.AddFunction(M, "wasm_driver_shm_attach", new Action<int, int, int, long, long, int>(_shm.Attach));
         imports.AddFunction(M, "wasm_driver_shm_detach", new Action<int>(_shm.Detach));
         imports.AddFunction(M, "wasm_driver_shm_reply", new Action<int, int>(_shm.Reply));
+
+        // kwsnd: without a sound card the probe answers -ENODEV (a stub) and the kernel calls none of the others
+        if (_sound is { } sound)
+        {
+            imports.AddFunction(M, "wasm_driver_sound_init", new Func<long>(sound.Init));
+            imports.AddFunction(M, "wasm_driver_sound_event", new Action<int, int, int, int>(sound.PlaybackEvent));
+            imports.AddFunction(M, "wasm_driver_sound_capture_event", new Action<int, int, int, int>(sound.CaptureEvent));
+            imports.AddFunction(M, "wasm_driver_sound_write", new Func<long, long, long>(sound.Write));
+            imports.AddFunction(M, "wasm_driver_sound_read", new Func<long, long, long>(sound.Read));
+        }
 
         // kwvirtio: with no device, init answers 0 and the kernel calls none of the others
         imports.AddFunction(M, "wasm_driver_virtio_init", new Func<int, int>(_virtio.Init));

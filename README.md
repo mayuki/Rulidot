@@ -188,7 +188,8 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | | Block devices (`kwblk`) | ✅ Supported | File-backed, in-memory, copy-on-write overlays, distro images (Alpine, Debian), persistent `/data` disk |
 | | Networking (`kwnet`) & port forwarding | ⚠️ Partial | User-mode TCP/UDP NAT (DHCP, DNS, `host.docker.internal`), TCP & UDP port forwarding; IPv6 is not supported |
 | | Graphics (`virtio-gpu`) & Wayland GUI | ⚠️ Partial | Software 2D KMS + C# Wayland compositor with Avalonia (Windows, Linux, macOS) and WPF (Windows) desktop apps; 3D OpenGL via `virglrenderer` on Windows (verified on x64, built for arm64); clipboard and IME are not supported yet |
-| | Sound & other devices | ❌ Not supported | Audio devices are not implemented |
+| | Sound (`kwsnd`) | ⚠️ Partial | ALSA `hw:0,0` and OSS `/dev/dsp` (8/16-bit, 1–2 channels, 8–48 kHz, one stream at a time) on the host's speakers and microphone via `Rulidot.Audio` (played on Windows with WASAPI, macOS with AudioQueue, and Linux with PulseAudio and ALSA), WAV files or C# sinks and sources; snapshots keep the streams ([design](docs/sound.md)) |
+| | Other devices | ❌ Not supported | Input, camera, serial, USB, Bluetooth |
 | **Containers** | OCI container runtime (`rulic`) | ⚠️ Partial | `linux/arm64` images only, shared `erofs` layers, volumes, bind mounts, tmpfs, `cp`, DNS networks, TTY (`-it`), health checks, restart policies; `docker build` and `rulic top` are not supported yet |
 | | Docker Engine API daemon | ✅ Supported | Docker Engine API 1.48 over Unix socket, Windows named pipe, or TCP, with built-in Testcontainers Ryuk emulation |
 | | Aspire (`Rulidot.Aspire.Hosting`) | ✅ Supported | In-process Dockerless `UseRulidotContainers()` with bundled Native AOT `docker` shim (`linux/arm64` images; container tunnel off) |
@@ -200,8 +201,9 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 |---|---|---|
 | `Rulidot` | `LinuxMachine` public API (depends on `Rulidot.Kernel`) | MIT |
 | `Rulidot.Kernel` | Linux kernel (`unkernel.wasm`, saved CIL assemblies) and AArch64 CPU engine | GPL-2.0 |
-| `Rulidot.Host` | Kernel host: WASI, task switcher, devices (block, vsock, 9P, net, gpu, balloon, rlcdev) | MIT |
+| `Rulidot.Host` | Kernel host: WASI, task switcher, devices (block, vsock, 9P, net, gpu, balloon, rlcdev, sound) | MIT |
 | `Rulidot.Runtime` | WebAssembly-to-CIL compiler and linear memory runtime | MIT |
+| `Rulidot.Audio` | The host's speakers and microphone for the guest's sound card (WASAPI, AudioQueue, PulseAudio, ALSA) | MIT |
 | `Rulidot.Containers` | OCI container engine: images, registries, shared erofs layers, sandboxes, volumes, networks | MIT |
 | `Rulidot.Containers.DockerApi` | Docker Engine API 1.48 server (with Testcontainers Ryuk emulation) | MIT |
 | `Rulidot.Aspire.Hosting` | Dockerless Aspire integration (`UseRulidotContainers()`) with bundled Native AOT `docker` shim | MIT |
@@ -231,6 +233,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | [Host Commands](docs/host-commands.md) | Exposing C# methods as guest programs (`kwcmd` over vsock) |
 | [Managed File Systems](docs/managed-file-systems.md) | Serving Plan 9-style C# file trees over 9P2000.L |
 | [Managed Devices](docs/managed-devices.md) | Serving guest `/dev/*` character devices from C# (`rlcdev`) |
+| [Sound](docs/sound.md) | Playing and recording through the guest's sound card (kwsnd) on the host's audio devices |
 | [.NET Guest Performance Study](docs/dotnet-guest-performance.md) | Profiling and performance investigation of .NET workloads in the guest |
 | [Process Starts & System Calls](docs/process-start-performance.md) | Profiling and optimizing process creation, syscalls, and task hand-overs on the CPU engine |
 | [Kernel Source & Build](kernel/SOURCE.md) | Upstream `unkernel` pinning, patches, GPL-2.0 source, and kernel build steps |

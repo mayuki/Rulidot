@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Rulidot\Rulidot.csproj" />
+    <ProjectReference Include="..\Rulidot.Audio\Rulidot.Audio.csproj" />
     <ProjectReference Include="..\Rulidot.Wayland\Rulidot.Wayland.csproj" />
   </ItemGroup>
 

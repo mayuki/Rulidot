@@ -647,6 +647,10 @@ public sealed record DeviceSnapshots
     public ShmSnapshot? Shm { get; init; }
     /// <summary>The virtio balloon of free page reporting, or null when the machine did not offer it.</summary>
     public BalloonSnapshot? Balloon { get; init; }
+    /// <summary>The sound card's playback stream (kwsnd), or null when the machine had no sound card.</summary>
+    public SoundSnapshot? Sound { get; init; }
+    /// <summary>The sound card's capture stream, or null when the machine's card had none.</summary>
+    public SoundSnapshot? SoundIn { get; init; }
 
     internal void Write(Utf8JsonWriter json)
     {
@@ -735,7 +739,46 @@ public sealed record DeviceSnapshots
             json.WriteEndArray();
             json.WriteEndObject();
         }
+        // (upstream's shape: null where the kernel had not probed the card, else {"state": {...}})
+        if (Sound is { } sound) WriteSound(json, "sound", sound);
+        if (SoundIn is { } soundIn) WriteSound(json, "soundIn", soundIn);
         json.WriteEndObject();
+    }
+
+    private static void WriteSound(Utf8JsonWriter json, string name, SoundSnapshot sound)
+    {
+        json.WritePropertyName(name);
+        if (!sound.Probed)
+        {
+            json.WriteNullValue();
+            return;
+        }
+        json.WriteStartObject();
+        json.WriteStartObject("state");
+        json.WriteBoolean("open", sound.State.Open);
+        json.WriteBoolean("playing", sound.State.Running);
+        json.WritePropertyName("format");
+        if (sound.State.Format is { } f)
+        {
+            json.WriteStartObject();
+            json.WriteNumber("rate", f.Rate);
+            json.WriteNumber("channels", f.Channels);
+            json.WriteNumber("format", (int)f.Sample);
+            json.WriteNumber("frameBytes", f.FrameBytes);
+            json.WriteEndObject();
+        }
+        else json.WriteNullValue();
+        json.WriteEndObject();
+        json.WriteEndObject();
+    }
+
+    private static SoundSnapshot ReadSound(JsonElement e)
+    {
+        if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty("state", out var s)) return new SoundSnapshot(false, SoundState.Closed);
+        SoundFormat? format = s.TryGetProperty("format", out var f) && f.ValueKind == JsonValueKind.Object
+            ? new SoundFormat(f.GetProperty("rate").GetInt32(), f.GetProperty("channels").GetInt32(), (SoundSampleFormat)f.GetProperty("format").GetInt32())
+            : null;
+        return new SoundSnapshot(true, new SoundState(s.GetProperty("open").GetBoolean(), s.GetProperty("playing").GetBoolean(), format));
     }
 
     internal static DeviceSnapshots Read(JsonElement d)
@@ -784,18 +827,27 @@ public sealed record DeviceSnapshots
                     q.GetProperty("desc").GetUInt64(), q.GetProperty("avail").GetUInt64(), q.GetProperty("used").GetUInt64(), q.GetProperty("lastAvail").GetUInt16()))]),
                 b.GetProperty("actual").GetUInt32());
         }
-        return new DeviceSnapshots { Vsock = vsock, Network = network, Shm = shm, Balloon = balloon };
+        return new DeviceSnapshots
+        {
+            Vsock = vsock,
+            Network = network,
+            Shm = shm,
+            Balloon = balloon,
+            Sound = d.TryGetProperty("sound", out var sound) ? ReadSound(sound) : null,
+            SoundIn = d.TryGetProperty("soundIn", out var soundIn) ? ReadSound(soundIn) : null,
+        };
     }
 
     /// <summary>
     /// Why a machine with these devices configured (<paramref name="vsock"/>, <paramref name="network"/> with the MAC
-    /// <paramref name="mac"/>, <paramref name="shm"/>, the balloon of free page reporting <paramref name="balloon"/>)
-    /// cannot resume a snapshot with these, or null if it can: the restored kernel has exactly the drivers it had.
+    /// <paramref name="mac"/>, <paramref name="shm"/>, the balloon of free page reporting <paramref name="balloon"/>, a
+    /// sound card <paramref name="sound"/> with capture <paramref name="soundIn"/>) cannot resume a snapshot with
+    /// these, or null if it can: the restored kernel has exactly the drivers it had.
     /// </summary>
-    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon = false)
+    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon = false, bool sound = false, bool soundIn = false)
     {
         foreach (var (kind, had, present) in (ReadOnlySpan<(string, bool, bool)>)[("vsock", Vsock is not null, vsock), ("network", Network is not null, network), ("shm", Shm is not null, shm),
-            ("free page reporting (virtio balloon)", Balloon is not null, balloon)])
+            ("free page reporting (virtio balloon)", Balloon is not null, balloon), ("sound", Sound is not null, sound), ("sound capture", SoundIn is not null, soundIn)])
         {
             if (had && !present) return $"the snapshot has a {kind} device, which this machine is not given";
             if (!had && present) return $"the snapshot has no {kind} device, but this machine is given one";
@@ -804,6 +856,9 @@ public sealed record DeviceSnapshots
         return null;
     }
 }
+
+/// <summary>A stream of the sound card in a snapshot (kwsnd): whether the kernel had probed the card, and the stream's state.</summary>
+public sealed record SoundSnapshot(bool Probed, SoundState State);
 
 /// <summary>The virtio balloon of free page reporting in a snapshot: its transport, and the size its driver said it has.</summary>
 public sealed record BalloonSnapshot(VirtioDeviceSnapshot Transport, uint Actual);
