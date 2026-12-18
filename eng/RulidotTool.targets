@@ -15,7 +15,8 @@
   </PropertyGroup>
 
   <!--
-    A single file for a release (eng/publish-binary.sh): dotnet publish -r RID -p:RulidotSingleFile=true. Self-contained,
+    A single file (eng/publish-binary.sh with SINGLE_FILE=1, where Native AOT is not to be had, as osx-x64): dotnet publish
+    -r RID -p:RulidotSingleFile=true. Self-contained,
     with the kernel in it. The host reads the kernel, the kernel's CPU and, for the precompiled kernel, the runtime's
     assemblies as files, so the file extracts all of its content when it first starts (IncludeAllContentForSelfExtract:
     under ~/.net, %TEMP%\.net on Windows, or DOTNET_BUNDLE_EXTRACT_BASE_DIR) and runs from there.
@@ -48,6 +49,72 @@
       <ResolvedFileToPublish Condition="'%(Filename)%(Extension)' == 'Rulidot.Kernel.Cpu.dll'">
         <PostprocessAssembly>true</PostprocessAssembly>
       </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+
+  <!--
+    Native AOT (-p:RulidotAot=true): the tool as a native executable for each runtime identifier, with the kernel
+    linked into it (eng/LinkedKernel.targets: no runtime to bring up, no kernel file, nothing compiled or bound when a
+    machine starts; docs/architecture.md, Start-up). What a release builds (eng/publish-binary.sh, eng/pack.sh,
+    eng/pack-native-tool.sh):
+
+      dotnet publish -r RID -p:RulidotAot=true      the executable alone, for a release's archive
+      dotnet pack -p:RulidotAot=true                the tool's package: a pointer to the packages below
+      dotnet pack -r RID -p:RulidotAot=true         a package of the executable for RID (on a machine of RID's OS)
+      dotnet pack -r any -p:RulidotAot=true         the framework-dependent package (PublishAot off), for every
+                                                    other machine (osx-x64, win-x86, ...)
+
+    A .NET SDK 10 or later installs the package of the machine's runtime identifier, or of one it falls back to by
+    the runtime identifiers' graph, else the one for any. The runtime identifiers are RulidotAotRuntimeIdentifiers,
+    the same in every one of those commands. Not osx-x64: the engine makes no machine code there, and its blocks as
+    CIL need a JIT. A musl system (linux-musl-x64, linux-musl-arm64) falls back to linux-x64 or linux-arm64 by the
+    graph, whose executable is built for glibc and does not start there: no package is made for musl yet.
+
+    On macOS the executable is signed with the hypervisor's entitlement when it is linked (Directory.Build.targets),
+    and the package carries it so: an installed tool can have a virtual machine with nothing more done.
+  -->
+  <PropertyGroup Condition="'$(RulidotAot)' == 'true'">
+    <RulidotAotRuntimeIdentifiers Condition="'$(RulidotAotRuntimeIdentifiers)' == ''">linux-x64;linux-arm64;osx-arm64;win-x64;win-arm64</RulidotAotRuntimeIdentifiers>
+    <ToolPackageRuntimeIdentifiers>$(RulidotAotRuntimeIdentifiers);any</ToolPackageRuntimeIdentifiers>
+    <PublishAot Condition="'$(RuntimeIdentifier)' != 'any'">true</PublishAot>
+    <_RulidotAotExecutable Condition="'$(RuntimeIdentifier)' != '' and '$(RuntimeIdentifier)' != 'any'">true</_RulidotAotExecutable>
+    <!-- Symbols (.snupkg) for the package for any alone: the pointer has no code, and the executable's are native -->
+    <IncludeSymbols Condition="'$(RuntimeIdentifier)' != 'any'">false</IncludeSymbols>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_RulidotAotExecutable)' == 'true'">
+    <!-- The kernel is linked in: none of its files is laid beside the executable but the GPL's text and where the
+         kernel's source is (below) -->
+    <RulidotKernelFiles>false</RulidotKernelFiles>
+    <!-- The executable's symbols (.dbg, .dSYM, .pdb) stay in obj/: neither a package nor an archive carries them -->
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+  </PropertyGroup>
+
+  <Import Project="LinkedKernel.targets" Condition="'$(_RulidotAotExecutable)' == 'true'" />
+
+  <ItemGroup Condition="'$(_RulidotAotExecutable)' == 'true'">
+    <None Include="$(MSBuildThisFileDirectory)../kernel/COPYING;$(MSBuildThisFileDirectory)../kernel/SOURCE.md"
+          Link="kernel/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" Pack="false" Visible="false" />
+  </ItemGroup>
+
+  <!-- Of what the references publish, only the executable is wanted: not the kernel's CPU (Rulidot.Host lays it beside
+       the application, for a kernel compiled at start-up, which this one cannot do) nor the libraries' symbols -->
+  <Target Name="RulidotAotPublishFiles" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(_RulidotAotExecutable)' == 'true'">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Filename)%(Extension)' == 'Rulidot.Kernel.Cpu.dll' or '%(Extension)' == '.pdb'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The pointer package (dotnet pack without -r) and no package of a runtime identifier with it but the one for
+       any: SDK 10 packs none of them for a tool with Native AOT, and a later SDK this machine's unless told which (in
+       the same publish's place, and as the package that the machine of that runtime identifier packs). dotnet pack
+       -r any makes the one for any in every SDK; the restore for any is for an SDK that makes it here. -->
+  <PropertyGroup Condition="'$(RulidotAot)' == 'true' and '$(RuntimeIdentifier)' == ''">
+    <RuntimeIdentifiers>any</RuntimeIdentifiers>
+  </PropertyGroup>
+  <Target Name="RulidotAotToolPackages" BeforeTargets="ComputeToolPackageRuntimeIdentifiersToPack" Condition="'$(RulidotAot)' == 'true' and '$(RuntimeIdentifier)' == ''">
+    <ItemGroup>
+      <ToolPackageRuntimeIdentifiersToPack Include="any" />
     </ItemGroup>
   </Target>
 

@@ -1664,8 +1664,9 @@ guest would feel more, and anything but Linux x64.
   code that is linked ahead of time with nothing to bind, which the kernel as a loaded assembly is not: the
   spike below, with which `rulic run` takes 67 ms and `rulic ps` 10.
 
-**The kernel linked ahead of time** (a spike: `eng/aot` for `rulidot` and `eng/aot-rulic` for `rulic`,
-`dotnet publish eng/aot -c Release -r linux-x64`; what the two share is `eng/LinkedKernel.targets`).
+**The kernel linked ahead of time** (first a spike, `eng/aot` for `rulidot` and `eng/aot-rulic` for `rulic`; now how
+the CLIs are released: `dotnet publish src/Rulidot.Cli -c Release -r linux-x64 -p:RulidotAot=true`, with
+`eng/LinkedKernel.targets` imported by `eng/RulidotTool.targets`, and docs/development.md, Native AOT Tools & Binaries).
 `rulidot` as a Native AOT executable that references the kernel's saved assembly (`kernel/unkernel.cil.dll`, the
 CPU engine in it) and keeps all of it, so that the compiler that makes the program's machine code makes the
 kernel's with it. Nothing is loaded, compiled or bound to its callers when a machine starts, and the runtime is
@@ -1730,16 +1731,19 @@ What such an executable does not do, and what the spike leaves open:
   interpreter's forms compiled ahead of time, below).
 - Tried on Linux x64 only: the base shell and Alpine with the network, a host directory, the data disk, a host
   command, stdin and exit status, a snapshot saved and resumed. Not tried: arm64, Windows and macOS, the
-  graphics card and the desktop, .NET in the guest, and the test suites, which run the other builds.
+  graphics card and the desktop, .NET in the guest, and the test suites, which run the other builds. A release
+  builds and starts them on each of its platforms (`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64`,
+  `win-arm64`: a command in the base shell, and `rulic version`), and on macOS checks that they are signed with the
+  hypervisor's entitlement (`.github/workflows/release.yml`); a release of them is the first run on those.
 - Their sizes are 48 MB (`rulidot`) and 55 MB (`rulic`; its single file is 64 MB), of which the SMP kernel is
   19 MB, and nothing is to be beside them (the kernel file is 12 MB). Without the SMP kernel they were 29 and 36 MB,
   and they start as soon (`rulic version` 10.4 ms with it and 10.8 without, `ps` 11.0 and 11.6, `run --rm` of
   Alpine 81 and 86 ms, in turns).
 
-**`rulic` that way** (`eng/aot-rulic`) is where it gains most, because a container's start is two processes,
+**`rulic` that way** (then `eng/aot-rulic`, now `src/Rulidot.Containers.Cli` with `-p:RulidotAot=true`) is where it gains most, because a container's start is two processes,
 the command and its helper, and neither has a runtime to bring up or code to compile. Its sources are
 `src/Rulidot.Containers.Cli`'s as they are, and nothing of the libraries had to change. A helper per container
-suits one machine per process as it is: the helper is the executable again (`rulic-aot __sandbox`). The single
+suits one machine per process as it is: the helper is the executable again (`rulic __sandbox`). The single
 file (`eng/publish-binary.sh rulic`) against the Native AOT executable, the same sources, 15 runs of each in turns
 on a store with no other containers (medians, and the range):
 
@@ -1772,12 +1776,13 @@ CPUs up once init has idled, and the shell's server answers once they are all on
 process, on the runtime's JIT), Testcontainers and Aspire through the daemon, arm64, Windows, macOS.
 
 **The profile of the linked kernel** (static PGO: `eng/aot-pgo.mibc`, which `eng/LinkedKernel.targets` gives the
-compiler, so both executables have it; `eng/aot-pgo.cs` makes it, and `eng/update-kernel` runs that once it has
-saved the kernel's assemblies; `-p:RulidotAotPgo=false` leaves it out). Code
+compiler, so `rulidot` and `rulic` have it as a release builds them, for every runtime identifier; `eng/aot-pgo.cs`
+makes it, and `eng/update-kernel` runs that once it has saved the kernel's assemblies; `-p:RulidotAotPgo=false`
+leaves it out). Code
 compiled ahead of time is compiled once, from its IL alone: what the runtime's tiers learn as a process runs (the
 counts of dynamic PGO, by which the last tier lays out blocks, inlines and guesses the targets of calls) is not
 there to learn. A profile gives the compiler those counts from a run of the same IL where a JIT counts them: the
-build that the publish compiles (`dotnet build eng/aot -r RID --self-contained`: the same assemblies, the kernel's
+build that the publish compiles (`dotnet build src/Rulidot.Cli -r RID --self-contained -p:RulidotAot=true`: the same assemblies, the kernel's
 saved assemblies as references and linked as in the executable, the switches of the executable, and the runtime of
 the compiler's own version, 10.0.16 here, whose JIT is the compiler's) runs workloads in the base shell, with the
 tiers instrumenting every method at their first tier (`DOTNET_TieredPGO_InstrumentOnlyHotCode=0`, and
@@ -1787,7 +1792,9 @@ tool for it, makes a profile of each trace and merges them; it is not on nuget.o
 build of the runtime's version from the .NET team's public feed (`dotnet10-transport`). The workloads: guest code
 on machine code, on the interpreter alone, on two CPUs (the SMP kernel) and through a host directory, BusyBox's
 shell, `awk`, `sort`, the digests, `gzip` and `bzip2`, hundreds of processes, pipes and files; about a minute in
-all, four traces of 16 to 19 MiB, a profile of 680 KB.
+all, four traces of 16 to 19 MiB, a profile of 680 KB. Made on Linux x64, it has nothing of what only another
+platform runs (the engine's arm64 back end, the hosts of Windows and macOS), which those builds compile as they
+would without it; the rest of it is theirs too.
 
 - The kernel's saved assemblies ask the JIT to optimize 13 of their methods at once (14 in the SMP kernel: the split
   functions and their parts, the engine's loops), and the tiers neither instrument nor count such a method. The
@@ -2061,8 +2068,7 @@ Performance:
 - Start-up: what a start still costs and what would take it away is in Start-up, What is left (the code a start
   runs once, the CPU engine's tables, a restore's copy, a boot kept for machines that are no containers', the
   processes' own start, what a new process's runtime still compiles), and what a Native AOT executable with the
-  kernel linked in gains is measured there (`eng/aot` and `eng/aot-rulic`, spikes: the CLIs are not built that
-  way).
+  kernel linked in gains is measured there (the CLIs of a release are built that way: `-p:RulidotAot=true`).
 - The guest CPU engine (`kernel/cpu`; `--cpu-native` then, the only CPU now): AArch64 translated straight to the host's machine
   code, in place of kwemu's Wasm modules and of nearly all its interpreter runs. It is there for x64 Linux (and for
   x64 Windows, run under Wine and not yet on a Windows machine; for arm64 hosts a first stage of a back end that

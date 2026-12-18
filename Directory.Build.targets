@@ -18,6 +18,14 @@
     <Touch Files="$(IntermediateOutputPath)apphost.signed" AlwaysCreate="true" />
   </Target>
 
+  <!-- A Native AOT executable is made by the platform's linker, which signs it ad hoc with no entitlement; it is
+       signed again as soon as it is linked, before it is copied to the publish directory or packed (the linker's
+       step is skipped when it is up to date, and the signing is done again all the same) -->
+  <Target Name="RulidotSignNativeBinary" AfterTargets="LinkNative"
+          Condition="'$(RulidotHypervisorEntitlement)' == 'true' and '$(PublishAot)' == 'true' and '$(NativeLib)' == '' and '$(NativeBinary)' != '' and $(RuntimeIdentifier.StartsWith('osx'))">
+    <Exec Command="codesign --force --sign - --entitlements &quot;$(RulidotHypervisorEntitlements)&quot; &quot;$(NativeBinary)&quot;" StandardErrorImportance="low" />
+  </Target>
+
   <!-- A single file is another executable, made and signed when it is published -->
   <Target Name="RulidotSignSingleFile" AfterTargets="GenerateSingleFileBundle"
           Condition="'$(RulidotHypervisorEntitlement)' == 'true' and '$(PublishSingleFile)' == 'true' and $(RuntimeIdentifier.StartsWith('osx'))">

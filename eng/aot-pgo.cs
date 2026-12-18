@@ -1,9 +1,9 @@
 #:property PublishAot=false
 #:property TieredPGO=false
-// The profile that the Native AOT executables are compiled with (eng/LinkedKernel.targets, which eng/aot and
-// eng/aot-rulic import; docs/architecture.md, Start-up: The profile of the linked kernel): what code of the
-// kernel, its CPU engine and the host ran how often, and which way its branches went, written for the compiler
-// as eng/aot-pgo.mibc.
+// The profile that the Native AOT executables are compiled with (the CLIs with -p:RulidotAot=true, as a release
+// builds them: eng/LinkedKernel.targets, which eng/RulidotTool.targets imports for them; docs/architecture.md,
+// Start-up: The profile of the linked kernel): what code of the kernel, its CPU engine and the host ran how often,
+// and which way its branches went, written for the compiler as eng/aot-pgo.mibc.
 //
 //   dotnet run --file eng/aot-pgo.cs -c Release [-- --out FILE] [--work DIR] [--dotnet-pgo PATH] [--only NAME,...]
 //
@@ -12,10 +12,10 @@
 //
 // A Native AOT executable has no JIT to compile its code again by what it does: the runtime's tiers, with their
 // profile (dynamic PGO), are not there, and the compiler knows of a method only its IL. So the same IL runs first
-// where there is a JIT: the build that the publish compiles (dotnet build eng/aot -r RID --self-contained: the
-// application's assemblies, the kernel's saved assemblies as references, the runtime of the same version as the
-// compiler's, and the same switches, the kernel linked in as it is in the executable), whose JIT counts as the
-// tiers do. What it counted goes to an EventPipe trace (DOTNET_EnableEventPipe, the runtime's JIT events and
+// where there is a JIT: the build that the publish compiles (dotnet build src/Rulidot.Cli -r RID --self-contained
+// -p:RulidotAot=true: the application's assemblies, the kernel's saved assemblies as references, the runtime of the
+// same version as the compiler's, and the same switches, the kernel linked in as it is in the executable), whose JIT
+// counts as the tiers do. What it counted goes to an EventPipe trace (DOTNET_EnableEventPipe, the runtime's JIT events and
 // its instrumentation's data), and dotnet-pgo, the runtime's tool for that, makes the profile of it.
 //
 // The kernel's saved assemblies ask the JIT to optimize some of their methods at once (AggressiveOptimization:
@@ -32,8 +32,10 @@
 //
 // Each workload is a run of the executable in the base shell (no distro image: nothing is downloaded), with the
 // network: guest code on machine code, on the interpreter alone, on two CPUs (the SMP kernel), and a host
-// directory. A profile from them is one for both executables: their kernel, engine and host are the same. What
-// is rulic's alone (the container engine, the CLI's commands) is not in it, and is compiled as it was.
+// directory. A profile from them is one for both executables, rulidot and rulic, and for every runtime identifier
+// a release builds them for: their kernel, engine and host are the same. What is rulic's alone (the container
+// engine, the CLI's commands) is not in it, and is compiled as it was; nor is what only another platform runs (the
+// arm64 back end, the hosts of Windows and macOS) where it is made on Linux x64, as it was here.
 using System.Diagnostics;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -67,11 +69,11 @@ string exe = OperatingSystem.IsWindows() ? ".exe" : "";
 string app = Path.Combine(work, "app");
 string traces = Path.Combine(work, "traces");
 
-// 1. The build that the publish compiles, as an application of its own (the obj/ of eng/aot is the publish's)
-Step($"the build of eng/aot for {rid}, self-contained, into {Relative(app)}");
+// 1. The build that the publish compiles, as an application of its own (its obj/ is the publish's)
+Step($"the build of src/Rulidot.Cli for {rid} with Native AOT's switches, self-contained, into {Relative(app)}");
 if (Directory.Exists(app)) Directory.Delete(app, recursive: true);
-Run("dotnet", ["build", Path.Combine(repo, "eng", "aot"), "-c", "Release", "-r", rid, "--self-contained", "-o", app, "-nologo", "-v:q"]);
-string runtimeVersion = RuntimeVersionOf(Path.Combine(app, "rulidot-aot.runtimeconfig.json"));
+Run("dotnet", ["build", Path.Combine(repo, "src", "Rulidot.Cli"), "-c", "Release", "-r", rid, "--self-contained", "-p:RulidotAot=true", "-o", app, "-nologo", "-v:q"]);
+string runtimeVersion = RuntimeVersionOf(Path.Combine(app, "Rulidot.Cli.runtimeconfig.json"));
 Console.WriteLine($"  the runtime: Microsoft.NETCore.App {runtimeVersion}");
 
 // 2. The kernels' copies, with their methods for the tiers
@@ -98,7 +100,7 @@ foreach (var (name, extra, script) in workloads)
     Step($"workload {name}");
     string trace = Path.Combine(traces, name + ".nettrace");
     var watch = Stopwatch.StartNew();
-    int status = Run(Path.Combine(app, "rulidot-aot" + exe), ["--distro", "none", .. extra, "--exec", script], env: new()
+    int status = Run(Path.Combine(app, "Rulidot.Cli" + exe), ["--distro", "none", .. extra, "--exec", script], env: new()
     {
         // The tiers, and the instrumentation of all code at its first tier, so that what runs seldom is counted too
         ["DOTNET_TieredCompilation"] = "1",
