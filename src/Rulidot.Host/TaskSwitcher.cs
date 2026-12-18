@@ -14,7 +14,10 @@ namespace Rulidot.Host;
 /// over to it (<see cref="TaskBaton"/>): the kernel's data is in that processor's caches, and a thread on another,
 /// idle processor takes ten times as long to start running. Where the machine has one CPU it stays there until it
 /// has run for a while (<see cref="Settle"/>), so that tasks which take turns quickly are not moved, by a system
-/// call each, at every turn.
+/// call each, at every turn. A switcher that shares its threads (a machine's: <see cref="TaskThreadPool"/>) takes a
+/// new task's thread from the process's threads that wait for work, and gives them back the threads it lets go of,
+/// where another's would end. A thread is started outside the switcher's lock: the start waits for the new thread to
+/// run, which may want the lock, on the processor that the starting one was given.
 /// </remarks>
 internal sealed class TaskSwitcher
 {
@@ -28,6 +31,8 @@ internal sealed class TaskSwitcher
     private sealed class TaskThread(TaskSwitcher owner)
     {
         public readonly TaskSwitcher Owner = owner;
+        // Its number among the switcher's threads (for its name)
+        public int Number;
         // Made on the thread itself, before another thread can find this object in _parked or _idle
         public TaskBaton Baton = null!;
         // Parked: the task that resumed this one, or that its stack is dropped (the task restarted, or the kernel stopped)
@@ -48,7 +53,7 @@ internal sealed class TaskSwitcher
     private readonly Action<Exception> _onTaskFault;
     private readonly Action<string> _onFatal;
     private readonly int _stackSize;
-    private readonly bool _placeTasks, _portableWaits, _stayPlaced;
+    private readonly bool _placeTasks, _portableWaits, _stayPlaced, _shareThreads;
     private readonly KernelThreads? _threads;
     private bool _stopped;
     private long _switches;
@@ -62,10 +67,12 @@ internal sealed class TaskSwitcher
     /// A task woken on another's processor stays there until it has run for a while (<see cref="Settle"/>): for a
     /// machine's only CPU (<see cref="TaskBaton"/> says why not for one among several).
     /// </param>
+    /// <param name="shareThreads">New tasks' threads come from the process's that wait for work, and those that this lets go of wait there (<see cref="TaskThreadPool"/>).</param>
     public TaskSwitcher(Action<long, long> retFromFork, Action<Exception> onTaskFault, Action<string> onFatal, int stackSize,
-        bool placeTasks = true, bool portableWaits = false, KernelThreads? threads = null, bool stayPlaced = false)
+        bool placeTasks = true, bool portableWaits = false, KernelThreads? threads = null, bool stayPlaced = false, bool shareThreads = false)
     {
         _threads = threads;
+        _shareThreads = shareThreads;
         _stayPlaced = stayPlaced;
         _portableWaits = portableWaits;
         _retFromFork = retFromFork;
@@ -100,7 +107,7 @@ internal sealed class TaskSwitcher
     /// </summary>
     public long SwitchTo(long prev, long next, int isNew, int prevDead)
     {
-        TaskThread? self = null, wake = null, dropped = null;
+        TaskThread? self = null, wake = null, dropped = null, start = null;
         lock (_lock)
         {
             if (_stopped) throw new StackDroppedException();
@@ -124,7 +131,7 @@ internal sealed class TaskSwitcher
                     wake.Prev = prev;
                     wake.Next = next;
                 }
-                else StartThread(prev, next);
+                else start = NewThread(prev, next);
             }
             else if (_parked.Remove(next, out wake))
             {
@@ -141,6 +148,7 @@ internal sealed class TaskSwitcher
         // Outside the lock (these are system calls). Nobody else wakes the two: they are in no list any more.
         dropped?.Baton.Release(here: false);
         wake?.Baton.Release(here: true);
+        if (start is not null) StartThread(start);
 
         // prev is dead: its stack unwinds, and the thread is free. Where tasks stay on a processor
         // (TaskBaton.Settle) it unwinds on the one it has woken the next task on, which takes as long as a
@@ -192,20 +200,28 @@ internal sealed class TaskSwitcher
         return current;
     }
 
-    private void StartThread(long prev, long next)
+    // A thread for a new task, to be started once the lock is let go of (StartThread)
+    private TaskThread NewThread(long prev, long next)
     {
         // (under _lock, before Stop: the kernel has not exited, so the count takes the thread)
         if (_threads is not null && !_threads.TryEnter()) throw new StackDroppedException();
-        int number = Interlocked.Increment(ref _threadsStarted);
-        var state = new TaskThread(this) { Prev = prev, Next = next };
-        var thread = new Thread(() => RunTasks(state), _stackSize)
-        {
-            IsBackground = true,
-            Name = $"kernel task {number}",
-        };
+        return new TaskThread(this) { Prev = prev, Next = next, Number = Interlocked.Increment(ref _threadsStarted) };
+    }
+
+    private void StartThread(TaskThread state)
+    {
         try
         {
-            thread.Start();
+            if (_shareThreads)
+            {
+                TaskThreadPool.Run(() => RunTasks(state), _stackSize, "kernel task");
+                return;
+            }
+            new Thread(() => RunTasks(state), _stackSize)
+            {
+                IsBackground = true,
+                Name = $"kernel task {state.Number}",
+            }.Start();
         }
         catch
         {
@@ -214,7 +230,10 @@ internal sealed class TaskSwitcher
         }
     }
 
-    /// <summary>A task thread: runs its task until the task's stack is dropped, then waits for the next new task.</summary>
+    /// <summary>
+    /// A task thread: runs its task until the task's stack is dropped, then waits for the next new task, until the
+    /// kernel stops or enough threads wait (a shared thread then waits for another machine: <see cref="TaskThreadPool"/>).
+    /// </summary>
     private void RunTasks(TaskThread self)
     {
         self.Baton = TaskBaton.Create(_placeTasks, _portableWaits, _stayPlaced);
@@ -236,6 +255,8 @@ internal sealed class TaskSwitcher
         finally
         {
             t_current = null;
+            // (a shared thread goes on with the processors it may run on, not the one a placed wake-up allowed it)
+            if (_shareThreads) self.Baton.Unplace();
             self.Baton.Dispose();
             _threads?.Leave();
         }
