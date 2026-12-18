@@ -160,6 +160,17 @@ Each Linux app window opens as a native window via Rulidot's C# Wayland composit
 
 ---
 
+## Performance
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/perf/benchmark-dark.svg">
+  <img alt="Rulidot vs go-linux vs cs-linux on one x64 host: an Alpine container's start-up from the CLI, the .NET SDK's new, restore and build, and Redis SET throughput, each sorted best first" src="docs/perf/benchmark-light.svg">
+</picture>
+
+Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` images: an Alpine container started from the CLI, the .NET SDK creating and building a console app, and Redis's SET throughput. Each is a single run; every number measured, the method, and the script that draws this chart are in [docs/perf](docs/perf/README.md).
+
+---
+
 ## Feature Matrix
 
 | Category | Feature | Status | Details |
