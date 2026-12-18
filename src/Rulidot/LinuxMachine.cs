@@ -348,9 +348,7 @@ public sealed class LinuxMachine : IAsyncDisposable
     public static LinuxMachine Create(LinuxMachineOptions? options = null)
     {
         options ??= new LinuxMachineOptions();
-        // (a process with the kernel linked into it, module and all, needs no file: the name is where one would be)
         string path = options.KernelPath ?? FindKernel()
-            ?? (KernelHost.LinkedModule() is not null ? Path.Combine(AppContext.BaseDirectory, "kernel", "unkernel.wasm") : null)
             ?? throw new FileNotFoundException("unkernel.wasm was not found: set LinuxMachineOptions.KernelPath or RULIDOT_KERNEL, reference the Rulidot.Kernel package (kernel/unkernel.wasm beside the application), or run from the repository (kernel/unkernel.wasm)");
         return new LinuxMachine(path, options);
     }
@@ -360,7 +358,9 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// repository's, or the one the Rulidot.Kernel package lays beside the application) or artifacts/unkernel.wasm in
     /// the current directory or the application directory or any of their parents. Where there is no kernel file but
     /// the kernel's saved assembly (unkernel.cil.dll, which keeps the kernel's module), the kernel file's name
-    /// beside it: a machine of that path runs with the assembly alone (<see cref="IsKernelThere"/>).
+    /// beside it: a machine of that path runs with the assembly alone (<see cref="IsKernelThere"/>). Where there is
+    /// neither and the process has the kernel linked into it with its module (Native AOT), where the file would be
+    /// beside the application: a machine of that path runs the linked kernel as it is.
     /// </summary>
     public static string? FindKernel()
     {
@@ -380,7 +380,7 @@ public sealed class LinuxMachine : IAsyncDisposable
                 }
             }
         }
-        return alone;
+        return alone ?? (KernelHost.LinkedModule() is not null ? Path.Combine(AppContext.BaseDirectory, "kernel", "unkernel.wasm") : null);
     }
 
     /// <summary>

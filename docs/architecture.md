@@ -1712,10 +1712,12 @@ What such an executable does not do, and what the spike leaves open:
   loaded again for another machine, and what is linked is there once. `--cpus 2` is refused, and
   so is a second machine of the process until the first is taken apart.
 - The kernel that is linked, and no other: no compiling at start-up, no `--precompile`, no `--kernel` of
-  another build (the check says so). A kernel file, where there is one, is the one the linked kernel was saved
-  from, and nothing of it is read once that is noted (The kernel file is not read, above). `rulidot` runs
-  without one; `rulic`'s containers do not (their machines, templates and disks are told by the kernel's file),
-  and a publish lays the file beside the executable.
+  another build (the check says so). Neither executable needs a kernel file: without one (`LinuxMachine.FindKernel`
+  then names where it would be beside the application) a machine runs the linked kernel as it is, and so do
+  `rulic`'s containers, whose templates and grown disks are then told by the linked kernel's identity and whose
+  data disk's template and kernel release are its module's (`SandboxKernel` in Rulidot.Containers). A kernel
+  file, where one is found, is to be the one the linked kernel was saved from, and nothing of it is read once
+  that is noted (The kernel file is not read, above).
 - Machine code or the interpreter for the guest: the engine's blocks as CIL (`--cpu-engine il`) need the runtime's
   JIT. The engine's x64 back end asks for AVX2, LZCNT and BMI1, which code compiled ahead of time for the least
   x64 CPU answers with no, so the executable is built for x86-64-v3 (`IlcInstructionSet`) and does not start on
@@ -1723,8 +1725,8 @@ What such an executable does not do, and what the spike leaves open:
 - Tried on Linux x64 only: the base shell and Alpine with the network, a host directory, the data disk, a host
   command, stdin and exit status, a snapshot saved and resumed. Not tried: arm64, Windows and macOS, the
   graphics card and the desktop, .NET in the guest, and the test suites, which run the other builds.
-- Their sizes are 29 MB (`rulidot`) and 36 MB (`rulic`; its single file is 64 MB), with the kernel file beside
-  them (12 MB).
+- Their sizes are 29 MB (`rulidot`) and 36 MB (`rulic`; its single file is 64 MB), and nothing is to be beside
+  them (the kernel file is 12 MB).
 
 **`rulic` that way** (`eng/aot-rulic`) is where it gains most, because a container's start is two processes,
 the command and its helper, and neither has a runtime to bring up or code to compile. Its sources are
@@ -1747,11 +1749,13 @@ of each build in turns (medians, the single file first) took 1.88 and 1.83 s (a 
 (20,000 reads of `/proc/uptime`), 3.30 and 3.21 s (`sort` of 300,000 numbers), 0.64 and 0.62 s (`sha256sum` of
 64 MB) and 0.06 and 0.05 s (300 runs of `/bin/true`).
 
-Run with it by hand on Linux x64, from a directory with no kernel above it and on a new store: `pull`; `run --rm`
-with `-e`, `-w`, `-i` and standard input, and its exit status; a detached container with `exec` (and `-e`, `-w`),
-`cp` both ways, `logs`, `stop` and `start` (its files kept); a volume across two containers and a read-only host
-directory; `ps`, `images`, `inspect`, `network ls`, `volume ls`; the daemon on a Unix socket with a container
-created, started, waited for (its exit code), read and deleted through the Docker Engine API. `--cpus 2` is refused
+Run with it by hand on Linux x64, the executable alone in a directory, run from one with no kernel above it and
+on a new store (so with no kernel file anywhere): `pull`; `run --rm` with `-e`, `-w`, `-i` and standard input, and
+its exit status; `uname -r` in a container; a detached container with `exec` (and `-e`, `-w`), `cp` both ways,
+`logs`, `stop` and `start` (its files kept); a new volume across two containers and a read-only host directory; a
+published port; `ps`, `images`, `inspect`, `network ls`, `volume ls`; the daemon on a Unix socket, with the kernel's
+version it tells and a container created, started, waited for (its exit code), read and deleted through the Docker
+Engine API. `--cpus 2` is refused
 with the reason (a linked kernel is one instance, and every CPU of an SMP kernel is one): that is what stands
 between this and how `rulic` is built, and what would lift it is the kernel's state somewhere a second instance
 can have its own (the generated code keeps it in static fields), or a helper that is the other build for the
