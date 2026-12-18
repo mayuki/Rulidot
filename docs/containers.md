@@ -297,6 +297,33 @@ where it was 61, with the container's disk made by 53 ms, beside it. Process sta
 | `run --rm alpine:3.21 cat /etc/alpine-release` (31 runs) | 189.4 ms (169 to 214) | 173.7 ms (149 to 202) |
 | `redis:7-alpine`, which has a volume, command to first PONG (15 runs) | 276.9 ms (234 to 368) | 253.1 ms (213 to 332) |
 
+**The helper without a garbage collection in a start.** What a container's start allocates in its helper process
+(the kernel's instance and its CPU's engine, the snapshot's records, the protocol's buffers: 8 MiB in the Native AOT
+executable, 3.3 MiB of it large objects, and 6 MiB with the runtime's JIT) was more than a new process has before
+the garbage collector runs, and the helper's first collection came in the middle of the start: a blocking,
+compacting one of the second generation that kept some 4 MiB and took 6 to 8 ms, with the guest's threads stopped
+as well (the kernel is managed code), while the machine resumed or the agent prepared the container's root. The
+environment's settings of the collector (`DOTNET_GCgen0size`, `DOTNET_GCLOHThreshold`) changed nothing in the Native
+AOT executable. So the helper runs in a region without collections (`StartWithoutCollections`:
+`GC.TryStartNoGCRegion`, with room for 32 MiB of small objects and 16 MiB of large ones) from the request to start
+its container to the report of the main process's exit, for a second at most. The region is asked for without a
+full collection, so it takes the room as it is at once (a full collection would be 1 ms for the heap of a new
+process and 8 for one of 20 MiB), and where there is none to take the helper is as it was. A start that allocates
+more than the room (one that makes the template, 50 to 100 MiB, or precompiles the kernel) has the collections it
+would have had, the first of which ends the region, and so does a container that uses the room before its second is
+over: Redis taking new connections allocates it in less than a second (some 200 KiB a connection to its published
+port). One that does not, an idle server (Redis allocated 16 MiB in 30 s), has the region end after its second, and
+the collector runs as before from then on, rather than keep its garbage until the room is used. Ended once the main
+process had started, the region left the collection to come some 20 ms later, in the machine's end and the removal
+that `run --rm` waits for, and gained about half as much. In the container tool's Native AOT spike, a store with no
+other containers, in turns (the collection it no longer has was 4 to 8 ms on this host):
+
+| | Before | Without a collection |
+|---|---|---|
+| `run --rm alpine:3.21 cat /etc/alpine-release`, process start to exit (31 runs) | 75.7 ms (68 to 140) | 69.5 ms (63 to 117) |
+| `redis:7-alpine`, command to first PONG (21 runs) | 118.3 ms (110 to 150) | 113.6 ms (105 to 144) |
+| `exec true` in a running container (21 runs) | 13.5 ms (12 to 16) | 13.8 ms (12 to 18) |
+
 Measured (4 cores, Release, the precompiled kernel, `alpine:3.21` with `cat /etc/alpine-release`; medians):
 
 | | Before | Templates off | Templates |

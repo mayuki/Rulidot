@@ -251,6 +251,7 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
     private readonly TaskCompletionSource<int> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ContainerEngine _engine = engine;
     private int _startRequested;
+    private int _withoutCollections;    // (StartWithoutCollections's region: from the start's request to the exit's report)
     private bool _exited;
     private int _answering;    // requests whose answer is not written yet (stop, kill, resize)
 
@@ -443,12 +444,16 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
         }
         // Precompile progress goes to the starting client
         Progress = p => RespondAsync(stream, gate, new HelperResponse { Progress = p.Stage, Loaded = p.Loaded, Total = p.Total }).GetAwaiter().GetResult();
+        // No garbage collection from here to the report of the main process's exit, for a second at most
+        // (StartWithoutCollections)
+        _withoutCollections = StartWithoutCollections.Begin();
         try
         {
             await _engine.Containers.StartHereAsync(id, Broadcast, CancellationToken.None);
         }
         catch (Exception e)
         {
+            StartWithoutCollections.End(_withoutCollections);
             Progress = null;
             try { await RespondAsync(stream, gate, HelperResponse.From(e)); }
             catch (Exception) { }
@@ -484,6 +489,7 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
             }
             try { await Task.WhenAll(handlers).WaitAsync(TimeSpan.FromSeconds(5)); }
             catch (Exception) { }
+            StartWithoutCollections.End(_withoutCollections);
             if (!await _engine.Containers.WaitForRestartAsync(id)) break;
             lock (_lock) _exited = false;    // clients attach to the new run
         }
