@@ -1726,7 +1726,9 @@ What such an executable does not do, and what the spike leaves open:
 - Machine code or the interpreter for the guest: the engine's blocks as CIL (`--cpu-engine il`) need the runtime's
   JIT. The engine's x64 back end asks for AVX2, LZCNT and BMI1, which code compiled ahead of time for the least
   x64 CPU answers with no, so the executable is built for x86-64-v3 (`IlcInstructionSet`) and does not start on
-  an older CPU.
+  an older CPU. The interpreter alone (`--cpu-engine interpreter`) runs as fast here as where the JIT compiles the
+  same code; it took a third to a half again as long, till its forms read nothing from static fields (The
+  interpreter's forms compiled ahead of time, below).
 - Tried on Linux x64 only: the base shell and Alpine with the network, a host directory, the data disk, a host
   command, stdin and exit status, a snapshot saved and resumed. Not tried: arm64, Windows and macOS, the
   graphics card and the desktop, .NET in the guest, and the test suites, which run the other builds. A release
@@ -1772,6 +1774,61 @@ Engine API. Containers of 2, 4 and 8 CPUs: `nproc` in them, `exec`, work on all 
 none --no-net --exec true` 72 ms on one CPU, 327 on two and 351 on four (nine runs; the kernel brings the other
 CPUs up once init has idled, and the shell's server answers once they are all online). Not run: the containers' test suites (they run the library in the test
 process, on the runtime's JIT), Testcontainers and Aspire through the daemon, arm64, Windows, macOS.
+
+**The profile of the linked kernel** (static PGO: `eng/aot-pgo.mibc`, which `eng/LinkedKernel.targets` gives the
+compiler, so `rulidot` and `rulic` have it as a release builds them, for every runtime identifier; `eng/aot-pgo.cs`
+makes it, and `eng/update-kernel` runs that once it has saved the kernel's assemblies; `-p:RulidotAotPgo=false`
+leaves it out). Code
+compiled ahead of time is compiled once, from its IL alone: what the runtime's tiers learn as a process runs (the
+counts of dynamic PGO, by which the last tier lays out blocks, inlines and guesses the targets of calls) is not
+there to learn. A profile gives the compiler those counts from a run of the same IL where a JIT counts them: the
+build that the publish compiles (`dotnet build src/Rulidot.Cli -r RID --self-contained -p:RulidotAot=true`: the same assemblies, the kernel's
+saved assemblies as references and linked as in the executable, the switches of the executable, and the runtime of
+the compiler's own version, 10.0.16 here, whose JIT is the compiler's) runs workloads in the base shell, with the
+tiers instrumenting every method at their first tier (`DOTNET_TieredPGO_InstrumentOnlyHotCode=0`, and
+`DOTNET_ReadyToRun=0` for the framework), and the runtime writes the JIT's events with the counts to an EventPipe
+trace (`DOTNET_EnableEventPipe`, `Microsoft-Windows-DotNETRuntime:0x1F000080018:5`). `dotnet-pgo`, the runtime's
+tool for it, makes a profile of each trace and merges them; it is not on nuget.org, and the script installs the
+build of the runtime's version from the .NET team's public feed (`dotnet10-transport`). The workloads: guest code
+on machine code, on the interpreter alone, on two CPUs (the SMP kernel) and through a host directory, BusyBox's
+shell, `awk`, `sort`, the digests, `gzip` and `bzip2`, hundreds of processes, pipes and files; about a minute in
+all, four traces of 16 to 19 MiB, a profile of 680 KB. Made on Linux x64, it has nothing of what only another
+platform runs (the engine's arm64 back end, the hosts of Windows and macOS), which those builds compile as they
+would without it; the rest of it is theirs too.
+
+- The kernel's saved assemblies ask the JIT to optimize 13 of their methods at once (14 in the SMP kernel: the split
+  functions and their parts, the engine's loops), and the tiers neither instrument nor count such a method. The
+  copies that the run uses have the flag taken off as the precompiler takes it off for crossgen2 (`KernelPrecompiler`);
+  their IL and tokens are unchanged, so the counts are the executable's methods' too. The interpreter's forms keep
+  it (`JitOnly`): they jump from one to the next only where they are optimized, and are straight code.
+- Of the 70,000 methods that the compiler makes, 3,000 have the profile as it was counted ("Static PGO" by
+  `--codegenopt JitDisasmSummary=1`), and 4,000 more had it and kept its branches' likelihoods while their weights
+  were made consistent again after inlining ("Synthesized PGO", which is not a profile thrown away: the engine's
+  `Loop`, `Interpret` and `Decode` are among them, `Decode` with the 9,929 calls that the run counted). Four fifths
+  of them are the kernel's (its functions and its engine). The executable is 0.3 MB larger (48.6 MB).
+- What it changed, the executable without and with the profile in turns (medians, and the ratio of each pair of
+  adjacent runs, median): the kernel's own work gains most, 1,000 `sh -c true` in 0.84 of the time (shorter in
+  every one of ten pairs) and 50,000 reads of `/proc/uptime` in 0.93 (eight of ten); the guest's own code on
+  machine code is as it was (a shell loop 1.00 to 1.02, `awk` 0.98 to 1.01, `sha256sum` 1.00, `gzip` 1.02; `sort`
+  and `md5sum` 0.93 and 0.94, within what the runs differ by); `--distro none --no-net --exec true` from the
+  process's start to its exit 94 ms for 95 (98 for 105 with the network, 25 runs each). The interpreter alone is
+  as it was (0.99 to 1.03 in every workload long enough to tell; so too with its forms as they are now, below).
+
+**The interpreter's forms compiled ahead of time.** In the build that the profile is made with (the same sources
+and runtime, and the runtime's JIT) the interpreter alone took 0.64 to 0.77 of the Native AOT executable's time,
+where guest code on machine code took the same in both. The difference was in the forms
+(CpuEngine.Interpreter.Threaded.cs), which run once for every guest instruction: `Form_Add64` was 207 bytes of
+machine code compiled ahead of time and 78 from the JIT. A form read where the forms' code is counted from, and
+`GoOn`'s code, from static readonly fields, which the JIT has as constants and code compiled ahead of time reads
+behind a check that the type's static constructor has run, whose call into the runtime, rarely taken, made 207
+of the 209 forms save six registers around their few instructions; and a call through a function pointer looked
+first whether the pointer was a "fat" one (a method with a generic context), keeping the op on the stack across
+that branch. A profile changed neither (and has nothing of the forms, which are not counted). The forms read
+both from the interpreter's lap now (`Lap.Forms`, `Lap.GoOn`, which `LoopThreaded` fills), and their call is in a
+type named `RawCalliHelper`, which the compiler makes no such look in: `Form_Add64` is 71 bytes, the JIT's 75,
+and the interpreter alone takes 0.62 to 0.80 of the time it took, as long as with the JIT, on one CPU and on two.
+The JIT's build takes what it took, and so does guest code on machine code. The details and the numbers are in
+[guest-cpu-engine.md](guest-cpu-engine.md) (The forms as methods that jump to one another: Compiled ahead of time).
 
 ## Performance
 

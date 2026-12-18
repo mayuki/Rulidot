@@ -185,8 +185,9 @@ build of the same sources at another commit of this repository differs from the 
    manifest (npm version, commit, hashes) and `DistroImages.DefaultReleaseUrl`, and update the versions above and in
    [../THIRD-PARTY.md](../THIRD-PARTY.md).
 3. Run `eng/build-kernel.sh`, then `eng/update-kernel.sh` (or `eng/update-kernel.ps1`), which saves
-   `unkernel.cil.dll` and `unkernel.smp.cil.dll` again.
-4. Commit `kernel/` and `upstream/manifest.json`.
+   `unkernel.cil.dll` and `unkernel.smp.cil.dll` again, and makes the profile of the Native AOT executables of
+   them (`../eng/aot-pgo.mibc`) again.
+4. Commit `kernel/`, `eng/aot-pgo.mibc` and `upstream/manifest.json`.
 
 `unkernel.cil.dll` and `unkernel.smp.cil.dll` are tied to the source of `src/Rulidot.Runtime`: after any change to
 it, the files are stale and Rulidot compiles the kernel at start-up as it would without them (the integration tests
