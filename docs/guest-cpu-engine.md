@@ -2657,6 +2657,17 @@ took 38.20 and 37.14 s before, 40.18 and 36.45 s after, summing the six timings 
 pairs went in opposite directions. Perl's sort took less time and `gzip -9` took more in both pairs.
 All six output digests matched those of the same script on Debian 13 x64.
 
+### Sharing the slot history's mapping with the TLB
+
+The write TLB's chain heads, links and chain numbers, and the ages and lifetimes of both TLBs, now
+follow the slot history in its zero-filled mapping. The chain heads take 256 KiB. Each TLB index adds
+two 32-bit integers and four bytes, so the mapping grows by 1 MiB at the default 65,536 entries.
+The engine accesses these tables through bounded spans and releases them with the slot history.
+
+On the same Linux x64 host, creating and disposing of a warm interpreter allocated 103,048 managed
+bytes on the calling thread, down from 1,151,816 at `ce08eb5`. The tables still need storage.
+On Linux the host supplies physical pages as the engine touches them.
+
 ## The guest's clocks without a system call
 
 The kernel had no vDSO, so every `clock_gettime()`, `gettimeofday()` and `time()` of a C library was a system call:
