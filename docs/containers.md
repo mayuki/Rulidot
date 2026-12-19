@@ -326,8 +326,8 @@ the address space's lock while it goes, and whatever changes the address space m
 threads the restore starts for the template's tasks, the CPU engine's tables), and the guest with them: with it
 the first 4.5 ms of the guest took 1.5 to 2 ms longer, and the start gained 2.9 ms where the atomic writes gain
 4.6. Written before the guest is let run, the pages took 4 ms more of the start than they saved afterwards.
-Only Linux has a list recorded (macOS could tell which pages were touched, but gains nothing by it: below); the
-writing itself is any system's. The Native AOT executable of this change against the one before it, 80 runs of each
+Only Linux has a list recorded (macOS and Windows could tell which pages were touched, but gain little or nothing by
+it: below); the writing itself is any system's. The Native AOT executable of this change against the one before it, 80 runs of each
 in turns:
 
 | | Before | The pages written ahead |
@@ -357,6 +357,22 @@ executable that recorded the list on macOS against the one before this change, w
 | the same, the difference of each pair of runs (median) | | +0.6 ms |
 | from kwtty's answer to the root prepared (30 runs, marks of the helper) | 14.30 ms | 14.60 ms |
 | from the root prepared to the command's start (the same) | 1.20 ms | 1.10 ms |
+
+On Windows no list is recorded either, for the same reason. The process's working set tells which pages it has
+touched (`QueryWorkingSetEx`: a page valid and not shared), and a list recorded that way was tried. The restore
+copies the template there too, and Windows gives an untouched page its frame at its first read as at a write, so
+what is left without the pages that the restore put there itself is the pages of zeros that the guest comes to
+first: 1,665 of 4 KiB for `nginx` with `true` on an AMD Ryzen 7 255 (Windows 11), each a fault of about a
+microsecond at scattered addresses. Written ahead, they saved about a millisecond of a container's start, a
+hundredth of it in one process and less than one start differs from the next; and the working set takes 3.3 ms for
+the 1 GiB of a container's guest at each step of the first container resumed from a template. Containers one after
+another in one process (`eng/start-bench.cs`, with the runtime's JIT), the list written ahead of every other one,
+480 of each in 6 processes (the ranges are the middle halves):
+
+| Windows, AMD Ryzen 7 255 | Not written ahead | The list recorded with `QueryWorkingSetEx`, written ahead |
+|---|---|---|
+| `nginx` with `true`, from the container's making to its exit (median) | 107.0 ms (101.6 to 115.3) | 106.8 ms (100.5 to 112.8) |
+| the same, the difference of each container and the next (median) | | −1.05 ms (faster in 264 of 480) |
 
 **The helper without a garbage collection in a start.** What a container's start allocates in its helper process
 (the kernel's instance and its CPU's engine, the snapshot's records, the protocol's buffers: 8 MiB in the Native AOT
