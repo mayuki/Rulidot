@@ -31,7 +31,7 @@ internal sealed unsafe partial class WhpProcessor : IDisposable
     // What the CPUs of one machine share: a lock; the partition; the host's reservations that are the partition's
     // memory and where in guest-physical space each is; the next guest-physical address; which virtual processors
     // are taken (one for each CPU, made with the partition); how many CPUs have one; what is kept of the pages that
-    // the processors may not write (Watches).
+    // the processors may not write (Watches); the page for cache notifications on Arm64.
     private readonly object[] _share;
     private object ShareLock => _share[0];
     private StrongBox<nint> SharedPartition => (StrongBox<nint>)_share[1];
@@ -40,13 +40,14 @@ internal sealed unsafe partial class WhpProcessor : IDisposable
     private StrongBox<bool[]?> Processors => (StrongBox<bool[]?>)_share[4];
     private StrongBox<int> Members => (StrongBox<int>)_share[5];
     private StrongBox<object[]?> SharedWatches => (StrongBox<object[]?>)_share[6];
+    private StrongBox<nint> SharedPage => (StrongBox<nint>)_share[7];
 
     /// <summary>Where the host's reservations go in guest-physical space, from the first on.</summary>
     private const ulong FirstGpa = 1UL << 32;
 
     /// <summary>What the CPUs of a machine share of their partition: the first CPU's makes it, the others are given it.</summary>
     public static object[] NewShare() =>
-        [new object(), new StrongBox<nint>(), new List<(nint Start, nint End, ulong Gpa)>(), new StrongBox<ulong>(FirstGpa), new StrongBox<bool[]?>(), new StrongBox<int>(), new StrongBox<object[]?>()];
+        [new object(), new StrongBox<nint>(), new List<(nint Start, nint End, ulong Gpa)>(), new StrongBox<ulong>(FirstGpa), new StrongBox<bool[]?>(), new StrongBox<int>(), new StrongBox<object[]?>(), new StrongBox<nint>()];
 
     // The reservations this processor looked up (a copy, read without the lock), and those that are its CPU's own,
     // which leave the partition with it while the other CPUs go on
@@ -241,6 +242,23 @@ internal sealed unsafe partial class WhpProcessor : IDisposable
     }
 
     /// <summary>
+    /// A page for the Arm64 shims to notify the engines of new code. A processor can go away while another is
+    /// writing its word, so the page belongs to the partition and stays mapped until the last processor goes.
+    /// </summary>
+    public byte* CacheNotifications()
+    {
+        lock (ShareLock)
+        {
+            if (SharedPage.Value == 0)
+            {
+                SharedPage.Value = VirtualAlloc(0, 4096, 0x3000, 0x04); // reserve and commit, read/write
+                if (SharedPage.Value == 0) throw new OutOfMemoryException("could not allocate the partition's notification page");
+            }
+            return (byte*)SharedPage.Value;
+        }
+    }
+
+    /// <summary>
     /// What the processors may do with whole pages of the host's that are the partition's (<see cref="GpaOf"/>): read
     /// and run them, and write them too where <paramref name="write"/>. The platform has no call that changes a
     /// mapping's rights: the pages are taken out and mapped again, and a processor that touches them in between exits
@@ -320,6 +338,8 @@ internal sealed unsafe partial class WhpProcessor : IDisposable
                     NextGpa.Value = FirstGpa;
                     Processors.Value = null;
                     SharedWatches.Value = null;
+                    if (SharedPage.Value != 0) VirtualFree(SharedPage.Value, 0, 0x8000); // MEM_RELEASE
+                    SharedPage.Value = 0;
                 }
                 else
                 {
@@ -414,6 +434,8 @@ internal sealed unsafe partial class WhpProcessor : IDisposable
     [LibraryImport(Platform)] private static partial int WHvSetVirtualProcessorRegisters(nint partition, uint index, uint* names, uint count, void* values);
     [LibraryImport(Platform)] private static partial int WHvGetVirtualProcessorRegisters(nint partition, uint index, uint* names, uint count, void* values);
     [LibraryImport("kernel32")] private static partial nuint VirtualQuery(nint address, MemoryInformation* info, nuint length);
+    [LibraryImport("kernel32")] private static partial nint VirtualAlloc(nint address, nuint size, uint type, uint protect);
+    [LibraryImport("kernel32")] private static partial int VirtualFree(nint address, nuint size, uint type);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int GetLogicalProcessorInformationEx(int relationship, void* buffer, uint* length);
     [LibraryImport("kernel32")] private static partial nuint SetThreadAffinityMask(nint thread, nuint mask);
     [LibraryImport("kernel32")] private static partial nint GetCurrentThread();

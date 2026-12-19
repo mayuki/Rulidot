@@ -382,6 +382,12 @@ internal unsafe sealed class Arm64Translator : ITranslator
             a.Ldr(2, S0, State, CpuEngine.SPoll);
             _stops.Add((nint)a.Branch(WordCbz(false, S0, nonzero: true)));
         }
+        if (_e.PollShim)
+        {
+            a.Ldr(3, S0, State, CpuEngine.A64CachePoll);
+            a.Ldr(2, S0, S0, 0);
+            _stops.Add((nint)a.Branch(WordCbz(false, S0, nonzero: true)));
+        }
 
         for (int i = 0; i < _count; i++)
         {

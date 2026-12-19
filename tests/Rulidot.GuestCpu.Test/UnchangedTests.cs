@@ -381,7 +381,7 @@ public unsafe class UnchangedTests
         }
     }
 
-    /// <summary>Two CPUs of a machine in the efficiency mode, with stretches also where a machine of several has none by default (Windows on Arm).</summary>
+    /// <summary>Two CPUs of a machine in the efficiency mode, even with a lower limit on the number of CPUs.</summary>
     private static (TestMachine A, TestMachine B) TwoStretchingCpus(CpuEnginePeers peers, params uint[] words)
     {
         int was = CpuEngine.StretchCpusMost;
@@ -579,39 +579,141 @@ public unsafe class UnchangedTests
     }
 
     [Fact]
-    public void OnWindowsOnArmAMachineOfSeveralCpusHasNoStretchesByDefault()
+    public void OnWindowsOnArmStretchesIncludeSeveralCpusUnlessLimited()
     {
-        // (each IC IVAU of a guest's JIT would be an exit of 25 µs there: RULIDOT_CPU_WHP_STRETCH_CPUS)
-        Assert.SkipUnless(Arm64Machine.IsHost && CpuEngine.StretchCpusMost == 1 && CpuEngine.StretchMost > 0, "on Windows on Arm, as RULIDOT_CPU_WHP_STRETCH_CPUS and RULIDOT_CPU_WHP_STRETCH leave it");
+        Assert.SkipUnless(Arm64Machine.IsHost, "Windows on Arm only");
+        bool enabled = CpuEngine.StretchMost > 0 &&
+            (!int.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_WHP_STRETCH_CPUS"), out int limit) || limit >= 2);
         var peers = new CpuEnginePeers();
-        // (Windows gives a process's memory to one virtual machine at a time: the machine of one CPU after these)
-        using (var a = NewMachine(Options(efficiency: true, peers: peers), Svc))
-        using (var b = new TestMachine(a, Options(efficiency: true, peers: peers)) { Budget = a.Budget })
+        using var a = NewMachine(Options(efficiency: true, peers: peers), Svc, Svc);
+        using var b = new TestMachine(a, Options(efficiency: true, peers: peers)) { Budget = a.Budget };
+        foreach (TestMachine m in new[] { a, b })
         {
-            Assert.False(a.Engine.Stretching);
-            Assert.False(b.Engine.Stretching);
+            Assert.Equal(enabled, m.Engine.Stretching);
+            m.Pc = At;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            Assert.Equal(enabled ? 1 : 2, m.Engine.MachineEntries);
         }
-        using var one = NewMachine(Options(efficiency: true), Svc);
-        Assert.True(one.Engine.Stretching);
     }
 
     [Fact]
     public void WithSeveralCpusTheMachinesCacheTypeIsTheEngines()
     {
         // A guest that reads CTR_EL0 in the machine is to make the IC IVAU that the other engines see, as on the
-        // engine's code: where the host's says DIC (Windows on Arm's), the read is the engine's to answer.
-        // MRS X0, CTR_EL0; SVC
+        // engine's code. Read into a scratch register, a high register and XZR, preserving everything else.
         var peers = new CpuEnginePeers();
-        var (a, b) = TwoStretchingCpus(peers, 0xD53B0020, Svc);
+        var (a, b) = TwoStretchingCpus(peers, 0xD53B0020, 0xD53B003E, 0xD53B003F, Svc);
         using var _a = a;
         using var _b = b;
         Assert.SkipUnless(a.Engine.Stretching, "stretches are macOS's and Windows on Arm's, and RULIDOT_CPU_HVF_STRETCH=0 or RULIDOT_CPU_WHP_STRETCH=0 has none");
         Assert.SkipUnless(Arm64Machine.IsHost, "on macOS the machine's CTR_EL0 is the host's, which says no DIC");
-        long entries = a.Engine.MachineEntries;
+        for (int i = 1; i < 31; i++) a.X(i) = (ulong)i;
         Assert.Equal(CpuExit.Syscall, a.Run(out _));
-        Assert.True(a.Engine.MachineEntries > entries);
-        Assert.Equal(0UL, a.X(0) >> 28 & 3); // (neither IDC nor DIC: the engine's)
-        Assert.Equal(1UL, a.X(0) >> 31);
+        Assert.Equal(1, a.Engine.MachineEntries);
+        Assert.Equal(0x8444C004UL, a.X(0));
+        Assert.Equal(a.X(0), a.X(30));
+        for (int i = 1; i < 30; i++) Assert.Equal((ulong)i, a.X(i));
+        Assert.Equal(TestMachine.StackTop, a.X(31));
+    }
+
+    [Fact]
+    public void ACacheFlushLoopStaysInTheMachineAndABadCleanStillFaults()
+    {
+        Assert.SkipUnless(Arm64Machine.IsHost && CpuEngine.StretchMost > 0, "Windows on Arm with stretches");
+        // DC CVAU,X1; DSB ISH; IC IVAU,X1; DSB ISH; ISB; SUBS X3,X3,#1; B.NE .-24; SVC
+        // Data is readable in the kernel's tables but has never been accessed through the machine's.
+        var (a, b) = TwoStretchingCpus(new(), 0xD50B7B21, 0xD5033B9F, 0xD50B7521, 0xD5033B9F, 0xD5033FDF, 0xF1000463, 0x54FFFF41, Svc);
+        using var _a = a;
+        using var _b = b;
+        a.X(1) = Data;
+        a.X(3) = 256;
+        Assert.Equal(CpuExit.Syscall, a.Run(out _));
+        Assert.Equal(0UL, a.X(3));
+        Assert.Equal(At + 32, a.Pc);
+        if (a.Engine.CacheInShim) Assert.Equal(1, a.Engine.MachineEntries);
+        b.Pc = At;
+        b.X(1) = 0x7000_0000;
+        Assert.Equal(CpuExit.Fault, b.Run(out _));
+        Assert.Equal((At, b.X(1), false, false), (b.Pc, b.Engine.FaultAddress, b.Engine.FaultWrite, b.Engine.FaultExec));
+    }
+
+    [Fact]
+    public void CacheNotificationsCoverBothPagesAndTheirAliasesWhenSingleStepping()
+    {
+        Assert.SkipUnless(Arm64Machine.IsHost && CpuEngine.StretchMost > 0, "Windows on Arm with stretches");
+        // IC IVAU,X1; IC IVAU,X2; DSB ISH; ISB; SVC. B steps through other mappings of both pages.
+        var (a, b) = TwoStretchingCpus(new(), 0xD50B7521, 0xD50B7522, 0xD5033B9F, 0xD5033FDF, Svc);
+        using var _a = a;
+        using var _b = b;
+        const ulong alias = 0x60_0000;
+        for (int i = 0; i < 2; i++)
+        {
+            int page = TestMachine.SparePage + 1 + i;
+            a.X(i + 1) = Data + (ulong)i * 4096;
+            a.Map(a.X(i + 1), page, execute: true);
+            a.Map(alias + (ulong)i * 4096, page, execute: true);
+            *(uint*)a.Page(page) = 0xD2800020; // MOV X0,#1
+        }
+        StepBoth(1);
+        *(uint*)a.At(a.X(1)) = *(uint*)a.At(a.X(2)) = 0xD2800040; // MOV X0,#2
+        Assert.Equal(CpuExit.Syscall, a.Run(out _));
+        StepBoth(2);
+        Assert.Equal(0, b.Engine.MachineEntries);
+
+        void StepBoth(ulong expected)
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                b.Pc = alias + (ulong)i * 4096;
+                b.X(0) = 0;
+                Assert.Equal(CpuExit.Stop, b.Run(out _, budget: 1));
+                Assert.Equal(expected, b.X(0));
+            }
+        }
+    }
+
+    [Fact]
+    public void AnIcIvauInTheMachineReachesAnotherCpuInsideALinkedLoop()
+    {
+        Assert.SkipUnless(Arm64Machine.IsHost, "Windows on Arm only");
+        // A announces the change in the machine. B runs STR X0,[X1]; B .-4 on the engine until the branch becomes SVC.
+        long was = CpuEngine.StretchMost;
+        TestMachine a, b;
+        try
+        {
+            CpuEngine.StretchMost = 10_000_000_000;
+            (a, b) = TwoStretchingCpus(new(), 0xD50B7521, 0xD5033B9F, 0xD5033FDF, Svc, 0xF9000020, 0x17FFFFFF);
+        }
+        finally { CpuEngine.StretchMost = was; }
+        using var _a = a;
+        using var _b = b;
+        b.Pc = At + 12;
+        Assert.Equal(CpuExit.Syscall, b.Run(out _));
+        b.X(0) = 1;
+        b.X(1) = Data;
+        uint* interrupt = (uint*)b.At(Data + 64);
+        b.Engine.InterruptWord = interrupt;
+        CpuExit exit = default;
+        var other = new Thread(() => exit = b.Run(out _));
+        other.Start();
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref *(ulong*)a.At(Data)) != 0, TimeSpan.FromSeconds(5)));
+            a.X(1) = At + 20;
+            Volatile.Write(ref *(uint*)a.At(At + 20), Svc);
+            Assert.Equal(CpuExit.Syscall, a.Run(out _));
+            Assert.True(other.Join(TimeSpan.FromSeconds(5)));
+        }
+        finally
+        {
+            Volatile.Write(ref *interrupt, 1);
+            other.Join();
+        }
+        Assert.Equal(CpuExit.Syscall, exit);
+        Assert.Equal(At + 24, b.Pc);
+        Assert.Equal(1, b.Engine.MachineEntries);
+        Assert.True(b.Engine.Statistics.Invalidated > 0);
     }
 
     // ---- lanes: in the efficiency mode a thread's own processor ----

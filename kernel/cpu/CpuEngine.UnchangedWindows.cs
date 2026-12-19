@@ -16,12 +16,31 @@ public sealed unsafe partial class CpuEngine
     private Arm64Machine? _machine;
 
     /// <summary>The virtual machine's processor for this CPU (<see cref="MakeUnchanged"/> has asked whether it may have one).</summary>
-    /// <param name="trapsCacheMaintenance">Whether the machine leaves EL0's cache maintenance to the engine (with several CPUs and stretches).</param>
+    /// <param name="trapsCacheMaintenance">Whether the shim takes EL0's cache maintenance (with several CPUs and stretches).</param>
     private void MakeUnchangedWindows(bool trapsCacheMaintenance)
     {
         var memory = _pages.Memory;
         _machine = new Arm64Machine(Opt.Peers?.Machine, Opt.HypervisorProcessors, Opt.HypervisorEfficiency, (byte*)memory.Address, memory.Bytes, trapsCacheMaintenance);
+        _cachePoll = _machine.CachePoll;
         if (_pages.Tables is { } tables) _machine.Space(tables.Root, tables.PhysicalBase);
+    }
+
+    private int* _cachePoll;
+    internal bool PollShim => _cachePoll != null;
+    internal bool CacheInShim => _machine?.CacheInShim == true;
+
+    // IC IVAU in the machine can cover many lines before this engine runs again. Take them together, as a change
+    // of address space takes the code: every page, including all aliases, is checked on next use. Exchange before
+    // checking so a concurrent announcement is either acquired here or still set at the next block.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TakeShimAnnouncement()
+    {
+        if (_cachePoll == null || Volatile.Read(ref *_cachePoll) == 0) return false;
+        Interlocked.Exchange(ref *_cachePoll, 0);
+        _codeTrustedAt = NextFlush();
+        ClearSlots();
+        _codeAnnounced = true;
+        return true;
     }
 
     // (stretches, CpuEngine.Unchanged.cs: what is kept of each address space's, by its key; here the processor's tables
