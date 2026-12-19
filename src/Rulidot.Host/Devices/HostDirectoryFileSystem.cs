@@ -76,8 +76,11 @@ internal sealed class HostDirectoryFileSystem : ManagedFileSystem
     /// <summary>The host path of a guest path; every directory on the way must be a real directory.</summary>
     private string Real(string path, bool checkParents = true)
     {
-        if (!path.StartsWith('/') || path.Contains('\0') || HasDotName(path))
+        if (!path.StartsWith('/') || path.Contains('\0'))
             throw new FileSystemException(LinuxErrno.EINVAL, $"bad path {path}");
+        foreach (var component in path.AsSpan().Split('/'))
+            if (path.AsSpan(component) is "." or "..")
+                throw new FileSystemException(LinuxErrno.EINVAL, $"bad path {path}");
         // On Windows a guest's name may hold what the host reads as a separator, a drive or a stream
         if (OperatingSystem.IsWindows() && (path.Contains('\\') || path.Contains(':')))
             throw new FileSystemException(LinuxErrno.EINVAL, $"bad path {path}");
@@ -94,14 +97,6 @@ internal sealed class HostDirectoryFileSystem : ManagedFileSystem
             }
         }
         return real;
-    }
-
-    /// <summary>A name of the path is "." or "..".</summary>
-    private static bool HasDotName(ReadOnlySpan<char> path)
-    {
-        foreach (var range in path.Split('/'))
-            if (path[range] is "." or "..") return true;
-        return false;
     }
 
     /// <summary>
