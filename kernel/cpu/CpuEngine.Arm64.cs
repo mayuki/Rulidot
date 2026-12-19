@@ -55,7 +55,8 @@ public sealed unsafe partial class CpuEngine
     internal const int A64File = SConst, A64Regs = A64File + 32 * 8, A64HostFpcr = A64Regs + 8, A64Tpidr = A64HostFpcr + 8, A64Host = A64Tpidr + 8,
         A64BounceAddend = A64Host + 8, // what to add to a guest address in the window of an access in two pages (SBounceAddend, within reach)
         A64Kinds = A64BounceAddend + 8, // the host instructions counted, by what they are for (Arm64Translator.Kinds of them)
-        A64Unaligned = A64Kinds + 8 * Arm64Translator.Kinds; // the accesses counted that were not at a multiple of their size
+        A64Unaligned = A64Kinds + 8 * Arm64Translator.Kinds, // the accesses counted that were not at a multiple of their size
+        A64CachePoll = A64Unaligned + 8; // the address of the WHP shims' notification word for this engine
 
     /// <summary>The host instructions that generated code counted itself running, by what they are for (<see cref="CpuEngineOptions.CountKinds"/>); null: not counted so.</summary>
     private long[]? HostInstructionsOf
