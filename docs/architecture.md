@@ -609,6 +609,16 @@ without the page cache with 0 itself: a program's `read(2)` of a stream or an ex
 `ManagedFileTree` (a tree in memory, upstream's `MemoryFs`), `ManagedFile.FromBytes` and `ManagedFile.FromPipe` are
 the helpers; `samples/Rulidot.Samples.FileSystems` uses them.
 
+What a request allocates: its frame is copied into an array of the shared pool, which goes back once the request is
+done (a write's data is read from it in place), the request is its own `CancellationTokenSource`, and replies are
+written into pooled buffers; 80 bytes a request, besides what its handler makes. A handler's failure becomes its
+Rlerror in the handler's own frame, not through each async method above it, and a walk to a name that is not there
+(programs probe for files a lot) is an answer of null from a host directory or a tree (the internal
+`ManagedFileSystem.FindInfoAsync`), not an exception: 160–460 bytes and a third of the time it took. A host directory
+lists without a `FileSystemInfo` per entry, and its listings and a tree's are arrays of their own, which the server
+keeps for the guest's readdir as they are (another file system's it copies): 5.5 KB for 64 names of a host
+directory, 2 KB of a tree (33 KB and 11 KB before).
+
 Departures from upstream: no per-request timeout (a guest caller waits until the handler answers, the caller is
 killed, or the mount goes away); and .NET gives no inode numbers or hard links, so qid paths are hashes of the path
 (unless a file system gives inode numbers) and Tlink answers EPERM.
