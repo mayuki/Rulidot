@@ -394,6 +394,46 @@ public unsafe class WholeEngineTests
         Assert.Equal(0x100212120UL, m.X(9));
     }
 
+    // SHA256H and SHA256H2 on the same words, as code has them (OpenSSL's copy of abcd before SHA256H, clang's
+    // SHA256H into the copy, SHA256H2 first, efgh copied too), which blocks made as CIL compute as one, and words
+    // that only look so (the copy undone, the new abcd read, another wk, the two apart, a load between, a copy of
+    // another register), which they compute one by one
+    public static TheoryData<string, uint[], int> Sha256Pairs => new()
+    {
+        { "OpenSSL's", [0x4EA01C02, 0x5E104020, 0x5E105041], 1 },             // MOV V2, V0; SHA256H Q0, Q1, V16; SHA256H2 Q1, Q2, V16
+        { "clang's", [0x4EBE1FC9, 0x5E282BBC, 0x5E1F4349, 0x5E1F53DA], 1 },   // MOV V9, V30; SHA256SU0 V28, V29; SHA256H Q9, Q26, V31; SHA256H2 Q26, Q30, V31
+        { "SHA256H2 first", [0x4EA41C85, 0x5E065064, 0x5E0640A3], 1 },        // MOV V5, V4; SHA256H2 Q4, Q3, V6; SHA256H Q3, Q5, V6
+        { "efgh copied too", [0x4EB81F1A, 0x4EB71EFE, 0x5E1D431E, 0x5E1D52FA], 1 }, // MOV V26, V24; MOV V30, V23; SHA256H Q30, Q24, V29; SHA256H2 Q26, Q23, V29
+        { "the copy undone", [0x4EA01C02, 0x4EA38442, 0x5E104020, 0x5E105041], 0 }, // ... ADD V2.4S, V2.4S, V3.4S between
+        { "the new abcd read", [0x5E104020, 0x5E105001], 0 },                 // SHA256H Q0, Q1, V16; SHA256H2 Q1, Q0, V16
+        { "another wk", [0x4EA01C02, 0x5E104020, 0x5E115041], 0 },            // ... SHA256H2 Q1, Q2, V17
+        { "the two apart", [0x4EA01C02, 0x5E104020, 0x4EA584A5, 0x5E105041], 0 }, // ... ADD V5.4S between them
+        { "a load between", [0x4EA01C02, 0x3DC00027, 0x5E104020, 0x5E105041], 0 }, // ... LDR Q7, [X1] after the copy
+        { "a copy of efgh", [0x4EA11C22, 0x5E104020, 0x5E105041], 0 },        // MOV V2, V1; ...
+    };
+
+    [Theory]
+    [MemberData(nameof(Sha256Pairs))]
+    public void PairsOfSha256hAndSha256h2AreMadeAsOneWhereTheWordsShowIt(string name, uint[] words, int pairs)
+    {
+        Assert.SkipUnless(CpuEngine.IlSupported, "blocks as CIL need a 64-bit process that compiles dynamic code");
+        (byte[] Registers, long Pairs) Run(CpuBackend backend)
+        {
+            using var m = NewMachine(backend, [.. words, Udf]);
+            var random = new Random(name.Length * 7919);
+            random.NextBytes(new Span<byte>(m.Regs, 31 * 8));
+            random.NextBytes(new Span<byte>(m.Regs + 288, 32 * 16));
+            m.X(1) = TestMachine.DataAt;
+            Assert.Equal(CpuExit.Illegal, m.Run(out long used));
+            Assert.Equal(words.Length, used);
+            return ([.. new Span<byte>(m.Regs, 32 * 8), .. new Span<byte>(m.Regs + 288, 32 * 16)], m.Engine.IlSha256Pairs);
+        }
+        var (expected, _) = Run(CpuBackend.None);
+        var (registers, made) = Run(CpuBackend.Il);
+        Assert.True(expected.AsSpan().SequenceEqual(registers), $"{name}: blocks made as CIL leave other registers than the interpreter");
+        Assert.Equal(pairs, made);
+    }
+
     [Theory]
     [MemberData(nameof(Backends))]
     public void TheProgramsRunAsTheInterpreterAloneRunsThem(CpuBackend backend) => ProgramsRunAsTheInterpreterAloneRunsThem(backend, 0);

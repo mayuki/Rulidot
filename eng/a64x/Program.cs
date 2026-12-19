@@ -194,7 +194,8 @@ unsafe
     if (il)
         Console.Error.WriteLine($"[a64x] CIL: {st.IlBytes:N0} bytes ({(double)st.IlBytes / Math.Max(1, st.Instructions):F1} per instruction), " +
             $"the JIT's part of the time {st.JitTime.TotalMilliseconds:F2} ms ({st.JitTime.TotalMilliseconds * 1e6 / Math.Max(1, st.Instructions):F0} ns per instruction); " +
-            $"{st.LinkExits:N0} link exits, {st.IndirectMisses:N0} jump cache misses; by reason {string.Join(",", e.ExitsByReason)}");
+            $"{st.LinkExits:N0} link exits, {st.IndirectMisses:N0} jump cache misses; by reason {string.Join(",", e.ExitsByReason)}; " +
+            $"{e.IlSha256Pairs:N0} pairs of SHA256H and SHA256H2 made as one");
     return status;
 }
 
