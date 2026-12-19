@@ -6,4 +6,4 @@ host=$1 port=$2 via=$3
 n=20000; check && n=10000
 $BT -n "$via.ready" sh -c "until redis-cli -h $host -p $port ping 2>/dev/null | grep -q PONG; do sleep 0.05; done"
 redis-benchmark -h "$host" -p "$port" -q -n $n -t set,get --csv 2>/dev/null | awk -F, -v via="$via" '{ gsub(/"/, "") }
-  $1 != "test" && NF > 1 { t = tolower($1); sub(/ .*/, "", t); printf "@@ %s.%s value=%s unit=req/s\n", via, t, $2 }'
+  $1 != "test" && $1 !~ /needed/ && NF > 1 { t = tolower($1); sub(/ .*/, "", t); printf "@@ %s.%s value=%s unit=req/s\n", via, t, $2 }'

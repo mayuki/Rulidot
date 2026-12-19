@@ -46,6 +46,7 @@ public sealed partial class Handlers(Context context, Runner runner, Subject s, 
     /// <summary>docs/perf/startup: the first machine, the next three, a snapshot and three restores, in one process.</summary>
     async Task InProcessAsync(CancellationToken cancel)
     {
+        await RulidotDriver.EnsureStartupAsync(s, context, cancel);
         var spec = s.Driver.InProcessStartup(s, context)!;
         var r = await runner.Execute(s, w, spec with { Env = DotnetEnv() }, cancel);
         var firsts = new SortedDictionary<int, double>();

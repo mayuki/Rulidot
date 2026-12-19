@@ -47,15 +47,40 @@ public static class Builds
         throw new BenchException($"unknown build {build} (worktree, git:REV, dir:CHECKOUT or exe:DIRECTORY)");
     }
 
+    static readonly Dictionary<string, string> commits = [];
+
+    /// <summary>The commit of a checkout, with "+dirty" where tracked files changed; once a run, so that every subject
+    /// of one checkout names the same.</summary>
     static async Task<string> CommitAsync(string dir, CancellationToken cancel)
+    {
+        lock (commits) if (commits.TryGetValue(dir, out var known)) return known;
+        string commit = await ReadCommitAsync(dir, cancel);
+        lock (commits) commits[dir] = commit;
+        return commit;
+    }
+
+    static async Task<string> ReadCommitAsync(string dir, CancellationToken cancel)
     {
         string sha = await GitAsync(dir, cancel, "rev-parse", "HEAD");
         string changes = await GitAsync(dir, cancel, "status", "--porcelain", "--untracked-files=no");
         return changes.Length > 0 ? sha + "+dirty" : sha;
     }
 
-    /// <summary>Builds rulidot and rulic in a checkout and returns their executables.</summary>
-    public static async Task<(string Cli, string Rulic)> BuildAsync(Context context, string checkout, string executable, CancellationToken cancel)
+    static readonly Dictionary<string, Task<(string, string)>> built = [];
+
+    /// <summary>Builds rulidot and rulic in a checkout and returns their executables (once a run for each checkout and
+    /// kind of executable: subjects that differ in their engine share the build).</summary>
+    public static Task<(string Cli, string Rulic)> BuildAsync(Context context, string checkout, string executable, CancellationToken cancel)
+    {
+        lock (built)
+        {
+            string key = checkout + "|" + executable;
+            if (!built.TryGetValue(key, out var task) || task.IsFaulted) built[key] = task = BuildOnceAsync(context, checkout, executable, cancel);
+            return task;
+        }
+    }
+
+    static async Task<(string Cli, string Rulic)> BuildOnceAsync(Context context, string checkout, string executable, CancellationToken cancel)
     {
         // A commit's worktree does not change: built once, then kept (the marker says so)
         bool fixedCommit = checkout.StartsWith(context.Repo.Builds, StringComparison.Ordinal);

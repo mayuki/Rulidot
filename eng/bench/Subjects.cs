@@ -311,9 +311,51 @@ public sealed class RulidotDriver : IDriver
         if (s.Checkout is null) return null;
         string program = Path.Combine(s.Checkout, "docs", "perf", "startup", "rulidot-startup.cs");
         if (!File.Exists(program)) return null;
+        if (s.Spec.Executable == "aot")
+        {
+            // The Native AOT build of the same program (EnsureStartupAsync), without --precompile, as docs/perf measured
+            // it; run from three directories below the checkout, where the program looks for ../../../kernel
+            string dir = StartupAotDirectory(s);
+            return Spec(s, Path.Combine(dir, "publish", Drivers.Exe("startup")), []) with { WorkingDirectory = dir };
+        }
         var args = new List<string> { "run", "--file", program, "-c", "Release" };
         if (s.Spec.Precompile) args.AddRange(["--", "--precompile"]);
         return Spec(s, "dotnet", args);
+    }
+
+    static string StartupAotDirectory(Subject s) => Path.Combine(s.Checkout!, "artifacts", "bench", "startup-aot");
+
+    /// <summary>For a Native AOT subject, docs/perf/startup/rulidot-startup.cs (without its #: lines) published as a
+    /// Native AOT project that imports eng/LinkedKernel.targets (docs/perf/README.md, The nine configurations); once for
+    /// each commit.</summary>
+    public static async Task EnsureStartupAsync(Subject s, Context context, CancellationToken cancel)
+    {
+        if (s.Spec.Executable != "aot" || s.Checkout is null) return;
+        string dir = StartupAotDirectory(s);
+        string marker = Path.Combine(dir, "commit");
+        string exe = Path.Combine(dir, "publish", Drivers.Exe("startup"));
+        if (File.Exists(exe) && File.Exists(marker) && (File.ReadAllText(marker) == s.Commit || context.Options.NoBuild)) return;
+        Directory.CreateDirectory(dir);
+        string source = Path.Combine(s.Checkout, "docs", "perf", "startup", "rulidot-startup.cs");
+        File.WriteAllLines(Path.Combine(dir, "Program.cs"), File.ReadAllLines(source).Where(l => !l.StartsWith("#:", StringComparison.Ordinal)));
+        string rulidot = Path.Combine(s.Checkout, "src", "Rulidot", "Rulidot.csproj");
+        string linked = Path.Combine(s.Checkout, "eng", "LinkedKernel.targets");
+        File.WriteAllText(Path.Combine(dir, "startup.csproj"), $$"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <OutputType>Exe</OutputType>
+                <AssemblyName>startup</AssemblyName>
+                <ImplicitUsings>enable</ImplicitUsings>
+              </PropertyGroup>
+              <ItemGroup>
+                <ProjectReference Include="{{rulidot}}" />
+              </ItemGroup>
+              <Import Project="{{linked}}" />
+            </Project>
+            """);
+        context.Log($"{s.Id}: publishing the in-process start-up program with Native AOT");
+        await Builds.DotnetAsync(context, dir, cancel, "publish", Path.Combine(dir, "startup.csproj"), "-c", "Release", "-r", context.Host.Rid, "-o", Path.Combine(dir, "publish"));
+        File.WriteAllText(marker, s.Commit ?? "");
     }
 }
 

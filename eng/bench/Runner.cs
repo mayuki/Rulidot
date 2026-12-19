@@ -104,6 +104,7 @@ public sealed class Runner(Context context, IReadOnlyList<Subject> subjects, IRe
                 context.Log($"{s.Id}: warm-up, the base system");
                 await WarmAsync(s, base_, cancel);
             }
+            if (inproc) await RulidotDriver.EnsureStartupAsync(s, context, cancel);
             if (inproc && s.Driver.InProcessStartup(s, context) is { } program)
             {
                 context.Log($"{s.Id}: warm-up, the in-process start-up");

@@ -51,7 +51,8 @@ static class Cli
           prepare [INPUT...]   tools, guest-apps, vp9, chromium, speedometer (default: those the tier needs); --force
           list                 the workloads, by tier
           report DIR           a results directory's report again (--baseline ID)
-          publish DIR          its summary into docs/perf/benchmark.json, keeping the charts (--to FILE)
+          publish DIR          its summary into docs/perf/benchmark.json, keeping the charts (--to FILE; --force: leave
+                               out the charts whose values the results do not have)
 
         Options:
           --tier check|standard|full    which workloads (each tier has those of the one before)
@@ -297,7 +298,7 @@ static class Commands
     {
         string dir = context.Options.Positional.FirstOrDefault() ?? throw new BenchException("publish DIR");
         string target = context.Options.To ?? Path.Combine(context.Repo.Root, "docs", "perf", "benchmark.json");
-        Report.Publish(dir, target, context.Warn);
+        Report.Publish(dir, target, context.Options.Force, context.Warn);
         context.Log($"wrote {target}; draw the chart with: dotnet run docs/perf/make-chart.cs");
         return 0;
     }

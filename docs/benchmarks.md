@@ -3,8 +3,9 @@
 This document is the design of a benchmark suite for Rulidot: one runner, written in C#, that runs the workloads this
 repository already has, and new ones such as PostgreSQL, on Windows, macOS and Linux. It has two uses: checking a
 change before it is committed (the working tree beside the commit it starts from), and comparing Rulidot with the
-other implementations (go-linux and cs-linux) that [perf/README.md](perf/README.md) publishes. Nothing of it is
-built yet.
+other implementations (go-linux and cs-linux) that [perf/README.md](perf/README.md) publishes. It is built
+([eng/bench](../eng/bench/README.md), milestones 1 to 5); what was run of it, where, and what was not is in
+[As built](#as-built).
 
 ## In short
 
@@ -135,7 +136,7 @@ check before a commit; `standard`, a comparison; `full`, everything, for hours.
 | | `speedometer`: Speedometer 3.1, one iteration | `eng/browser-bench/` | full | the same |
 | Scaling | `smp`: `postgres` with four clients, Node.js's workers and `sdk`'s build with `--cpus` 1, 2 and 4 | new | full | where `--cpus` works |
 | Memory | `memory.idle`: an idle container's memory; `memory.reclaim`: the host's memory after a workload frees what it used (free page reporting) | new | standard | all |
-| Rulidot alone | `count`: host instructions for each guest instruction of `kb` and `bench.js` (`RULIDOT_CPU_COUNT=1`, printed by `-v`) on every host, and `kb`'s by part (`count.sh`) on Linux; `alloc`: what `RULIDOT_PROFILE=1` says was allocated; `cpu-bench` | `eng/` | check (`count`, `alloc`) | Rulidot |
+| Rulidot alone | `count`: host instructions for each guest instruction of `kb` in the base shell (`RULIDOT_CPU_COUNT=1`, printed by `-v`) on every host; `count-parts`: `kb`'s by part (`count.sh`, `eng/a64x`) on Linux; `alloc`: what `RULIDOT_PROFILE=1` says was allocated; `cpu-bench` | `eng/` | check (`count`, `count-parts`, `alloc`) | Rulidot |
 
 Every run also records the peak memory of what was run (see Hosts). The counting of host instructions adds
 instructions of its own and is done by the machine code (`jit`) alone, so `count` runs apart from the timed runs.
@@ -202,16 +203,18 @@ pgbench's `tps = ...`, Speedometer's `[sp] json`. On the host, the runner reads 
 - **Images** are pinned by digest, from `mirror.gcr.io` for Docker Hub's images (Docker Hub limits unauthenticated
   pulls) as in `docs/perf`: `alpine:3.21`, `redis:7-alpine`, `postgres:17-alpine`, `node:22-alpine`,
   `mcr.microsoft.com/dotnet/sdk:10.0`, `debian` for the browser. Each subject pulls them with its own CLI before the
-  first measured run. If a CLI does not take a digest reference, the image is pulled by tag and its digest checked
-  afterwards.
-- **Files** (the guest's tools, the VP9 encoder and clip, the Speedometer tree, Chromium's closure) are listed in
-  `inputs.json` with a URL and a SHA-256. The runner downloads them with `HttpClient`, checks them and keeps them
-  under `artifacts/bench/inputs`.
+  first measured run. go-linux and cs-linux pull by tag (whether their CLIs take a digest reference is not known),
+  and `meta.json` records the digest the image should have.
+- **Files** (the guest's tools, the guest's .NET programs, the VP9 encoder and clip, Chromium's closure, the
+  browser's data disk) are made by `prepare`, or by the first run that needs them, with the scripts that make them
+  now: `prepare-vp9.sh` checks the SHA-256 of what it downloads, `fetch.sh` checks the packages against Debian's
+  index. They are kept under `artifacts/bench/inputs` (and `artifacts/vp9`, `artifacts/browser-bench`, where those
+  scripts put theirs). The Speedometer tree is given by `SPEEDOMETER`, as `eng/browser-bench/run.sh` takes it.
 - **What needs Linux tools to prepare** (unpacking Debian's packages with `dpkg-deb`, building the guest's tools with
   an aarch64 C compiler) is done in a guest: the runner runs the preparing script (`prepare-vp9.sh`, `fetch.sh`, the
   tools' build) in a Debian or Alpine container on Rulidot, with the cache mounted. Rulidot runs on every host, so
-  preparing does too. The guest's tools are also published ready-built. Results record the SHA-256 of every input,
-  so two results compare only when their inputs are the same.
+  preparing does too. Results record the SHA-256 of the inputs (`meta.json`, `inputs`), so two results compare only
+  when their inputs are the same.
 - In the guest the scripts are at `/bench` and the inputs at `/in`, both read-only. Work is done in the guest's
   `/tmp`, as now.
 
@@ -245,11 +248,12 @@ pgbench's `tps = ...`, Speedometer's `[sp] json`. On the host, the runner reads 
   (`RULIDOT_*`); the digest of every image and the SHA-256 of every file.
 - `summary.json`, in the shape of `docs/perf/benchmark.json` (`meta`, `configs` for the subjects, `datasets` for
   the sets, `items` for the values with `unit` and `better`, the medians in `values`), so that `make-chart.cs` draws
-  it as it is. `make-chart.cs`'s units (`s`, `ms`, `req/s`, `MiB`) get `tps` and `score`.
+  it as it is (a chart's `scale`, `decimals` and `suffix` say how to print a value, whatever its unit).
 - A table on the console, and in Markdown for a pull request.
-- **Exact values beside the times**: host instructions for each guest instruction (`count`), bytes allocated
-  (`RULIDOT_PROFILE=1`), and the engine's counters that `-v` prints (TLB fills, a hypervisor's exits). They are the
-  same in every run, so a change in them is a finding even where the times are within the noise.
+- **Exact values beside the times**: host instructions for each guest instruction (`count`, `count-parts`), and
+  what the host's runtime allocated (`alloc`, `RULIDOT_PROFILE=1`). They are the same in every run, or nearly, so a
+  change in them is a finding even where the times are within the noise. (The engine's other counters that `-v`
+  prints, TLB fills and a hypervisor's exits, are not taken yet.)
 
 ## The check before a commit
 
@@ -269,8 +273,9 @@ dotnet run --project eng/bench -c Release -- check --base main --rounds 3 --engi
    threshold (5% by default, per workload in its manifest) and twice the spread of either side. It also lists the
    exact values that changed, steps that print something else now (a change of behavior, not of speed), and
    failures.
-5. The exit status is 1 when a step got slower beyond its threshold, so the check can be a git hook. It is not
-   installed as one: ten minutes is too long for every commit.
+5. The exit status is 1 when a step got slower beyond its threshold, or printed something else, so the check can
+   be a git hook (`--fail-on exact`: only exact values and digests; `--fail-on none`). It is not installed as one:
+   ten minutes is too long for every commit. A time is marked only where both sides have three rounds or more.
 
 The `check` tier is sized for that budget. On the 4-core x64 host of `docs/perf`, with the `jit` engine, one round
 of one subject is estimated at 50 to 60 s (container start-ups, `kb`, `kv`, the shell, a few `osb` modes, a short
@@ -291,12 +296,13 @@ dotnet run docs/perf/make-chart.cs
 - Everything runs on one host in one session, in turns. `docs/perf` measured Rulidot at 05:35 and the others at
   02:06 to 02:40 (`meta.method`). In turns, the host's drift falls on every subject alike.
 - The in-process start-up programs (`docs/perf/startup/*`) are run by each implementation's driver.
-- The rules that make it fair are in the subjects and the drivers, not in a README: the same images by digest, the
-  same memory and CPUs, the same warm-ups. Each implementation's known quirks are kept in its driver and written to
-  `meta.notes`. For example, cs-linux's first `redis-benchmark` test always runs at about 400 req/s, so
-  `PING_INLINE` is left out.
-- `publish` writes the summary into `benchmark.json`, keeps its `charts`, and refuses results whose subjects were
-  measured with different workload revisions or inputs.
+- The rules that make it fair are in the subjects, the drivers and the workloads, not in a README: the same images
+  (by digest for Rulidot; by tag for the others, the digest recorded), the same memory and CPUs, the same warm-ups.
+  Known quirks are kept where they are handled: cs-linux's first `redis-benchmark` test always runs at about 400
+  req/s, so `redis.sh` leaves out `PING_INLINE`; cs-linux does not stop on one SIGINT, so its driver kills it 2 s
+  later.
+- `publish` writes one results directory's summary (every subject of it ran the same workload revisions and inputs)
+  into `benchmark.json`, keeps its `charts`, and says which chart has no value in the results.
 - Where an implementation does not run on the host (go-linux and cs-linux on Windows or macOS, perhaps), its values
   are `null` and the comparison is of Rulidot's configurations alone.
 
@@ -306,43 +312,50 @@ dotnet run docs/perf/make-chart.cs
 |---|---|---|---|
 | CPU engines | `jit` on x64 and arm64; `il`, `interpreter` | `jit` on Apple silicon (the app's own executable) | `jit` on x64 and arm64 |
 | Hypervisor | KVM on x64 | Hypervisor.framework (the entitlement) | WHP on x64, and on arm64 from Windows 11 24H2 |
-| A run's process tree, killed | a process group | a process group | a job object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) |
-| Peak memory | `ru_maxrss` of the children (KiB; the largest process, as `maxrss.py`), and the tree's resident memory sampled from `/proc` | `ru_maxrss` (bytes), and the tree sampled | the job's `PeakProcessMemoryUsed` and `PeakJobMemoryUsed` (committed memory, not resident), and the job's working sets sampled |
+| A run's process tree, killed | `Process.Kill(entireProcessTree: true)` | the same | a job object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `TerminateJobObject`) |
+| Memory, sampled every 100 ms | the tree's resident memory from `/proc/*/stat` | the tree by `proc_listpids(PROC_PPID_ONLY)`, each process's working set by the runtime | the working sets of the job's processes, and the job's `PeakJobMemoryUsed` (committed memory, not resident) |
 | Power | the CPU frequency governor | `pmset -g` (battery, low power mode) | the power plan, battery |
 
-The memory figures are not the same measure on the three systems, so the results say which one each is, and memory
-is compared on one host only. A container's helper process (`rulic`) may not be a descendant of the command that the
-system counts. The Rulidot driver finds it through the container store and samples it.
+The memory figures are not the same measure on the three systems, so the results say which one each is
+(`meta.json`, `memoryMeasure`), and memory is compared on one host only. `rulic run --rm` in the foreground has the
+container's helper process as its child, which is counted; a container started in the background (`http`,
+`redis.net`) is not sampled.
 
 ## Layout
 
 ```text
 eng/bench/
   Rulidot.Bench.csproj     the runner; not part of the solution, as eng/cpu-bench is not
-  *.cs                     commands (run, check, compare, publish, prepare), drivers, parsers, statistics
+  Program.cs               the commands (check, compare, run, prepare, list, report, publish) and their options
+  Runner.cs, Handlers.cs   rounds in turns, warm-ups, containers and base systems; the workloads of kind host
+  Subjects.cs, Builds.cs   the drivers (Rulidot, go-linux, cs-linux); builds of the working tree and of commits
+  Processes.cs, Host.cs    commands with their process tree's memory and kill; what the host is
+  Results.cs, Report.cs    @@ lines, runs.jsonl, statistics, the report and summary.json, publish
+  Prepare.cs, Model.cs     the inputs that are not images; the manifests
   workloads/*.json         a manifest for each workload
-  subjects/*.json          check.json (base and work), compare.json (the nine of docs/perf)
-  inputs.json              images by digest, files by URL and SHA-256
-  guest/                   guest scripts the suite adds (postgres.sh, 9p.sh, ...), bt.c
-artifacts/bench/           inputs, builds of other commits, results (not in git)
+  subjects/*.json          compare.json (the nine of docs/perf), engines.json, hypervisor.json (check makes its own)
+  inputs.json              images by digest
+  guest/                   the guest's scripts (lib.sh, postgres.sh, ninep.sh, ...), tools/ (bt.c, build.sh), simd/
+artifacts/bench/           inputs, builds of other commits, container stores, results (not in git)
 ```
 
 The runner is a project, not a file-based app: it spans many files, and `#:include` needs SDK 10.0.300 or later.
-At first the existing scripts are used where they are (`eng/a64x/bench`, `docs/perf/workloads`,
-`eng/browser-bench`). `ab.py`, `run.sh` and `table.py` stay until the runner does what they do.
+The existing scripts are used where they are (`eng/a64x/bench`, `docs/perf/workloads`, `eng/browser-bench`).
+`ab.py`, `run.sh` and `table.py` stay, for the studies whose steps name them.
 
 ## Milestones
 
-1. **The runner and the check.** Subjects, Rulidot's driver, inputs and images, `bt` and the guest's tools, the
+1. **The runner and the check** (done). Subjects, Rulidot's driver, inputs and images, `bt` and the guest's tools, the
    `@@` lines, results and the summary. The `check` workloads (`start.cli`, `start.base`, `kb`, `kv`, `shell`,
    `osb`, `redis`, `node`, `count`, `alloc`) and the `check` command, on Linux, macOS and Windows.
-2. **The comparison.** The go-linux and cs-linux drivers, the in-process start-ups, `compare` and `publish`. The
+2. **The comparison** (done, but measured with Rulidot's five configurations alone: see As built). The go-linux and cs-linux drivers, the in-process start-ups, `compare` and `publish`. The
    nine configurations of `docs/perf` measured again in turns, and the README's chart drawn from that.
-3. **New workloads.** `postgres`, `http`, `9p`, `redis.net`, `dotnet.simd`, `memory.*`, and the rest of the
+3. **New workloads** (done). `postgres`, `http`, `9p`, `redis.net`, `dotnet.simd`, `memory.*`, and the rest of the
    `standard` tier (`sdk`, `vp9`, `cold`, `proc`, `ext4`, `start.inproc`, `start.containers`).
-4. **Everything.** `pages`, `speedometer`, `smp`, the hypervisor modes; `ab.py` and `eng/browser-bench/run.sh`
-   retired.
-5. **CI.** The exact values and the `check` workloads on hosted runners (Linux x64 and arm64, Windows, macOS), with
+4. **Everything** (done; not all of it run here: see As built). `pages`, `speedometer`, `smp.*` (`cpusSweep`) and
+   `cpu-bench` in the full tier, the hypervisor modes as subjects (`subjects/hypervisor.json`). `ab.py` and
+   `eng/browser-bench/run.sh` are kept.
+5. **CI** (done: `.github/workflows/bench.yml`, by hand). The exact values and the `check` workloads on hosted runners (Linux x64 and arm64, Windows, macOS), with
    their results kept as artifacts. Times there are for information only.
 
 ## Risks and open questions
@@ -356,5 +369,5 @@ At first the existing scripts are used where they are (`eng/a64x/bench`, `docs/p
   every subject again whenever the chart's workloads change.
 - **The check's time with several engines**, and on slower hosts: rounds, engines and tier are options, and the
   report says how long the check took.
-- **The guest's tools need an aarch64 C compiler.** They are built in a Rulidot Alpine container (on any host) or
-  downloaded ready-built, and the SHA-256 of what was used is recorded.
+- **The guest's tools need an aarch64 C compiler.** They are built on a Linux host with one, else in a Rulidot
+  Alpine container (which needs the guest's network for `apk`), and the SHA-256 of what was used is recorded.

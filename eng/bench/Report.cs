@@ -193,7 +193,7 @@ public sealed class Report(IReadOnlyList<Sample> samples, IReadOnlyList<Workload
     static string Name(string implementation) => implementation switch { "rulidot" => "Rulidot", _ => implementation };
 
     /// <summary>Writes a run's summary into docs/perf/benchmark.json (or another file), keeping its charts.</summary>
-    public static void Publish(string resultsDir, string target, Action<string> warn)
+    public static void Publish(string resultsDir, string target, bool force, Action<string> warn)
     {
         var summary = JsonNode.Parse(File.ReadAllText(Path.Combine(resultsDir, "summary.json")))!.AsObject();
         if (File.Exists(target))
@@ -201,15 +201,22 @@ public sealed class Report(IReadOnlyList<Sample> samples, IReadOnlyList<Workload
             var old = JsonNode.Parse(File.ReadAllText(target))!.AsObject();
             if (old["charts"] is JsonArray charts)
             {
-                summary["charts"] = charts.DeepClone();
+                // A chart whose value the results do not have would stop make-chart.cs: refused, or with --force left out
+                var kept = new JsonArray();
+                var missing = new List<string>();
                 foreach (var c in charts)
                 {
                     string ds = (string)c!["dataset"]!, item = (string)c["item"]!;
-                    if (summary["datasets"]?[ds]?["items"] is not JsonArray items || !items.Any(i => (string?)i!["id"] == item))
-                        warn($"the chart of {ds}/{item} has no such value in these results");
+                    if (summary["datasets"]?[ds]?["items"] is JsonArray items && items.Any(i => (string?)i!["id"] == item)) kept.Add(c.DeepClone());
+                    else missing.Add($"{ds}/{item}");
                 }
+                if (missing.Count > 0 && !force)
+                    throw new BenchException($"these results have no value for the charts of {string.Join(", ", missing)}: measure those workloads too, or --force to leave the charts out");
+                foreach (var m in missing) warn($"the chart of {m} is left out");
+                summary["charts"] = kept;
             }
         }
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(target))!);
         File.WriteAllText(target, summary.ToJsonString(Json.Options) + "\n");
     }
 }
