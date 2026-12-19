@@ -1408,6 +1408,11 @@ the result of its first program, and a restore of a snapshot 80 ms. Of those:
   by probes: the rehydration 3.51 ms before, 2.99 after; process start to exit 6.07 and 5.35. A container's start
   is two such processes, and `rulic run --rm` gained less than its runs vary by (60 runs of each: no difference;
   80 more: 1.4 ms).
+- 5 ms of a container's start resumed from its template were the system giving the guest's memory its pages: some
+  2,200 faults at a page's first write, nearly all on the guest's one CPU. The pages are the same every time, so
+  the first container resumed from a template records them and the next ones have them written ahead of the
+  guest by a thread of their own (`SnapshotMemory.WrittenPages`; containers.md, The sandbox, The pages a resumed
+  machine writes): `rulic run --rm alpine:3.21 true`, 80 runs of each in turns, 61.3 ms before and 56.5 after.
 
 What is left is the guest. Its kernel is at `/init` 27 ms after it is entered, of which 5 to 10 ms are the CPU
 engine's start (below). User space then takes 70 ms to the first program's result: the base's init and its

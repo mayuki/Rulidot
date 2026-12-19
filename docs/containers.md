@@ -305,6 +305,36 @@ where it was 61, with the container's disk made by 53 ms, beside it. Process sta
 | `run --rm alpine:3.21 cat /etc/alpine-release` (31 runs) | 189.4 ms (169 to 214) | 173.7 ms (149 to 202) |
 | `redis:7-alpine`, which has a volume, command to first PONG (15 runs) | 276.9 ms (234 to 368) | 253.1 ms (213 to 332) |
 
+**The pages a resumed machine writes, written ahead of it.** A page of the guest's memory has no frame of its own
+until it is first written, and the system gives it one at that write: a copy of the snapshot's page where the
+template is mapped (Linux), a page of zeros elsewhere. A container's machine wrote some 2,200 pages from its
+resume to its command's end, 8.6 MiB, each a fault of 1.3 to 1.7 µs on the Linux VM of these numbers and nearly
+all of them on the guest's one CPU, which does nothing else meanwhile: by perf, faults were a third of what the
+guest's threads spent after the resume. And it writes the same pages every time, since the kernel that resumes
+from one snapshot does the same things (three records of three starts differed in one page of 2,188). So the
+first container resumed from a template records them (`WrittenPagesRecorder`, by `LinuxMachine.GetWrittenMemoryPages`:
+`/proc/self/pagemap`'s pages present, of the process alone and of no file) once its agent answers, once its root
+is prepared, once its command runs, and once the command has ended if it does within a second (at most 4,096
+pages of that last step: of a command that runs on or writes more, only what came before it is kept); the store
+keeps them beside the template, `templates/KEY.pages`, each step's new pages after the ones before, by address.
+A machine resumed from the template afterwards has them written by a thread of their own from its restore on
+(`SnapshotMemory.WrittenPages`, `MemoryPages` in Rulidot.Host), ahead of the guest, which finds them there. A page
+is written by an atomic OR of zero into its first word: the fault is the writer's, and nothing the guest writes
+meanwhile is changed. The system's own way of doing that for a range (`madvise` with `MADV_POPULATE_WRITE`) holds
+the address space's lock while it goes, and whatever changes the address space meanwhile waits for it (the 31
+threads the restore starts for the template's tasks, the CPU engine's tables), and the guest with them: with it
+the first 4.5 ms of the guest took 1.5 to 2 ms longer, and the start gained 2.9 ms where the atomic writes gain
+4.6. Written before the guest is let run, the pages took 4 ms more of the start than they saved afterwards.
+Only Linux tells which pages a process has written, so only there is a list recorded; the writing itself is any
+system's. The Native AOT executable of this change against the one before it, 80 runs of each in turns:
+
+| | Before | The pages written ahead |
+|---|---|---|
+| `run --rm alpine:3.21 true`, process start to exit | 61.3 ms (57.1 to 65.6) | 56.5 ms (52.1 to 62.5) |
+| the same, the difference of each pair of runs (median) | | −5.0 ms |
+| from kwtty's answer to the root prepared (30 runs, marks of the helper) | 9.70 ms | 8.45 ms |
+| from the root prepared to the command's start (the same) | 4.90 ms | 3.25 ms |
+
 **The helper without a garbage collection in a start.** What a container's start allocates in its helper process
 (the kernel's instance and its CPU's engine, the snapshot's records, the protocol's buffers: 8 MiB in the Native AOT
 executable, 3.3 MiB of it large objects, and 6 MiB with the runtime's JIT) was more than a new process has before

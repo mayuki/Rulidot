@@ -124,6 +124,9 @@ internal sealed class Sandbox : IAsyncDisposable
     private volatile bool _synced;
     private Task? _told;
 
+    // The pages this machine writes as it starts, for a template that has no list of them yet (WrittenPagesRecorder)
+    private WrittenPagesRecorder? _pages;
+
     private Sandbox(LinuxMachine machine, NetStack network, INetworkBackend? backend, IBlockDevice[] disks, (string, long[])? layers)
     {
         _machine = machine;
@@ -249,6 +252,7 @@ internal sealed class Sandbox : IAsyncDisposable
             }
             sandbox ??= await StartAsync(kernel, options, [.. disks], layers, template: null, cancellationToken);
             StartTrace.Mark("sandbox: agent ready");
+            sandbox._pages?.Step();
             // The volumes' disks, to be mounted in the machine (the container's init binds them into its root), and
             // the disks still being made, which the agent's mounting them waits for
             for (int i = 0; i < fresh.Length; i++)
@@ -368,6 +372,7 @@ internal sealed class Sandbox : IAsyncDisposable
         {
             var sandbox = await StartAsync(kernel, options, disks, layers, template, cancellationToken);
             templates.CountResumed();
+            if (template.Memory.WrittenPages.IsEmpty) sandbox._pages = new WrittenPagesRecorder(sandbox._machine, templates, key, template);
             return sandbox;
         }
         catch (Exception e) when (e is SnapshotException or ContainerException or GuestProcessException or TimeoutException or InvalidOperationException)
@@ -521,6 +526,7 @@ internal sealed class Sandbox : IAsyncDisposable
             foreach (var task in making) await task;
         }
         StartTrace.Mark("sandbox: prepared");
+        _pages?.Step();
         if (result.ExitCode == 0) return result.StandardOutput.Trim();
         string detail = result.StandardError.Trim();
         string what = result.ExitCode switch
@@ -702,7 +708,20 @@ internal sealed class Sandbox : IAsyncDisposable
         try { await Task.WhenAny(_initPid.Task, Main.Exited).WaitAsync(runs, cancellationToken); }
         catch (TimeoutException) { throw new TimeoutException($"the container's command did not start within {runs.TotalSeconds:F0} s"); }
         if (_initPid.Task.IsCompleted) InitPid = _initPid.Task.Result;
+        if (_pages is { } pages)
+        {
+            pages.Step();
+            _ = KeepPagesAsync(pages);
+        }
         return Main;
+    }
+
+    // The pages the command's start writes too, if it ends soon (WrittenPagesRecorder), and the list kept
+    private async Task KeepPagesAsync(WrittenPagesRecorder pages)
+    {
+        await Task.WhenAny(_ended.Task, Task.Delay(WrittenPagesRecorder.CommandTime));
+        if (_ended.Task.IsCompleted) pages.Step(WrittenPagesRecorder.MostOfTheCommand);
+        pages.Keep();
     }
 
     // What the main process tells, until it ends (Agent/rulidoc.c's start): its init's PID, the command's end, and
@@ -789,6 +808,8 @@ internal sealed class Sandbox : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        // (what was recorded is kept now, before the machine and its memory go)
+        _pages?.Keep();
         foreach (var forward in _forwards) forward.Dispose();
         _forwards.Clear();
         foreach (var forward in _udpForwards) forward.Dispose();

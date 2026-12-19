@@ -334,6 +334,23 @@ public sealed partial class SnapshotMemory
     /// <summary>The chunks are in an anonymous file in memory (Linux), which a restore maps as it maps a snapshot file.</summary>
     internal bool IsInMemoryFile => _shared is not null;
 
+    /// <summary>
+    /// The pages of the memory that a machine restored from this snapshot is about to write (page numbers, in pages of
+    /// <see cref="Environment.SystemPageSize"/>), in about the order it writes them: what one that was restored before
+    /// wrote, as <see cref="Rulidot.Host.KernelHost.GetWrittenMemoryPages"/> told it. A restore has a thread of its own
+    /// write them while the guest runs, so that the guest finds them there and does not wait for the system to give
+    /// each its page when it first writes it (<c>MemoryPages</c>). None by default; the snapshot's file does not keep
+    /// them, and whoever keeps the file keeps them beside it.
+    /// </summary>
+    public ReadOnlyMemory<int> WrittenPages
+    {
+        get => Volatile.Read(ref _writtenPages);
+        // (a copy, as one reference: a restore on another thread reads the list or the one before it, never part of one)
+        set => Volatile.Write(ref _writtenPages, value.ToArray());
+    }
+
+    private int[] _writtenPages = [];
+
     // Where the chunks of a snapshot that is taken or read from a stream go, when it is not arrays: an anonymous file
     // in memory of the chunks' bytes (Linux, and RULIDOT_SNAPSHOT_MAP not 0, which has the chunks copied)
     private static SnapshotMemoryFile? NewMemoryFile(int chunks) => s_map && chunks > 0 ? SnapshotMemoryFile.TryCreate() : null;
