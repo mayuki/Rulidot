@@ -1,3 +1,7 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks.Sources;
+
 namespace Rulidot.Devices;
 
 /// <summary>
@@ -22,12 +26,13 @@ public sealed class VsockConnection : IAsyncDisposable
     private readonly VsockHost _host;
     private readonly TaskCompletionSource<VsockCloseReason> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     // Receiving
-    private readonly Queue<byte[]> _rx = new();
+    private readonly Queue<ArraySegment<byte>> _rx = new();
     private int _rxHeadOffset;
     private long _rxBytes;
     private uint _rxCnt, _fwdCnt, _sentFwd;
     private bool _readDone, _readCancelled, _peerShutSend;
-    private TaskCompletionSource? _readWaiter;
+    private readonly List<ReadWaiter> _readers = [];
+    private ReadWaiter? _spareReader;
     // Sending
     private uint _peerBufAlloc, _peerFwdCnt, _txCnt;
     private readonly Queue<TxItem> _tx = new();
@@ -72,7 +77,7 @@ public sealed class VsockConnection : IAsyncDisposable
 
     // ---- Packets from the guest (under the host's lock) ----
 
-    internal void Receive(in VsockHeader h, byte[] packet)
+    internal void Receive(in VsockHeader h, ReadOnlySpan<byte> payload)
     {
         long before = Credit();
         _peerBufAlloc = h.BufAlloc;
@@ -89,7 +94,7 @@ public sealed class VsockConnection : IAsyncDisposable
                 else Violation("an unexpected RESPONSE");
                 break;
             case VsockHeader.OpRw:
-                if (h.Length > 0) Data(packet.AsSpan(VsockHeader.Size, (int)h.Length));
+                if (!payload.IsEmpty) Data(payload);
                 break;
             case VsockHeader.OpShutdown:
                 if ((h.Flags & VsockHeader.ShutdownSend) != 0)
@@ -167,16 +172,51 @@ public sealed class VsockConnection : IAsyncDisposable
             Consume(bytes.Length);
             return;
         }
-        _rx.Enqueue(bytes.ToArray());
+        // Guest memory is only valid until the send import returns. Keep a single owned copy.
+        byte[] chunk = ArrayPool<byte>.Shared.Rent(bytes.Length);
+        bytes.CopyTo(chunk);
+        _rx.Enqueue(new ArraySegment<byte>(chunk, 0, bytes.Length));
         _rxBytes += bytes.Length;
         WakeReader();
     }
 
+    private void DiscardReceived()
+    {
+        while (_rx.TryDequeue(out var chunk))
+            ArrayPool<byte>.Shared.Return(chunk.Array!, clearArray: true);
+        _rxHeadOffset = 0;
+        _rxBytes = 0;
+    }
+
+    // Forwarding normally has one outstanding read per socket. Reuse its signal instead of
+    // allocating a TaskCompletionSource and a cancellable Task.WaitAsync for every packet.
+    // Multiple readers can wait independently and still recheck the queue on every wakeup.
+    private sealed class ReadWaiter(VsockConnection owner) : IValueTaskSource<bool>
+    {
+        private ManualResetValueTaskSourceCore<bool> _signal = new() { RunContinuationsAsynchronously = true };
+
+        public void Reset() => _signal.Reset();
+        public ValueTask<bool> WaitAsync() => new(this, _signal.Version);
+        public void Wake() => _signal.SetResult(true);
+
+        public void Cancel()
+        {
+            lock (owner._host.Gate)
+            {
+                if (owner._readers.Remove(this)) _signal.SetResult(false);
+            }
+        }
+
+        public bool GetResult(short token) => _signal.GetResult(token);
+        public ValueTaskSourceStatus GetStatus(short token) => _signal.GetStatus(token);
+        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags)
+            => _signal.OnCompleted(continuation, state, token, flags);
+    }
+
     private void WakeReader()
     {
-        var w = _readWaiter;
-        _readWaiter = null;
-        w?.TrySetResult();
+        foreach (var reader in _readers) reader.Wake();
+        _readers.Clear();
     }
 
     /// <summary>The reader took <paramref name="n"/> bytes: more credit for the guest, told when its view runs low.</summary>
@@ -196,26 +236,29 @@ public sealed class VsockConnection : IAsyncDisposable
     /// Reads what the guest sent; returns 0 once the guest shut down its sending side (or the connection closed).
     /// </summary>
     /// <exception cref="VsockException">ECONNRESET or ECONNABORTED: the connection was reset.</exception>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
+        ReadWaiter? waiter = null;
         while (true)
         {
-            Task wait;
             lock (_host.Gate)
             {
+                // The previous wait and its cancellation callback have both finished.
+                if (waiter is not null) _spareReader = waiter;
                 if (_rx.Count > 0)
                 {
                     int n = 0;
                     var span = buffer.Span;
                     while (n < span.Length && _rx.TryPeek(out var chunk))
                     {
-                        int take = Math.Min(chunk.Length - _rxHeadOffset, span.Length - n);
+                        int take = Math.Min(chunk.Count - _rxHeadOffset, span.Length - n);
                         chunk.AsSpan(_rxHeadOffset, take).CopyTo(span[n..]);
                         n += take;
                         _rxHeadOffset += take;
-                        if (_rxHeadOffset == chunk.Length)
+                        if (_rxHeadOffset == chunk.Count)
                         {
-                            _rx.Dequeue();
+                            ArrayPool<byte>.Shared.Return(_rx.Dequeue().Array!, clearArray: true);
                             _rxHeadOffset = 0;
                         }
                     }
@@ -232,10 +275,14 @@ public sealed class VsockConnection : IAsyncDisposable
                     return 0;
                 }
                 if (buffer.Length == 0) return 0;
-                _readWaiter ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                wait = _readWaiter.Task;
+                waiter = _spareReader ?? new ReadWaiter(this);
+                _spareReader = null;
+                waiter.Reset();
+                _readers.Add(waiter);
             }
-            await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+            // Dispose outside Gate: a racing cancellation may itself be waiting for Gate.
+            using var registration = cancellationToken.UnsafeRegister(static w => ((ReadWaiter)w!).Cancel(), waiter);
+            if (!await waiter.WaitAsync().ConfigureAwait(false)) cancellationToken.ThrowIfCancellationRequested();
         }
     }
 
@@ -378,15 +425,18 @@ public sealed class VsockConnection : IAsyncDisposable
     {
         lock (_host.Gate)
         {
-            if (State == ConnState.Closed) return;
+            if (State == ConnState.Closed)
+            {
+                // The peer may have closed with data still waiting to be read.
+                DiscardReceived();
+                return;
+            }
             if (!_readDone)
             {
                 _readDone = true;
                 _readCancelled = true;
                 Consume(_rxBytes);
-                _rx.Clear();
-                _rxHeadOffset = 0;
-                _rxBytes = 0;
+                DiscardReceived();
                 WakeReader();
             }
             _closeWanted = true;
@@ -440,12 +490,7 @@ public sealed class VsockConnection : IAsyncDisposable
         if (reset) _resetError = error ?? new VsockException("ECONNRESET", byPeer ? "the guest reset the connection" : "the connection was reset");
         FailWrites(_resetError ?? new VsockException("EPIPE", "the connection is closed"));
         if (!_peerShutSend && !reset) _peerShutSend = true; // an orderly end: EOF after the data
-        if (reset && !byPeer)
-        {
-            _rx.Clear();
-            _rxHeadOffset = 0;
-            _rxBytes = 0;
-        }
+        if (reset && !byPeer) DiscardReceived();
         WakeReader();
         _closed.TrySetResult(reset ? VsockCloseReason.Reset : VsockCloseReason.Closed);
     }

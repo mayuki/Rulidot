@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using Rulidot.Devices;
+using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Host.Test;
 
@@ -91,6 +92,74 @@ public class VsockHostTests
         Assert.Equal(VsockHeader.ShutdownReceive | VsockHeader.ShutdownSend, shutdown.Flags);
         guest.Send(hostPort, VsockHeader.OpRst);
         Assert.Equal(VsockCloseReason.Closed, await connection.Closed.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task TheSendImportCopiesOnlyThePayloadAndReusesStorage()
+    {
+        var (guest, connection, hostPort) = await ConnectedAsync();
+        using var memory = LinearMemory.Allocate(1);
+        var device = new VsockDevice(true, () => memory, _ => { }) { PacketFromGuest = guest.Host.Receive };
+        var h = new VsockHeader(3, 2, GuestPort, hostPort, 0, VsockHeader.TypeStream, VsockHeader.OpRw, 0, 65536, 0);
+        var payload = "forty-one bytes do not fill a pool bucket"u8.ToArray();
+        memory.Write(0, h.Encode(payload).AsSpan(0, VsockHeader.Size));
+        memory.Write(1024, payload);
+        device.Send(0, 1024, payload.Length);
+        memory.GetSpan(1024, payload.Length).Clear(); // the guest can immediately overwrite the source
+        var buffer = new byte[128];
+        var ct = TestContext.Current.CancellationToken;
+        Assert.Equal(5, await connection.ReadAsync(buffer.AsMemory(0, 5), ct));
+        Assert.Equal(payload.Length - 5, await connection.ReadAsync(buffer.AsMemory(5), ct));
+        Assert.Equal(payload, buffer[..payload.Length]);
+
+        // The reader drains each packet synchronously. Stay below the threshold for credit updates.
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        int read = 0;
+        for (int i = 0; i < 512; i++)
+        {
+            device.Send(0, 1024, payload.Length);
+            read += await connection.ReadAsync(buffer, ct);
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.Equal(512 * payload.Length, read);
+        Assert.True(allocated < 8192, $"Allocated {allocated} bytes for 512 small packets");
+    }
+
+    [Fact]
+    public async Task CancellingOneReaderLeavesTheOthersAndLaterReadsAlone()
+    {
+        var (guest, connection, hostPort) = await ConnectedAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var buffer = new byte[8];
+        for (byte i = 0; i < 32; i++)
+        {
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var read = connection.ReadAsync(buffer, ct);
+            var other = connection.ReadAsync(new byte[1], cancel.Token).AsTask();
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => other);
+            guest.Send(hostPort, VsockHeader.OpRw, payload: [i]);
+            Assert.Equal(1, await read);
+            Assert.Equal(i, buffer[0]);
+        }
+        guest.Send(hostPort, VsockHeader.OpShutdown, VsockHeader.ShutdownSend);
+        Assert.Equal(0, await connection.ReadAsync(buffer, ct));
+    }
+
+    [Fact]
+    public async Task PeerResetLeavesTheUnreadTailUntilItIsConsumed()
+    {
+        var (guest, connection, hostPort) = await ConnectedAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var buffer = new byte[16];
+        guest.Send(hostPort, VsockHeader.OpRw, payload: "onetwo"u8.ToArray());
+        Assert.Equal(3, await connection.ReadAsync(buffer.AsMemory(0, 3), ct));
+        guest.Send(hostPort, VsockHeader.OpRw, payload: "three"u8.ToArray());
+        guest.Send(hostPort, VsockHeader.OpRst);
+        Assert.Equal(8, await connection.ReadAsync(buffer, ct));
+        Assert.Equal("twothree", Encoding.ASCII.GetString(buffer, 0, 8));
+        var ex = await Assert.ThrowsAsync<VsockException>(() => connection.ReadAsync(buffer, ct).AsTask());
+        Assert.Equal("ECONNRESET", ex.Code);
     }
 
     [Fact]

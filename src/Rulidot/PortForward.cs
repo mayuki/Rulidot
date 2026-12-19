@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 
@@ -62,28 +63,35 @@ public sealed class PortForward : IDisposable
             }
             await using (guest.ConfigureAwait(false))
             {
-                var socket = client.Client;
-                var toGuest = CopyAsync(client.GetStream(), guest, guest.ShutdownSend);
-                var toHost = CopyAsync(guest, client.GetStream(), () => socket.Shutdown(SocketShutdown.Send));
-                try
-                {
-                    await Task.WhenAll(toGuest, toHost).ConfigureAwait(false);
-                }
-                catch (Exception)
-                {
-                    // One side reset: dropping both ends resets the other
-                }
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                var network = client.GetStream();
+                await Task.WhenAll(CopyAsync(network, guest, guest.ShutdownSend, stop),
+                    CopyAsync(guest, network, () => client.Client.Shutdown(SocketShutdown.Send), stop)).ConfigureAwait(false);
             }
         }
     }
 
-    private async Task CopyAsync(Stream from, Stream to, Action shutdown)
+    private static async Task CopyAsync(Stream from, Stream to, Action shutdown, CancellationTokenSource stop)
     {
-        var buffer = new byte[64 * 1024];
-        int n;
-        while ((n = await from.ReadAsync(buffer, _cts.Token).ConfigureAwait(false)) > 0)
-            await to.WriteAsync(buffer.AsMemory(0, n), _cts.Token).ConfigureAwait(false);
-        shutdown();
+        // Keep the two buffers small on idle connections. A read may span several vsock packets.
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
+        try
+        {
+            var ct = stop.Token;
+            int n;
+            while ((n = await from.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                await to.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false);
+            shutdown();
+        }
+        catch (Exception)
+        {
+            // A reset must also release the opposite pump, which may be waiting on an idle socket.
+            stop.Cancel();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+        }
     }
 
     /// <summary>Stops listening and drops the forwarded connections.</summary>

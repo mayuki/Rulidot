@@ -192,15 +192,20 @@ public sealed class VsockHost
     }
 
     /// <summary>A packet from the guest (on a kernel thread).</summary>
-    internal void Receive(byte[] packet)
+    internal void Receive(ReadOnlySpan<byte> packet)
+    {
+        if (packet.Length >= VsockHeader.Size)
+            Receive(VsockHeader.Read(packet), packet[VsockHeader.Size..]);
+    }
+
+    internal void Receive(VsockHeader h, ReadOnlySpan<byte> payload)
     {
         VsockListener? offerTo = null;
         VsockConnection? offered = null;
         lock (Gate)
         {
-            if (_down is not null || packet.Length < VsockHeader.Size) return;
-            var h = VsockHeader.Read(packet);
-            if (h.DstCid != VsockHeader.HostCid || h.Length != packet.Length - VsockHeader.Size)
+            if (_down is not null) return;
+            if (h.DstCid != VsockHeader.HostCid || h.Length != payload.Length)
             {
                 Violations++;
                 return;
@@ -214,7 +219,7 @@ public sealed class VsockHost
             if (_connections.TryGetValue((h.DstPort, h.SrcPort), out var connection))
             {
                 if (h.Op == VsockHeader.OpRequest) connection.Reset();
-                else connection.Receive(h, packet);
+                else connection.Receive(h, payload);
                 return;
             }
             if (h.Op != VsockHeader.OpRequest)
@@ -231,7 +236,7 @@ public sealed class VsockHost
             var c = new VsockConnection(this, h.DstPort, h.SrcPort, VsockConnection.ConnState.Established);
             _connections[c.Key] = c;
             Accepted++;
-            c.Receive(h with { Op = VsockHeader.OpCreditUpdate }, packet); // the guest's credit
+            c.Receive(h with { Op = VsockHeader.OpCreditUpdate }, payload); // the guest's credit
             SendPacket(c.Header(VsockHeader.OpResponse).Encode());
             offerTo = listener;
             offered = c;
