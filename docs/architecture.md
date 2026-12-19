@@ -1458,6 +1458,10 @@ the result of its first program, and a restore of a snapshot 80 ms. Of those:
   the first container resumed from a template records them and the next ones have them written ahead of the
   guest by a thread of their own (`SnapshotMemory.WrittenPages`; containers.md, The sandbox, The pages a resumed
   machine writes): `rulic run --rm alpine:3.21 true`, 80 runs of each in turns, 61.3 ms before and 56.5 after.
+- 3 ms of a container's start resumed from its template were the agent's two starts through kwtty (its session,
+  its fork, the agent's exec, in a guest whose code was not translated yet). The template keeps the agent running
+  (`rulidoc serve`), which the resumed machine's host asks on kwtty's protocol, and which runs its own commands
+  without an exec (containers.md, The guest agent): 56.1 ms where it was 59.1, 80 runs of each in turns.
   On macOS, where the restore copies the template rather than maps it, the list was some 270 pages of 16 KiB,
   written before the guest is entered, and the start did not change with it (48.1 ms without, 48.9 with), so none
   is recorded there. Nor on Windows, where the restore copies it too: 1,665 pages of 4 KiB, which saved about 1 ms
