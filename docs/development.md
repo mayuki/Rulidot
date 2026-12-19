@@ -18,7 +18,7 @@
 | `src/Rulidot.Host` | Kernel host: WASI, `unkernel` imports, task switching, IRQs, console, devices (block, vsock, 9P, network, shm, virtio-gpu, virtio-balloon, rlcdev) |
 | `src/Rulidot` | Public API: `LinuxMachine`, guest processes, port forwarding, mounts, host commands, distro images, kernel precompiler |
 | `src/Rulidot.Kernel` | NuGet packaging project for `kernel/` (`unkernel.wasm`, saved CIL assemblies) and `Rulidot.Kernel.Cpu.dll` (`buildTransitive`) |
-| `kernel/cpu` | Guest AArch64 CPU engine (`Rulidot.Kernel.Cpu.dll`, GPL-2.0-or-later) and `kw_emu.c` |
+| `kernel/cpu` | Guest AArch64 CPU engine (`Rulidot.Kernel.Cpu.dll`, GPL-2.0-or-later) as the standard CPU module |
 | `src/Rulidot.Cli` | The `rulidot` console CLI |
 | `src/Rulidot.Containers` | OCI container engine: image references, registry client, erofs layer store, per-container sandboxes, guest agent, volumes, networks |
 | `src/Rulidot.Containers.Cli` | The `rulic` Docker-like CLI and daemon command |
@@ -89,7 +89,12 @@ The script saves them on the .NET runtime of the projects' `TargetFramework` (.N
 dotnet run --file eng/aot-pgo.cs -c Release
 ```
 
-To rebuild `kernel/unkernel.wasm` from upstream `unkernel` + `kernel/patches/` + `kernel/cpu/kw_emu.c` (Linux), run `eng/build-kernel.sh`. See [kernel/SOURCE.md](../kernel/SOURCE.md) for full details.
+To rebuild `kernel/unkernel.wasm` from upstream `unkernel` + `kernel/patches/` + `eng/kernel-modules` (Linux), run `eng/build-kernel.sh`. See [kernel/SOURCE.md](../kernel/SOURCE.md) for full details.
+
+### Built-in C# kernel modules
+
+[Built-in C# kernel modules](kernel-modules.md) describes the standard CPU module, how to add
+experimental read-only procfs files, and how to build UP and SMP kernels for CoreCLR and Native AOT.
 
 ## Packaging & Releases
 

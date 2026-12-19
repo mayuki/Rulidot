@@ -10,11 +10,9 @@
 #
 #   eng/build-kernel.sh [WORK]    WORK: where upstream is cloned and built (default: artifacts/kernel-build)
 #
-# The kernel has no kwemu in it. Upstream links its emulator of the guest's CPU into the kernel; this kernel is
-# linked with kernel/cpu/kw_emu.c in its place (upstream's KWEMU=), in which the functions of the kernel's contract
-# with its CPU (include/kw_emu.h) are calls of imports, and the imports are the kernel's CPU of kernel/cpu, which is
-# no part of the Wasm (docs/guest-cpu-engine.md). Neither kwemu nor Zig is used. kernel/patches has what is
-# changed of upstream for it: the size of a CPU's block in the contract's header.
+# The .NET 10 module linker generates the Linux ABI from the patched include/kw_emu.h, then adds
+# the module's control exports to each lowered kernel. Upstream's KWEMU and KWEMU_SMP select
+# those generated archives. No emulator or Zig build is needed.
 #
 # Linux only. It needs what upstream's ./setup.sh --check asks of a kernel build but Zig: clang >= 21 with clang++,
 # ld.lld and the llvm-* tools, cmake, ninja, gcc, make, flex, bison, bc, m4, perl, python3, git, curl, and Node.js
@@ -75,16 +73,19 @@ fi
 
 # The toolchain and the kernel tree when they are missing, then the UP kernel (vmlinux and vmlinux32.wasm) and the
 # SMP kernel of the same tree. No base initramfs is built here, so upstream's script makes no bundle.
-# The kernel's end of its CPU in kwemu's place: a library for each kernel (the kernel's link names its
-# libraries twice, which an object by itself does not bear), the SMP kernel's with the features its shared
-# memory asks of every object. The headers are upstream's (the contract, include/kw_emu.h)
-end="$root/kernel/cpu/kw_emu.c"
-cc=(clang --target=wasm64-unknown-unknown -O2 -ffreestanding -fno-builtin -nostdlib -Wall -Werror -I "$src/include" -c "$end")
-rm -rf "$work/kw_emu" && mkdir -p "$work/kw_emu/up" "$work/kw_emu/smp"
-"${cc[@]}" -o "$work/kw_emu/up/kw_emu.o"
-"${cc[@]}" -matomics -mbulk-memory -o "$work/kw_emu/smp/kw_emu.o"
-llvm-ar rcsD "$work/kw_emu/up/libkw_emu.a" "$work/kw_emu/up/kw_emu.o"
-llvm-ar rcsD "$work/kw_emu/smp/libkw_emu.a" "$work/kw_emu/smp/kw_emu.o"
+# The module linker generates the CPU imports. Linux links archives twice, so use a library
+# for each variant and enable the features required by the SMP kernel's shared memory.
+dotnet build "$root/eng/kernel-modules" -c Release
+linker=(dotnet "$root/eng/kernel-modules/bin/Release/net10.0/KernelModules.dll")
+abi="$work/cpu-module"
+mkdir -p "$abi/up" "$abi/smp"
+"${linker[@]}" --emit-cpu "$src/include/kw_emu.h" "$abi/imports.c"
+cc=(clang --target=wasm64-unknown-unknown -O2 -ffreestanding -fno-builtin -nostdlib -Wall -Werror -I "$src/include" -c "$abi/imports.c")
+"${cc[@]}" -o "$abi/up/imports.o"
+"${cc[@]}" -matomics -mbulk-memory -o "$abi/smp/imports.o"
+for variant in up smp; do
+  llvm-ar rcsD "$abi/$variant/libcpu.a" "$abi/$variant/imports.o"
+done
 # The build's number in the kernel's banner (#<12 hex digits>, which a snapshot is matched against). Upstream
 # makes it of the kernel tree and of kwemu's sources, which are not in this kernel: here it is made of upstream's
 # commit, Rulidot's patches to it, the Linux patch series, the wasm-ld patches, the compiler and the kernel's
@@ -96,25 +97,28 @@ export KBUILD_BUILD_VERSION="${KBUILD_BUILD_VERSION:-$({
   cat "$src"/kernel/patches/llvm/*.patch | sha256sum
   cat "$root"/kernel/patches/*.patch | sha256sum
   clang --version | head -1
-  sha256sum < "$end"
+  sha256sum < "$abi/imports.c"
+  cat "$root"/eng/kernel-modules/*.cs | sha256sum
 } | sha256sum | cut -c1-12)}"
 # The kernel's release (uname -r, and the banner's "Linux version ...") names the commit of this repository it was
 # built from: 7.3.8-rulidot-g<12 hex digits of HEAD>, with -dirty when the kernel's sources here (kernel/patches,
-# kernel/cpu/kw_emu.c, this script) differ from HEAD. Not Rulidot's version: that is decided when a release is
+# eng/kernel-modules, this script) differ from HEAD. Not Rulidot's version: that is decided when a release is
 # made, after the kernel was built and committed, and a kernel goes into several releases unchanged. Linux appends
 # it to its version in place of the "+" it appends without one (CONFIG_LOCALVERSION_AUTO is off). LOCALVERSION in
 # the environment takes precedence, even empty (for 7.3.8 alone).
 if [[ -z "${LOCALVERSION+set}" ]]; then
   LOCALVERSION="-rulidot-g$(git -C "$root" rev-parse --short=12 HEAD)"
-  git -C "$root" diff --quiet HEAD -- kernel/patches kernel/cpu/kw_emu.c eng/build-kernel.sh || LOCALVERSION+="-dirty"
+  git -C "$root" diff --quiet HEAD -- kernel/patches eng/kernel-modules eng/build-kernel.sh || LOCALVERSION+="-dirty"
 fi
 export LOCALVERSION
 echo "kernel release: <Linux version>$LOCALVERSION"
-(cd "$src" && export KWEMU="$work/kw_emu/up/libkw_emu.a" KWEMU_SMP="$work/kw_emu/smp/libkw_emu.a" &&
+(cd "$src" && export KWEMU="$abi/up/libcpu.a" KWEMU_SMP="$abi/smp/libcpu.a" &&
   kernel/build.sh kernel && kernel/build.sh smp)
 git -C "$ksrc" config rulidot.series "$series"
-vmlinux="$src/vendor/build/kernel/vmlinux32.wasm"
-smp="$src/vendor/build/kernel-smp/vmlinux32.wasm"
+vmlinux="$abi/up/kernel.wasm"
+smp="$abi/smp/kernel.wasm"
+"${linker[@]}" --link-cpu "$src/vendor/build/kernel/vmlinux32.wasm" "$vmlinux"
+"${linker[@]}" --link-cpu "$src/vendor/build/kernel-smp/vmlinux32.wasm" "$smp"
 
 # The pinned release's bundle, for the parts of it that go with the distro images of that release
 bundle="$work/upstream-unkernel.wasm"

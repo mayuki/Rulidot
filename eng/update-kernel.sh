@@ -31,21 +31,14 @@ export DOTNET_ROLL_FORWARD=Major
 dotnet run --file "$root/eng/kernel-runtime.cs"
 saved=$(mktemp -d)
 trap 'rm -rf "${saved:?}"' EXIT
-dotnet run --project "$root/src/Rulidot.Cli" -c Release -- --kernel "$wasm" --save-assembly "$saved/unkernel.cil.dll" --cpu-in-assembly
-dotnet run --project "$root/src/Rulidot.Cli" -c Release --no-build -- --kernel "$wasm" --cpus 2 --save-assembly "$saved/unkernel.smp.cil.dll" --cpu-in-assembly
-# The kernel's CPU into each: its assembly as the build above laid it beside the application (ILRepack, a tool
-# of the build alone: .config/dotnet-tools.json)
-bin="$root/src/Rulidot.Cli/bin/Release/net10.0"
-runtime=$(dotnet --list-runtimes | awk '$1 == "Microsoft.NETCore.App" { v = $2; d = $3 } END { gsub(/[][]/, "", d); print d "/" v }')
-# (ILRepack names the assembly after its output's file without the extension, and the saved assembly is named as its
-# file, extension and all: so the output is NAME.one, and becomes NAME once it is checked)
-(cd "$root" && dotnet tool restore)
+(
+  cd "$root"
+  dotnet tool restore
+  dotnet run --project eng/kernel-modules -c Release -- --cpu-only --output "$saved"
+)
+dotnet run --file "$root/eng/kernel-runtime.cs" -- "$saved/unkernel.cil.dll" "$saved/unkernel.smp.cil.dll"
 for name in unkernel.cil.dll unkernel.smp.cil.dll; do
-  (cd "$root" && dotnet tool run ilrepack "/out:$saved/$name.one" "/lib:$runtime" "/lib:$bin" "$saved/$name" "$bin/Rulidot.Kernel.Cpu.dll") > /dev/null
-done
-dotnet run --file "$root/eng/kernel-runtime.cs" -- "$saved/unkernel.cil.dll.one" "$saved/unkernel.smp.cil.dll.one"
-for name in unkernel.cil.dll unkernel.smp.cil.dll; do
-  mv "$saved/$name.one" "$root/kernel/$name"
+  mv "$saved/$name" "$root/kernel/$name"
 done
 # The profile of the Native AOT executables (eng/LinkedKernel.targets), counted on the assemblies just saved: the
 # workloads run the build that the publish compiles, which links them

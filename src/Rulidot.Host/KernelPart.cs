@@ -14,9 +14,8 @@ namespace Rulidot.Host;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Where a part is found. A kernel's saved assembly may hold it, and then says so itself: its imports of the
-/// module are calls of a type's static methods (<see cref="CompiledModule.StaticImports"/>), and that type is
-/// the part's. The kernel's code and the part are then one assembly, and the host gives the part nothing. Else an
+/// A saved assembly records the provider for each import module (<see cref="CompiledModule.StaticImports"/>).
+/// Its compiled code calls the provider directly. An instance provider receives its memory in Start. An
 /// assembly beside the application may bring it (<see cref="BesidePattern"/>), which names the module and the
 /// type in its metadata (<see cref="ProviderMetadata"/>: "module=Namespace.Type"); the host then binds the
 /// kernel's imports to it and tells it where the instance's memory is, as it does with any imports of a kernel
@@ -29,7 +28,7 @@ namespace Rulidot.Host;
 /// </para>
 /// <para>
 /// Everything else is said through the kernel, as text in a page of the kernel's memory, by the kernel's exports
-/// named after the import module M (for the repository's kernel: kernel/cpu/kw_emu.c). <c>M_words</c> gives the
+/// named after the import module M (for the repository's kernel: eng/kernel-modules). <c>M_words</c> gives the
 /// page's address. <c>M_option</c>: the page has "name=value", something the machine was asked for; 0, or -1
 /// with why in the page. <c>M_text(kind, index)</c>: a line of a kind into the page, and its length, or -1 for no
 /// such line; kinds 0, what the part is in a few words; 1, what the log should say when it starts; 2, what it

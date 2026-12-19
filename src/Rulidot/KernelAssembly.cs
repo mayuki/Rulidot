@@ -204,7 +204,7 @@ public static class KernelAssembly
     /// crossgen2: that has no such limits, and whole functions are faster then.
     /// </param>
     /// <param name="cpuInAssembly">
-    /// The kernel's code calls its CPU for guest code (the imports of "kw_emu") as methods of the kernel side's type
+    /// The kernel's code calls its CPU for guest code (the imports of "rulidot_cpu") as methods of the kernel side's type
     /// with nothing in between. The saved assembly then is of use only once that type's assembly has been put into
     /// it (eng/update-kernel does both); until then it does not load, and the kernel is compiled instead.
     /// </param>
@@ -228,8 +228,8 @@ public static class KernelAssembly
                     GuardedMemory = guardedMemory,
                     SplitFunctions = splitFunctions ? FunctionSplitOptions.OutsideLoops : null,
                     StaticImports = staticImports,
-                    // (an SMP kernel's code is one for all its CPUs)
-                    StateMode = Host.KernelHost.StateModeOf(kernel),
+                    // Built-in CPU modules have one instance per CPU, including in a UP kernel.
+                    StateMode = cpuInAssembly ? WasmStateMode.Argument : Host.KernelHost.StateModeOf(kernel),
                     // (the assembly is all a start takes of the kernel; the SMP kernel's patch is of no use to it)
                     KeepModule = true,
                     KeepCustomSection = static name => name != Host.KernelPatch.SmpPatchSection,

@@ -20,7 +20,7 @@ KernelHost                         … runs _start on a dedicated thread; WASI a
   │                                   every wasm_switch_to wakes a task thread and parks the caller
   │                                   devices: kwblk (BlockHost), kwvsock (VsockDevice/VsockHost, P9Server), kwnet (NetDevice),
   │                                   kwshm (ShmDevice), kwvirtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
-  │                                   the kernel's CPU for guest code (KernelPart → kernel/cpu): the imports of kw_emu
+  │                                   the kernel's CPU for guest code (KernelPart → kernel/cpu): the imports of rulidot_cpu
   ▼
 LinuxMachine / Rulidot.Cli       … lifecycle, console, guest programs (kwtty), port forwarding, mounts, distro images
 ```
@@ -34,10 +34,8 @@ kernel file carries and whose distro images go with them (`release`: the npm pac
 The repository carries the kernel as `kernel/unkernel.wasm`, with its CIL (see
 [The saved kernel assembly](#the-saved-kernel-assembly)). `eng/build-kernel.sh` builds it with upstream's own
 `kernel/build.sh` from that commit, without kwemu, the emulator of the guest's CPU that upstream links into its
-kernel: `kernel/cpu/kw_emu.c` is linked in its place, in which the functions of the kernel's contract with its CPU
-are calls of imports (the module `kw_emu`), and the CPU itself is the engine of `kernel/cpu`
-([guest-cpu-engine.md](guest-cpu-engine.md)), which the host finds beside the application and binds those imports
-to. `kernel/patches/` has the one change of upstream that this needs: a CPU's block in the kernel's memory, which
+kernel. [The module linker](kernel-modules.md) generates imports of `rulidot_cpu` for the CPU
+of `kernel/cpu` ([guest-cpu-engine.md](guest-cpu-engine.md)). `kernel/patches/` has the one change of upstream that this needs: a CPU's block in the kernel's memory, which
 kwemu fills with its tables (9 MiB), is one page. What this document says of kwemu (its interpreter, the kernel's
 functions that were too large because of it, its JIT) was written and measured when the kernel had kwemu in it and
 the host served its JIT: Performance and Next steps above all, which are left as they were measured. `kernel/SOURCE.md` says where the GPL source is and how
@@ -90,8 +88,8 @@ WACS and the other existing compilers were not evaluated. They remain candidates
   makes it). An export is reached by an instance method of `Wasm.State` that passes the object it is called on. A
   global or the table is then a load off a register and not off a fixed address, and a `global.set` keeps its
   value in a temporary while the object goes below it. Imports bound when the module is compiled (`StaticImports`)
-  are then methods of an object per instance, which the type's `Open()` gives. The SMP kernel is compiled so (see
-  Several CPUs); the UP kernel, of which a machine has one instance, keeps the static fields, which are faster.
+  are then methods of an object per instance, which the type's `Open()` gives. Both saved kernels use this mode. Compiling
+  the UP kernel at startup still uses static fields.
 - `Wasm.F{n}`: the Wasm functions as static methods, 2,048 per class. Method names come from the name section, so stack traces show kernel function names.
 - `Wasm.Binding`: the generated code's `WasmBinding`, which does what instantiation and a host ask of the code with
   the state's fields and the functions' methods themselves: it makes the state object, sets the memory, an import
@@ -763,15 +761,12 @@ seconds later, and so after each round of 300 MiB more (343, then 43 MiB). A sna
 
 ## The guest's CPU
 
-The kernel calls its CPU for guest code through the imports of the module `kw_emu` (`kernel/cpu/kw_emu.c`,
-linked into the kernel: the functions of upstream's `include/kw_emu.h`). What answers them is a part of the
-kernel that its side brings, and the host has no name of it: in the kernel's saved assemblies the part is in the
-same file, the kernel's code calls it there and it uses that kernel's memory. The host speaks with it through the
-kernel alone, by exports of the kernel that go with the import module (`kw_emu_option`: what the machine was
-asked for, as "name=value"; `kw_emu_text`: what the part is, did and counts, as lines; `kw_emu_close`; all as
-text in a page of the kernel's memory, `kw_emu_words`), and prints what it says (`KernelPart`: found by what the
-assembly says of its own imports, or, for a kernel compiled when the machine starts, in an assembly beside the
-application that names the module it answers, whose functions the host then binds). [guest-cpu-engine.md](guest-cpu-engine.md) is the engine's document. `LinuxMachineOptions.CpuEngine` (`--cpu-engine interpreter`, `il` or `jit`) says how it runs the guest's code:
+The standard kernel imports the CPU module as `rulidot_cpu`. Both saved kernels call
+`KernelCpu.Seat` directly. When the host compiles Wasm at startup it binds the same methods
+through the provider beside the application. Each CPU attaches its memory before the kernel
+runs. `KernelPart` exchanges configuration and reports in a page of kernel memory through
+`rulidot_cpu_words`, `rulidot_cpu_option`, `rulidot_cpu_text` and `rulidot_cpu_close`.
+[guest-cpu-engine.md](guest-cpu-engine.md) is the engine's document. `LinuxMachineOptions.CpuEngine` (`--cpu-engine interpreter`, `il` or `jit`) says how it runs the guest's code:
 by its interpreter alone, with hot code as CIL, or with machine code of its own; by default the best the process
 can have.
 
@@ -832,8 +827,8 @@ per CPU on one shared memory (upstream `.agents/kernel/smp.md`, `js/core/cpu.ts`
   the process peaks at 290 MiB instead of 319, and on two CPUs the time is the same within the runs' spread. The price is in the kernel's own code, a register for the object and
   a load for every global: with the UP kernel compiled both ways, 8 million one-byte `read`/`write` pairs take 5%
   longer, 300 `ls -lR` of `/proc/sys` and `/sys/devices` 7.5%, 6,000 `fork`/`exec` 2%, and tmpfs I/O and user-mode
-  work the same (x64 Linux; the best of five runs in a boot, medians of five boots). Which is why the UP kernel,
-  of which a machine has one instance, keeps its state in static fields. (Until then every CPU had a copy of the
+  work the same (x64 Linux; the best of five runs in a boot, medians of five boots). The UP kernel still uses static fields
+  when compiled at startup. The saved UP kernel now uses instance state for its CPU module. (Until then every CPU had a copy of the
   compiled kernel, static fields and all: another load of the saved assembly in a load context of its own, which
   the JIT compiled again, or, of a precompiled image, a load of a copy of the file, `kernel-….2.dll`, since the
   runtime gives an image's precompiled code to one module only. An SMP kernel's assembly that keeps its state in
@@ -1828,9 +1823,8 @@ each, are the one workload that differs by more than its runs do among themselve
 
 What such an executable does not do, and what the spike leaves open:
 
-- One machine of each kernel at a time. The UP kernel's code keeps its instance in static fields, a loaded
-  assembly is loaded again for another machine, and what is linked is there once: a second machine of one CPU is
-  refused until the first is taken apart. The SMP kernel's saved assembly (`kernel/unkernel.smp.cil.dll`) is
+- One machine of each kernel at a time. The host reserves the linked assembly for a machine
+  until that machine is taken apart. The SMP kernel's saved assembly (`kernel/unkernel.smp.cil.dll`) is
   linked beside it (`Rulidot.LinkedKernel.Smp` in the application's metadata), so that a machine of more than one
   CPU runs it: its code takes its state as an object (see Several CPUs), and every CPU of the machine runs its
   one compiled module (`LinuxMachine` takes its module for such a machine where the kernel file, or the lack of

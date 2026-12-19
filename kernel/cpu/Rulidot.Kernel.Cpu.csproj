@@ -16,11 +16,11 @@
   </PropertyGroup>
 
   <!-- What a host finds this assembly's part of the kernel by, where it lies beside an application: the import
-       module it answers, and the type that answers it (KwEmu.cs) -->
+       module it answers, and the type that answers it (KernelCpu.Open) -->
   <ItemGroup>
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
       <_Parameter1>Rulidot.ImportProvider</_Parameter1>
-      <_Parameter2>kw_emu=Rulidot.GuestCpu.KwEmu</_Parameter2>
+      <_Parameter2>rulidot_cpu=Rulidot.GuestCpu.KernelCpu</_Parameter2>
     </AssemblyAttribute>
   </ItemGroup>
 
