@@ -71,6 +71,9 @@ public static partial class GuestOutput
 public sealed record Summary(string Subject, string Workload, string Step, string Unit, int N, int Failed, double? Median,
     double? Least, double? Most, double? Q1, double? Q3, IReadOnlyList<string> Digests, string? Error)
 {
+    /// <summary>The values, sorted.</summary>
+    public IReadOnlyList<double> Values { get; init; } = [];
+
     /// <summary>(Q3 - Q1) / median.</summary>
     public double Spread => Median is > 0 && Q1 is { } a && Q3 is { } b ? (b - a) / Median.Value : 0;
 }
@@ -94,7 +97,74 @@ public static class Stats
         string? error = all.Where(s => s.Error is not null).Select(s => s.Error).FirstOrDefault();
         if (values.Count == 0) return new Summary(subject, workload, step, unit, 0, all.Count, null, null, null, null, null, digests, error);
         return new Summary(subject, workload, step, unit, values.Count, all.Count - values.Count, Quantile(values, 0.5), values[0], values[^1],
-            Quantile(values, 0.25), Quantile(values, 0.75), digests, error);
+            Quantile(values, 0.25), Quantile(values, 0.75), digests, error) { Values = values };
+    }
+
+    /// <summary>The two-sided p of the Mann-Whitney U test: how likely the two sets of runs are to be as far apart as
+    /// they are if both came from one distribution. Exact (by the distribution of U) without ties and with up to 400
+    /// pairs; else the normal approximation with the correction for ties. With five runs each, p is at least 0.008,
+    /// which only five runs all beyond the other five give.</summary>
+    public static double MannWhitneyP(IReadOnlyList<double> a, IReadOnlyList<double> b)
+    {
+        int n1 = a.Count, n2 = b.Count;
+        if (n1 == 0 || n2 == 0) return 1;
+        double u = 0;
+        bool ties = false;
+        foreach (var x in a)
+            foreach (var y in b)
+            {
+                if (x > y) u += 1;
+                else if (x == y) { u += 0.5; ties = true; }
+            }
+        double mean = n1 * n2 / 2.0;
+        if (!ties && n1 * n2 <= 400)
+        {
+            // count[k]: the arrangements of n1 and n2 values with U = k, built up one value at a time
+            var count = Arrangements(n1, n2);
+            double total = count.Sum();
+            double distance = Math.Abs(u - mean);
+            double tail = 0;
+            for (int k = 0; k < count.Length; k++) if (Math.Abs(k - mean) >= distance - 1e-9) tail += count[k];
+            return Math.Min(1, tail / total);
+        }
+        // normal approximation, ties corrected
+        var all = a.Concat(b).GroupBy(v => v).Select(g => (double)g.Count()).ToList();
+        int n = n1 + n2;
+        double tieTerm = all.Sum(t => t * t * t - t) / (n * (n - 1.0));
+        double variance = n1 * n2 / 12.0 * (n + 1 - tieTerm);
+        if (variance <= 0) return 1;
+        double z = (Math.Abs(u - mean) - 0.5) / Math.Sqrt(variance);
+        return Math.Min(1, 2 * (1 - NormalCdf(z)));
+    }
+
+    static double[] Arrangements(int n1, int n2)
+    {
+        // f[i, j][k]: arrangements of i values of one side and j of the other with U = k
+        var f = new double[n1 + 1, n2 + 1][];
+        for (int i = 0; i <= n1; i++)
+            for (int j = 0; j <= n2; j++)
+            {
+                var row = new double[i * j + 1];
+                if (i == 0 || j == 0) row[0] = 1;
+                else
+                {
+                    // the largest value is of the first side (it is above all j of the other) or of the second
+                    var withA = f[i - 1, j];
+                    var withB = f[i, j - 1];
+                    for (int k = 0; k < withA.Length; k++) row[k + j] += withA[k];
+                    for (int k = 0; k < withB.Length; k++) row[k] += withB[k];
+                }
+                f[i, j] = row;
+            }
+        return f[n1, n2];
+    }
+
+    static double NormalCdf(double z)
+    {
+        // Abramowitz and Stegun 7.1.26, enough for a p of a few digits
+        double t = 1 / (1 + 0.3275911 * Math.Abs(z) / Math.Sqrt(2));
+        double erf = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.Exp(-z * z / 2);
+        return z >= 0 ? (1 + erf) / 2 : (1 - erf) / 2;
     }
 
     /// <summary>lower or higher, from the metric's spec or its unit.</summary>

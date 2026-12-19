@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 
 namespace Rulidot.Bench;
 
@@ -123,14 +122,13 @@ sealed class StoppedByCommand(ProcessSpec stop, string? name) : IAsyncDisposable
 }
 
 /// <summary>A container whose CLI keeps running in the foreground: stopped by SIGINT, then killed with its tree.</summary>
-sealed partial class StoppedBySignal(Task<ProcessResult> running, Func<int?> pid, TimeSpan grace) : IAsyncDisposable
+sealed class StoppedBySignal(Task<ProcessResult> running, Func<int?> pid, TimeSpan grace) : IAsyncDisposable
 {
-    [LibraryImport("libc", EntryPoint = "kill", SetLastError = true)]
-    private static partial int Kill(int pid, int signal);
-
     public async ValueTask DisposeAsync()
     {
-        if (pid() is int p && !OperatingSystem.IsWindows()) Kill(p, 2);
+        // (SIGINT by kill(1), as Ctrl+C would; Windows has no such signal for another console's process: it is killed)
+        if (pid() is int p && !OperatingSystem.IsWindows())
+            await ProcessRunner.RunAsync(new ProcessSpec("kill", ["-INT", p.ToString(System.Globalization.CultureInfo.InvariantCulture)]), TimeSpan.FromSeconds(10), CancellationToken.None);
         if (await Task.WhenAny(running, Task.Delay(grace)) != running && pid() is int q)
         {
             try { System.Diagnostics.Process.GetProcessById(q).Kill(entireProcessTree: true); } catch (ArgumentException) { } catch (InvalidOperationException) { }

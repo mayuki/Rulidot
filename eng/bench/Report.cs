@@ -122,10 +122,21 @@ public sealed class Report(IReadOnlyList<Sample> samples, IReadOnlyList<Workload
         double threshold = spec?.Threshold ?? (exact ? 0.002 : w?.Threshold ?? 0.05);
         double noise = exact ? 0 : 2 * Math.Max(a.Spread, b.Spread);
         double change = Math.Abs(ratio - 1);
-        // (a time is marked only where both sides have three runs or more: fewer say nothing of the noise)
-        bool marked = change > threshold && change > noise && (exact || (a.N >= 3 && b.N >= 3));
-        bool worse = better == "lower" ? ratio > 1 : ratio < 1;
-        string why = exact ? $"threshold {threshold:P1}" : $"threshold {threshold:P0}, noise {noise:P0}";
+        // A time is marked where (1) the ratio of the medians passes the threshold and twice the spread; (2) the runs of
+        // the two sides are apart by the Mann-Whitney U test at p < 0.05, each side without its worst run where it has
+        // five or more (the host's interruptions make a run slower, never faster: with five rounds, the other four of
+        // one side all beyond the other's four); and (3) the best runs of the two are apart beyond the threshold too, the
+        // same way. Some seventy values are compared at once and the host's times move by tenths: on two builds of the
+        // same code this marked none of 41 values, and on the jit and il engines 11 of 26 (eng/bench/README.md)
+        bool lowerBetter = better == "lower";
+        IReadOnlyList<double> Trim(IReadOnlyList<double> v) => v.Count >= 5 ? (lowerBetter ? v.Take(v.Count - 1) : v.Skip(1)).ToList() : v;
+        double p = exact ? 0 : Stats.MannWhitneyP(Trim(a.Values), Trim(b.Values));
+        double bestRatio = exact || a.Values.Count == 0 || b.Values.Count == 0 ? ratio
+            : lowerBetter ? b.Values[0] == 0 ? 1 : a.Values[0] / b.Values[0] : b.Values[^1] == 0 ? 1 : a.Values[^1] / b.Values[^1];
+        bool marked = change > threshold && change > noise && p < 0.05
+            && Math.Abs(bestRatio - 1) > threshold && (bestRatio - 1) * (ratio - 1) > 0;
+        bool worse = lowerBetter ? ratio > 1 : ratio < 1;
+        string why = exact ? $"threshold {threshold:P1}" : $"threshold {threshold:P0}, noise {noise:P0}, p {p:F3}, best runs ×{bestRatio:F3}";
         Changes.Add(new Change(w?.Id ?? "", step, a.Subject, ratio, marked, worse, exact, why));
         string mark = marked ? (worse ? " ▼" : " ▲") : "";
         return $"×{ratio:F3}{mark}";
