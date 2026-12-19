@@ -2861,6 +2861,33 @@ a few hundred bytes, and their starts take what they took). `find` over many fil
 libraries by their paths, a tenth or so; ext4's work with many files is the file system's own and changes within
 the noise. Most of what `find` costs in the kernel's accesses is now `getdents64()`'s (below).
 
+**git** (2.47.3 of Debian 13, in its guest, `--mem 3072`, with no network: a repository of 19,133 files, Linux's
+`Documentation`, `include`, `kernel` and `mm`, with a second commit that changes 3,000 of them, removes 500, adds 500
+and renames a directory, copied into the guest and cloned from there, then worked in; in tmpfs and on ext4, the data
+disk, one of each build's own. The kernel before, with both patches, and the kernel before again as a third build, to
+see what two runs of the same build differ by; nine rounds in a turning order; before each step the files older than
+the index by more than its timestamps' second and the index refreshed, untimed, since git reads a file again where
+its time is the index's, and a step took 50 or 320 ms by where a second ended. Medians, ms, tmpfs and ext4):
+
+| | Before | Both | Both / before | Before again / before |
+|---|---|---|---|---|
+| `git diff-files` ten times (an `lstat()` of every file) | 286, 285 | 221, 205 | 0.77, 0.72 | 0.99, 1.02 |
+| `git status` ten times | 499, 504 | 445, 426 | 0.89, 0.85 | 1.00, 1.02 |
+| the same after every file was written again | 461, 518 | 403, 416 | 0.87, 0.80 | 1.04, 0.98 |
+| `git checkout` from one commit to the other and back | 380 and 415, 423 and 475 | 365 and 398, 421 and 468 | 0.96, 1.00 | 0.96, 1.01 |
+| every file checked out again | 1211, 1310 | 1189, 1288 | 0.98, 0.98 | 0.99, 1.01 |
+| `git clone --no-local` (a pack made and indexed) | 5076, 4788 | 4975, 4760 | 0.98, 0.99 | 0.98, 1.00 |
+| `git clone` of a local path | 1264, 1544 | 1252, 1515 | 0.99, 0.98 | 0.99, 1.00 |
+
+`git status` and `git diff-files` look at every file of the index by its path, and that is a seventh to a quarter
+of their time less, in eight or nine rounds of nine faster than both other builds (where those two were each faster
+in three to six). What a clone or a checkout takes is the pack's inflating and hashing, the guest's code, and the
+files' writing, and the paths' part of it is within what the runs differ by; a clone over a network adds its
+transfer, which is none of the kernel's string reads, and was not measured. The .NET SDK's and Node.js's scripts take
+what they took (`sdk-bench.sh`, `node/node-bench.sh`: 1.01 and 1.02 of their time in seven and nine rounds, the
+steps within what two runs of one build differ by; in the SDK's script the kernel's functions are 3.7% of the
+samples, and the two string functions with `kw_user_addr()` 0.02%).
+
 **Tested.** `tests/kernel/uaccess` compiles Linux's generic functions and these, from the kernel's tree, for the host,
 and compares them on a simulated user address space of pages that are each a mapping of the host's of its own
 between pages that may not be touched, some unmapped, one region at the end of the address space; every byte around
