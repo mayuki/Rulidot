@@ -5,7 +5,7 @@ namespace Rulidot.Devices;
 
 /// <summary>
 /// The kernel's end of kwvsock (net/vmw_vsock/kwvsock.c; upstream js/core/vsock.ts VsockDevice): a packet pipe.
-/// The guest's packets are copied out in <c>wasm_driver_vsock_send</c> and handed to <see cref="PacketFromGuest"/>;
+/// The guest's packets are read in <c>wasm_driver_vsock_send</c> and handed to <see cref="PacketFromGuest"/>;
 /// <see cref="Deliver"/> queues a packet for the guest and raises the vsock IRQ. No import blocks.
 /// </summary>
 internal sealed class VsockDevice
@@ -33,8 +33,8 @@ internal sealed class VsockDevice
         _raiseIrq = raiseIrq;
     }
 
-    /// <summary>A packet from the guest (header and payload, a copy). Called on a kernel thread.</summary>
-    public Action<byte[]>? PacketFromGuest { get; set; }
+    /// <summary>The payload borrows guest memory for this call on the kernel thread only.</summary>
+    public Action<VsockHeader, ReadOnlySpan<byte>>? PacketFromGuest { get; set; }
 
     /// <summary>The kernel's driver started: the guest's CID and the largest packet it takes.</summary>
     public Action<uint, uint>? Ready { get; set; }
@@ -100,11 +100,10 @@ internal sealed class VsockDevice
     public int Send(long header, long data, int length)
     {
         var mem = _memory();
-        var packet = new byte[VsockHeader.Size + (uint)length];
-        mem.Read((ulong)header, packet.AsSpan(0, VsockHeader.Size));
-        if (length > 0) mem.Read((ulong)data, packet.AsSpan(VsockHeader.Size));
+        var h = VsockHeader.Read(mem.GetSpan((ulong)header, VsockHeader.Size));
+        ReadOnlySpan<byte> payload = length == 0 ? [] : mem.GetSpan((ulong)data, length);
         Interlocked.Increment(ref PacketsFromGuest);
-        PacketFromGuest?.Invoke(packet);
+        PacketFromGuest?.Invoke(h, payload);
         return 0;
     }
 
