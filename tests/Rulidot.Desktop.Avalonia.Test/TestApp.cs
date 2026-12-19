@@ -17,6 +17,7 @@ public sealed class TestApp : Application
 
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<TestApp>()
         .UseSkia()
+        .WithInterFont()
         .UseHeadless(new AvaloniaHeadlessPlatformOptions
         {
             // Real drawing (the frames can be read back), popups as windows of their own as on the desktop

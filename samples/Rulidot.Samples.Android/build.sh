@@ -2,17 +2,30 @@
 # Build the guest files only. No Android system binaries are copied.
 set -euo pipefail
 cd "$(dirname "$0")"
+out=../../artifacts/android
+copy_scripts() {
+    mkdir -p "$out/demo/api34"
+    cp guest.sh binder-test.sh "$out/demo/"
+    cp api34/{guest,selinux,services,check-services,offline,apps,check-apps}.sh "$out/demo/api34/"
+}
+case "${1:-}" in
+    --scripts) copy_scripts; exit 0 ;;
+    ""|--dex) ;;
+    *) echo "Usage: $0 [--scripts|--dex]" >&2; exit 2 ;;
+esac
+
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}"
 platform="$ANDROID_HOME/platforms/android-23/android.jar"
 d8="$ANDROID_HOME/build-tools/${BUILD_TOOLS:-30.0.3}/d8"
-out=../../artifacts/android
 mkdir -p "$out/classes" "$out/demo"
 java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -source 8 -target 8 -Xlint:-options \
     -bootclasspath "$platform" -d "$out/classes" AndroidDemo.java Wayland.java BinderDemo.java \
-    api34/SurfaceDemo.java api34/OfflineNetd.java
+    api34/SurfaceDemo.java api34/OfflineNetd.java api34/LiveDisplay.java
 "$d8" --min-api 23 --lib "$platform" --output "$out/demo" \
     "$out/classes/AndroidDemo.class" "$out/classes/Wayland.class" "$out/classes"/BinderDemo*.class \
-    "$out/classes/SurfaceDemo.class" "$out/classes/OfflineNetd.class"
+    "$out/classes/SurfaceDemo.class" "$out/classes/OfflineNetd.class" "$out/classes/LiveDisplay.class"
+
+if [[ ${1:-} == --dex ]]; then exit 0; fi
 
 # These DSOs resolve their imports against the image's bionic. Zig provides
 # arm64 Linux headers only. The standalone helpers use static musl.
@@ -45,5 +58,4 @@ else
     echo "Skipping offline.so. For --offline, set JNI_INCLUDE_DIR to the Linux JDK include directory." >&2
 fi
 
-cp guest.sh binder-test.sh "$out/demo/"
-cp api34/{guest,selinux,services,check-services,offline,apps,check-apps}.sh "$out/demo/api34/"
+copy_scripts

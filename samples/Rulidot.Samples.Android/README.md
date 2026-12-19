@@ -74,4 +74,4 @@ The desktop test boots a real guest with a fresh data disk, waits for the Waylan
 
 ## Remaining work
 
-The Java Binder test uses two standalone processes. The [API 34 guest](api34/README.md#boot-trace) can also start the framework, reach boot phase 1000 and display Launcher3 offline. It uses guest scripts in place of Android init. Android security enforcement, complete device services and a live display path from SurfaceFlinger to the host remain open. The current desktop demo uses an app-specific Wayland client.
+The Java Binder test uses two standalone processes. The [API 34 guest](api34/README.md#boot-trace) can also start the framework, reach boot phase 1000 and display Launcher3 offline. It uses guest scripts in place of Android init. The [live desktop](api34/README.md#live-desktop) uses an Android virtual display, kwshm and Avalonia. The separate Canvas demo uses an app-specific Wayland client. Security enforcement and complete device services remain open.

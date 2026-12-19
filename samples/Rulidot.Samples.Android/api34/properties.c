@@ -272,6 +272,7 @@ int main(int argc, char **argv)
         chown(addr.sun_path, 0, 1000) || chmod(addr.sun_path, 0660) ||
         listen(listener, 8)) return 1;
     setvbuf(stdout, NULL, _IOLBF, 0);
+    puts("Property service listening");
     for (;;) {
         int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
         if (fd < 0) {

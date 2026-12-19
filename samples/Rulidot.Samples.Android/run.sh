@@ -26,7 +26,7 @@ if [[ ${1:-} == --api34 ]]; then
     fi
     case "${1:-}" in
         --binder) required+=("$out/demo/api34/binder-context") ;;
-        --apps|--settings|--boot|--boot-trace) apps=1; offline=1; framework=1 ;;
+        --apps|--settings|--boot|--boot-trace|--live|--live-test) apps=1; offline=1; framework=1 ;;
         --offline) offline=1; framework=1 ;;
         --framework) framework=1 ;;
     esac
@@ -72,15 +72,21 @@ launch() {
     shift
     if (( api == 34 )); then
         local dir="$project/bin/api34/Release/net10.0"
-        dotnet build "$project" -c Release -m:1 -p:BaseOutputPath=bin/api34/ -p:RulidotKernelCpuBeside=false \
-            -p:CreateHardLinksForCopyLocalIfPossible=true
+        if [[ ${RULIDOT_ANDROID_NO_BUILD:-0} != 1 ]]; then
+            dotnet build "$project" -c Release -m:1 -p:BaseOutputPath=bin/api34/ \
+                -p:RulidotKernelCpuBeside=false -p:RulidotExternalKernel=true \
+                -p:CreateHardLinksForCopyLocalIfPossible=true
+        elif [[ ! -f "$dir/${project##*/}.dll" ]]; then
+            echo "Missing API 34 host. Unset RULIDOT_ANDROID_NO_BUILD for the initial build." >&2
+            exit 1
+        fi
         exec dotnet "$dir/${project##*/}.dll" "$@"
     fi
     exec dotnet run --project "$project" -c Release -- "$@"
 }
 
 case "${1:-}" in
-    --binder|--zygote|--system-server|--framework|--offline|--apps|--settings|--boot|--boot-trace)
+    --binder|--zygote|--system-server|--framework|--offline|--apps|--settings|--boot|--boot-trace|--live|--live-test)
         if [[ $1 != --binder && $api != 34 ]]; then echo "Use --api34 $1" >&2; exit 2; fi
         if [[ $1 == --binder && ! -f "$out/demo/binder-test.sh" ]]; then echo "Run build.sh first" >&2; exit 1; fi
         kernel="${RULIDOT_KERNEL:-$out/kernel/unkernel.wasm}"
@@ -93,9 +99,16 @@ case "${1:-}" in
             expected=6dbf79ef655804c3f5d6eebbcac13108fe3bb8c2448bae4c04528a63920ff533
             actual=$(sha256sum "$vendor/vendor.img")
             [[ ${actual%% *} == "$expected" ]] || { echo "Expected Waydroid arm64 MAINLINE 20261022 vendor.img" >&2; exit 1; }
+            if [[ $1 == --live ]]; then
+                launch samples/Rulidot.Samples.Android
+            fi
             mkdir -p "$out/screenshots"
             frames=$(mktemp -d "$out/screenshots/${1#--}.XXXXXX")
             echo "SurfaceFlinger capture directory: $frames"
+            if [[ $1 == --live-test ]]; then
+                export RULIDOT_ANDROID_LIVE_TEST="$frames"
+                launch tests/Rulidot.Desktop.Avalonia.Test -class Rulidot.Desktop.Avalonia.Test.AndroidLiveTests
+            fi
             mounts+=(--mount "$vendor:/vendor-sdk:ro" --mount "$frames:/frames")
         fi
         # Use the bundled initramfs, with the Android disk image attached read-only.
@@ -116,5 +129,5 @@ case "${1:-}" in
             --mount-ro "$RULIDOT_ANDROID_IMAGE_DIR" /images --mount-ro "$out/demo" /demo \
             --run-root "unshare -m sh $guest"
         ;;
-    *) echo "Usage: $0 [--api34] [--test|--binder|--zygote|--system-server|--framework|--offline|--apps|--settings|--boot|--boot-trace]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--api34] [--test|--binder|--zygote|--system-server|--framework|--offline|--apps|--settings|--boot|--boot-trace|--live|--live-test]" >&2; exit 2 ;;
 esac

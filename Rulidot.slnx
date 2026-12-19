@@ -35,6 +35,7 @@
     <Project Path="tests/guest/Rulidot.GuestWeb/Rulidot.GuestWeb.csproj" />
   </Folder>
   <Folder Name="/samples/">
+    <Project Path="samples/Rulidot.Samples.Android/Rulidot.Samples.Android.csproj" />
     <Project Path="samples/Rulidot.Samples.FileSystems/Rulidot.Samples.FileSystems.csproj" />
   </Folder>
 </Solution>

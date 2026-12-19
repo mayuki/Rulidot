@@ -4,7 +4,8 @@ start_properties() {
     if [ -n "$framework" ]; then mode=--framework; fi
     /data/properties "$mode" </dev/null >/data/property.log &
     props=$!
-    while [ ! -S /dev/socket/property_service ]; do
+    # bind creates the socket before listen accepts clients.
+    until grep -Fxq "Property service listening" /data/property.log 2>/dev/null; do
         kill -0 "$props"
         sleep 0.05
     done

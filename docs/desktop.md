@@ -34,7 +34,7 @@ What happens:
 
 Tested workloads include `foot`, GTK 3 apps, `weston` clients, and (on Windows) GPU-accelerated Chromium.
 
-The [Android prototype](../samples/Rulidot.Samples.Android/) runs a DEX program with Android 14 or 6.0 ART and displays its Canvas through this same relay and the Avalonia desktop.
+The [Android prototype](../samples/Rulidot.Samples.Android/) runs a DEX program with Android 14 or 6.0 ART and displays its Canvas through this same relay and the Avalonia desktop. A separate [Android 14 window](../samples/Rulidot.Samples.Android/api34/README.md#live-desktop) mirrors SurfaceFlinger through kwshm and sends pointer and key events to Android.
 
 ## 3D Acceleration (`virglrenderer`)
 

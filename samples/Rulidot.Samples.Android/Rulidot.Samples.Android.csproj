@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TieredPGO>false</TieredPGO>
+    <Description>Avalonia display and input for the offline Android 14 guest.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Rulidot/Rulidot.csproj" />
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Avalonia.Fonts.Inter" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+    <InternalsVisibleTo Include="Rulidot.Desktop.Avalonia.Test" />
+  </ItemGroup>
+</Project>

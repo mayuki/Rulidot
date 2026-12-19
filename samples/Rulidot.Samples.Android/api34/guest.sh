@@ -39,12 +39,12 @@ settings=
 case "${1:-}" in
     --zygote|--system-server) probe=$1 ;;
     --framework) probe=--system-server; framework=1 ;;
-    --offline|--apps|--settings|--boot|--boot-trace)
+    --offline|--apps|--settings|--boot|--boot-trace|--live)
         probe=--system-server
         framework=1
         offline=1
         if [ "$1" != --offline ]; then apps=1; fi
-        case "$1" in --boot|--boot-trace) trace=$1 ;; esac
+        case "$1" in --boot|--boot-trace|--live) trace=$1 ;; esac
         if [ "$1" = --settings ]; then settings=1; fi
         ;;
 esac
@@ -157,7 +157,7 @@ fi
             if [ -n "${settings}${trace}" ]; then
                 # Give software rendering and APK startup time on one
                 # emulated CPU. Use the framework's legacy transitions.
-                if [ "$trace" = --boot-trace ]; then
+                if [ "$trace" = --boot-trace ] || [ "$trace" = --live ]; then
                     # Allow the launcher to finish loading on the software CPU.
                     echo ro.hw_timeout_multiplier=10
                 else
@@ -221,6 +221,11 @@ elif [ -n "$probe" ]; then
         export framework offline apps trace settings
     fi
     if [ -n "$apps" ]; then
+        if [ "$trace" = --live ]; then
+            # The desktop bounds startup and owns the lifetime of the VM.
+            /data/zygote --apps
+            exit $?
+        fi
         limit=240
         if [ -n "$trace" ]; then limit=420; fi
         if ! "$bb" timeout "$limit" /data/zygote --apps; then

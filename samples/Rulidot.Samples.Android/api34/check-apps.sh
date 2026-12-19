@@ -142,6 +142,16 @@ check_boot() {
     grep -F 'topResumedActivity=' /data/activities | grep -F "$launcher"
     grep -A1 'FocusedWindows:' /data/input-state | grep -F "$window"
     grep -F "$window#" /data/layers
+    if [ "$trace" = --live ]; then
+        # The host has pinned this file through kwshm. Keep app_process
+        # attached to the host's stdin for touch events and frame credits.
+        test -f /dev/shm/android.rgba
+        tail -n +1 -f /data/boot-events &
+        watcher=$!
+        /system/bin/app_process64 -Xnorelocate $art_options /system/bin LiveDisplay
+        kill "$watcher" 2>/dev/null || true
+        return
+    fi
     sleep 12
     /system/bin/screencap -p >/data/boot.png
     cp /data/boot.png /frames/boot.png

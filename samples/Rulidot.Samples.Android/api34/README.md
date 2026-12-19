@@ -1,6 +1,6 @@
 # Android 14 on Rulidot
 
-On Linux x64, the Android 14 ARM64 system image can run the [Canvas demo](../AndroidDemo.java) and [Binder test](../BinderDemo.java) under its own ART and `app_process64`. The headless probes also start Zygote, system_server and Binder services. With an extra software graphics driver image, the framework test queries PackageManager, checks WindowManager and captures two Android surfaces through SurfaceFlinger. The app probes run the preinstalled SystemUI, PermissionController and Settings APKs. The guest stops after verification. The offline boot probes can reach the unlocked primary user and bring Launcher3 to the foreground. The SDK guest is short-lived and has no general application installer or interactive Android display.
+On Linux x64, the Android 14 ARM64 system image can run the [Canvas demo](../AndroidDemo.java) and [Binder test](../BinderDemo.java) under its own ART and `app_process64`. The headless probes also start Zygote, system_server and Binder services. With an extra software graphics driver image, the framework test queries PackageManager, checks WindowManager and captures two Android surfaces through SurfaceFlinger. The app probes run the preinstalled SystemUI, PermissionController and Settings APKs. The guest stops after verification. The offline boot probes can reach the unlocked primary user and bring Launcher3 to the foreground. The [live desktop](#live-desktop) mirrors that display to Avalonia and feeds touches and key presses back to Android. There is no general application installer.
 
 ![Rendered Android 14 window](../../../docs/images/android14-canvas.png)
 
@@ -58,8 +58,61 @@ demo=samples/Rulidot.Samples.Android/run.sh
 | `--settings` | Launches the Android Settings app and captures its foreground activity. |
 | `--boot` | Check boot phase 1000, system_server’s boot property, unlocked user 0, live WindowManager and enabled input dispatch. |
 | `--boot-trace` | Start the emulator GNSS service and check Android boot, user unlock and the foreground home activity. |
+| `--live` | Open an Avalonia window on the Android display. |
+| `--live-test` | Send a mouse click and a Home key to Launcher3 and check rendered frames through Avalonia Headless. |
 | `--test` | Headless Avalonia checks the reported API, title, size, day pixel, click, night pixel and clean exit. Frames are in `artifacts/android/screenshots/`. |
 | Interactive | The Android Canvas draws a landscape, text and framework icon. Click the switch to alternate between day and night. |
+
+## Live desktop
+
+Set the SDK and Waydroid paths as in [Capture the Android 14 display](#capture-the-android-14-display).
+With the guest files prepared, run one of the following from the repository root.
+
+```bash
+samples/Rulidot.Samples.Android/run.sh --api34 --live
+samples/Rulidot.Samples.Android/run.sh --api34 --live-test
+```
+
+The desktop boots the SDK in a fresh 3072 MiB VM with networking off, an empty data partition
+and permissive SELinux. Do not use personal data or credentials. It may take several minutes
+for the first frame on a software CPU. Startup times out after eight minutes. Closing the
+window stops the VM and discards the session. No Debian image or external display server is
+needed in the guest.
+
+* Click to tap and hold the left mouse button to drag. The guest accepts a single touch.
+  The window preserves the 720 × 1280 aspect ratio when resized. Clicks on the margins are ignored.
+* Right-click or Escape goes back. Home and F3 request the home screen and recent apps.
+  The bottom bar sends those same keys. Basic letters, digits, Space, Tab, Enter,
+  Backspace and arrow keys map to Android key codes, without a host IME or clipboard.
+* The headless test drives the same window using Avalonia mouse and key events.
+  It looks for the launcher's icons, clicks Gallery, checks for its splash screen and
+  the activity start event, presses Home and checks the icons again. It never responds
+  to permission dialogs. Rendered windows are saved under
+  `artifacts/android/screenshots/live-test.XXXXXX/`.
+
+[LiveDisplay.java](LiveDisplay.java) runs under Android's app_process. A non-secure SurfaceControl
+virtual display mirrors the default layer stack into an ImageReader. It copies the latest RGBA
+image to a single file in guest tmpfs, handling row padding. The [host](../AndroidSession.cs)
+pins that file with kwshm. A message on stdout tells Avalonia to update the bitmap, then
+the host sends a credit on stdin so the guest can reuse the frame. This avoids launching
+screencap or encoding PNGs in the display loop. Input goes through InputManagerGlobal.
+The protocol uses private APIs of this exact SDK build. The Canvas demo still uses Wayland.
+
+### Short development cycle
+
+After the first build, edit host code and use the normal run command to rebuild the .NET
+host incrementally. It omits the kernel package and the normal kernel CPU project.
+For guest-only changes, update only the affected files, then reuse that host.
+
+```bash
+sample=samples/Rulidot.Samples.Android
+"$sample/build.sh" --scripts  # shell files only, no SDK or compiler
+"$sample/build.sh" --dex      # Java only, needs JDK and Android SDK tools
+RULIDOT_ANDROID_NO_BUILD=1 "$sample/run.sh" --api34 --live
+```
+
+Use the full `build.sh` after changing C code. The image and bundled kernel checks
+still run with `RULIDOT_ANDROID_NO_BUILD=1`. Unset it after changing any .NET code.
 
 ## Capture the Android 14 display
 
@@ -77,7 +130,7 @@ samples/Rulidot.Samples.Android/run.sh --api34 --apps
 samples/Rulidot.Samples.Android/run.sh --api34 --settings
 ```
 
-`--system-server` and `--framework` use 2048 MiB of guest RAM. The other graphics probes use 3072 MiB. Each test shares a fresh writable directory printed on startup, such as `artifacts/android/screenshots/settings.XXXXXX/`. Diagnostic screens show the service and package counts at capture time. They can vary with startup timing.
+`--system-server` and `--framework` use 2048 MiB of guest RAM. The other graphics probes use 3072 MiB. The capture probes share a fresh writable directory printed on startup, such as `artifacts/android/screenshots/settings.XXXXXX/`. Diagnostic screens show the service and package counts at capture time. They can vary with startup timing.
 
 [services.sh](services.sh) mounts the Android 13 vendor image just long enough to copy five files into guest RAM. Those supply the software Vulkan driver (SwiftShader), gralloc, the allocator and mapper. The guest overlays the matching gralloc versions in the SDK vendor manifest. Android 14 supplies ANGLE, the ranchu composer in no-op mode, SurfaceFlinger and the rest of the framework. The display is virtual. The sensor HAL has an empty plugin list because there is no emulator sensor transport.
 
