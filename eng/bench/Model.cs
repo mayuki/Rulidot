@@ -63,6 +63,18 @@ public sealed record Workload
 
     public string DatasetId => Dataset ?? Id;
 
+    /// <summary>The spec of a value: by its name, or by a pattern with * at its start or end (*.alloc).</summary>
+    public MetricSpec? Metric(string step)
+    {
+        if (Metrics.TryGetValue(step, out var spec)) return spec;
+        foreach (var (key, value) in Metrics)
+        {
+            if (key.StartsWith('*') && step.EndsWith(key[1..], StringComparison.Ordinal)) return value;
+            if (key.EndsWith('*') && step.StartsWith(key[..^1], StringComparison.Ordinal)) return value;
+        }
+        return null;
+    }
+
     public static int TierRank(string tier) => tier switch { "check" => 0, "standard" => 1, "full" => 2, _ => throw new BenchException($"unknown tier {tier}") };
 
     public bool InTier(string tier) => TierRank(Tier) <= TierRank(tier);

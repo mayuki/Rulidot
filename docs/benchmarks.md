@@ -10,7 +10,7 @@ other implementations (go-linux and cs-linux) that [perf/README.md](perf/README.
 ## In short
 
 - **Two uses, one runner.** `check` compares the working tree with a commit, on the developer's own machine, in
-  about ten minutes. `compare` runs Rulidot's configurations beside go-linux's and cs-linux's on one host in one
+  about six minutes (five rounds on a 4-core x64 host). `compare` runs Rulidot's configurations beside go-linux's and cs-linux's on one host in one
   session, and writes `docs/perf/benchmark.json`, from which `make-chart.cs` draws the README's chart as it does now.
 - **The workloads exist; one way to run them does not.** The repository has good benchmarks (below). They print
   five or more formats, time with `/proc/uptime` (10 ms) in some places and `date +%s%N` in others, are driven by
@@ -262,25 +262,26 @@ dotnet run --project eng/bench -c Release -- check                  # the workin
 dotnet run --project eng/bench -c Release -- check --base main --rounds 3 --engines jit,il
 ```
 
-1. The base (default `HEAD`; a branch, or the merge base with `main`) is checked out in a worktree under
-   `artifacts/bench/builds/SHA` (`git worktree add --detach`). `src/Rulidot.Cli` and `src/Rulidot.Containers.Cli`
+1. The base (default `HEAD`; a branch, or the merge base with `main`) is checked out in a worktree outside the
+   checkout (`git worktree add --detach`; under the user's local data, or `RULIDOT_BENCH_BUILDS`: a worktree under
+   the checkout made BenchmarkDotNet find `eng/cpu-bench`'s project twice). `src/Rulidot.Cli` and `src/Rulidot.Containers.Cli`
    (and, on Linux, `eng/a64x`) are built there in Release. The build is kept by commit, so a second check against
    the same base builds nothing.
 2. The working tree is built the same way, in its own `bin/Release`.
 3. Both are warmed up, then the `check` workloads run in turns, five rounds by default, on the host's default engine
    (`--engines` for more: each engine multiplies the time).
 4. The report gives each step's two medians, their ratio and spread, and a mark where the ratio is beyond both the
-   threshold (5% by default, per workload in its manifest) and twice the spread of either side. It also lists the
-   exact values that changed, steps that print something else now (a change of behavior, not of speed), and
-   failures.
+   threshold (5% by default, per workload in its manifest) and twice the spread of either side, the runs of the two
+   sides are apart by the Mann-Whitney U test (p < 0.05, each side without its worst run), and the best runs are
+   apart beyond the threshold the same way (As built says why all three). It also lists the exact values that
+   changed, steps that print something else now (a change of behavior, not of speed), and failures.
 5. The exit status is 1 when a step got slower beyond its threshold, or printed something else, so the check can
    be a git hook (`--fail-on exact`: only exact values and digests; `--fail-on none`). It is not installed as one:
-   ten minutes is too long for every commit. A time is marked only where both sides have three rounds or more.
+   minutes are too long for every commit. A time can be marked only with four runs a side or more.
 
-The `check` tier is sized for that budget. On the 4-core x64 host of `docs/perf`, with the `jit` engine, one round
-of one subject is estimated at 50 to 60 s (container start-ups, `kb`, `kv`, the shell, a few `osb` modes, a short
-`redis-benchmark`, `bench.js`), so two subjects and five rounds are 8 to 10 minutes, and builds come on top of that.
-`--rounds 3` makes it about five.
+The `check` tier is sized for that budget: on a host like `docs/perf`'s (4 cores of a Xeon, no KVM), with the
+`jit` engine, its eleven workloads took 5.3 minutes for two subjects and five rounds, and the base's build and the
+warm-ups 0.7 more (As built).
 
 ## The comparison with other implementations
 
@@ -336,7 +337,7 @@ eng/bench/
   subjects/*.json          compare.json (the nine of docs/perf), engines.json, hypervisor.json (check makes its own)
   inputs.json              images by digest
   guest/                   the guest's scripts (lib.sh, postgres.sh, ninep.sh, ...), tools/ (bt.c, build.sh), simd/
-artifacts/bench/           inputs, builds of other commits, container stores, results (not in git)
+artifacts/bench/           inputs, container stores, results (not in git); other commits' worktrees are outside the checkout
 ```
 
 The runner is a project, not a file-based app: it spans many files, and `#:include` needs SDK 10.0.300 or later.

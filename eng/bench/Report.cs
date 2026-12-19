@@ -25,7 +25,7 @@ public sealed class Report(IReadOnlyList<Sample> samples, IReadOnlyList<Workload
     {
         if (step == "*") return false;
         if (w is null) return !HostSteps.Contains(step);
-        if (w.Metrics.ContainsKey(step)) return true;
+        if (w.Metric(step) is not null) return true;
         if (w.Hidden.Any(h => h.EndsWith('*') ? step.StartsWith(h[..^1], StringComparison.Ordinal)
             : h.StartsWith('*') ? step.EndsWith(h[1..], StringComparison.Ordinal) : step == h)) return false;
         return !HostSteps.Contains(step);
@@ -58,7 +58,7 @@ public sealed class Report(IReadOnlyList<Sample> samples, IReadOnlyList<Workload
             sb.Append("|---|").Append(string.Concat(Enumerable.Repeat("---:|", ids.Count + ids.Count(i => i != baseline)))).AppendLine();
             foreach (var (_, step) in shown)
             {
-                var spec = w?.Metrics.GetValueOrDefault(step);
+                var spec = w?.Metric(step);
                 var all = ids.Select(id => Of(id, group.Key, step)).ToList();
                 string unit = spec?.Unit ?? all.First(a => a.Unit is not null).Unit;
                 string better = Stats.Better(unit, spec);
@@ -158,7 +158,7 @@ public sealed class Report(IReadOnlyList<Sample> samples, IReadOnlyList<Workload
             }
             var items = (JsonArray)ds["items"]!;
             string id = items.Any(i => (string?)i!["id"] == step) ? $"{workload}.{step}" : step;
-            var spec = w?.Metrics.GetValueOrDefault(step);
+            var spec = w?.Metric(step);
             var values = new JsonObject();
             string? unit = spec?.Unit;
             foreach (var s in subjects)

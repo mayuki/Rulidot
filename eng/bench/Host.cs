@@ -10,7 +10,12 @@ public sealed class Repo
     public string Bench => Path.Combine(Root, "eng", "bench");
     public string Artifacts => Path.Combine(Root, "artifacts", "bench");
     public string Inputs => Path.Combine(Artifacts, "inputs");
-    public string Builds => Path.Combine(Artifacts, "builds");
+    /// <summary>Worktrees of other commits: outside the checkout, where tools that look for a project by its name
+    /// under the checkout (BenchmarkDotNet does, for eng/cpu-bench) would find it twice. RULIDOT_BENCH_BUILDS, else the
+    /// user's local data (~/.local/share, ~/Library/Application Support, %LOCALAPPDATA%), one directory a checkout.</summary>
+    public string Builds => Environment.GetEnvironmentVariable("RULIDOT_BENCH_BUILDS") is { Length: > 0 } dir ? Path.GetFullPath(dir)
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create),
+            "rulidot-bench", "builds", Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Root)))[..12]);
     public string Stores => Path.Combine(Artifacts, "stores");
     public string Results => Path.Combine(Artifacts, "results");
     public string Temp => Path.Combine(Artifacts, "tmp");

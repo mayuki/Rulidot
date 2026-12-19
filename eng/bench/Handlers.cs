@@ -185,9 +185,13 @@ public sealed partial class Handlers(Context context, Runner runner, Subject s, 
                     {
                         string name = $"{b.GetProperty("Type").GetString()}.{b.GetProperty("Method").GetString()}";
                         if (b.TryGetProperty("Parameters", out var p) && p.GetString() is { Length: > 0 } ps) name += $"({ps})";
-                        if (b.TryGetProperty("Statistics", out var st) && st.ValueKind == JsonValueKind.Object)
-                            lines.Add(new GuestLine(name, 0, st.GetProperty("Median").GetDouble(), "ns", null));
-                        if (b.TryGetProperty("Memory", out var mem) && mem.TryGetProperty("BytesAllocatedPerOperation", out var bytes))
+                        // (a benchmark that did not run has no statistics)
+                        if (b.TryGetProperty("Statistics", out var st) && st.ValueKind == JsonValueKind.Object
+                            && st.TryGetProperty("Median", out var median) && median.ValueKind == JsonValueKind.Number)
+                            lines.Add(new GuestLine(name, 0, median.GetDouble(), "ns", null));
+                        else lines.Add(new GuestLine(name, 1, null, "ns", null) { Detail = { "BenchmarkDotNet measured nothing (see its log with -v)" } });
+                        if (b.TryGetProperty("Memory", out var mem) && mem.ValueKind == JsonValueKind.Object
+                            && mem.TryGetProperty("BytesAllocatedPerOperation", out var bytes) && bytes.ValueKind == JsonValueKind.Number)
                             lines.Add(new GuestLine(name + ".alloc", 0, bytes.GetDouble(), "B", null));
                     }
                 }

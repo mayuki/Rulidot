@@ -22,19 +22,33 @@ dotnet run --project eng/bench -c Release -- report artifacts/bench/results/DIR 
 
 ## check: before a commit
 
-`check` checks out the base (`--base`, default `HEAD`) in a worktree under `artifacts/bench/builds/SHA` and builds it
+`check` checks out the base (`--base`, default `HEAD`) in a worktree outside the checkout (`RULIDOT_BENCH_BUILDS`, else
+`rulidot-bench/builds` in the user's local data: `~/.local/share`, `~/Library/Application Support`, `%LOCALAPPDATA%`;
+under the checkout, BenchmarkDotNet would find `eng/cpu-bench`'s project twice) and builds it
 in Release, once: a second check against the same commit builds nothing. It builds the working tree as it is, runs the
 check tier's workloads on both in turns (each round in another order), and prints a table: each value's median and
-spread (half the interquartile range), the ratio of the working tree's median to the base's, and ▼ or ▲ where the
-ratio passes both the workload's threshold (5% by default) and twice the spread of either side, with three rounds or
-more. Exact values (counts of host instructions) are marked at 0.2%. A step whose digest of what it printed differs
-is listed: a change of behavior, not of speed.
+spread (half the interquartile range) and the ratio of the working tree's median to the base's. A value is marked ▼
+(worse) or ▲ (better) where
+
+1. the ratio passes the workload's threshold (5% by default, 10% for Redis and PostgreSQL) and twice the spread of
+   either side;
+2. the runs of the two sides are apart by the Mann-Whitney U test at p < 0.05, each side without its worst run when
+   it has five or more: the host's interruptions make a run slower, never faster, so with five rounds the other four
+   runs of one side must all be beyond the other side's four;
+3. the best runs of the two sides are apart beyond the threshold too, the same way.
+
+Some seventy values are compared at once, and a host's times move by tenths from minute to minute. On two builds of
+the same code this marked none of the 41 values with a time (the threshold and the spread alone marked two); between
+the jit and il engines it marked 11 of 26 values of kb, shell and osb, from ×1.25 to ×2.6 slower; it left out fork
+(×1.40) and sha256 (×1.44), where a run of one side was among the other's, and the changes below ×1.2. Three rounds
+can mark nothing (the test needs four runs a side). Exact values (counts of host instructions) are marked at a change of 0.2%. A step whose digest of
+what it printed differs is listed: a change of behavior, not of speed.
 
 The exit status is 1 when something got worse that way (`--fail-on any`, the default), so `check` can be a git hook;
 `--fail-on exact` counts only exact values and digests, which is what a shared CI runner can tell; `--fail-on none`.
-It takes 8 to 15 minutes with five rounds on a 4-core x64 host (the first time also the base's build); `--rounds 3`
-takes about two thirds of that. The machine should do nothing else meanwhile: the runner warns when it runs on
-battery or the load is high.
+It took 6 minutes with five rounds on a 4-core x64 virtual machine (Xeon at 2.1 GHz, no KVM): 5.3 measuring, the
+rest the base's build and the warm-ups. The machine should do nothing else meanwhile: the runner warns when it runs
+on battery or the load is high.
 
 ## Subjects
 
@@ -105,7 +119,7 @@ Images are pinned by digest in `inputs.json`. The rest is made by `prepare` (or 
 
 ## Results
 
-`artifacts/bench/results/TIME-HOST-COMMAND/`: `runs.jsonl` (every value of every run), `meta.json` (the host, its power
+Worktrees of commits that are no longer wanted go with `git worktree remove`. `artifacts/bench/results/TIME-HOST-COMMAND/`: `runs.jsonl` (every value of every run), `meta.json` (the host, its power
 and load, the subjects' commits and builds, the workloads' revisions, the inputs' digests and hashes), `report.md` (the
 table above) and `summary.json` (the medians in the shape of `docs/perf/benchmark.json`, which `publish` writes there,
 keeping its `charts`, for `docs/perf/make-chart.cs`).
