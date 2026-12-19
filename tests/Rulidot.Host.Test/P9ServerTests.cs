@@ -36,9 +36,12 @@ public sealed class P9ServerTests : IDisposable
     }
 
     /// <summary>Connects, agrees on the version and attaches fid 0 to the root of a new export of the test file system.</summary>
-    private void Mount(bool readOnly = false)
+    private void Mount(bool readOnly = false) => Mount(_fs, readOnly);
+
+    /// <summary>Connects, agrees on the version and attaches fid 0 to the root of a new export of <paramref name="fs"/>.</summary>
+    private void Mount(ManagedFileSystem fs, bool readOnly = false, string? guestPath = null)
     {
-        var export = _server.Add(_fs, readOnly);
+        var export = _server.Add(fs, readOnly, guestPath);
         _guest.Connect();
         _guest.Send(Message(Tversion, 0xFFFF).U32(131072).Str("9P2000.L"));
         Assert.Equal("9P2000.L", _guest.Expect(Tversion, 0xFFFF).Skip(4).Str());
@@ -63,6 +66,44 @@ public sealed class P9ServerTests : IDisposable
     private static Builder Getattr(ushort tag, uint fid) => Message(Tgetattr, tag).U32(fid).U64(0x7FF);
 
     private static Builder Flush(ushort tag, ushort old) => Message(Tflush, tag).U16(old);
+
+    /// <summary>A Rreaddir's entries: each one's qid.path, offset and name.</summary>
+    private static List<(ulong Path, ulong Offset, string Name)> EntriesOf(Body readdir)
+    {
+        int length = (int)readdir.U32();
+        var entries = new List<(ulong, ulong, string)>();
+        for (int at = 0; at < length;)
+        {
+            readdir.Skip(1 + 4);
+            ulong path = readdir.U64(), offset = readdir.U64();
+            readdir.Skip(1);
+            string name = readdir.Str();
+            entries.Add((path, offset, name));
+            at += 13 + 8 + 1 + 2 + Encoding.UTF8.GetByteCount(name);
+        }
+        return entries;
+    }
+
+    /// <summary>Reads the listing of <paramref name="fid"/> on from <paramref name="offset"/>, an entry or so per reply, to its end.</summary>
+    private static List<(ulong Path, ulong Offset, string Name)> ListFrom(Guest guest, uint fid, ulong offset)
+    {
+        var all = new List<(ulong, ulong, string)>();
+        while (true)
+        {
+            guest.Send(Message(Treaddir, 30).U32(fid).U64(offset).U32(40));
+            var entries = EntriesOf(guest.Expect(Treaddir, 30));
+            if (entries.Count == 0) return all;
+            all.AddRange(entries);
+            offset = entries[^1].Offset;
+        }
+    }
+
+    /// <summary>The qid.path of the file a walk from the root to <paramref name="name"/> reaches.</summary>
+    private ulong WalkedPath(string name)
+    {
+        _guest.Send(Message(Twalk, 31).U32(Root).U32(20).U16(1).Str(name));
+        return _guest.Expect(Twalk, 31).Skip(2 + 1 + 4).U64();
+    }
 
     private static string DataOf(Body read)
     {
@@ -317,6 +358,95 @@ public sealed class P9ServerTests : IDisposable
             at += 13 + 8 + 1 + 2 + Encoding.UTF8.GetByteCount(name);
         }
         Assert.Equal([".", "..", "quick", "plain", "dir"], names);
+    }
+
+    /// <summary>
+    /// A listing is read on in pieces at the offsets its replies give, "." and ".." first, and an entry's qid.path is
+    /// the one a walk to its name gives: made from the path where the file system gives no inode numbers (the test
+    /// file system, whose listing has names the guest cannot use), its own where it does (a tree, whose listing the
+    /// server keeps as the tree gave it). Those of "." and ".." are made from the path.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AListingIsReadOnInPiecesWithTheQidsOfWalks(bool tree)
+    {
+        ManagedFileTree? files = null;
+        if (tree)
+        {
+            files = new ManagedFileTree();
+            files.WriteFile("/quick", "q");
+            files.WriteFile("/plain", "p");
+            files.CreateDirectory("/dir");
+        }
+        Mount(files ?? (ManagedFileSystem)_fs);
+        _guest.Send(Getattr(2, Root));
+        ulong root = _guest.Expect(Tgetattr, 2).Skip(8 + 1 + 4).U64();
+        _guest.Send(Message(Tlopen, 3).U32(Root).U32(ORdOnly));
+        _guest.Expect(Tlopen, 3);
+
+        var entries = ListFrom(_guest, Root, 0);
+        Assert.Equal([".", "..", "quick", "plain", "dir"], entries.Select(e => e.Name));
+        Assert.Equal(Enumerable.Range(1, entries.Count).Select(i => (ulong)i), entries.Select(e => e.Offset));
+        foreach (var (path, _, name) in entries.Skip(2)) Assert.Equal(WalkedPath(name), path);
+        // "." and ".." (the root's parent is the root) are made from the path whatever the file system gives
+        Assert.Equal(entries[0].Path, entries[1].Path);
+        if (!tree) Assert.Equal(root, entries[0].Path);
+    }
+
+    /// <summary>
+    /// A snapshot taken while a listing is read keeps the listing (with "." and "..", as a snapshot always has): the
+    /// restored server goes on from the guest's offset.
+    /// </summary>
+    [Fact]
+    public void AListingBeingReadGoesOnAfterARestore()
+    {
+        var files = new ManagedFileTree();
+        foreach (var name in new[] { "a", "b", "c", "d" }) files.WriteFile("/" + name, name);
+        Mount(files, guestPath: "/mnt/files");
+        _guest.Send(Message(Tlopen, 2).U32(Root).U32(ORdOnly));
+        _guest.Expect(Tlopen, 2);
+        var read = new List<string>();
+        ulong offset = 0;
+        while (read.Count < 3)
+        {
+            _guest.Send(Message(Treaddir, 3).U32(Root).U64(offset).U32(40));
+            var entry = Assert.Single(EntriesOf(_guest.Expect(Treaddir, 3)));
+            read.Add(entry.Name);
+            offset = entry.Offset;
+        }
+        Assert.Equal([".", "..", "a"], read);
+        WaitFor(() => _server.SnapshotBlocker() is null, "a quiet session");
+        var saved = Assert.Single(_server.Save());
+        Assert.Equal([".", "..", "a", "b", "c", "d"], saved.Fids.Single(f => f.Fid == Root).Listing!.Select(e => e.Name));
+
+        // The files change after the snapshot: the listing is the one the guest was reading
+        files.WriteFile("/e", "e");
+        var guest = new Guest();
+        using var server = new P9Server(guest.Host, _log.Enqueue);
+        server.Restore(saved, files, guest.Host.Adopt(saved.Connection));
+        Assert.Equal(["b", "c", "d"], ListFrom(guest, Root, offset).Select(e => e.Name));
+    }
+
+    /// <summary>A walk ends at the first name that is not there: none found is ENOENT, else the qids found (and no new fid).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AWalkEndsAtTheFirstNameThatIsNotThere(bool tree)
+    {
+        ManagedFileTree? files = null;
+        if (tree)
+        {
+            files = new ManagedFileTree();
+            files.CreateDirectory("/dir");
+        }
+        Mount(files ?? (ManagedFileSystem)_fs);
+        _guest.Send(Message(Twalk, 2).U32(Root).U32(1).U16(1).Str("missing"));
+        Assert.Equal(LinuxErrno.ENOENT, _guest.ExpectError(2));
+        _guest.Send(Message(Twalk, 3).U32(Root).U32(1).U16(3).Str("dir").Str("missing").Str("more"));
+        Assert.Equal(1, _guest.Expect(Twalk, 3).U16());
+        _guest.Send(Getattr(4, 1));
+        Assert.Equal(LinuxErrno.EBADF, _guest.ExpectError(4));
     }
 
     /// <summary>

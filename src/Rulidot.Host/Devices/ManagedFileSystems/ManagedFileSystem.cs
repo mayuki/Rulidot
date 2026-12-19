@@ -19,8 +19,27 @@ public abstract class ManagedFileSystem
     /// <summary>stat(2) of a path, and every lookup of a name (ENOENT when there is none).</summary>
     public abstract ValueTask<ManagedFileInfo> GetInfoAsync(string path, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// <see cref="GetInfoAsync"/> of a lookup of a name, with null where it would fail with ENOENT. Programs probe for
+    /// files that are not there a lot, and an exception for each would cost far more than the answer; the file
+    /// systems of this assembly answer without one, another's <see cref="GetInfoAsync"/> is called.
+    /// </summary>
+    internal virtual ValueTask<ManagedFileInfo?> FindInfoAsync(string path, CancellationToken cancellationToken)
+    {
+        var info = GetInfoAsync(path, cancellationToken);
+        return info.IsCompletedSuccessfully ? new(info.Result) : AwaitAsync(info);
+
+        static async ValueTask<ManagedFileInfo?> AwaitAsync(ValueTask<ManagedFileInfo> info) => await info.ConfigureAwait(false);
+    }
+
     /// <summary>The entries of a directory, without "." and "..". Called again each time the guest lists it from the start.</summary>
     public abstract ValueTask<IReadOnlyList<ManagedDirectoryEntry>> ReadDirectoryAsync(string path, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// <see cref="ReadDirectoryAsync"/> gives a list of its own each time, which nothing changes afterwards: the server
+    /// keeps it for the guest's listing as it is. Another's list is copied (the file systems of this assembly say so).
+    /// </summary>
+    internal virtual bool FreshListings => false;
 
     /// <summary>
     /// Opens a regular file; throw EACCES for an access it does not allow. Each open(2) gets a file of its own. A
