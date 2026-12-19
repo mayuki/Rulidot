@@ -1415,7 +1415,8 @@ the result of its first program, and a restore of a snapshot 80 ms. Of those:
   machine writes): `rulic run --rm alpine:3.21 true`, 80 runs of each in turns, 61.3 ms before and 56.5 after.
   On macOS, where the restore copies the template rather than maps it, the list was some 270 pages of 16 KiB,
   written before the guest is entered, and the start did not change with it (48.1 ms without, 48.9 with), so none
-  is recorded there.
+  is recorded there. Nor on Windows, where the restore copies it too: 1,665 pages of 4 KiB, which saved about 1 ms
+  of a container's start of 107 ms in one process.
 
 What is left is the guest. Its kernel is at `/init` 27 ms after it is entered, of which 5 to 10 ms are the CPU
 engine's start (below). User space then takes 70 ms to the first program's result: the base's init and its
