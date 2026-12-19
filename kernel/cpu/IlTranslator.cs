@@ -674,6 +674,7 @@ internal sealed unsafe partial class IlTranslator
         il = dm.GetILGenerator(256 + instructions * 64);
         Array.Clear(_x); Array.Clear(_st);
         _fa = _fb = _fr = _fv = null; _t0 = _t1 = _t2 = _ea = _h = _te = _ti = _h2 = _ea2 = _depth = _left = null;
+        _sha256Kept = null;
         Array.Clear(_gAdd); Array.Clear(_gOk);
         _cold.Clear(); _selfCells.Clear(); _linked.Clear(); _vtemps.Clear();
         _preload = 0;
@@ -704,6 +705,7 @@ internal sealed unsafe partial class IlTranslator
             b.Words.AsSpan(0, b.Count).CopyTo(_insn);
             _count = b.Count;
             FindGroups();
+            _sha256Second = -1;
             for (int i = 0; i < _count; i++)
             {
                 _index = i;

@@ -437,6 +437,7 @@ public sealed unsafe partial class CpuEngine
         lap.HeatBits = (byte)_heatBits;
         lap.Alone = _alone;
         lap.Shared = Opt.Peers is not null;
+        lap.IsaAll = _isaOff == 0;
         lap.More = 0;
         lap.Jump = false;
         lap.Target = 0;
@@ -559,6 +560,7 @@ public sealed unsafe partial class CpuEngine
         public bool Alone;      // the engine makes no blocks
         public bool Jump;       // the instruction at At has run, from its word, and branched to Target
         public bool Shared;     // the CPU is one of several: what is atomic among them is One's
+        public bool IsaAll;     // the CPU runs every optional part of the instruction set (Kind.Crypto)
     }
 
     /// <summary>
@@ -682,6 +684,26 @@ public sealed unsafe partial class CpuEngine
             case Kind.Orr32: x[op->A] = (uint)(x[op->B] | Operand((uint)x[op->C], op->Imm)); break;
             case Kind.Eor64: x[op->A] = x[op->B] ^ Operand(x[op->C], op->Imm); break;
             case Kind.Eor32: x[op->A] = (uint)(x[op->B] ^ Operand((uint)x[op->C], op->Imm)); break;
+            case Kind.AndRor64: x[op->A] = x[op->B] & Rotated(x[op->C], op->Imm); break;
+            case Kind.AndRor32: x[op->A] = (uint)x[op->B] & Rotated((uint)x[op->C], op->Imm); break;
+            case Kind.OrrRor64: x[op->A] = x[op->B] | Rotated(x[op->C], op->Imm); break;
+            case Kind.OrrRor32: x[op->A] = (uint)x[op->B] | Rotated((uint)x[op->C], op->Imm); break;
+            case Kind.EorRor64: x[op->A] = x[op->B] ^ Rotated(x[op->C], op->Imm); break;
+            case Kind.EorRor32: x[op->A] = (uint)x[op->B] ^ Rotated((uint)x[op->C], op->Imm); break;
+            case Kind.AndAsr64: x[op->A] = x[op->B] & Arithmetic(x[op->C], op->Imm); break;
+            case Kind.AndAsr32: x[op->A] = (uint)x[op->B] & Arithmetic((uint)x[op->C], op->Imm); break;
+            case Kind.OrrAsr64: x[op->A] = x[op->B] | Arithmetic(x[op->C], op->Imm); break;
+            case Kind.OrrAsr32: x[op->A] = (uint)x[op->B] | Arithmetic((uint)x[op->C], op->Imm); break;
+            case Kind.EorAsr64: x[op->A] = x[op->B] ^ Arithmetic(x[op->C], op->Imm); break;
+            case Kind.EorAsr32: x[op->A] = (uint)x[op->B] ^ Arithmetic((uint)x[op->C], op->Imm); break;
+            case Kind.AndsShifted64: f = AndsShifted(x, op->A, op->B, op->C, op->Imm, true); break;
+            case Kind.AndsShifted32: f = AndsShifted(x, op->A, op->B, op->C, op->Imm, false); break;
+            case Kind.VecSame: ThreeSameWhole(x, (uint)op->Imm); break;
+            case Kind.VecRev: Reversed(x, op->A, op->B, (ulong)op->Imm, op->C != 0); break;
+            case Kind.Crypto:
+                if (!lap->IsaAll) { why = Why.Slow; goto back; }
+                IlTranslator.CryptoOp((byte*)x, op->A, op->B, op->C, (int)op->Imm);
+                break;
             case Kind.Ands64: { ulong r = x[op->B] & Operand(x[op->C], op->Imm); f = Nz(r); x[op->A] = r; break; }
             case Kind.Ands32: { uint r = (uint)(x[op->B] & Operand((uint)x[op->C], op->Imm)); f = Nz(r); x[op->A] = r; break; }
             case Kind.Tst64: f = Nz(x[op->B] & Operand(x[op->C], op->Imm)); break;
@@ -1140,6 +1162,60 @@ public sealed unsafe partial class CpuEngine
                     h[1] = x[KV / 8 + 2 * op->C];
                     break;
                 }
+            case Kind.LdV1:
+                {
+                    long how = op->Imm;
+                    ulong ea = x[op->B], bytes = (ulong)how & 0xFF;
+                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
+                    if (*(ulong*)e != ((ea + bytes - 1) & ~0xFFFUL)) { why = Why.Slow; goto back; }
+                    ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
+                    int t = op->A, registers = (int)(how >> 8) & 7;
+                    if ((how & 0x10000) != 0)
+                    {
+                        for (int k = 0; k < registers; k++, h += 2)
+                        {
+                            ulong* v = x + KV / 8 + 2 * ((t + k) & 31);
+                            ulong low = h[0], high = h[1];
+                            v[0] = low;
+                            v[1] = high;
+                        }
+                    }
+                    else
+                    {
+                        for (int k = 0; k < registers; k++, h++)
+                        {
+                            ulong* v = x + KV / 8 + 2 * ((t + k) & 31);
+                            v[0] = *h;
+                            v[1] = 0;
+                        }
+                    }
+                    if ((how & 0x20000) != 0) x[op->B] = ea + (op->C == 31 ? bytes : x[op->C]);
+                    break;
+                }
+            case Kind.StV1:
+                {
+                    long how = op->Imm;
+                    ulong ea = x[op->B], bytes = (ulong)how & 0xFF;
+                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
+                    if (*(ulong*)e != ((ea + bytes - 1) & ~0xFFFUL)) { why = Why.Slow; goto back; }
+                    ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
+                    int t = op->A, registers = (int)(how >> 8) & 7;
+                    if ((how & 0x10000) != 0)
+                    {
+                        for (int k = 0; k < registers; k++, h += 2)
+                        {
+                            ulong* v = x + KV / 8 + 2 * ((t + k) & 31);
+                            h[0] = v[0];
+                            h[1] = v[1];
+                        }
+                    }
+                    else
+                    {
+                        for (int k = 0; k < registers; k++, h++) *h = x[KV / 8 + 2 * ((t + k) & 31)];
+                    }
+                    if ((how & 0x20000) != 0) x[op->B] = ea + (op->C == 31 ? bytes : x[op->C]);
+                    break;
+                }
             case Kind.LdpV128:
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
@@ -1449,6 +1525,8 @@ public sealed unsafe partial class CpuEngine
             case Kind.Smulh: x[op->A] = HighOfSignedProduct(x[op->B], x[op->C]); break;
             case Kind.Asrv64: x[op->A] = (ulong)((long)x[op->B] >> (int)x[op->C]); break;
             case Kind.Asrv32: x[op->A] = (uint)((int)x[op->B] >> (int)x[op->C]); break;
+            case Kind.Rorv64: x[op->A] = BitOperations.RotateRight(x[op->B], (int)x[op->C]); break;
+            case Kind.Rorv32: x[op->A] = BitOperations.RotateRight((uint)x[op->B], (int)x[op->C]); break;
             case Kind.Udiv64: { ulong b = x[op->C]; x[op->A] = b == 0 ? 0 : x[op->B] / b; break; }
             case Kind.Udiv32: { uint b = (uint)x[op->C]; x[op->A] = b == 0 ? 0 : (uint)x[op->B] / b; break; }
             case Kind.Sdiv64: { ulong a = x[op->B], b = x[op->C]; x[op->A] = b == 0 ? 0 : b == ulong.MaxValue ? 0 - a : (ulong)((long)a / (long)b); break; }

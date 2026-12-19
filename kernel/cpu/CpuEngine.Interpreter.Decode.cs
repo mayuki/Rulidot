@@ -79,6 +79,25 @@ public sealed unsafe partial class CpuEngine
         AddExt64, SubExt64, CmpExt64,
         // X[A] = X[B] op X[C] shifted left or right, inverted or not (Imm: Operand)
         And64, Eor64, Eor32, Ands64, Ands32, Tst64, Tst32,
+        // X[A] = X[B] op X[C] turned right by Imm (bits 0 to 5), inverted (bit 63) or not: the rotations of SHA-2 and its kin
+        AndRor64, AndRor32, OrrRor64, OrrRor32, EorRor64, EorRor32,
+        // the same shifted right arithmetically (Imm: the count, and bit 63 inverted)
+        AndAsr64, AndAsr32, OrrAsr64, OrrAsr32, EorAsr64, EorAsr32,
+        // ANDS, BICS and TST of a register turned right or shifted right arithmetically (AndsShifted: Imm the count, bit 8
+        // turned, bit 9 TST, bit 63 inverted). Rare, and a helper of their own: as forms in the loop of one method each,
+        // eight of them, made the other forms there slower (an interpreter in the guest 8% slower in that loop)
+        AndsShifted64, AndsShifted32,
+        // RORV: X[A] = X[B] turned right by X[C], modulo the width
+        Rorv64, Rorv32,
+        // The cryptographic extensions' instructions (IlTranslator.CryptoOp: Imm is how), where the CPU runs every optional part
+        Crypto,
+        // Vector instructions of three registers of one kind that the host's vectors compute whole (ThreeSameWhole): Imm is the word
+        VecSame,
+        // REV16, REV32, REV64 of vectors: V[A] = V[B]'s bytes in the order Imm gives for each eight of them (C: Q, the upper eight too)
+        VecRev,
+        // LD1 and ST1 of one to four whole registers from V[A] on at X[B]: Imm's bits 0 to 7 the bytes, 8 to 10 the
+        // registers, 16 Q, 17 written back (by the bytes, or by X[C] where C is not 31)
+        LdV1, StV1,
         // Imm: the values of NZCV the condition holds for, a bit each. CSET: for which X[A] is 1. CCMP: A is the NZCV where it does not hold, C the immediate
         Csel32, Csinc64, Csinc32, CcmpReg64, CcmpReg32,
         // MADD: Imm is Ra
@@ -329,6 +348,47 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong Operand(ulong v, long how) => ((v << (int)how) >> (int)(how >> 8)) ^ (ulong)(how >> 63);
 
+    /// <summary>The second operand of the logical instructions of a register turned right: by Imm (bits 0 to 5), and inverted (bit 63).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong Rotated(ulong v, long how) => BitOperations.RotateRight(v, (int)how) ^ (ulong)(how >> 63);
+
+    /// <summary><see cref="Rotated(ulong, long)"/> of 32 bits.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Rotated(uint v, long how) => BitOperations.RotateRight(v, (int)how) ^ (uint)(how >> 63);
+
+    /// <summary>The second operand of the logical instructions of a register shifted right arithmetically: by Imm (bits 0 to 5), and inverted (bit 63).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong Arithmetic(ulong v, long how) => (ulong)((long)v >> (int)how) ^ (ulong)(how >> 63);
+
+    /// <summary><see cref="Arithmetic(ulong, long)"/> of 32 bits.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Arithmetic(uint v, long how) => (uint)((int)v >> (int)how) ^ (uint)(how >> 63);
+
+    /// <summary>
+    /// ANDS, BICS and TST of a register shifted right arithmetically or turned right (<see cref="Kind.AndsShifted64"/>,
+    /// <see cref="Kind.AndsShifted32"/>): X[a] = X[b] AND the operand, but for TST; NZCV of the result (C and V clear).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint AndsShifted(ulong* x, int a, int b, int c, long how, bool wide)
+    {
+        bool turned = (how & 0x100) != 0;
+        ulong r;
+        uint nzcv;
+        if (wide)
+        {
+            r = x[b] & (turned ? Rotated(x[c], how & ~0x300L) : Arithmetic(x[c], how & ~0x300L));
+            nzcv = Nz(r);
+        }
+        else
+        {
+            uint r32 = (uint)x[b] & (turned ? Rotated((uint)x[c], how & ~0x300L) : Arithmetic((uint)x[c], how & ~0x300L));
+            nzcv = Nz(r32);
+            r = r32;
+        }
+        if ((how & 0x200) == 0) x[a] = r;
+        return nzcv;
+    }
+
     /// <summary>
     /// The second operand of ADD and SUB of an extended register: its low 64 - l bits (l: bits 0 to 5 of Imm),
     /// with their sign (bit 8) or without, shifted left (bits 16 to 18).
@@ -374,8 +434,39 @@ public sealed unsafe partial class CpuEngine
         op->Kind = (byte)kind;
     }
 
+    /// <summary>
+    /// LD1 and ST1 of one to four whole registers (the structures of vectors of one element each, in the order of
+    /// memory whatever the elements' size): without an offset, or written back by the bytes or by a register.
+    /// </summary>
+    private static Kind Ld1St1(Op* op, uint w)
+    {
+        // 0 Q 0011000 L 000000 opcode size Rn Rt; 0 Q 0011001 L 0 Rm opcode size Rn Rt
+        bool post = (w & 1 << 23) != 0;
+        if (post ? (w & 0xBFA00000) != 0x0C800000 : (w & 0xBFBF0000) != 0x0C000000) return Kind.Slow;
+        int registers = ((w >> 12) & 15) switch { 7 => 1, 10 => 2, 6 => 3, 2 => 4, _ => 0 };
+        if (registers == 0) return Kind.Slow;
+        bool q = (w & 1 << 30) != 0;
+        op->Imm = registers * (q ? 16 : 8) | registers << 8 | (q ? 1 << 16 : 0) | (post ? 1 << 17 : 0);
+        return (w & 1 << 22) != 0 ? Kind.LdV1 : Kind.StV1;
+    }
+
+    /// <summary>REV16, REV32, REV64 of containers of 1 &lt;&lt; container bytes and elements of 1 &lt;&lt; size: where each of eight bytes comes from, a byte each.</summary>
+    private static ulong RevOrder(int container, int size)
+    {
+        int c = 1 << container, el = 1 << size;
+        ulong order = 0;
+        for (int i = 0; i < 8; i++)
+        {
+            int within = i & (c - 1);
+            order |= (ulong)((i & ~(c - 1)) + c - el - within + 2 * (within & (el - 1))) << (8 * i);
+        }
+        return order;
+    }
+
     // (Every test that keeps a word from a form is one of One's, in its order: what that takes for no instruction,
-    // or leaves to Rare, is not decoded here either.)
+    // or leaves to Rare, is not decoded here either; but for some of Rare's that need nothing of the CPU's but
+    // AdvSIMD, which it always has: LD1 and ST1 of whole registers, REV of vectors, ThreeSameWhole's. The
+    // cryptographic extensions' are forms too, which give way to Rare where the CPU leaves a part out: Lap.IsaAll.)
     private static Kind KindOf(Op* op, uint w)
     {
         int rd = (int)w & 31, rn = (int)(w >> 5) & 31, rm = (int)(w >> 16) & 31;
@@ -531,8 +622,8 @@ public sealed unsafe partial class CpuEngine
                     int size = (int)(w >> 30);
                     if (cls == 0)
                     {
-                        // LDAR, STLR; the exclusives and the like are One's
-                        if (vec) return Kind.Slow;
+                        // LD1 and ST1 of whole registers; the other structures of vectors, LDAR, STLR, the exclusives and the like are One's
+                        if (vec) return Ld1St1(op, w);
                         if ((w & 0x3FFFFC00) == 0x08DFFC00 && rd != 31) return (Kind)((int)Kind.LdAr64 + 3 - size);
                         if ((w & 0x3FFFFC00) == 0x089FFC00) return (Kind)((int)Kind.StLr64 + 3 - size);
                         return Kind.Slow;
@@ -661,7 +752,20 @@ public sealed unsafe partial class CpuEngine
                             op->Imm = (type == 0 ? imm6 : (long)imm6 << 8) | (inverts ? long.MinValue : 0);
                             return sf ? Kind.MovOp64 : Kind.MovOp32;
                         }
-                        if (type >= 2) return Kind.Slow; // ASR, ROR
+                        if (type >= 2)
+                        {
+                            // ASR and ROR: by the count itself
+                            bool ror = type == 3;
+                            op->Imm = (long)imm6 | (inverts ? long.MinValue : 0);
+                            if (opc == 3)
+                            {
+                                op->Imm |= (ror ? 0x100 : 0) | (rd == 31 ? 0x200 : 0);
+                                return sf ? Kind.AndsShifted64 : Kind.AndsShifted32;
+                            }
+                            if (rd == 31) return Kind.Slow;
+                            if (ror) return opc == 0 ? sf ? Kind.AndRor64 : Kind.AndRor32 : opc == 1 ? sf ? Kind.OrrRor64 : Kind.OrrRor32 : sf ? Kind.EorRor64 : Kind.EorRor32;
+                            return opc == 0 ? sf ? Kind.AndAsr64 : Kind.AndAsr32 : opc == 1 ? sf ? Kind.OrrAsr64 : Kind.OrrAsr32 : sf ? Kind.EorAsr64 : Kind.EorAsr32;
+                        }
                         op->Imm = (type == 0 ? imm6 : (long)imm6 << 8) | (inverts ? long.MinValue : 0);
                         if (opc == 3) return rd == 31 ? sf ? Kind.Tst64 : Kind.Tst32 : sf ? Kind.Ands64 : Kind.Ands32;
                         if (rd == 31) return Kind.Slow;
@@ -756,7 +860,7 @@ public sealed unsafe partial class CpuEngine
                                     _ => Kind.Slow,
                                 };
                             }
-                            // UDIV, SDIV, LSLV, LSRV, ASRV
+                            // UDIV, SDIV, LSLV, LSRV, ASRV, RORV
                             if (rm == 31) return Kind.Slow;
                             return opcode switch
                             {
@@ -765,6 +869,7 @@ public sealed unsafe partial class CpuEngine
                                 8 => sf ? Kind.Lslv64 : Kind.Lslv32,
                                 9 => sf ? Kind.Lsrv64 : Kind.Lsrv32,
                                 10 => sf ? Kind.Asrv64 : Kind.Asrv32,
+                                11 => sf ? Kind.Rorv64 : Kind.Rorv32,
                                 _ => Kind.Slow,
                             };
                         }
@@ -794,6 +899,28 @@ public sealed unsafe partial class CpuEngine
 
             default:
                 {
+                    if ((w & 0x9F3FEC00) == 0x0E200800)
+                    {
+                        // REV64, REV32 (U), REV16: 0 Q U 01110 size 10000 0000 o0 10 Rn Rd
+                        bool u = (w & 1 << 29) != 0, half = (w & 1 << 12) != 0;
+                        int size = (int)(w >> 22) & 3, container = half ? 1 : u ? 2 : 3;
+                        if ((half && u) || size >= container) return Kind.Slow;
+                        op->Imm = (long)RevOrder(container, size);
+                        op->C = (byte)((w >> 30) & 1);
+                        return Kind.VecRev;
+                    }
+                    if ((w & 0x9F200400) == 0x0E200400 && ThreeSameWholeHas(w))
+                    {
+                        op->Imm = w;
+                        return Kind.VecSame;
+                    }
+                    // AES, SHA-1, SHA-256, SHA-512, SHA-3's four, PMULL and PMUL: the helper that blocks made as CIL call
+                    int crypto = IlTranslator.CryptoOf(w);
+                    if (crypto >= 0)
+                    {
+                        op->Imm = IlTranslator.CryptoHow(w, crypto);
+                        return Kind.Crypto;
+                    }
                     // FMOV between a general register and the low half of a V register, of 64 bits and of 32
                     // (ScalarFp's words for them: nothing of FPCR's is in it, and nothing of FPSR's comes of it)
                     uint form = w & 0xFFFFFC00;

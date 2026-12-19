@@ -76,6 +76,23 @@ public sealed unsafe partial class CpuEngine
         forms[(int)Kind.Orr32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Orr32;
         forms[(int)Kind.Eor64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Eor64;
         forms[(int)Kind.Eor32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Eor32;
+        forms[(int)Kind.AndRor64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_AndRor64;
+        forms[(int)Kind.AndRor32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_AndRor32;
+        forms[(int)Kind.OrrRor64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_OrrRor64;
+        forms[(int)Kind.OrrRor32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_OrrRor32;
+        forms[(int)Kind.EorRor64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_EorRor64;
+        forms[(int)Kind.EorRor32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_EorRor32;
+        forms[(int)Kind.AndAsr64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_AndAsr64;
+        forms[(int)Kind.AndAsr32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_AndAsr32;
+        forms[(int)Kind.OrrAsr64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_OrrAsr64;
+        forms[(int)Kind.OrrAsr32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_OrrAsr32;
+        forms[(int)Kind.EorAsr64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_EorAsr64;
+        forms[(int)Kind.EorAsr32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_EorAsr32;
+        forms[(int)Kind.AndsShifted64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_AndsShifted64;
+        forms[(int)Kind.AndsShifted32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_AndsShifted32;
+        forms[(int)Kind.VecSame] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_VecSame;
+        forms[(int)Kind.VecRev] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_VecRev;
+        forms[(int)Kind.Crypto] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Crypto;
         forms[(int)Kind.Ands64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Ands64;
         forms[(int)Kind.Ands32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Ands32;
         forms[(int)Kind.Tst64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Tst64;
@@ -145,6 +162,8 @@ public sealed unsafe partial class CpuEngine
         forms[(int)Kind.StV128] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_StV128;
         forms[(int)Kind.LdpV64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_LdpV64;
         forms[(int)Kind.StpV64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_StpV64;
+        forms[(int)Kind.LdV1] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_LdV1;
+        forms[(int)Kind.StV1] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_StV1;
         forms[(int)Kind.LdpV128] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_LdpV128;
         forms[(int)Kind.StpV128] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_StpV128;
         forms[(int)Kind.B] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_B;
@@ -212,6 +231,8 @@ public sealed unsafe partial class CpuEngine
         forms[(int)Kind.Smulh] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Smulh;
         forms[(int)Kind.Asrv64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Asrv64;
         forms[(int)Kind.Asrv32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Asrv32;
+        forms[(int)Kind.Rorv64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Rorv64;
+        forms[(int)Kind.Rorv32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Rorv32;
         forms[(int)Kind.Udiv64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Udiv64;
         forms[(int)Kind.Udiv32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Udiv32;
         forms[(int)Kind.Sdiv64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Sdiv64;
@@ -291,6 +312,23 @@ public sealed unsafe partial class CpuEngine
         codes[(int)Kind.Orr32] = new FormCode(Form_Orr32);
         codes[(int)Kind.Eor64] = new FormCode(Form_Eor64);
         codes[(int)Kind.Eor32] = new FormCode(Form_Eor32);
+        codes[(int)Kind.AndRor64] = new FormCode(Form_AndRor64);
+        codes[(int)Kind.AndRor32] = new FormCode(Form_AndRor32);
+        codes[(int)Kind.OrrRor64] = new FormCode(Form_OrrRor64);
+        codes[(int)Kind.OrrRor32] = new FormCode(Form_OrrRor32);
+        codes[(int)Kind.EorRor64] = new FormCode(Form_EorRor64);
+        codes[(int)Kind.EorRor32] = new FormCode(Form_EorRor32);
+        codes[(int)Kind.AndAsr64] = new FormCode(Form_AndAsr64);
+        codes[(int)Kind.AndAsr32] = new FormCode(Form_AndAsr32);
+        codes[(int)Kind.OrrAsr64] = new FormCode(Form_OrrAsr64);
+        codes[(int)Kind.OrrAsr32] = new FormCode(Form_OrrAsr32);
+        codes[(int)Kind.EorAsr64] = new FormCode(Form_EorAsr64);
+        codes[(int)Kind.EorAsr32] = new FormCode(Form_EorAsr32);
+        codes[(int)Kind.AndsShifted64] = new FormCode(Form_AndsShifted64);
+        codes[(int)Kind.AndsShifted32] = new FormCode(Form_AndsShifted32);
+        codes[(int)Kind.VecSame] = new FormCode(Form_VecSame);
+        codes[(int)Kind.VecRev] = new FormCode(Form_VecRev);
+        codes[(int)Kind.Crypto] = new FormCode(Form_Crypto);
         codes[(int)Kind.Ands64] = new FormCode(Form_Ands64);
         codes[(int)Kind.Ands32] = new FormCode(Form_Ands32);
         codes[(int)Kind.Tst64] = new FormCode(Form_Tst64);
@@ -360,6 +398,8 @@ public sealed unsafe partial class CpuEngine
         codes[(int)Kind.StV128] = new FormCode(Form_StV128);
         codes[(int)Kind.LdpV64] = new FormCode(Form_LdpV64);
         codes[(int)Kind.StpV64] = new FormCode(Form_StpV64);
+        codes[(int)Kind.LdV1] = new FormCode(Form_LdV1);
+        codes[(int)Kind.StV1] = new FormCode(Form_StV1);
         codes[(int)Kind.LdpV128] = new FormCode(Form_LdpV128);
         codes[(int)Kind.StpV128] = new FormCode(Form_StpV128);
         codes[(int)Kind.B] = new FormCode(Form_B);
@@ -427,6 +467,8 @@ public sealed unsafe partial class CpuEngine
         codes[(int)Kind.Smulh] = new FormCode(Form_Smulh);
         codes[(int)Kind.Asrv64] = new FormCode(Form_Asrv64);
         codes[(int)Kind.Asrv32] = new FormCode(Form_Asrv32);
+        codes[(int)Kind.Rorv64] = new FormCode(Form_Rorv64);
+        codes[(int)Kind.Rorv32] = new FormCode(Form_Rorv32);
         codes[(int)Kind.Udiv64] = new FormCode(Form_Udiv64);
         codes[(int)Kind.Udiv32] = new FormCode(Form_Udiv32);
         codes[(int)Kind.Sdiv64] = new FormCode(Form_Sdiv64);
@@ -1180,6 +1222,230 @@ public sealed unsafe partial class CpuEngine
     {
         ulong* x = lap->Regs;
         { x[op->A] = (uint)(x[op->B] ^ Operand((uint)x[op->C], op->Imm)); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_AndRor64(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { x[op->A] = x[op->B] & Rotated(x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_AndRor32(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { x[op->A] = (uint)x[op->B] & Rotated((uint)x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_OrrRor64(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { x[op->A] = x[op->B] | Rotated(x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_OrrRor32(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { x[op->A] = (uint)x[op->B] | Rotated((uint)x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_EorRor64(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { x[op->A] = x[op->B] ^ Rotated(x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_EorRor32(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { x[op->A] = (uint)x[op->B] ^ Rotated((uint)x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_AndAsr64(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { x[op->A] = x[op->B] & Arithmetic(x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_AndAsr32(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { x[op->A] = (uint)x[op->B] & Arithmetic((uint)x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_OrrAsr64(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { x[op->A] = x[op->B] | Arithmetic(x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_OrrAsr32(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { x[op->A] = (uint)x[op->B] | Arithmetic((uint)x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_EorAsr64(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { x[op->A] = x[op->B] ^ Arithmetic(x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_EorAsr32(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { x[op->A] = (uint)x[op->B] ^ Arithmetic((uint)x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_AndsShifted64(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { f = AndsShifted(x, op->A, op->B, op->C, op->Imm, true); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_AndsShifted32(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { f = AndsShifted(x, op->A, op->B, op->C, op->Imm, false); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_VecSame(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { ThreeSameWhole(x, (uint)op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_VecRev(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { Reversed(x, op->A, op->B, (ulong)op->Imm, op->C != 0); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_Crypto(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                if (!lap->IsaAll) { return LeftSlow(op, lap, f, left); }
+                IlTranslator.CryptoOp((byte*)x, op->A, op->B, op->C, (int)op->Imm);
+                goto next;
         }
     next:
         op++;
@@ -2519,6 +2785,86 @@ public sealed unsafe partial class CpuEngine
 
     [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_LdV1(Op* op, Lap* lap, uint f, int left)
+    {
+        byte* state = (byte*)lap - SLap;
+        ulong* x = lap->Regs;
+        {
+                {
+                    long how = op->Imm;
+                    ulong ea = x[op->B], bytes = (ulong)how & 0xFF;
+                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
+                    if (*(ulong*)e != ((ea + bytes - 1) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
+                    int t = op->A, registers = (int)(how >> 8) & 7;
+                    if ((how & 0x10000) != 0)
+                    {
+                        for (int k = 0; k < registers; k++, h += 2)
+                        {
+                            ulong* v = x + KV / 8 + 2 * ((t + k) & 31);
+                            ulong low = h[0], high = h[1];
+                            v[0] = low;
+                            v[1] = high;
+                        }
+                    }
+                    else
+                    {
+                        for (int k = 0; k < registers; k++, h++)
+                        {
+                            ulong* v = x + KV / 8 + 2 * ((t + k) & 31);
+                            v[0] = *h;
+                            v[1] = 0;
+                        }
+                    }
+                    if ((how & 0x20000) != 0) x[op->B] = ea + (op->C == 31 ? bytes : x[op->C]);
+                    goto next;
+                }
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_StV1(Op* op, Lap* lap, uint f, int left)
+    {
+        byte* state = (byte*)lap - SLap;
+        ulong* x = lap->Regs;
+        {
+                {
+                    long how = op->Imm;
+                    ulong ea = x[op->B], bytes = (ulong)how & 0xFF;
+                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
+                    if (*(ulong*)e != ((ea + bytes - 1) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
+                    int t = op->A, registers = (int)(how >> 8) & 7;
+                    if ((how & 0x10000) != 0)
+                    {
+                        for (int k = 0; k < registers; k++, h += 2)
+                        {
+                            ulong* v = x + KV / 8 + 2 * ((t + k) & 31);
+                            h[0] = v[0];
+                            h[1] = v[1];
+                        }
+                    }
+                    else
+                    {
+                        for (int k = 0; k < registers; k++, h++) *h = x[KV / 8 + 2 * ((t + k) & 31)];
+                    }
+                    if ((how & 0x20000) != 0) x[op->B] = ea + (op->C == 31 ? bytes : x[op->C]);
+                    goto next;
+                }
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_LdpV128(Op* op, Lap* lap, uint f, int left)
     {
         byte* state = (byte*)lap - SLap;
@@ -3773,6 +4119,32 @@ public sealed unsafe partial class CpuEngine
     {
         ulong* x = lap->Regs;
         { x[op->A] = (uint)((int)x[op->B] >> (int)x[op->C]); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_Rorv64(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { x[op->A] = BitOperations.RotateRight(x[op->B], (int)x[op->C]); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_Rorv32(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        { x[op->A] = BitOperations.RotateRight((uint)x[op->B], (int)x[op->C]); goto next;
         }
     next:
         op++;

@@ -31,6 +31,9 @@ public sealed unsafe partial class CpuEngine
 {
     private IlTranslator? _il;
 
+    /// <summary>Blocks made as CIL: the pairs of SHA256H and SHA256H2 made as one (IlTranslator.Sha256Pair; for the tests).</summary>
+    internal long IlSha256Pairs => _il?.Sha256Pairs ?? 0;
+
     /// <summary>A jump of a block made as CIL: where it leads and its cell.</summary>
     internal readonly record struct IlSite(ulong Target, nint Cell, bool Across);
 
