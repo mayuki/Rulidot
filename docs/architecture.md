@@ -550,8 +550,8 @@ session ends when the program (the session leader) ends.
 
 #### Experimental in-kernel TCP relay
 
-Set `LinuxMachineOptions.EnableKernelTcpRelay` to `true` or set `RULIDOT_KERNEL_RELAY=1` in the host process
-to try the relay with a kernel built with [patch 0013](../kernel/patches/0013-kernel-relay-host-vsock-streams-to-loopback-TCP.patch).
+The bundled single-CPU and SMP kernels include the [TCP relay](../kernel/patches/0013-kernel-relay-host-vsock-streams-to-loopback-TCP.patch).
+Set `LinuxMachineOptions.EnableKernelTcpRelay` to `true` or set `RULIDOT_KERNEL_RELAY=1` in the host process to use it.
 The host checks the loaded kernel for the Wasm export `kw_tcp_relay_v1`. With an older kernel, or until kwtty
 has answered once after boot or restore, it uses kwtty CONNECT. This keeps the boot wait for loopback.
 The setting applies to `ConnectGuestAsync`, TCP forwards and published TCP ports. UDP keeps using the network stack.
