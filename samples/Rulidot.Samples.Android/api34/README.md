@@ -16,13 +16,24 @@ sdkmanager "system-images;android-34;default;arm64-v8a"
 
 Alternatively set `RULIDOT_ANDROID_IMAGE_DIR` to the absolute directory containing the extracted `system.img`. Use a dedicated directory. The guest has read-only access to all files there and in `artifacts/android/demo`. Unset any override pointing to API 23.
 
-If using the prebuilt Android 14 test bundle, extract its `artifacts/android/` directory at the repository root. Keep the pair of kernel files together. To build from source instead, install the [kernel prerequisites](../../../kernel/SOURCE.md), GNU patch, JDK 17 or 21 and Zig 0.13.0. For `--offline`, use a Linux JDK with JNI headers. Set `JNI_INCLUDE_DIR` to its `include` directory if it is outside `JAVA_HOME`. The sample targets API 23 at compile time so the same DEX works on both images.
+The [Android kernel](../../../kernel/android/) and its matching saved CPU are in the checkout.
+No Linux build is needed. Leave `RULIDOT_KERNEL` unset to use this verified pair. You only need
+the guest files in `artifacts/android/demo`. Extract them from the matching test bundle or build
+them using JDK 17 or 21 and Zig 0.13.0. For the offline modes use a Linux JDK with JNI headers.
+Set `JNI_INCLUDE_DIR` to its `include` directory if it is outside `JAVA_HOME`.
+The sample targets API 23 at compile time so the same DEX works on both images.
 
 ```bash
 sdkmanager "platforms;android-23" "build-tools;30.0.3"
+samples/Rulidot.Samples.Android/build.sh
+```
+
+Only for kernel development, install the [kernel prerequisites](../../../kernel/SOURCE.md) and GNU patch, then use
+
+```bash
 eng/build-kernel.sh --binder
 samples/Rulidot.Samples.Android/api34/kernel.sh
-samples/Rulidot.Samples.Android/build.sh
+export RULIDOT_KERNEL="$PWD/artifacts/android/kernel/unkernel.wasm"
 ```
 
 Run one command at a time. The last command opens the interactive desktop. The desktop fetches the Debian image on first use and enables guest networking. The service tests use the base initramfs with networking disabled.

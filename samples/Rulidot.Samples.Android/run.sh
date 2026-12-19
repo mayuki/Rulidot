@@ -12,7 +12,12 @@ if [[ ${1:-} == --api34 ]]; then
     shift
     api=34
     guest=/demo/api34/guest.sh
-    export RULIDOT_KERNEL="${RULIDOT_KERNEL:-$out/kernel/unkernel.wasm}"
+    # The Android guest needs the matching saved CPU with TBI. Do not pick
+    # up a stale local Binder build or change the default Debian kernel.
+    if [[ -z ${RULIDOT_KERNEL:-} ]]; then
+        (cd kernel/android && sha256sum -c SHA256SUMS)
+        export RULIDOT_KERNEL="$PWD/kernel/android/unkernel.wasm"
+    fi
     required=("$RULIDOT_KERNEL" "${RULIDOT_KERNEL%.wasm}.cil.dll" "$out/demo/api34"/{properties,guest.sh})
     if [[ -z ${1:-} || ${1:-} == --test ]]; then
         required+=("$out/demo/api34/manager.so")
