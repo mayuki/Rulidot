@@ -1396,6 +1396,18 @@ the result of its first program, and a restore of a snapshot 80 ms. Of those:
   state cleared by the binding). `rulic run --rm alpine:3.21 cat /etc/alpine-release`, in turns with the build
   before (31 runs, two rounds): 98.7 and 95.1 ms before, 87.1 and 84.8 after; `redis:7-alpine` to its first
   `PONG` (15 runs), 167.9 and 179.9 before, 159.0 and 171.4 after.
+- 0.7 ms of every Native AOT process were the kernel's compiler, never run. Such an executable rebuilds the data
+  of every type it keeps (method tables, generic dictionaries, frozen strings) from a compact form at each start,
+  before `Main` (the runtime's `RehydrateData`: 4.3 MiB, 3.5 ms), and it kept the compiler and what writes an
+  assembly (Reflection.Emit's `PersistedAssemblyBuilder`, System.Reflection.Metadata's `MetadataBuilder`), of
+  which a process that can load no assembly has no use: `KernelHost`'s compile and
+  `KernelPrecompiler.PrecompileAsync` could be reached as far as the AOT compiler could tell. Both test
+  `RuntimeFeature.IsDynamicCodeSupported` where it sees the test now (the precompiler outside its async method:
+  in one, the code after such a test is still reached from where the method resumes after an await), and the
+  data is 3.7 MiB, the executable 1.8 MB smaller. `rulic --version`, 80 runs of each in batches in turns, medians
+  by probes: the rehydration 3.51 ms before, 2.99 after; process start to exit 6.07 and 5.35. A container's start
+  is two such processes, and `rulic run --rm` gained less than its runs vary by (60 runs of each: no difference;
+  80 more: 1.4 ms).
 
 What is left is the guest. Its kernel is at `/init` 27 ms after it is entered, of which 5 to 10 ms are the CPU
 engine's start (below). User space then takes 70 ms to the first program's result: the base's init and its
