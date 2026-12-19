@@ -261,7 +261,7 @@ static class Commands
             meta.MemoryMeasure = runner.MemoryMeasure;
             results.WriteJson("meta.json", meta);
         }
-        string baseline = o.Baseline ?? (o.Command == "check" ? subjects[0].Id : subjects[0].Id);
+        string baseline = o.Baseline ?? subjects[0].Id;
         var report = new Report(results.Samples, workloads, meta.Subjects, baseline);
         string markdown = report.Markdown();
         string title = $"# Benchmarks: {o.Command} on {host.Name}\n\n{host.Cpu}, {host.Cores} cores, {host.OsDescription}; tier {meta.Tier}, {rounds} rounds; "

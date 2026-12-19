@@ -32,9 +32,13 @@ public sealed class Report(IReadOnlyList<Sample> samples, IReadOnlyList<Workload
     }
 
     IEnumerable<(string Workload, string Step)> Values()
-        => samples.Select(s => (s.Workload, s.Step)).Distinct()
-            .OrderBy(v => workloads.ToList().FindIndex(w => w.Id == v.Workload))
-            .ThenBy(v => samples.ToList().FindIndex(s => s.Workload == v.Workload && s.Step == v.Step));
+    {
+        // In the workloads' order, then in the order the values first came
+        var workloadOrder = workloads.Select((w, i) => (w.Id, i)).ToDictionary(x => x.Id, x => x.i);
+        var first = new Dictionary<(string, string), int>();
+        for (int i = 0; i < samples.Count; i++) first.TryAdd((samples[i].Workload, samples[i].Step), i);
+        return first.Keys.OrderBy(v => workloadOrder.GetValueOrDefault(v.Item1, int.MaxValue)).ThenBy(v => first[v]);
+    }
 
     Summary Of(string subject, string workload, string step)
         => Stats.Summarize(subject, workload, step, samples.Where(s => s.Subject == subject && s.Workload == workload && s.Step == step));

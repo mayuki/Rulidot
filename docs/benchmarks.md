@@ -125,7 +125,7 @@ check before a commit; `standard`, a comparison; `full`, everything, for hours.
 | OS | `osb`: system calls, faults, `fork`, `exec`, threads, signals (a few modes in `check`) | `eng/a64x/bench/os/osb.c` | check | all |
 | | `proc`: loops of process starts, BusyBox and Debian | `os/shell-loops.sh`, `os/deb-loops.sh` | standard | all |
 | Storage | `ext4`: 20,000 small files made, renamed, read again, removed; a tree copied | `os/ext4-work.sh` | standard | all (on a volume) |
-| | `9p`: a large file and 5,000 small ones read and written on a mounted host directory, a tree copied with `tar` | new | standard | all |
+| | `9p`: a large file (256 MiB) written and read, 2,000 small files made and listed on a mounted host directory, a tree copied with `tar` | new | standard | all |
 | Network and databases | `redis`: `redis-benchmark` inside the container (`-n 20000`; `set`, `get`, `incr`, `lpush`, `lrange_100`; a shorter run in `check`) | `docs/perf` (with the client moved into the guest) | check | all |
 | | `redis.net`: the same client in a second container on a network, and through a published port | new | full | where networks work |
 | | `postgres`: the start to "ready to accept connections" (initdb included), `pgbench -i -s 10`, read-only (`-S`), TPC-B-like (`fsync`s), four clients, 30 s each | new | standard | all |
@@ -358,6 +358,66 @@ The existing scripts are used where they are (`eng/a64x/bench`, `docs/perf/workl
    `eng/browser-bench/run.sh` are kept.
 5. **CI** (done: `.github/workflows/bench.yml`, by hand). The exact values and the `check` workloads on hosted runners (Linux x64 and arm64, Windows, macOS), with
    their results kept as artifacts. Times there are for information only.
+
+## As built
+
+Built in [eng/bench](../eng/bench/README.md), which has its commands, the fields of subjects and workloads, the
+handlers and the inputs. Run in this repository's cloud container: a Linux x64 virtual machine, 4 cores of a Xeon at
+2.1 GHz, 15 GiB, Ubuntu 24.04, .NET 11.0.1, no KVM (the same kind of host as `docs/perf`'s). Every number below is of
+that host and, but for the check and the engines, of a single run: they show that the workloads run and what they
+measure, not Rulidot's speed to publish.
+
+**The check.** Five rounds of the check tier's eleven workloads, HEAD against the working tree, whose Rulidot was the
+same code: 6.0 minutes, 5.3 of them measuring, the rest HEAD's build in a worktree and the warm-ups. The rule first
+built (the threshold and twice the spread) marked 2 of the 41 values with a time (kv's strlen ×2.38, whose runs of 3 to
+8 ms fall at either end, and the shell's md5 ×0.85, whose runs of the two sides overlap); the rule now (The check
+before a commit, step 4) marks none. Between the `jit` and `il` engines, five rounds of `kb`, `shell` and `osb`,
+it marks 11 of 26 values, from ×1.25 (kb's sieve) to ×2.58 (osb's forkexec) slower on `il`, and leaves out fork
+(×1.40) and sha256 (×1.44), where a run of one side was among the other's, and the changes below ×1.2. The exact
+values were the same on both builds: 4.21 host instructions a guest instruction for `kb`, and `count-parts`' by part
+those of [Counting host instructions](guest-cpu-engine.md#counting-host-instructions) to within 0.01 (4.18 for mem,
+4.50 fib, 3.05 sha, 5.24 interp, 4.04 sieve, 3.65 sort, 4.65 hash; 2.03 to 3.82 at a fixed offset).
+
+**The comparison.** `compare` with docs/perf's five Rulidot configurations (a single file and Native AOT; the
+interpreter, IL and the JIT), two rounds of `start.cli`, `start.base`, `start.inproc`, `shell` and `redis`: 11.4
+minutes, the single file and the Native AOT executables published once each. An alpine container from the CLI took
+368 ms with the single file and 65 ms with Native AOT; Redis's SET 14,700 requests a second on the interpreter, 39,400
+on IL, 74,000 on the JIT and 98,900 on the JIT compiled ahead; the in-process start-up of the Native AOT build (its
+program published by the runner as docs/perf describes) 64 ms for the first machine, 56 ms for the next, 11 ms for a
+restore. The summary was published into a copy of `benchmark.json` (with `--force`: `sdk` had not been run, and its
+chart was left out) and drawn by `make-chart.cs`. `docs/perf/benchmark.json` itself is unchanged. go-linux and
+cs-linux are not in the container: their drivers follow docs/perf's commands and have not been run.
+
+**The other workloads**, each once on the working tree's JIT:
+
+| Workload | What it measured |
+|---|---|
+| `postgres` | ready 3.6 s after its start (initdb included); `pgbench -i -s 10` 5.3 s; 2,566 read-only and 327 TPC-B-like transactions a second; 923 MiB at the most, 244 MiB at the end |
+| `http` | the first answer 3.6 s after the start; 777 requests a second of `GET /sum/1000` from eight clients, 8.1 ms median, 31 ms at the 99th percentile |
+| `redis.net` | SET 11,500 a second over a network between two containers, 13,300 through the published port |
+| `9p` | 256 MiB written in 0.96 s and read in 3.5 s; 2,000 small files made in 1.8 s; `/usr` copied in 0.26 s |
+| `ext4` | 20,000 files made in 0.68 s, renamed in 0.24 s, read again in 0.18 s, removed in 0.31 s |
+| `proc`, `proc.debian` | `/bin/true` from BusyBox's shell 373 µs, from bash on Debian 609 µs; `perl -e 1` 2.5 ms |
+| `memory.idle`, `memory.reclaim` | an idle container 193 MiB; 578 MiB with 400 MB taken in the guest, 162 MiB 8 s after it was given back |
+| `dotnet.simd` | Vector128 sums of 16 MiB of floats twenty times 109 ms; AES-GCM of 64 MiB 147 ms; SHA-256 of 128 MiB 307 ms |
+| `sdk` | `dotnet build` 21.4 s, the whole script 66 s (restore from nuget.org over the guest's network) |
+| `vp9` | 6.2 s for the 24 frames |
+| `start.containers` | a container in one process 28 ms after the first (318 ms) |
+| `smp.postgres` | read-only transactions with four clients: 2,579 a second on one CPU, 4,142 on two, 11,384 on four |
+| `smp.node` | bench.js 1.5 s on one CPU, 2.1 s on four (the SMP kernel costs a single thread); workers 0.67 s and 0.85 s |
+| `pages` | the six pages in 29.6 s (Chromium prepared by `fetch.sh` from Debian's archive) |
+| `speedometer` | score 0.709, 72 s for one iteration (the tree fetched by `sp-run.py` with `SP_UPSTREAM` on the host, whose own Chromium scores 10.0) |
+| `cpu-bench` | all eight of eng/cpu-bench's benchmarks in 2 minutes (`--job short`), their medians and allocations |
+
+**Found and fixed while running them**: a script whose last step was not wanted ended with status 1;
+redis-benchmark prints a row of its own for the LPUSH that LRANGE needs, which came out as a second `lpush`; a
+worktree of another commit under the checkout made BenchmarkDotNet find `eng/cpu-bench`'s project twice and build
+nothing, so worktrees are outside the checkout now; `eng/a64x` had to be built even with `--no-build` the first time.
+
+**Not run**: macOS, Windows and arm64 hosts (their code is compiled: the job object, `proc_listpids`, the
+entitlement's check, Windows paths in `-v`, which `rulic` takes); the hypervisor subjects (no KVM here); go-linux
+and cs-linux; the CI workflow (it runs from GitHub); the guest's tools built in an Alpine guest (this host had
+gcc-aarch64-linux-gnu).
 
 ## Risks and open questions
 

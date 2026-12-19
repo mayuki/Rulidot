@@ -115,7 +115,11 @@ Images are pinned by digest in `inputs.json`. The rest is made by `prepare` (or 
 | `guest-apps` | `tests/guest/Rulidot.GuestWeb`, `guest/simd` (linux-arm64, self-contained) | `dotnet publish` |
 | `vp9` | libvpx's encoder, its libraries, the clip (artifacts/vp9) | `docs/perf/prepare-vp9.sh` on the host (bash, curl, dpkg-deb), else in a Debian container on Rulidot |
 | `chromium` | Debian's headless Chromium beside the guest's Debian image | `eng/a64x/bench/browser/fetch.sh` (Linux or macOS: curl, xz, dpkg-deb, python3) |
-| `speedometer` | the data disk with Chromium installed (artifacts/browser-bench/data.img); the tree is `SPEEDOMETER` | `eng/browser-bench/install.sh` |
+| `speedometer` | the data disk with Chromium installed (artifacts/browser-bench/data.img); the tree is `SPEEDOMETER` | `eng/browser-bench/install.sh` (the guest's network for apt) |
+
+The Speedometer tree is made once on a host that has a Chromium and reaches browserbench.org: `sp-run.py` keeps every
+file a run loads (`SP_UPSTREAM=https://browserbench.org/Speedometer3.1/ SP_CHROMIUM=PATH python3 -I
+eng/browser-bench/sp-run.py DIR iterationCount=1 600`), and `SPEEDOMETER=DIR` names it for the runs.
 
 ## Results
 

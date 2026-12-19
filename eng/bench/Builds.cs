@@ -36,7 +36,7 @@ public static class Builds
             string dir = Path.Combine(repo.Builds, sha[..12]);
             if (!File.Exists(Path.Combine(dir, "kernel", "unkernel.wasm")))
             {
-                context.Log($"checking out {build[4..]} ({sha[..12]}) in {Path.GetRelativePath(repo.Root, dir)}");
+                context.Log($"checking out {build[4..]} ({sha[..12]}) in {dir}");
                 await GitAsync(repo.Root, cancel, "worktree", "prune");
                 if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
                 Directory.CreateDirectory(repo.Builds);
