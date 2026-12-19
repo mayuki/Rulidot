@@ -185,6 +185,31 @@ public sealed unsafe partial class CpuEngine
         return true;
     }
 
+    /// <summary>REV16, REV32, REV64 of vectors (the loop's form): V[d] = V[n]'s bytes in the order of each eight; whole: Q, the upper eight too.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static void Reversed(ulong* x, int d, int n, ulong order, bool whole)
+    {
+        Vector128<byte> r = Vector128.Shuffle(Vector128.Load((byte*)V(x, n)), Vector128.Create(order, order + 0x0808080808080808UL).AsByte());
+        if (!whole) r = r.WithUpper(Vector64<byte>.Zero);
+        r.Store((byte*)V(x, d));
+    }
+
+    /// <summary>Whether <see cref="ThreeSameWhole"/> computes the word (of the class 0 Q U 01110 size 1 Rm opcode 1 Rn Rd).</summary>
+    private static bool ThreeSameWholeHas(uint w)
+    {
+        bool q = (w & 1 << 30) != 0, u = (w & 1 << 29) != 0;
+        int size = (int)(w >> 22) & 3, opcode = (int)(w >> 11) & 31;
+        if (opcode == 0b00011) return true;
+        if (size == 3 && (!q || opcode is not (0b10000 or 0b10001 or 0b00110 or 0b00111))) return false;
+        return opcode switch
+        {
+            0b10000 or 0b10001 or 0b00110 or 0b00111 => true,
+            0b10011 => !u && size != 3,
+            0b01100 or 0b01101 => size != 3,
+            _ => false,
+        };
+    }
+
     private Left Simd(ulong* x, uint w)
     {
         byte* regs = (byte*)x;

@@ -24,7 +24,8 @@ namespace Rulidot.GuestCpu;
 /// <para>
 /// Each side waits by spinning at first, and then sleeps: it says so in the box, looks once more, and the other wakes
 /// it, the engine by a semaphore and the processor by an HVC, which its thread answers. The efficiency mode does
-/// not spin (<see cref="CpuEngineOptions.HypervisorEfficiency"/>).
+/// not spin (<see cref="CpuEngineOptions.HypervisorEfficiency"/>), and there a thread that runs the guest's code runs a
+/// processor of its own instead, its lane, as far as the process has them (AppleProcessor.Lanes.cs).
 /// </para>
 /// </remarks>
 internal sealed unsafe partial class AppleProcessor : IDisposable
@@ -72,6 +73,7 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
     private uint* _interrupt; // (for the processor's thread, while a slice runs)
     private volatile string? _failure;
     private bool _entered, _disposed;
+    private readonly bool _trapsCacheMaintenance;
 
     // What waits to be done before the guest goes on: the ASIDs to flush (a bit each), the pages, and OpCode
     private ulong _flushAsids;
@@ -92,8 +94,13 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
 
     /// <param name="memory">The guest's memory: whole pages of the host's. The registers are in it.</param>
     /// <param name="spins">Whether the two sides wait for each other by spinning first (the latency mode).</param>
-    public AppleProcessor(byte* memory, ulong memoryBytes, bool spins)
+    /// <param name="trapsCacheMaintenance">
+    /// Whether EL0's cache maintenance (DC CVAU, IC IVAU and the others) is an exception, the engine's to run: where
+    /// other CPUs' engines have code of the guest's that its IC IVAU is to reach (CpuEngine.Unchanged.cs, stretches).
+    /// </param>
+    public AppleProcessor(byte* memory, ulong memoryBytes, bool spins, bool trapsCacheMaintenance = false)
     {
+        _trapsCacheMaintenance = trapsCacheMaintenance;
         if (memory == null || memoryBytes == 0) throw new InvalidOperationException("the guest's memory is not one range of the host's");
         Enter();
         _entered = true;
@@ -127,6 +134,9 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
 
             _processorWake = dispatch_semaphore_create(0);
             _engineWake = dispatch_semaphore_create(0);
+            // (with lanes the processor's thread is there all the same: for a thread that the process has none for)
+            _laned = !spins && LanesOn;
+            _serial = Serial();
             var ready = new ManualResetEventSlim();
             string? refused = null;
             _thread = new Thread(() => Live(ready, ref refused)) { IsBackground = true, Name = "Rulidot guest CPU (virtual machine)" };
@@ -253,13 +263,23 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
         box[BoxSlice / 8] = ticks;
         // (the first stop: to look for an interrupt; or to wake the engine in time for the end, if it sleeps by then)
         box[BoxStop / 8] = interrupt != null ? Math.Min(ticks, s_poll) : _spin != 0 && ticks > _spin + s_early ? ticks - s_early : ticks;
-        _interrupt = interrupt;
         Entries++;
-        Post();
+        ulong* lane = _laned ? TakeLane() : null;
+        if (lane != null)
+        {
+            LaneRuns++;
+            ProcessorParked();
+            Post(handOver: false);
+            RunHere(lane, interrupt);
+            return;
+        }
+        _interrupt = interrupt;
+        Post(handOver: true);
         Await(interrupt);
     }
 
-    private void Post()
+    /// <param name="handOver">Whether the processor's thread runs it (else the calling thread's own processor, a lane).</param>
+    private void Post(bool handOver)
     {
         ulong* box = (ulong*)_box;
         int ops = _ops;
@@ -274,10 +294,16 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
         }
         _ops = 0;
         box[BoxOps / 8] = (uint)ops;
-        Volatile.Write(ref box[BoxGo / 8], ++_turn);
+        ulong turn = ++_turn;
+        if (handOver) Volatile.Write(ref _handedOver, turn);
+        Volatile.Write(ref box[BoxGo / 8], turn);
         // (each side writes its word and then reads the other's, so one of them sees the other's)
         Interlocked.MemoryBarrier();
-        if (Volatile.Read(ref box[BoxProcessorSleeps / 8]) != 0) dispatch_semaphore_signal(_processorWake);
+        // A lane's run wakes no thread. With lanes, the box's word that says that the processor sleeps is also a lane's,
+        // which writes it as it parks and clears it as it goes on, while the processor's thread sleeps (lanes run only
+        // then): that the thread sleeps is its own word too
+        if (handOver && (Volatile.Read(ref box[BoxProcessorSleeps / 8]) != 0 || (_laned && Volatile.Read(ref _parked) != 0)))
+            dispatch_semaphore_signal(_processorWake);
     }
 
     private void Await(uint* interrupt)
@@ -331,6 +357,7 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
             return;
         }
         _processor = processor;
+        CountProcessor(1);
         SetUp(processor);
         ready.Set();
 
@@ -361,6 +388,7 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
                 continue;
             }
             if (reason == ExitCanceled) { interrupt = true; continue; }
+            if (reason == ExitException && Written(exit->Syndrome, exit->PhysicalAddress)) continue;
             if (reason != ExitException || exit->Syndrome >> 26 != 0x16)
             {
                 Fail($"an exit of reason {reason}, syndrome {exit->Syndrome:x}, address {exit->VirtualAddress:x} ({exit->PhysicalAddress:x})");
@@ -369,8 +397,22 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
             uint call = (uint)exit->Syndrome & 0xFFFF;
             if (call == CallPark)
             {
-                ProcessorSleeps++;
-                dispatch_semaphore_wait(_processorWake, ulong.MaxValue);
+                if (!_laned)
+                {
+                    ProcessorSleeps++;
+                    dispatch_semaphore_wait(_processorWake, ulong.MaxValue);
+                    continue;
+                }
+                // With lanes the box's next run may be a lane's: the processor goes on only for one handed over to it
+                // (a wakeup to spare, of a run that it saw before it slept, is none), and lanes run only while it sleeps
+                Volatile.Write(ref _parked, 1);
+                do
+                {
+                    ProcessorSleeps++;
+                    dispatch_semaphore_wait(_processorWake, ulong.MaxValue);
+                }
+                while (!HandedOver());
+                Volatile.Write(ref _parked, 0);
             }
             else if (call == CallWake)
             {
@@ -388,6 +430,7 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
             else { Fail("an exception in the machine's own code"); break; }
         }
         hv_vcpu_destroy(processor);
+        CountProcessor(-1);
 
         void Fail(string why)
         {
@@ -423,9 +466,10 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
         Set(CntKctl, 0);        // (the guest's counter counts its instructions: reading it is the engine's to answer)
         Set(Tpidrro0, 0);
         Set(CntvCtl, 0);
-        // The MMU, the caches; DC ZVA, CTR_EL0 and the cache maintenance of EL0 its own; no check of alignment but where
-        // the architecture always has one, WFI and WFE of EL0 trapped, no pointer authentication
-        Set(Sctlr, 0x30D0_0800 | 1 << 0 | 1 << 2 | 1 << 12 | 1 << 14 | 1 << 15 | 1 << 26);
+        // The MMU, the caches; DC ZVA, CTR_EL0 and the cache maintenance of EL0 its own (but where it is the engine's to
+        // see: UCI); no check of alignment but where the architecture always has one, WFI and WFE of EL0 trapped, no
+        // pointer authentication
+        Set(Sctlr, 0x30D0_0800 | 1 << 0 | 1 << 2 | 1 << 12 | 1 << 14 | 1 << 15 | (_trapsCacheMaintenance ? 0UL : 1 << 26));
         hv_vcpu_set_reg(processor, RegPc, High + _ownAt + (ulong)_start);
         hv_vcpu_set_reg(processor, RegCpsr, 0x3C5); // (EL1 with its own stack pointer, every interrupt masked)
         hv_vcpu_set_vtimer_mask(processor, 0);
@@ -442,7 +486,7 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
         {
             // (the processor's code forgets every translation first: another may come to have the ASIDs, and the addresses)
             _ops = OpAll | OpQuit;
-            Post();
+            Post(handOver: true);
             _thread.Join();
         }
         if (_processorWake != 0) dispatch_release(_processorWake);

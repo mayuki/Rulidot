@@ -5,6 +5,7 @@
     <Project Path="kernel/cpu/Rulidot.Kernel.Cpu.csproj" />
     <Project Path="src/Rulidot.Kernel/Rulidot.Kernel.csproj" />
     <Project Path="src/Rulidot.Host/Rulidot.Host.csproj" />
+    <Project Path="src/Rulidot.Audio/Rulidot.Audio.csproj" />
     <Project Path="src/Rulidot.Cli/Rulidot.Cli.csproj" />
     <Project Path="src/Rulidot.Containers/Rulidot.Containers.csproj" />
     <Project Path="src/Rulidot.Containers.Cli/Rulidot.Containers.Cli.csproj" />
@@ -19,6 +20,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Rulidot.Aspire.Hosting.Test/Rulidot.Aspire.Hosting.Test.csproj" />
+    <Project Path="tests/Rulidot.Audio.Test/Rulidot.Audio.Test.csproj" />
     <Project Path="tests/Rulidot.Containers.Test/Rulidot.Containers.Test.csproj" />
     <Project Path="tests/Rulidot.Desktop.Avalonia.Test/Rulidot.Desktop.Avalonia.Test.csproj" />
     <Project Path="tests/Rulidot.GuestCpu.Test/Rulidot.GuestCpu.Test.csproj" />

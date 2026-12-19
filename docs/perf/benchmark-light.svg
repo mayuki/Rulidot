@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="527" viewBox="0 0 1280 527" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+  <title>Rulidot vs go-linux vs cs-linux: Start-up: an alpine container (CLI); .NET SDK 10: new → restore → build; Redis 7: SET throughput</title>
+  <rect width="1280" height="527" fill="#ffffff"/>
+  <text x="32" y="54" font-size="22" fill="#191919" font-weight="700">Rulidot vs go-linux vs cs-linux</text>
+  <text x="32" y="80" font-size="13" fill="#5c5c5c">Same x64 host, same linux/arm64 images. Each chart is sorted best first.</text>
+  <rect x="32" y="96" width="12" height="12" rx="3" fill="#257de0"/>
+  <text x="50" y="107" font-size="13" fill="#5c5c5c">Rulidot</text>
+  <rect x="124.5" y="96" width="12" height="12" rx="3" fill="#f47230"/>
+  <text x="142.5" y="107" font-size="13" fill="#5c5c5c">go-linux</text>
+  <rect x="224.5" y="96" width="12" height="12" rx="3" fill="#00b894"/>
+  <text x="242.5" y="107" font-size="13" fill="#5c5c5c">cs-linux</text>
+  <text x="32" y="150" font-size="15" fill="#191919" font-weight="700">Start-up: an alpine container (CLI)</text>
+  <text x="32" y="169" font-size="12" fill="#5c5c5c">Command start to exit, ms — lower is better</text>
+  <text x="32" y="200" font-size="12.5" fill="#191919">Rulidot interp. (AOT)</text>
+  <rect x="182" y="189" width="26.96" height="14" rx="3" fill="#257de0"/>
+  <text x="418.67" y="200" font-size="12.5" fill="#191919" font-weight="700" text-anchor="end">78 ms</text>
+  <text x="32" y="226" font-size="12.5" fill="#191919">Rulidot JIT (AOT)</text>
+  <rect x="182" y="215" width="28.69" height="14" rx="3" fill="#257de0"/>
+  <text x="418.67" y="226" font-size="12.5" fill="#191919" text-anchor="end">83 ms</text>
+  <text x="32" y="252" font-size="12.5" fill="#191919">cs-linux interpreter</text>
+  <rect x="182" y="241" width="50.47" height="14" rx="3" fill="#00b894"/>
+  <text x="418.67" y="252" font-size="12.5" fill="#191919" text-anchor="end">146 ms</text>
+  <text x="32" y="278" font-size="12.5" fill="#191919">cs-linux JIT block</text>
+  <rect x="182" y="267" width="61.19" height="14" rx="3" fill="#00b894"/>
+  <text x="418.67" y="278" font-size="12.5" fill="#191919" text-anchor="end">177 ms</text>
+  <text x="32" y="304" font-size="12.5" fill="#191919">Rulidot JIT</text>
+  <rect x="182" y="293" width="113.73" height="14" rx="3" fill="#257de0"/>
+  <text x="418.67" y="304" font-size="12.5" fill="#191919" text-anchor="end">329 ms</text>
+  <text x="32" y="330" font-size="12.5" fill="#191919">Rulidot interpreter</text>
+  <rect x="182" y="319" width="125.83" height="14" rx="3" fill="#257de0"/>
+  <text x="418.67" y="330" font-size="12.5" fill="#191919" text-anchor="end">364 ms</text>
+  <text x="32" y="356" font-size="12.5" fill="#191919">cs-linux JIT region</text>
+  <rect x="182" y="345" width="126.52" height="14" rx="3" fill="#00b894"/>
+  <text x="418.67" y="356" font-size="12.5" fill="#191919" text-anchor="end">366 ms</text>
+  <text x="32" y="382" font-size="12.5" fill="#191919">Rulidot IL</text>
+  <rect x="182" y="371" width="134.12" height="14" rx="3" fill="#257de0"/>
+  <text x="418.67" y="382" font-size="12.5" fill="#191919" text-anchor="end">388 ms</text>
+  <text x="32" y="408" font-size="12.5" fill="#191919">go-linux interpreter</text>
+  <rect x="182" y="397" width="158.67" height="14" rx="3" fill="#f47230"/>
+  <text x="418.67" y="408" font-size="12.5" fill="#191919" text-anchor="end">459 ms</text>
+  <text x="446.67" y="150" font-size="15" fill="#191919" font-weight="700">.NET SDK 10: new → restore → build</text>
+  <text x="446.67" y="169" font-size="12" fill="#5c5c5c">Total, seconds — lower is better</text>
+  <text x="446.67" y="200" font-size="12.5" fill="#191919">Rulidot JIT</text>
+  <rect x="596.6666666666667" y="189" width="18.31" height="14" rx="3" fill="#257de0"/>
+  <text x="833.33" y="200" font-size="12.5" fill="#191919" font-weight="700" text-anchor="end">28.0 s</text>
+  <text x="446.67" y="226" font-size="12.5" fill="#191919">Rulidot JIT (AOT)</text>
+  <rect x="596.6666666666667" y="215" width="20.08" height="14" rx="3" fill="#257de0"/>
+  <text x="833.33" y="226" font-size="12.5" fill="#191919" text-anchor="end">30.7 s</text>
+  <text x="446.67" y="252" font-size="12.5" fill="#191919">cs-linux JIT block</text>
+  <rect x="596.6666666666667" y="241" width="41.47" height="14" rx="3" fill="#00b894"/>
+  <text x="833.33" y="252" font-size="12.5" fill="#191919" text-anchor="end">63.4 s</text>
+  <text x="446.67" y="278" font-size="12.5" fill="#191919">Rulidot interp. (AOT)</text>
+  <rect x="596.6666666666667" y="267" width="68.74" height="14" rx="3" fill="#257de0"/>
+  <text x="833.33" y="278" font-size="12.5" fill="#191919" text-anchor="end">105.1 s</text>
+  <text x="446.67" y="304" font-size="12.5" fill="#191919">Rulidot interpreter</text>
+  <rect x="596.6666666666667" y="293" width="71.49" height="14" rx="3" fill="#257de0"/>
+  <text x="833.33" y="304" font-size="12.5" fill="#191919" text-anchor="end">109.3 s</text>
+  <text x="446.67" y="330" font-size="12.5" fill="#191919">Rulidot IL</text>
+  <rect x="596.6666666666667" y="319" width="96.27" height="14" rx="3" fill="#257de0"/>
+  <text x="833.33" y="330" font-size="12.5" fill="#191919" text-anchor="end">147.2 s</text>
+  <text x="446.67" y="356" font-size="12.5" fill="#191919">cs-linux JIT region</text>
+  <rect x="596.6666666666667" y="345" width="143.75" height="14" rx="3" fill="#00b894"/>
+  <text x="833.33" y="356" font-size="12.5" fill="#191919" text-anchor="end">219.8 s</text>
+  <text x="446.67" y="382" font-size="12.5" fill="#191919">cs-linux interpreter</text>
+  <rect x="596.6666666666667" y="371" width="153.11" height="14" rx="3" fill="#00b894"/>
+  <text x="833.33" y="382" font-size="12.5" fill="#191919" text-anchor="end">234.1 s</text>
+  <text x="446.67" y="408" font-size="12.5" fill="#191919">go-linux interpreter</text>
+  <rect x="596.6666666666667" y="397" width="158.67" height="14" rx="3" fill="#f47230"/>
+  <text x="833.33" y="408" font-size="12.5" fill="#191919" text-anchor="end">242.6 s</text>
+  <text x="861.33" y="150" font-size="15" fill="#191919" font-weight="700">Redis 7: SET throughput</text>
+  <text x="861.33" y="169" font-size="12" fill="#5c5c5c">Requests per second — higher is better</text>
+  <text x="861.33" y="200" font-size="12.5" fill="#191919">Rulidot JIT (AOT)</text>
+  <rect x="1011.3333333333334" y="189" width="158.67" height="14" rx="3" fill="#257de0"/>
+  <text x="1248" y="200" font-size="12.5" fill="#191919" font-weight="700" text-anchor="end">23.8k/s</text>
+  <text x="861.33" y="226" font-size="12.5" fill="#191919">Rulidot JIT</text>
+  <rect x="1011.3333333333334" y="215" width="156.61" height="14" rx="3" fill="#257de0"/>
+  <text x="1248" y="226" font-size="12.5" fill="#191919" text-anchor="end">23.5k/s</text>
+  <text x="861.33" y="252" font-size="12.5" fill="#191919">Rulidot IL</text>
+  <rect x="1011.3333333333334" y="241" width="132.72" height="14" rx="3" fill="#257de0"/>
+  <text x="1248" y="252" font-size="12.5" fill="#191919" text-anchor="end">19.9k/s</text>
+  <text x="861.33" y="278" font-size="12.5" fill="#191919">cs-linux JIT block</text>
+  <rect x="1011.3333333333334" y="267" width="131.67" height="14" rx="3" fill="#00b894"/>
+  <text x="1248" y="278" font-size="12.5" fill="#191919" text-anchor="end">19.8k/s</text>
+  <text x="861.33" y="304" font-size="12.5" fill="#191919">Rulidot interpreter</text>
+  <rect x="1011.3333333333334" y="293" width="93.16" height="14" rx="3" fill="#257de0"/>
+  <text x="1248" y="304" font-size="12.5" fill="#191919" text-anchor="end">14.0k/s</text>
+  <text x="861.33" y="330" font-size="12.5" fill="#191919">Rulidot interp. (AOT)</text>
+  <rect x="1011.3333333333334" y="319" width="78.86" height="14" rx="3" fill="#257de0"/>
+  <text x="1248" y="330" font-size="12.5" fill="#191919" text-anchor="end">11.8k/s</text>
+  <text x="861.33" y="356" font-size="12.5" fill="#191919">go-linux interpreter</text>
+  <rect x="1011.3333333333334" y="345" width="51.05" height="14" rx="3" fill="#f47230"/>
+  <text x="1248" y="356" font-size="12.5" fill="#191919" text-anchor="end">7.7k/s</text>
+  <text x="861.33" y="382" font-size="12.5" fill="#191919">cs-linux JIT region</text>
+  <rect x="1011.3333333333334" y="371" width="47.7" height="14" rx="3" fill="#00b894"/>
+  <text x="1248" y="382" font-size="12.5" fill="#191919" text-anchor="end">7.2k/s</text>
+  <text x="861.33" y="408" font-size="12.5" fill="#191919">cs-linux interpreter</text>
+  <rect x="1011.3333333333334" y="397" width="41.89" height="14" rx="3" fill="#00b894"/>
+  <text x="1248" y="408" font-size="12.5" fill="#191919" text-anchor="end">6.3k/s</text>
+  <text x="32" y="452" font-size="11.5" fill="#5c5c5c">Measured 2026-12-18 on Intel Xeon @ 2.30 GHz, 4-core VM, 15 GiB, Ubuntu 24.04, .NET 11.0.1 (SDK 11.0.101), Go 1.26, no KVM. Rulidot b99bb55, go-linux 14f4f8e, cs-linux 51e6196 (LinuxWasm2Cs</text>
+  <text x="32" y="469" font-size="11.5" fill="#5c5c5c">0.14.0). Times inside the guest from /proc/uptime (10 ms resolution). Shell workloads: the 3rd of 3 rounds in one boot; in-process start-up: medians; everything else: a single run, which varies</text>
+  <text x="32" y="486" font-size="11.5" fill="#5c5c5c">by about ±10% (Redis up to ±50%). Rulidot was measured at 05:35, go-linux and cs-linux at 02:06–02:40 on the same host and day. Data and script: docs/perf.</text>
+</svg>

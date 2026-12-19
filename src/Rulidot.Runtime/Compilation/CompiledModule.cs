@@ -1,4 +1,5 @@
 using System.Reflection;
+using Rulidot.Runtime.Execution;
 using Rulidot.Runtime.Wasm;
 
 namespace Rulidot.Runtime.Compilation;
@@ -15,17 +16,20 @@ public sealed class CompiledModule
     private readonly int _functionsPerClass;
     private int _instantiated;
 
-    internal CompiledModule(WasmModule module, Type stateType, Type[] functionClasses, int[] canonicalTypeIds,
-        Type[] importDelegateTypes, FunctionNames names, WasmTypeRegistry typeRegistry, int functionsPerClass)
+    private Type[]? _functionClasses, _importDelegateTypes;
+
+    internal CompiledModule(WasmModule module, Type stateType, WasmBinding binding, int[] canonicalTypeIds, FunctionNames names,
+        WasmTypeRegistry typeRegistry, int functionsPerClass, Type[]? functionClasses = null, Type[]? importDelegateTypes = null)
     {
         TypeRegistry = typeRegistry;
         Module = module;
         StateType = stateType;
+        Binding = binding;
         // (a static class is abstract and sealed; with a state object per instance, the class is one to make objects of)
         StateMode = stateType.IsAbstract ? WasmStateMode.Static : WasmStateMode.Argument;
-        FunctionClasses = functionClasses;
+        _functionClasses = functionClasses;
         CanonicalTypeIds = canonicalTypeIds;
-        ImportDelegateTypes = importDelegateTypes;
+        _importDelegateTypes = importDelegateTypes;
         Names = names;
         _functionsPerClass = Math.Max(1, functionsPerClass);
     }
@@ -34,9 +38,18 @@ public sealed class CompiledModule
     public Type StateType { get; }
     /// <summary>Where the code keeps its instance's state: in static fields, the module has one instance at a time; in an object per instance, any number.</summary>
     public WasmStateMode StateMode { get; }
-    public IReadOnlyList<Type> FunctionClasses { get; }
+    /// <summary>
+    /// The generated code's binding (<see cref="WasmBinding"/>): what instantiates the module and serves a host's calls
+    /// of an instance, with nothing of the generated types looked up by name.
+    /// </summary>
+    public WasmBinding Binding { get; }
+
+    /// <summary>The classes of the functions' methods (<c>Wasm.F0</c>, ...), looked up in the assembly when they are first asked for: an instance needs none of them.</summary>
+    public IReadOnlyList<Type> FunctionClasses => _functionClasses ??= FindFunctionClasses();
     public int[] CanonicalTypeIds { get; }
-    public Type[] ImportDelegateTypes { get; }
+
+    /// <summary>The types of delegate that the function imports are called as, made when they are first asked for (compiled ahead of time, a type made of a generic definition is found by reflection).</summary>
+    public Type[] ImportDelegateTypes => _importDelegateTypes ??= [.. Module.FunctionImports.Select(i => WasmClrTypes.DelegateType(Module.Types[i.TypeIndex]))];
     public FunctionNames Names { get; }
     /// <summary>The canonical type IDs.</summary>
     public WasmTypeRegistry TypeRegistry { get; }
@@ -57,6 +70,13 @@ public sealed class CompiledModule
 
     /// <summary>The length of the module's function table (it does not grow), 0 without one.</summary>
     public int TableSize => Module.Tables.Count > 0 ? checked((int)Module.Tables[0].Limits.Min) : 0;
+
+    private Type[] FindFunctionClasses()
+    {
+        var classes = new List<Type>();
+        for (int n = 0; StateType.Assembly.GetType($"Wasm.F{n}") is { } c; n++) classes.Add(c);
+        return [.. classes];
+    }
 
     public FieldInfo StateField(string name)
         => StateType.GetField(name, AnyPublic) ?? throw new MissingFieldException(StateType.FullName, name);

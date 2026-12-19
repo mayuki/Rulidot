@@ -30,6 +30,12 @@ public sealed class BootedMachine : IAsyncLifetime
 
     public static bool RunsUnchanged(string runner) => runner.StartsWith("the guest's code unchanged", StringComparison.Ordinal);
 
+    /// <summary>
+    /// Whether no blocks are made: the guest's code runs unchanged, and no stretch of it on the engine's code either
+    /// (the efficiency mode on macOS with RULIDOT_CPU_HVF_STRETCH).
+    /// </summary>
+    public static bool MakesNoBlocks(string runner) => RunsUnchanged(runner) && !runner.Contains("stretches", StringComparison.Ordinal);
+
     public static async Task WaitForShellAsync(LinuxMachine machine)
         => await machine.WaitForConsoleOutputAsync(Prompt, BootTimeout, TestContext.Current.CancellationToken);
 

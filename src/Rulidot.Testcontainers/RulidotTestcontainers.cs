@@ -34,7 +34,10 @@ public static class RulidotTestcontainers
     /// <summary>Whether Testcontainers' containers run on Rulidot in this process.</summary>
     public static bool IsStarted => s_session is not null;
 
-    /// <summary>The Engine API as <c>DOCKER_HOST</c> names it (<c>unix:///tmp/...</c>, <c>npipe:////./pipe/...</c>), once started.</summary>
+    /// <summary>
+    /// The Engine API as <c>DOCKER_HOST</c> names it (<c>unix:///tmp/...</c>, <c>npipe:////./pipe/...</c>), once started.
+    /// Testcontainers was given a named pipe as <c>npipe://./pipe/...</c>, the form its Docker client takes.
+    /// </summary>
     public static string? DockerHost => s_session?.DockerHost;
 
     /// <summary>The engine the containers run on, once started.</summary>
@@ -61,6 +64,14 @@ public static class RulidotTestcontainers
 
     internal static bool IsEnabledBy(string? value) =>
         value?.Trim() is not { Length: > 0 } text || !(text == "0" || bool.TryParse(text, out bool enabled) && !enabled);
+
+    /// <summary>
+    /// <paramref name="dockerHost"/> as Testcontainers' Docker client takes it: Docker.DotNet.Enhanced before 4.5
+    /// (Testcontainers 4.17's and before) takes a named pipe only as <c>npipe://./pipe/NAME</c>, and docker only as
+    /// <c>npipe:////./pipe/NAME</c>.
+    /// </summary>
+    internal static string TestcontainersEndpoint(string dockerHost) =>
+        dockerHost.StartsWith("npipe:////", StringComparison.Ordinal) ? "npipe://" + dockerHost["npipe:////".Length..] : dockerHost;
 
     /// <summary>Removes what Testcontainers created in this process and stops the engine (when the process ends).</summary>
     internal static void Stop()
@@ -124,18 +135,21 @@ public static class RulidotTestcontainers
 
                 server = await DockerApiServer.StartAsync(engine, ServerOptions(log));
                 string dockerHost = server.Endpoints[0];
+                string testcontainersHost = TestcontainersEndpoint(dockerHost);
 
                 // Testcontainers takes DOCKER_HOST unless tc.host or TLS says otherwise; TLS was the replaced host's
-                SetEnvironment(environment, "DOCKER_HOST", dockerHost);
+                SetEnvironment(environment, "DOCKER_HOST", testcontainersHost);
                 SetEnvironment(environment, "DOCKER_TLS", null);
                 SetEnvironment(environment, "DOCKER_TLS_VERIFY", null);
                 SetEnvironment(environment, "DOCKER_CERT_PATH", null);
                 var endpoint = TestcontainersSettings.OS.DockerEndpointAuthConfig?.Endpoint;
-                if (endpoint is null || !endpoint.Equals(new Uri(dockerHost)))
+                if (endpoint is null || !endpoint.Equals(new Uri(testcontainersHost)))
                     throw new InvalidOperationException(
-                        $"Testcontainers uses {(endpoint is null ? "no Docker endpoint" : $"the Docker endpoint {endpoint}")}, not Rulidot's ({dockerHost}). " +
+                        $"Testcontainers uses {(endpoint is null ? "no Docker endpoint" : $"the Docker endpoint {endpoint}")}, not Rulidot's ({testcontainersHost}). " +
                         "Testcontainers reads where Docker is once: it was used before RulidotTestcontainers.Start, or tc.host or docker.tls in " +
                         "~/.testcontainers.properties take precedence over DOCKER_HOST. Set RULIDOT_TESTCONTAINERS=false to use Docker.");
+                // Testcontainers has its copy of the environment: the processes the tests start get the form docker takes
+                SetEnvironment(environment, "DOCKER_HOST", dockerHost);
 
                 var id = ResourceReaper.DefaultSessionId;
                 using (var self = Process.GetCurrentProcess())
@@ -144,7 +158,8 @@ public static class RulidotTestcontainers
             }
             catch
             {
-                foreach (var (name, before) in environment) Environment.SetEnvironmentVariable(name, before);
+                // Last set first: DOCKER_HOST is set twice
+                for (int i = environment.Count - 1; i >= 0; i--) Environment.SetEnvironmentVariable(environment[i].Name, environment[i].Before);
                 if (server is not null) await server.DisposeAsync();
                 await engine.DisposeAsync();
                 throw;

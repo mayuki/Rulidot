@@ -2428,7 +2428,10 @@ starts on Debian, half of them in the shell's workloads), since the runtime wait
 for the first time and a kernel that boots has none. It is compiled once, with every optimization, as
 `LoopAlone` is. And the loops are compiled on another thread while the kernel boots (`CompileLoops`): `LoopAlone`
 takes the runtime's JIT a hundred milliseconds and `Loop` fifteen, which the guest's first instruction waited
-for (the attribute alone made a boot on machine code 14 ms longer). `kw_run` of a boot and `true`, medians of
+for (the attribute alone made a boot on machine code 14 ms longer). Compiled ahead of time (Native AOT), there is
+nothing to compile, and the loops and the forms are not asked for by their methods (`.Method` of a delegate, which
+there has the runtime make a table of every method whose address the executable takes, some 5 ms of a machine's
+start): the forms' places are their addresses as they are. `kw_run` of a boot and `true`, medians of
 eight in turns: the interpreter alone 172 ms and 52 ms, blocks as CIL 186 and 130, machine code 115 and 111;
 300 process starts on Debian, three rounds, 1.03 s and 0.90 s for the interpreter alone and 1.69 and 1.22 on CIL.
 
@@ -2452,8 +2455,9 @@ method had it on the stack, and the host has a jump of its own to predict at eac
   them) from `Loop`'s forms, as it writes `LoopAlone`, and fails when the file is not what the loop makes. What
   the loop's forms share (`taken`, `other`, `on`, a page's end, the ways back) is methods of its own, `GoOn`
   first among them, which takes the pc it goes on at in the op's argument, in a register.
-- *Where a form's code is, the op says* (`Op.Form`, the code's distance from a base): one load and an addition
-  before the jump, where a table by the op's kind was two loads. The word an op was made from, which only the
+- *Where a form's code is, the op says* (`Op.Form`, the code's distance from a base): a load of it, one of the
+  base (from the lap, `Lap.Forms`, independent of the first: Compiled ahead of time, below) and an addition
+  before the jump, where a table by the op's kind was two loads one behind the other. The word an op was made from, which only the
   comparison with the page asks for, is in its place no more: a page's words are kept behind its ops (20 KiB a
   page where it was 16).
 - *The code itself.* The address the runtime gives for a method is of a few instructions of its own that jump
@@ -2504,6 +2508,239 @@ forms of loads and stores save one register. On Linux four took what six took (e
 nothing of it ran either: `CodeOf` reads the runtime's instructions there as they are in its source. Node.js
 and a browser, where a twentieth of the instructions are run from their words, were not measured.
 
+**Compiled ahead of time** (Native AOT, the kernel linked into the executable: the CLIs with `-p:RulidotAot=true`, as a release builds them). There the
+forms were the JIT's no more, and the interpreter alone took a third to a half again as long as with the JIT (the
+same sources on the same runtime, 10.0.16). `Form_Add64` was 207 bytes where the JIT makes 78:
+
+- The base that `Op.Form` counts from, and `GoOn`'s code, were static readonly fields, which the JIT, compiling a
+  form once the type is initialized, has as constants. Compiled ahead of time, a form read them from the type's
+  statics behind a check that its static constructor had run, and for the call into the runtime that the check
+  makes, rarely as it is taken, all but two of the 209 forms saved six registers and restored them before their
+  jump. Moving them into the lap (`Lap.Forms`, `Lap.GoOn`) let each form read them by the state, like the
+  guest's registers. At that point `LoopThreaded` filled them every time it started the forms.
+- A call through a function pointer there first looks whether the pointer is a "fat" one (a method with a
+  generic context), and the form kept the op on its stack across that branch, in a frame of its own. The call is
+  in a method of a type named `RawCalliHelper` now, out of whose methods the compiler leaves that look (the
+  framework's own way to ask for it, known by the type's name alone: ILCompiler's `IsFatPointerCandidate`). A
+  form's pointer is never fat (a static method, not generic); a compiler that did not know the name would make
+  the look again, and change nothing else.
+
+`Form_Add64` is 71 bytes now, the JIT's 75 (78 when it had the base as a constant), and the forms that
+save a register (`rbx`, or `rbp` for a frame) are the same 133 in both, four of which save one fewer compiled
+ahead of time. The interpreter alone, the Native AOT
+executable before and after and the JIT in turns (four rounds, the median of each workload's later runs):
+
+| | Native AOT before | Native AOT now | The JIT |
+|---|---|---|---|
+| A shell loop of 20,000 | 1.93 s | 1.51 s (0.78) | 1.53 s |
+| 4,000 reads of `/proc/uptime` | 0.64 s | 0.51 s (0.80) | 0.49 s |
+| `awk` of 30,000 lines | 1.00 s | 0.79 s (0.79) | 0.71 s |
+| `sort -r` of 20,000 | 0.64 s | 0.40 s (0.62) | 0.39 s |
+| `sha256sum` of 2 MiB | 0.34 s | 0.24 s (0.69) | 0.23 s |
+| `gzip` of 110 KB | 0.085 s | 0.060 s (0.71) | 0.060 s |
+
+On two CPUs (the SMP kernel) the same, 0.60 to 0.80 of the time. With the JIT the base's load costs nothing that
+the runs tell: the build before and after in turns, eight rounds, 0.99 to 1.02 in every workload. Guest code on
+machine code takes what it took (0.96 to 1.03): its interpreter of code that is not hot yet is `Loop`, one method,
+which the change does not touch.
+
+### Passing the lap to the forms
+
+The four arguments are now the op, the lap, NZCV and the remaining count. On x64 the addresses of the guest's
+registers and of the forms are both within a short displacement of the lap. A form that needs the state can
+subtract `SLap` from the lap's address. `Interpret` fills these fields once, including when a run comes back
+to the forms many times to decode instructions or fill the TLB. The test for tail calls at startup needs just
+the lap and a row of 65 ops. The JIT prepares forms from one table of delegates indexed by kind.
+
+A conditional branch tests the condition directly and counts once on either path. The standalone interpreter's
+`Step` already counts one stretch per call, so its in-page branches can omit updates to `Lap.More`. The first tier of
+translated blocks still counts those stretches. The first measurements below compare `9940e40` and `ce08eb5`.
+On Linux x64 (.NET 10.0.16, AMD EPYC 9V74 virtual machine), a test driver with dynamic PGO enabled and
+`DOTNET_JitDisasm='Form_* GoOn'` showed tail jumps in all 209 forms in both builds. The forms together went
+from 24,251 to 22,870 bytes, including `Form_Cbnz64` from 212 to 141 and `Form_Bcond` from 195 to 136.
+`GoOn` went from 249 to 220 bytes.
+
+The state of a managed engine uses the same zero-filled mapping as its slot history. This keeps the virtual
+address range and lets the OS supply pages on first use. With 12 idle interpreters after warm-up, the increase
+in process RSS per engine was 15.04 MiB before and 0.90 MiB after. Deferring the arena for translated words
+and the hypervisor's instruction records until their first use saved 147,584 bytes of managed allocations
+per interpreter (1,299,400 to 1,151,816 bytes on the calling thread). Running already decoded code allocated
+zero bytes in both builds.
+
+The [interpreter benchmarks](../eng/cpu-bench/README.md) on the same host, comparing `9940e40` with these
+changes, gave the following means. Both builds ran the same benchmark assembly with their respective CPU
+assemblies, in process (`--job short --inProcess --warmupCount 4 --iterationCount 8 --iterationTime 250`).
+
+| Work | Before | After |
+|---|---:|---:|
+| Create and dispose of one interpreter, process already warm | 4.75 ms | 0.272 ms |
+| Run decoded code, per guest instruction | 1.743 ns | 1.582 ns |
+| Change one instruction, revalidate its page and run it | 302 ns | 206 ns |
+
+The time per instruction varied enough between processes to warrant another comparison. Running the engines
+in the same process in random order, in three sets of 51 pairs, the median time ratios for decoded code were
+0.96, 0.96 and 0.92. Each set had pairs that went the other way. Changing an instruction gave ratios of
+0.76, 0.61 and 0.79. `CheckOps` compares 16 words at a time on this host, eight with AVX2 and four with
+128-bit vectors, updating only the words that differ.
+
+**In the guest.** Eight rounds with [ab.py](../eng/a64x/bench/os/ab.py) alternating the two CLIs, the same
+Wasm kernel and `--cpu-engine interpreter`. These are medians of one shortened pass of `shell-work.sh` per
+boot, timed inside the guest to 10 ms. All exit codes and output digests agreed.
+
+| Work | Before | After |
+|---|---:|---:|
+| Shell loop, 10,000 iterations | 730 ms | 655 ms |
+| awk, 60,000 lines | 1,325 ms | 1,285 ms |
+| sort -r, 25,000 lines | 710 ms | 700 ms |
+| md5sum, 12 MiB | 325 ms | 390 ms |
+| gzip, 90,000 lines | 930 ms | 885 ms |
+
+The md5sum slowdown also showed up in a second set of eight alternating rounds. In the same guest, the first
+12 MiB took 375 and 395 ms, subsequent passes 355 and 365 ms, then 345 and 395 ms. A longer run of 48 MiB
+took 1,310 and 1,395 ms. In those rounds sha256sum of 3 MiB took 780 and 710 ms.
+
+**Native AOT.** A separate executable with just the engine and a test driver used the CLI's x86-64-v3 and
+`OptimizationPreference=Speed` settings, without the linked kernel or its profile. By `nm -S` the 209 forms
+went from 23,869 to 22,664 bytes. The compiler also dropped all 209 delegate construction stubs. In nine
+alternating rounds on one virtual CPU, changing a word and running it took 426 and 257 ns. A loop over 32
+pages of mixed instructions took 1.54 and 1.57 ns per instruction. The same loop on one page took 1.50 and
+1.51 ns. The improvement in steady execution seen with the JIT did not carry over here.
+
+Native AOT and the test driver's JIT laid out the count check in opposite orders. Reversing the condition
+in the source gave Native AOT a fall-through to the next form. This helped a short arithmetic loop
+(1.24 to 1.12 ns per instruction) but hurt the load/store loop (1.85 to 2.13 ns) and the CBNZ loop
+(1.38 to 1.67 ns).
+
+With the JIT, six more rounds rotating all three builds on two virtual CPUs gave 1,370, 1,375 and 1,350 ms
+for md5sum of 48 MiB (original, updated, reversed). In the same order gzip took 1,005, 890 and 930 ms
+and awk took 1,375, 1,170 and 1,255 ms. The earlier md5sum slowdown varied with the run.
+The [check with the CLI's JIT settings](#the-count-check-at-the-end-of-a-form) below isolates the
+cost of the extra branch on the usual path.
+
+**Inlining a conditional branch after CMP.** In a separate instrumented shell run, 70.7 million of 995.6
+million dispatches went from one of the four common CMP forms straight to B.cond. Inlining the branch into
+those forms added 632 bytes. Over five alternating rounds the median time for gzip went from 850 to 840 ms,
+the shell loop from 650 to 680 ms and md5sum from 310 to 360 ms. The forms remain separate.
+
+### Node.js and the .NET SDK after the interpreter changes
+
+The same comparison with `9940e40`, on Debian 13 arm64 with one guest CPU and 2 GiB of RAM. Both versions
+ran the same Release CLI and Wasm kernel with their own CPU assembly, `--cpu-engine interpreter --no-net -v`
+and `RULIDOT_PROFILE=1`. Each script ran in a fresh guest. The builds ran in turns, reversing the order
+every round. Times are medians in seconds as measured inside the guest. For a group of steps, the times
+were added within each run before taking the median.
+
+| Work | Before | After | Change |
+|---|---:|---:|---:|
+| Node.js 22.12.0, [whole script](../eng/a64x/bench/node/node-bench.sh), four rounds | 62.92 | 59.61 | −5.3% |
+| Three runs of `bench.js` | 15.62 | 13.67 | −12.5% |
+| npm version and global package list | 13.67 | 12.97 | −5.1% |
+| gzip and Brotli | 20.34 | 19.29 | −5.1% |
+| Dynamic compilation and tokenization | 4.47 | 4.84 | +8.3% |
+| Workers | 1.76 | 1.84 | +4.5% |
+| .NET SDK 10.0.405, [whole script](../eng/a64x/bench/sdk-bench.sh), three rounds | 165.41 | 165.79 | +0.2% |
+| Three invocations of Roslyn | 35.53 | 37.23 | +4.8% |
+| `dotnet new` | 10.17 | 12.10 | +19.0% |
+| `dotnet restore` | 18.82 | 21.81 | +15.9% |
+| Build and non-incremental rebuild | 97.61 | 91.39 | −6.4% |
+
+Node.js finished sooner in all four pairs, by 1.6 to 7.7%. Dynamic compilation and workers took longer
+in three pairs each. All 11 output digests matched across the eight runs. For the SDK, build plus rebuild
+took less time and restore took more in all three pairs. The whole script varied by +3.3%, −7.5% and
+−2.3%, too much to establish a change in either direction. Every step exited with zero and the built
+application printed `Hello, World!` in all six runs.
+
+The host reported 100% of guest instructions interpreted in every run. Median peak process RSS fell from
+445.5 to 426 MiB for Node.js and from 621 to 605 MiB for the SDK. Total managed allocations in the host
+were within 1 MiB of each other for both workloads.
+
+For comparison, [Debian's six programs](../eng/a64x/bench/programs.sh) (`debian 1`, 1 GiB, two rounds)
+took 38.20 and 37.14 s before, 40.18 and 36.45 s after, summing the six timings in each run. The two
+pairs went in opposite directions. Perl's sort took less time and `gzip -9` took more in both pairs.
+All six output digests matched those of the same script on Debian 13 x64.
+
+### Sharing the slot history's mapping with the TLB
+
+The write TLB's chain heads, links and chain numbers, and the ages and lifetimes of both TLBs, now
+follow the slot history in its zero-filled mapping. The chain heads take 256 KiB. Each TLB index adds
+two 32-bit integers and four bytes, so the mapping grows by 1 MiB at the default 65,536 entries.
+The engine accesses these tables through bounded spans and releases them with the slot history.
+
+On the same Linux x64 host, moving these tables reduced managed allocations for creating and
+disposing of a warm interpreter from 1,151,816 bytes at `ce08eb5` to 103,048 bytes on the calling
+thread. The tables still need storage.
+On Linux the host supplies physical pages as the engine touches them.
+
+The engine sets and saves an entry's age and lifetime together, so each pair occupies two adjacent
+bytes. When moving a write entry to another chain, `Chain` keeps the spans of heads and links and a
+reference to the entry's chain number. With tiering disabled, the x64 JIT emitted 189 bytes for
+`Chain`, down from 261 with repeated lookups of the spans.
+
+To measure the TLB changes alone, we compared this layout with `ce08eb5` before merging the later
+host and hypervisor changes. Across 164 paired trials, the median change in time per fill was −2.4%
+when two sets of pages competed for the same entries and +1.3% when filling 1,024 consecutive pages
+and flushing the TLB. The same guest scripts as above gave the following medians in a separate run.
+
+| Work | Before moving the tables | With the paired fields | Change |
+|---|---:|---:|---:|
+| Node.js, four rounds | 53.586 s | 53.236 s | −0.7% |
+| .NET SDK, two rounds | 142.596 s | 138.416 s | −2.9% |
+| Debian's six programs, two rounds | 33.739 s | 33.257 s | −1.4% |
+
+Individual steps went both ways. The three runs of `bench.js` together took 0.4% longer and the
+SDK rebuild took 1.9% longer. Node.js TLB fills varied from 0.38 to 3.04 million with the new
+layout. These few runs cannot establish a consistent speedup.
+
+**All changes together.** After incorporating the host and hypervisor changes from `69f25d8`,
+we compared the resulting interpreter with that revision in 51 paired rounds of 12 calls to
+`Interpreter.MakeAndDispose` per build. Each call allocated 1,300,408 managed bytes before and
+104,056 after (−92.0%). With 12 idle interpreters, the median increase in process RSS per engine
+over four runs fell from 15.04 MiB to 0.61 MiB.
+
+### The count check at the end of a form
+
+The [CLI](../src/Rulidot.Cli/Rulidot.Cli.csproj) disables dynamic PGO. With that setting the x64 JIT
+laid out the two exits from an ordinary form in the opposite order to the test driver's. In `ce08eb5`
+the common path took a conditional jump and then an indirect jump to the next form. The generator
+now puts the exit at zero first. As a result, `Form_AddImm32` and `Form_Eor32` decrement the count,
+branch to `LeftDone` only at zero and otherwise fall through to the indirect jump. A conditional
+guest branch has already decremented the count when it reaches this check.
+
+With `DOTNET_TieredPGO=0` and `DOTNET_JitDisasm='Form_* GoOn'` on Linux x64, all 209 forms kept
+their tail jumps. The change from `jne` to `je` left the combined size of the forms unchanged at
+22,946 bytes on .NET 10.0.16 and 22,158 bytes on .NET 11.0.1.
+
+On .NET 11.0.1 we ran the base shell's `dd if=/dev/zero bs=1M count=60 | md5sum` three times in
+each of five fresh guests per build, rotating the order of five builds. All ran the same CLI and
+Wasm kernel with one guest CPU and `--cpu-engine interpreter`. The medians of the 15 timings per
+build were 1,270 ms on `1c5862b`, 1,520 ms before the fix (`1dbcfea`) and 1,350 ms with only the
+branch order fixed. Two other builds also restored the old compilation order of the forms or the
+old placement of the interrupt checks in `GoOn`. They took 1,370 and 1,390 ms respectively.
+
+Putting `Forms` first in `Lap` lets the JIT read the base at offset zero. For instance, the addition
+before the tail jump in `Form_AddImm32` on .NET 11 uses `[rsi]` in place of `[rsi+0x48]`. This saved
+212 bytes across the forms on both runtimes. The register file pointer and the address of `GoOn`
+remain within a short displacement.
+
+We repeated the 60 MiB test with four builds, rotating which ran first. Each cell is the median
+of 12 timings from four fresh guests on the same Linux x64 host.
+
+| Host runtime | `1c5862b` | Before the fix | Branch order only | Branch order and `Forms` first |
+|---|---:|---:|---:|---:|
+| .NET 10.0.16 | 1,435 ms | 1,515 ms | 1,345 ms | 1,370 ms |
+| .NET 11.0.1 | 1,290 ms | 1,535 ms | 1,420 ms | 1,295 ms |
+
+With both changes the per-boot median improved over the unfixed build in all four rounds on
+each runtime. Compared with the branch change alone, putting `Forms` first helped in all four
+rounds on .NET 11 and in two on .NET 10. The extra reduction in code size was consistent.
+
+On .NET 11 we also ran the full guest scripts twice per build, reversing the order on the second
+pass. Compared with `1c5862b`, the medians with both changes were up 1.2% for Node.js and 0.1% for
+Debian's six programs, down 0.9% for the SDK, 0.4% for the base shell's eight programs and 2.2%
+for `shell-work.sh`. The three `bench.js` runs together took 10.5% longer in the Node.js script.
+In four more rounds running only its first five steps, those same three runs took 2.0% less time.
+These small samples leave the effect on Node.js uncertain.
+
 ## The guest's clocks without a system call
 
 The kernel had no vDSO, so every `clock_gettime()`, `gettimeofday()` and `time()` of a C library was a system call:
@@ -2539,6 +2776,8 @@ time out of generated code and in again by way of the run loop. Where the counte
 - x64 code on Linux calls the runtime's own function for the stopwatch's ticks from generated code
   (`SystemNative_GetTimestamp` of libSystem.Native, found by name and checked once against the stopwatch; a stub
   of the engine's puts the six registers by that System V lets a function change and computes the nanoseconds).
+  Compiled ahead of time, the runtime's native part is linked into the executable, which does not export the
+  function, and it is not looked for (that took a fifth of a millisecond): the counter leaves the block there, as below.
   The instruction is a part of its block like any other.
 - Other generated code leaves at the instruction with it retired (`ExitCounter`), the engine writes the register,
   and the next block is entered: arm64 code, x64 code on Windows and in a virtual machine, and blocks made as CIL.
@@ -2849,11 +3088,9 @@ a guest instruction costs in code that stays hot, and 6 the only one that takes 
 between instruction sets. Which to take first depends on what is to be faster: programs that start often
 (builds, short commands) gain by 1 and 2, programs that run long by 5.
 
-The interpreter (`--cpu-engine interpreter`) has its own list, shorter (and shorter since its forms are methods
-that jump to one another, above, which took the check of an op's kind with it): a compare and the conditional
-branch after it as one op (1.5 to 3% when it was tried in the loop of one method), the look into the TLB (1 to
-2%), and the way on after a branch into another page or a return (`GoOn`: 7% of the samples, most of them at
-the load of the op that the branch leads to). And one thing not explained: Node.js's script ended
+For the interpreter (`--cpu-engine interpreter`), two places to look next are the TLB lookup (1 to 2%) and
+the way on after a branch into another page or a return (`GoOn`, 7% of the samples, most of them at
+the load of the op that the branch leads to). One question remains open. Node.js's script ended
 its crypto step with a fault once in some sixty runs (The interpreter on a decoded form); the guest's kernel
 logs where such a fault was (`dmesg`: the library and the offset), which is what to look at if it comes again.
 
@@ -3541,6 +3778,33 @@ virtual machine, `auto` says why in the log and the engine runs as ever; `requir
   stores the registers there and writes a word of its own. In the latency mode nothing of this leaves the machine.
 - Each side spins for 50 microseconds and then sleeps, and an idle guest takes no time of the host's. In the
   efficiency mode they do not spin: one sleeps while the other works.
+- In the efficiency mode a thread that runs the guest's code runs a virtual processor of its own instead, a lane
+  (`AppleProcessor.Lanes.cs`): a run is one exit, the HVC by which the code at EL1 parks once it has written its word,
+  and no thread is woken. A thread makes its lane at its first run (30 to 60 µs) and sets it up for the CPU's code
+  and box, again whenever it runs another CPU's; the lanes of a CPU run one at a time, and any of them goes on from
+  where another left, as the code at EL1 keeps nothing but what is in the box. Neither a thread's end nor the virtual
+  machine's gives a processor back, and none but its own thread can destroy it: a thread does as it ends, by a key of
+  its own (`pthread_key_create`) whose destructor is `hv_vcpu_destroy`. Lanes leave 16 of the 64 for the processors
+  of CPUs yet to be made (a busy guest has more threads than that, and a machine whose CPU had none would run without
+  the virtual machine); a thread that finds none for it hands its runs over to the CPU's processor, which keeps its
+  thread for that, and asks again a tenth of a second later.
+  `RULIDOT_CPU_HVF_LANES=0` has no lanes. [hypervisor-exits.md](hypervisor-exits.md) has how it came about, and what
+  else there is to make exits cheaper or fewer.
+- In the efficiency mode, too, the stretches between the kernel's calls run on the engine's own machine code
+  (`CpuEngine.Unchanged.cs`): after a system call or a fault the guest goes on there, up to 16,384 instructions
+  (`RULIDOT_CPU_HVF_STRETCH`; 0: none), and enters the machine only for what goes on longer, with the next few returns
+  of its address space sent there straight, and for code that stretches have come to fewer than four times, which has
+  no block yet. So the engine of such a CPU makes blocks as without a machine, of code that is run again, and a flush
+  reaches both. A page that the engine has made code of is read-only in the machine's own tables (stage 2,
+  `AppleProcessor.Watch.cs`), from before its code is read: a store of the machine's there leaves, the page is
+  writable again, and every engine of the memory has its code of the page compared before it runs again, as after a
+  store of its own. The framework's pages are the host's, of 16 KiB; a store into one that is read-only and that
+  nobody has touched yet leaves as a fault of translation, not of permission. Where such stores come in more than one
+  of eight stretches, the stretches pause for 4,096 returns. With several CPUs the machine leaves for EL0's cache
+  maintenance, so that an IC IVAU there reaches the other CPUs' engines as one on the engine's code does (a store on
+  one CPU's engine, its IC IVAU in the machine after the stretch has ended). And as the machine's instruction cache goes
+  at every change of the address space, so does the engine's code: each page of it is compared with its snapshot
+  before it runs again.
 - The page tables are made from the guest's as pages are asked for, in Arm's form, 15 neighbours with each. Each
   address space of the guest (16 of them, then the one that was away longest goes) keeps its tables and its ASID.
   The kernel does not say what changed in an address space that was not the CPU's, so when one comes back each of
@@ -3569,6 +3833,8 @@ the host has is not stopped.
 | The virtual timer's interrupt after its time (the mean; the longest) | 0.8 µs; 70 µs |
 | TLBI of a page; of an ASID; IC IALLUIS | 124 ns; 162 ns; 93 ns |
 | A virtual processor made (the first; the others) | 1.9 ms; 30 to 60 µs |
+| `hv_vm_protect` of a page of 16 KiB | 0.25 to 0.36 µs |
+| A store into a page that is read-only there, the page writable again, and the run again | 2.6 µs more than the store |
 
 Seconds in the base shell by the guest's clock, the best of three boots, one CPU, the same output from each:
 
@@ -3587,33 +3853,86 @@ Seconds in the base shell by the guest's clock, the best of three boots, one CPU
 
 So code that computes takes a third to a half of the machine code's time (but for `sha256sum`, which takes nearly as
 long), and a program that is new to the engine gains much, since nothing is made of it. A system call costs 0.2 µs for
-the engine's 0.1, and 5.7 in the efficiency mode, where two threads are woken for each: that mode is for guests that
-compute, or for hosts with no core to spare.
+the engine's 0.1, and 5.7 in the efficiency mode, where two threads were woken for each before it had lanes.
 
-**What was run**: the unit tests (`UnchangedTests`); the tests under the kernel with `RULIDOT_HYPERVISOR=auto` (three
-failed that count the engine's blocks, of which there are none; those know of it since); programs on one CPU and on
+With lanes (the efficiency mode as it is now), milliseconds of the base shell's programs (`programs.sh base 3`: three
+rounds in one boot, the median), one CPU, on the same Mac; the same output from each:
+
+| | `jit` | latency | efficiency, handed over | efficiency, lanes |
+|---|---|---|---|---|
+| `dd`, 200,000 system calls | 20.4 | 47.1 | 1,100 | 170 |
+| `dd` to `dd` through a pipe | 12.6 | 28.8 | 468 | 75.9 |
+| Shell loop | 43.5 | 18.4 | 30.4 | 18.7 |
+| awk | 275 | 111 | 164 | 113 |
+| sort | 147 | 70.3 | 107 | 70.3 |
+| md5sum of 32 MiB through a pipe | 136 | 67.2 | 77.7 | 59.4 |
+| gzip | 78.2 | 33.2 | 43.0 | 33.0 |
+| 300 processes | 23.1 | 41.1 | 280 | 70.0 |
+| The process's CPU time (user and system), boot and all | 3.17 s | 3.22 s | 8.61 s | 2.74 s |
+
+On four CPUs, 200,000 system calls took 1,113 ms handed over and 169 with lanes, the pipe 279 and 47, 300 processes
+258 and 70, and the process's CPU time was 9.6 s and 3.3 s (the latency mode's 4.0 s, `jit`'s 4.0 s).
+
+A system call takes 0.8 µs with a lane, of which the exit is most, against the latency mode's 0.23; code that computes
+is as fast as in the latency mode; and the whole run takes less of the host's time than any other way, since no core
+waits and no thread is woken.
+
+With stretches as well (the efficiency mode as it is now), five rounds (`programs.sh base 5`), on the same Mac:
+
+| | `jit` | latency | efficiency, lanes | efficiency, lanes and stretches |
+|---|---|---|---|---|
+| `dd`, 200,000 system calls | 17.5 | 44.4 | 172 | 23.0 |
+| `dd` to `dd` through a pipe | 11.5 | 23.3 | 73.5 | 14.4 |
+| Shell loop | 44.2 | 19.3 | 18.9 | 18.9 |
+| awk | 290 | 112 | 115 | 114 |
+| sort | 150 | 74.2 | 74.1 | 75.1 |
+| md5sum of 32 MiB through a pipe | 133 | 65.2 | 57.9 | 57.0 |
+| gzip | 82.9 | 34.9 | 33.7 | 32.1 |
+| 300 processes | 20.1 | 40.0 | 67.2 | 25.3 |
+| The process's CPU time (user and system), boot and all | 5.0 s | 5.2 s | 4.3 s | 3.1 s |
+
+On four CPUs, 200,000 system calls took 170 ms with lanes alone and 25.7 with stretches, the pipe 52.0 and 13.8, 300
+processes 71.4 and 41.3, and the process's CPU time was 3.4 s and 2.4 s (the latency mode's 4.1 s, `jit`'s 4.0 s).
+A system call costs 0.12 µs with stretches, near the engine's own 0.09; code that computes is the machine's. So the
+efficiency mode was faster than the latency mode where calls of the kernel come close together, as fast within 1 to 4%
+where code computes, and took the least of the host's time: the latency mode is left for a guest whose calls of the
+kernel come further apart than a stretch, and a host with a core to spare. A .NET program (`artifacts/guest`'s,
+its runtime's start and JIT, Debian) took as long with stretches as without, on one CPU and on two.
+
+**What was run**: the unit tests (`UnchangedTests`, with lanes: a thread's runs by its own processor, runs by turns
+from a thread with one and a thread without, a hundred threads one after another, machines and CPUs at once; with
+stretches: what comes after a system call on the engine's code, a stretch too long for it, code that the machine wrote
+run by the engine and code that the engine wrote run by the machine, code that another CPU wrote on its engine and
+announced by an IC IVAU in its machine, the pause where the machine writes often, more of its stores than are kept;
+the flushes, the kernel's writes and the address spaces that come back in the efficiency mode too; and all of them with
+stretches of every engine of the efficiency mode, and with none); the tests under the kernel with
+`RULIDOT_HYPERVISOR=auto` in either mode, and in the efficiency mode with stretches and without (with them, CoreCLR's
+runtime checks and Kestrel, whose JIT writes code, among them; three failed at first that count the engine's blocks,
+of which there are none but for stretches, and those know of it since); programs on one CPU and on
 four in both modes against the engine's output (`UnchangedCodeTests`); CoreCLR's runtime checks ten times over on one,
 two and four CPUs in the latency mode and on one and four in the other; Alpine and Debian; snapshots taken with a virtual machine and restored
 without one, and the other way. Not run: Node.js, a browser and the SDK's script; another processor than an M4; another
 macOS than 27; an application that is notarized; more than four CPUs.
 
 The finer knobs are in the environment: `RULIDOT_CPU_HVF_SPIN_US` (how long each side spins before it sleeps, 50),
-`RULIDOT_CPU_HVF_EARLY_US` (how long before the end of a slice a sleeping engine is woken, 15) and
-`RULIDOT_CPU_HVF_POLL_US` (with several CPUs, how often a slice looks for another CPU's interrupt, 30).
+`RULIDOT_CPU_HVF_EARLY_US` (how long before the end of a slice a sleeping engine is woken, 15),
+`RULIDOT_CPU_HVF_POLL_US` (with several CPUs, how often a slice looks for another CPU's interrupt, 30),
+`RULIDOT_CPU_HVF_LANES` (0: the efficiency mode with no lanes) and `RULIDOT_CPU_HVF_STRETCH` (the most instructions of
+a stretch on the engine's code in the efficiency mode, 16,384; 0: none).
 
 ## The guest's code unchanged on Windows on Arm
 
 On Windows on Arm the same two choices (Asking for it, above) have the guest's AArch64 code run as it is, at EL0 of a
 virtual machine of the Windows Hypervisor Platform: "nothing translated" of An arm64 host, above, where the pieces of it
-were measured. To the rest of the engine it is what the one on macOS is (`CpuEngine.Unchanged.cs`: no blocks, the
-interpreter for what the machine does not run, a nanosecond for an instruction, all CPUs of a machine or none), and
-`CpuEngine.UnchangedWindows.cs` is its part of that. The machine is made differently, because its price list is
+were measured. To the rest of the engine it is what the one on macOS is (`CpuEngine.Unchanged.cs`: no blocks but for
+the efficiency mode's stretches, the interpreter for what the machine does not run, a nanosecond for an instruction, all
+CPUs of a machine or none), and `CpuEngine.UnchangedWindows.cs` is its part of that. The machine is made differently, because its price list is
 another: an exit is 25 µs, not 0.6. It takes Windows 11 24H2 with the platform's feature turned on, and no signature.
 
 **How it is made.**
 
 - One guest CPU is one virtual processor, and the CPUs of a machine share a partition (`WhpProcessor`, above).
-  `kernel/cpu/Arm64Shim.asm` is what runs at EL1, four KiB of code (`eng/gen-arm64-shim.ps1` assembles it into
+  `kernel/cpu/Arm64Shim.asm` is what runs at EL1, about 4.5 KiB of code (`eng/gen-arm64-shim.ps1` assembles it into
   `Arm64Shim.g.cs`, which is checked in). It starts the guest's code from a `struct kw_regs` and stops it at a system
   call, at a page fault that is the kernel's to answer, and at the end of a slice. `Arm64Machine.cs` is the host's
   side. The shim is at TTBR1's addresses, with all of guest-physical memory; the guest has TTBR0's, all 48 bits of them.
@@ -3695,9 +4014,16 @@ guest CPU, and WSL kept to one (`taskset`). Where there is a checksum it was the
 - **Chromium 156** (`eng/a64x/bench/browser`, the six pages one after another) takes 14 to 16 s on one
   CPU, 10 s on two and 8 to 10 s on four. Days before, the mirror had taken 47 to 60 s on one and 31 to 32 s on four, and
   the machine code 95 to 120 s on one.
-- **The efficiency mode saves nothing here** (measured before the engine's bookkeeping last changed). An exit and the run again are 30 µs of a system call:
-  200,000 take 6.3 s, the pipe 2.5 s, 300 processes 0.8 to 1.0 s. With slices ten times as long as in the latency mode
-  a computation comes nearer, but the CPU time of the whole is more than the latency mode's.
+- **Efficiency mode runs stretches on the engine's code** with one or more CPUs, as on macOS
+  ([hypervisor-exits.md](hypervisor-exits.md), Stretches on Windows on Arm). Without them an exit and the run again are
+  30 µs of a system call: 200,000 take 6.4 s, the pipe 2.5 s, 300 processes 0.73 s, and the CPU time of the base shell's
+  programs is six times the latency mode's (49.7 s against 7.75). With them, after a return of the kernel's the guest's
+  code goes on on the engine's machine code up to 16,384 instructions, and what the engine made code of is read-only in
+  stage 2: the system calls take 32 ms, the processes 70, and the whole as much CPU time as the latency mode (7.5 to
+  7.9 s), with no second core waiting; what computes between the calls of a pipe runs on the engine and takes up to
+  three times the latency mode's time (awk 542 ms against 184), as without stretches. With several CPUs the shim
+  returns the engine's CTR_EL0. On processors with IDC and DIC it checks DC CVAU against the kernel's tables and
+  broadcasts IC IVAU through a shared page. The engines poll it between blocks and recheck code on next use.
 - **Windows slows what it may.** With Windows' own choice of the quality of service a process took up to twice as long
   in one session and not in another, and WSL 2 did not. So the latency mode's threads ask for their full clock
   (SetThreadInformation, ThreadPowerThrottling; `RULIDOT_CPU_WHP_QOS=0`: they do not), which leaves alone what an
@@ -3708,8 +4034,9 @@ guest CPU, and WSL kept to one (`taskset`). Where there is a checksum it was the
 **Checked.** The unit tests that every host with such a machine shares (`UnchangedTests`), and `KernelContractTests`, which
 calls the kernel's contract on both, the machine code and the machine in either mode: each kind of fault and permission,
 flushes, address spaces, more tables than there is room for, what is no instruction, single steps, slices and
-interrupts, new code. The tests under the kernel, each in a process of its own, with `RULIDOT_HYPERVISOR=auto`;
-`UnchangedCodeTests` on one CPU and on four in both modes. Memory that free page reporting gave back was written and
+interrupts, new code. With `RULIDOT_HYPERVISOR=auto`, `UnchangedCodeTests` ran on one CPU and on four in both modes,
+including stretches on four by default in efficiency mode. The guest's .NET programs (CoreCLR's checks, Kestrel)
+also ran with stretches. Memory that free page reporting gave back was written and
 read again, 300 MiB three times. One difference from the engine: a load-exclusive that is not aligned but within 16
 bytes is allowed, as the host's CPU has it.
 
@@ -3725,7 +4052,8 @@ bytes is allowed, as the host's CPU has it.
   four slow cores of a closed lid Chromium took 91 s on one CPU and 141 s on two, and had not ended after 270 s on four;
   `sort -rn` of a run that Windows' maintenance came upon there took 12 and 28 s. How it does on an ordinary host that is
   busy is not measured.
-- The guest reads the host's CTR_EL0 and DCZID_EL0, where the engine has kwemu's. A snapshot taken in the machine goes on
+- The guest reads the host's CTR_EL0 (but with stretches on several CPUs) and DCZID_EL0, where the engine has kwemu's. A
+  snapshot taken in the machine goes on
   in the engine and the other way round; on another CPU's caches it was not tried.
 - On a CPU without IDC and DIC new code is cleaned and the instruction cache emptied page by page; this one has both, and
   that path has not run.
@@ -3735,8 +4063,9 @@ bytes is allowed, as the host's CPU has it.
 
 The finer knobs are in the environment, all `RULIDOT_CPU_WHP_...`: `SPIN_US` (how long the kernel's thread looks for an
 answer before it sleeps, 1,000), `PARK_US` (how long the processor waits for a call in the machine, 500), `TICK_US` (100;
-1,000 in the efficiency mode), `SLICE_PS` (the time of an instruction of a slice, in picoseconds: 1,000; 10,000), `QOS`
-and `CORES`.
+1,000 in the efficiency mode), `SLICE_PS` (the time of an instruction of a slice, in picoseconds: 1,000; 10,000), `QOS`,
+`CORES`, `STRETCH` (up to 16,384 instructions per stretch by default, 0 to disable) and `STRETCH_CPUS` (an optional
+upper limit on the CPU count for stretches, 1 to restrict them to single-CPU machines).
 
 ## What is not known
 

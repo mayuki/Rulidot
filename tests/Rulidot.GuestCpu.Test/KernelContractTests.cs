@@ -218,6 +218,15 @@ public unsafe class KernelContractTests
 
     public static TheoryData<string> Ways => ["engine", "latency", "efficiency"];
 
+    /// <summary>
+    /// Whether the CPU marks an entry as accessed or written itself, as the engine does, where the virtual machine has
+    /// the kernel do it at a fault (the contract's version 5 allows both). In the efficiency mode with stretches
+    /// (RULIDOT_CPU_WHP_STRETCH, not 0), what follows a fault or a system call runs on the engine's code: every run of
+    /// these tests but the first.
+    /// </summary>
+    private static bool Marks(string how) => how == "engine"
+        || (how == "efficiency" && CpuEngine.IsSupported && (!long.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_WHP_STRETCH"), out long most) || most > 0));
+
     [Theory, MemberData(nameof(Ways))]
     public void ASystemCallComesBackBehindItWithTheRegisters(string how)
     {
@@ -281,7 +290,7 @@ public unsafe class KernelContractTests
         // An entry that allows the access and is not marked as accessed, or for a store as written: a CPU may mark
         // it itself, as the engine does, or have the kernel do it at a fault, as the virtual machine does
         // (the contract's version 5)
-        bool marks = how == "engine";
+        bool marks = Marks(how);
         if (!marks)
         {
             Expect(Read);                                               // not marked as accessed
@@ -507,7 +516,7 @@ public unsafe class KernelContractTests
             (m.Pc, m.X[2]) = (CodeAt, at);
             // (an entry that lacks only its mark of an access or of a store: the engine sets it, the virtual
             // machine has the kernel set it at a fault)
-            bool marks = how == "engine";
+            bool marks = Marks(how);
             bool reads = i is 1 or 2 or 6 || (marks && i == 3);
             Assert.Equal(reads ? Syscall : Fault, m.RunOn());
             (m.Pc, m.X[2]) = (CodeAt + 8, at);

@@ -32,6 +32,13 @@ public sealed class KernelSnapshot
     /// <summary>The CPUs the machine had. A restore needs as many: each task is held on its CPU.</summary>
     public int Cpus { get; init; } = 1;
 
+    /// <summary>
+    /// The tasks the machine had parked, each on a thread of the host's, which a restore starts again all at once:
+    /// it has as many threads started ahead (<see cref="KernelHost.PrepareRestore"/>). 0 where it is not known (a
+    /// snapshot of an earlier host, or upstream's).
+    /// </summary>
+    public int Tasks { get; init; }
+
     /// <summary>All of the guest's memory; the pages the kernel reported free are zero.</summary>
     public required SnapshotMemory Memory { get; init; }
 
@@ -76,6 +83,7 @@ public sealed class KernelSnapshot
             json.WriteNumber("version", CurrentVersion);
             json.WriteString("fingerprint", Fingerprint);
             json.WriteNumber("cpus", Cpus);
+            json.WriteNumber("tasks", Tasks);
             json.WriteBoolean("memory64", false);
             json.WriteNumber("memoryBytes", Memory.Size);
             json.WriteNumber("freeBytes", FreeBytes);
@@ -173,6 +181,7 @@ public sealed class KernelSnapshot
         {
             Fingerprint = h.GetProperty("fingerprint").GetString() ?? "",
             Cpus = h.TryGetProperty("cpus", out var cpus) && cpus.TryGetInt32(out int c) && c > 1 ? c : 1,
+            Tasks = h.TryGetProperty("tasks", out var tasks) && tasks.TryGetInt32(out int t) && t > 0 ? t : 0,
             Memory = memory,
             FreeBytes = h.TryGetProperty("freeBytes", out var fb) && fb.TryGetInt64(out long f) ? f : 0,
             MonotonicNanoseconds = monotonic,
@@ -259,13 +268,15 @@ public sealed class KernelSnapshot
 /// A snapshot's memory: the guest's whole memory as chunks of 64 KiB, of which only those that are not zero are kept.
 /// </summary>
 /// <remarks>
-/// The chunks of a snapshot that was taken or read from a stream are in arrays of a few megabytes. Those of a
-/// snapshot file that has them at a multiple of the system's page (<see cref="KernelSnapshot.CurrentVersion"/>)
-/// stay in the file: <see cref="KernelSnapshot.LoadAsync"/> reads the header and the chunks' indices, and a restore
-/// maps the chunks into the guest's memory, copy on write (Linux, a guarded memory), or reads them straight into
-/// it. Nothing of the memory then passes through the heap, and where it is mapped a page is read when the guest
-/// first touches it and copied when the guest first writes to it; machines restored from one file share the
-/// pages none of them has written.
+/// The chunks of a snapshot file that has them at a multiple of the system's page
+/// (<see cref="KernelSnapshot.CurrentVersion"/>) stay in the file: <see cref="KernelSnapshot.LoadAsync"/> reads the
+/// header and the chunks' indices, and a restore maps the chunks into the guest's memory, copy on write (Linux, a
+/// guarded memory), or reads them straight into it. Nothing of the memory then passes through the heap, and where it
+/// is mapped a page is read when the guest first touches it and copied when the guest first writes to it; machines
+/// restored from one file share the pages none of them has written. The chunks of a snapshot that was taken or read
+/// from a stream are, on Linux, in an anonymous file in memory that a restore maps in the same way
+/// (<see cref="SnapshotMemoryFile"/>), and elsewhere, or where the system gives no such file, in arrays of a few
+/// megabytes, which a restore copies.
 /// </remarks>
 public sealed partial class SnapshotMemory
 {
@@ -278,10 +289,12 @@ public sealed partial class SnapshotMemory
     internal const int FileAlignment = 65536;
 
     private readonly int[] _indices;
-    // The chunks' bytes, one after another: in arrays, or in a file from _fileOffset on
+    // The chunks' bytes, one after another: in arrays, or in a file from _fileOffset on, which is a snapshot file or
+    // an anonymous file in memory (_shared, which has a view of it too)
     private readonly byte[][]? _blocks;
     private readonly Microsoft.Win32.SafeHandles.SafeFileHandle? _file;
     private readonly long _fileOffset;
+    private readonly SnapshotMemoryFile? _shared;
 
     private SnapshotMemory(long size, int[] indices, byte[][] blocks)
     {
@@ -298,6 +311,14 @@ public sealed partial class SnapshotMemory
         _fileOffset = fileOffset;
     }
 
+    private SnapshotMemory(long size, int[] indices, SnapshotMemoryFile shared)
+    {
+        Size = size;
+        _indices = indices;
+        _shared = shared;
+        _file = shared.File;
+    }
+
     /// <summary>The guest's memory size in bytes.</summary>
     public long Size { get; }
 
@@ -308,7 +329,31 @@ public sealed partial class SnapshotMemory
     public long StoredBytes => (long)_indices.Length * ChunkSize;
 
     /// <summary>The chunks are in the snapshot's file, not in this process's memory: a restore maps or reads them from there.</summary>
-    public bool IsInFile => _file is not null;
+    public bool IsInFile => _file is not null && _shared is null;
+
+    /// <summary>The chunks are in an anonymous file in memory (Linux), which a restore maps as it maps a snapshot file.</summary>
+    internal bool IsInMemoryFile => _shared is not null;
+
+    /// <summary>
+    /// The pages of the memory that a machine restored from this snapshot is about to write (page numbers, in pages of
+    /// <see cref="Environment.SystemPageSize"/>), in about the order it writes them: what one that was restored before
+    /// wrote, as <see cref="Rulidot.Host.KernelHost.GetWrittenMemoryPages"/> told it. A restore has a thread of its own
+    /// write them while the guest runs, so that the guest finds them there and does not wait for the system to give
+    /// each its page when it first writes it (<c>MemoryPages</c>). None by default; the snapshot's file does not keep
+    /// them, and whoever keeps the file keeps them beside it.
+    /// </summary>
+    public ReadOnlyMemory<int> WrittenPages
+    {
+        get => Volatile.Read(ref _writtenPages);
+        // (a copy, as one reference: a restore on another thread reads the list or the one before it, never part of one)
+        set => Volatile.Write(ref _writtenPages, value.ToArray());
+    }
+
+    private int[] _writtenPages = [];
+
+    // Where the chunks of a snapshot that is taken or read from a stream go, when it is not arrays: an anonymous file
+    // in memory of the chunks' bytes (Linux, and RULIDOT_SNAPSHOT_MAP not 0, which has the chunks copied)
+    private static SnapshotMemoryFile? NewMemoryFile(int chunks) => s_map && chunks > 0 ? SnapshotMemoryFile.TryCreate() : null;
 
     private static byte[] NewBlock(int chunks) => GC.AllocateUninitializedArray<byte>(chunks * ChunkSize);
 
@@ -318,6 +363,7 @@ public sealed partial class SnapshotMemory
     private void CopyChunk(int i, Span<byte> destination)
     {
         if (_blocks is not null) _blocks[i / ChunksPerBlock].AsSpan(i % ChunksPerBlock * ChunkSize, ChunkSize).CopyTo(destination);
+        else if (_shared is not null) _shared.CopyTo((long)i * ChunkSize, destination[..ChunkSize]);
         else ReadFile(_file!, _fileOffset + (long)i * ChunkSize, destination[..ChunkSize]);
     }
 
@@ -346,6 +392,11 @@ public sealed partial class SnapshotMemory
         if (_blocks is not null)
         {
             for (int b = 0; b < _blocks.Length; b++) stream.Write(_blocks[b], 0, ChunksOf(b, _indices.Length) * ChunkSize);
+            return;
+        }
+        if (_shared is not null)
+        {
+            _shared.WriteTo(stream);
             return;
         }
         byte[] buffer = new byte[ChunkSize];
@@ -378,9 +429,33 @@ public sealed partial class SnapshotMemory
         return CheckIndices(bytes, size);
     }
 
-    /// <summary>Reads the chunks of these indices (<see cref="WriteChunksTo"/>) into arrays.</summary>
+    /// <summary>Reads the chunks of these indices (<see cref="WriteChunksTo"/>) into an anonymous file in memory, or into arrays.</summary>
     internal static SnapshotMemory ReadChunksFrom(Stream stream, long size, int[] indices)
     {
+        if (NewMemoryFile(indices.Length) is { } shared)
+        {
+            byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(ChunksPerBlock * ChunkSize);
+            try
+            {
+                for (int b = 0, count = (indices.Length + ChunksPerBlock - 1) / ChunksPerBlock; b < count; b++)
+                {
+                    var block = buffer.AsSpan(0, ChunksOf(b, indices.Length) * ChunkSize);
+                    stream.ReadExactly(block);
+                    shared.Append(block);
+                }
+                shared.Finish();
+                return new SnapshotMemory(size, indices, shared);
+            }
+            catch
+            {
+                shared.Dispose();
+                throw;
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
         var blocks = new byte[(indices.Length + ChunksPerBlock - 1) / ChunksPerBlock][];
         for (int b = 0; b < blocks.Length; b++) stream.ReadExactly(blocks[b] = NewBlock(ChunksOf(b, indices.Length)));
         return new SnapshotMemory(size, indices, blocks);
@@ -402,6 +477,27 @@ public sealed partial class SnapshotMemory
     internal static SnapshotMemory ReadRecordsFrom(Stream stream, long size, int chunks)
     {
         byte[] indices = new byte[chunks * sizeof(uint)];
+        if (NewMemoryFile(chunks) is { } shared)
+        {
+            byte[] chunk = new byte[ChunkSize];
+            try
+            {
+                for (int i = 0; i < chunks; i++)
+                {
+                    stream.ReadExactly(indices.AsSpan(i * sizeof(uint), sizeof(uint)));
+                    stream.ReadExactly(chunk);
+                    shared.Append(chunk);
+                }
+                var checkedIndices = CheckIndices(indices, size);
+                shared.Finish();
+                return new SnapshotMemory(size, checkedIndices, shared);
+            }
+            catch
+            {
+                shared.Dispose();
+                throw;
+            }
+        }
         var blocks = new byte[(chunks + ChunksPerBlock - 1) / ChunksPerBlock][];
         for (int b = 0, i = 0; b < blocks.Length; b++)
         {
@@ -416,22 +512,73 @@ public sealed partial class SnapshotMemory
         return new SnapshotMemory(size, CheckIndices(indices, size), blocks);
     }
 
-    // What Copy makes: chunks appended to blocks that are allocated as they are needed
-    private sealed class Builder
+    // What Copy makes: chunks appended to an anonymous file in memory, made with the first of them, or to blocks that
+    // are allocated as they are needed
+    private sealed unsafe class Builder(long size)
     {
+        // (a file's appends of chunks that are side by side in the memory are one write: _run bytes from _runAt)
+        private const int MaxRun = 64 << 20;
         private readonly List<int> _indices = [];
         private readonly List<byte[]> _blocks = [];
+        private SnapshotMemoryFile? _shared;
+        private bool _arrays;
+        private byte* _runAt;
+        private int _run;
 
-        /// <summary>The place for the bytes of chunk <paramref name="index"/>, which is after those added before. Its content is whatever the memory held.</summary>
-        public Span<byte> Add(int index)
+        /// <summary>Appends chunk <paramref name="index"/>, whose bytes are at <paramref name="at"/> and stay there until <see cref="Build"/>.</summary>
+        public void AddInPlace(int index, byte* at)
         {
-            int chunk = _indices.Count % ChunksPerBlock;
-            if (chunk == 0) _blocks.Add(NewBlock(ChunksPerBlock));
-            _indices.Add(index);
-            return _blocks[^1].AsSpan(chunk * ChunkSize, ChunkSize);
+            if (File() is not null)
+            {
+                if (_run > 0 && (at != _runAt + _run || _run + ChunkSize > MaxRun)) Flush();
+                if (_run == 0) _runAt = at;
+                _run += ChunkSize;
+                _indices.Add(index);
+            }
+            else Add(index, new ReadOnlySpan<byte>(at, ChunkSize));
         }
 
-        public SnapshotMemory Build(long size) => new(size, [.. _indices], [.. _blocks]);
+        /// <summary>Appends the bytes of chunk <paramref name="index"/>, which is after those added before.</summary>
+        public void Add(int index, ReadOnlySpan<byte> bytes)
+        {
+            if (File() is { } shared)
+            {
+                Flush();
+                shared.Append(bytes);
+            }
+            else
+            {
+                int chunk = _indices.Count % ChunksPerBlock;
+                if (chunk == 0) _blocks.Add(NewBlock(ChunksPerBlock));
+                bytes.CopyTo(_blocks[^1].AsSpan(chunk * ChunkSize, ChunkSize));
+            }
+            _indices.Add(index);
+        }
+
+        public SnapshotMemory Build()
+        {
+            if (_shared is null) return new(size, [.. _indices], [.. _blocks]);
+            Flush();
+            _shared.Finish();
+            return new(size, [.. _indices], _shared);
+        }
+
+        /// <summary>Lets go of what was kept (the copy failed).</summary>
+        public void Abandon() => _shared?.Dispose();
+
+        // The file, made with the first chunk, or null: the chunks go to arrays
+        private SnapshotMemoryFile? File()
+        {
+            if (_shared is null && !_arrays && (_shared = NewMemoryFile(1)) is null) _arrays = true;
+            return _shared;
+        }
+
+        private void Flush()
+        {
+            if (_run == 0) return;
+            _shared!.Append(new ReadOnlySpan<byte>(_runAt, _run));
+            _run = 0;
+        }
     }
 
     /// <summary>Reads guest memory at <paramref name="address"/> from the snapshot (for tests and tools).</summary>
@@ -465,58 +612,72 @@ public sealed partial class SnapshotMemory
     {
         long size = (long)memory.Size;
         long pages = Math.Min(Math.Min(freeBits, size / Page), (long)free.Length * 8);
-        var kept = new Builder();
+        var kept = new Builder(size);
         long freePages = 0;
         byte* p = memory.Pointer;
-        for (long c = 0, count = size / ChunkSize; c < count; c++)
+        byte[]? partial = null; // (a chunk that has free pages, put together without them)
+        try
         {
-            var source = new ReadOnlySpan<byte>(p + c * ChunkSize, ChunkSize);
-            // The chunk's 16 pages are two bytes of the map
-            int freeMask = 0;
-            long first = c * PagesPerChunk;
-            if (first < pages)
+            for (long c = 0, count = size / ChunkSize; c < count; c++)
             {
-                int at = (int)(first >> 3);
-                freeMask = free[at] | (at + 1 < free.Length ? free[at + 1] << 8 : 0);
-                if (pages - first < PagesPerChunk) freeMask &= (1 << (int)(pages - first)) - 1;
-                freePages += int.PopCount(freeMask);
-            }
-            if (freeMask == 0xFFFF) continue;
-            if (freeMask == 0)
-            {
-                if (source.IndexOfAnyExcept((byte)0) < 0) continue;
-                source.CopyTo(kept.Add((int)c));
-                continue;
-            }
-            Span<byte> copy = default;
-            for (int pg = 0; pg < PagesPerChunk; pg++)
-            {
-                if ((freeMask & (1 << pg)) != 0) continue;
-                var page = source.Slice(pg * Page, Page);
-                if (page.IndexOfAnyExcept((byte)0) < 0) continue;
-                if (copy.IsEmpty)
+                var source = new ReadOnlySpan<byte>(p + c * ChunkSize, ChunkSize);
+                // The chunk's 16 pages are two bytes of the map
+                int freeMask = 0;
+                long first = c * PagesPerChunk;
+                if (first < pages)
                 {
-                    copy = kept.Add((int)c);
-                    copy.Clear();
+                    int at = (int)(first >> 3);
+                    freeMask = free[at] | (at + 1 < free.Length ? free[at + 1] << 8 : 0);
+                    if (pages - first < PagesPerChunk) freeMask &= (1 << (int)(pages - first)) - 1;
+                    freePages += int.PopCount(freeMask);
                 }
-                page.CopyTo(copy[(pg * Page)..]);
+                if (freeMask == 0xFFFF) continue;
+                if (freeMask == 0)
+                {
+                    if (source.IndexOfAnyExcept((byte)0) < 0) continue;
+                    kept.AddInPlace((int)c, p + c * ChunkSize);
+                    continue;
+                }
+                bool any = false;
+                for (int pg = 0; pg < PagesPerChunk; pg++)
+                {
+                    if ((freeMask & (1 << pg)) != 0) continue;
+                    var page = source.Slice(pg * Page, Page);
+                    if (page.IndexOfAnyExcept((byte)0) < 0) continue;
+                    if (!any)
+                    {
+                        partial ??= new byte[ChunkSize];
+                        Array.Clear(partial);
+                        any = true;
+                    }
+                    page.CopyTo(partial.AsSpan(pg * Page));
+                }
+                if (any) kept.Add((int)c, partial);
             }
+            freeBytes = freePages * Page;
+            return kept.Build();
         }
-        freeBytes = freePages * Page;
-        return kept.Build(size);
+        catch
+        {
+            kept.Abandon();
+            throw;
+        }
     }
 
-    // RULIDOT_SNAPSHOT_MAP=0: a snapshot file's chunks are read into the guest's memory, not mapped into it
+    // RULIDOT_SNAPSHOT_MAP=0: a snapshot file's chunks are read into the guest's memory, not mapped into it, and those
+    // of a snapshot in memory are in arrays, copied
     private static readonly bool s_map = Environment.GetEnvironmentVariable("RULIDOT_SNAPSHOT_MAP") != "0";
 
     /// <summary>
     /// Puts the snapshot into a fresh instance's memory of the same size: the chunks kept, and zero in the others
     /// below <paramref name="dirtyEnd"/>, the end of what instantiation may have written (the kernel image's
     /// <c>_end</c>); the memory above it is still zero, and untouched pages stay uncommitted. Chunks that are in
-    /// a file are mapped from it where that can be (Linux, a guarded memory), copy on write, and else read from
-    /// it into their places; chunks in arrays are copied.
+    /// a file, a snapshot file or an anonymous file in memory, are mapped from it where that can be (Linux, a
+    /// guarded memory), copy on write, and else read from it into their places; chunks in arrays are copied. Returns
+    /// whether all of them were mapped (<see cref="Mapped"/>): where they were not, the pages that the restore put in the
+    /// memory itself are told by <see cref="IsRestoredPage"/>.
     /// </summary>
-    internal unsafe void RestoreInto(LinearMemory memory, long dirtyEnd)
+    internal unsafe bool RestoreInto(LinearMemory memory, long dirtyEnd)
     {
         if ((long)memory.Size != Size) throw new InvalidOperationException($"the memory is {memory.Size} bytes, the snapshot's {Size}");
         byte* p = memory.Pointer;
@@ -545,11 +706,11 @@ public sealed partial class SnapshotMemory
             if (mapped)
             {
                 Mapped = true;
-                return;
+                return true;
             }
             // (what could not be mapped is read, from the first run that was refused on: what is mapped stays)
             ReadChunks(p, from, _indices.Length);
-            return;
+            return false;
         }
         // The chunks are apart from one another and each is written once: several threads copy them, a share of
         // the chunks each (most of a copy's time is the system giving the memory its pages, which it does for the
@@ -558,10 +719,25 @@ public sealed partial class SnapshotMemory
         int share = (_indices.Length + Math.Max(1, threads) - 1) / Math.Max(1, threads);
         nint memoryBase = (nint)p;
         Shares.Run(threads, t => ReadChunks((byte*)memoryBase, t * share, Math.Min(_indices.Length, (t + 1) * share)));
+        return false;
     }
 
     /// <summary>Whether the last restore mapped the chunks from the snapshot's file (for tests and a trace).</summary>
     internal bool Mapped { get; private set; }
+
+    /// <summary>
+    /// Whether a restore that read or copied the chunks into the memory, rather than mapped them
+    /// (<see cref="RestoreInto"/> with the same <paramref name="dirtyEnd"/>), put the system's page at
+    /// <paramref name="offset"/> there itself, before the guest ran: a page of a chunk kept, which it wrote, or one below
+    /// the dirty end, which it read through (and cleared where instantiation had written it). Such a page is no write
+    /// of the guest's (<see cref="KernelHost.GetWrittenMemoryPages"/>). A page of the system's is of one chunk: none is
+    /// larger (<see cref="FileAlignment"/>).
+    /// </summary>
+    internal bool IsRestoredPage(long offset, long dirtyEnd)
+    {
+        long chunk = offset / ChunkSize;
+        return chunk < (dirtyEnd + ChunkSize - 1) / ChunkSize || (chunk <= int.MaxValue && Array.BinarySearch(_indices, (int)chunk) >= 0);
+    }
 
     // (a thread for at least 4 MiB)
     private const int ParallelChunks = 64;
@@ -647,6 +823,10 @@ public sealed record DeviceSnapshots
     public ShmSnapshot? Shm { get; init; }
     /// <summary>The virtio balloon of free page reporting, or null when the machine did not offer it.</summary>
     public BalloonSnapshot? Balloon { get; init; }
+    /// <summary>The sound card's playback stream (kwsnd), or null when the machine had no sound card.</summary>
+    public SoundSnapshot? Sound { get; init; }
+    /// <summary>The sound card's capture stream, or null when the machine's card had none.</summary>
+    public SoundSnapshot? SoundIn { get; init; }
 
     internal void Write(Utf8JsonWriter json)
     {
@@ -735,7 +915,46 @@ public sealed record DeviceSnapshots
             json.WriteEndArray();
             json.WriteEndObject();
         }
+        // (upstream's shape: null where the kernel had not probed the card, else {"state": {...}})
+        if (Sound is { } sound) WriteSound(json, "sound", sound);
+        if (SoundIn is { } soundIn) WriteSound(json, "soundIn", soundIn);
         json.WriteEndObject();
+    }
+
+    private static void WriteSound(Utf8JsonWriter json, string name, SoundSnapshot sound)
+    {
+        json.WritePropertyName(name);
+        if (!sound.Probed)
+        {
+            json.WriteNullValue();
+            return;
+        }
+        json.WriteStartObject();
+        json.WriteStartObject("state");
+        json.WriteBoolean("open", sound.State.Open);
+        json.WriteBoolean("playing", sound.State.Running);
+        json.WritePropertyName("format");
+        if (sound.State.Format is { } f)
+        {
+            json.WriteStartObject();
+            json.WriteNumber("rate", f.Rate);
+            json.WriteNumber("channels", f.Channels);
+            json.WriteNumber("format", (int)f.Sample);
+            json.WriteNumber("frameBytes", f.FrameBytes);
+            json.WriteEndObject();
+        }
+        else json.WriteNullValue();
+        json.WriteEndObject();
+        json.WriteEndObject();
+    }
+
+    private static SoundSnapshot ReadSound(JsonElement e)
+    {
+        if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty("state", out var s)) return new SoundSnapshot(false, SoundState.Closed);
+        SoundFormat? format = s.TryGetProperty("format", out var f) && f.ValueKind == JsonValueKind.Object
+            ? new SoundFormat(f.GetProperty("rate").GetInt32(), f.GetProperty("channels").GetInt32(), (SoundSampleFormat)f.GetProperty("format").GetInt32())
+            : null;
+        return new SoundSnapshot(true, new SoundState(s.GetProperty("open").GetBoolean(), s.GetProperty("playing").GetBoolean(), format));
     }
 
     internal static DeviceSnapshots Read(JsonElement d)
@@ -784,18 +1003,27 @@ public sealed record DeviceSnapshots
                     q.GetProperty("desc").GetUInt64(), q.GetProperty("avail").GetUInt64(), q.GetProperty("used").GetUInt64(), q.GetProperty("lastAvail").GetUInt16()))]),
                 b.GetProperty("actual").GetUInt32());
         }
-        return new DeviceSnapshots { Vsock = vsock, Network = network, Shm = shm, Balloon = balloon };
+        return new DeviceSnapshots
+        {
+            Vsock = vsock,
+            Network = network,
+            Shm = shm,
+            Balloon = balloon,
+            Sound = d.TryGetProperty("sound", out var sound) ? ReadSound(sound) : null,
+            SoundIn = d.TryGetProperty("soundIn", out var soundIn) ? ReadSound(soundIn) : null,
+        };
     }
 
     /// <summary>
     /// Why a machine with these devices configured (<paramref name="vsock"/>, <paramref name="network"/> with the MAC
-    /// <paramref name="mac"/>, <paramref name="shm"/>, the balloon of free page reporting <paramref name="balloon"/>)
-    /// cannot resume a snapshot with these, or null if it can: the restored kernel has exactly the drivers it had.
+    /// <paramref name="mac"/>, <paramref name="shm"/>, the balloon of free page reporting <paramref name="balloon"/>, a
+    /// sound card <paramref name="sound"/> with capture <paramref name="soundIn"/>) cannot resume a snapshot with
+    /// these, or null if it can: the restored kernel has exactly the drivers it had.
     /// </summary>
-    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon = false)
+    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon = false, bool sound = false, bool soundIn = false)
     {
         foreach (var (kind, had, present) in (ReadOnlySpan<(string, bool, bool)>)[("vsock", Vsock is not null, vsock), ("network", Network is not null, network), ("shm", Shm is not null, shm),
-            ("free page reporting (virtio balloon)", Balloon is not null, balloon)])
+            ("free page reporting (virtio balloon)", Balloon is not null, balloon), ("sound", Sound is not null, sound), ("sound capture", SoundIn is not null, soundIn)])
         {
             if (had && !present) return $"the snapshot has a {kind} device, which this machine is not given";
             if (!had && present) return $"the snapshot has no {kind} device, but this machine is given one";
@@ -804,6 +1032,9 @@ public sealed record DeviceSnapshots
         return null;
     }
 }
+
+/// <summary>A stream of the sound card in a snapshot (kwsnd): whether the kernel had probed the card, and the stream's state.</summary>
+public sealed record SoundSnapshot(bool Probed, SoundState State);
 
 /// <summary>The virtio balloon of free page reporting in a snapshot: its transport, and the size its driver said it has.</summary>
 public sealed record BalloonSnapshot(VirtioDeviceSnapshot Transport, uint Actual);

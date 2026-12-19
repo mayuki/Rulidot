@@ -50,7 +50,7 @@
 | `samples/Rulidot.Samples.FileSystems` | Managed file system examples (in-memory tree with live log, directory cache, inter-VM wormhole) |
 | `kernel/` | `unkernel.wasm`, saved CIL (`unkernel.cil.dll`, `unkernel.smp.cil.dll`), `cpu/`, `patches/`, `SOURCE.md`, `COPYING` |
 | `upstream/manifest.json` | Pinned upstream `unkernel` commit, release version, and SHA-256 hashes |
-| `eng/` | Tool/packaging targets, `pack.sh`, `publish-binary.sh`, kernel build/update scripts, `build-docker-cli.sh`, `a64x` CPU harness, `cpu-bench` (BenchmarkDotNet micro-benchmarks of the CPU engine's own work), `start-bench.cs`, and `LinkedKernel.targets` (the kernel linked into the CLIs' Native AOT executables), `pack-native-tool.sh` |
+| `eng/` | Tool/packaging targets, `pack.sh`, `publish-binary.sh`, kernel build/update scripts, `build-docker-cli.sh`, `a64x` CPU harness, `cpu-bench` (BenchmarkDotNet micro-benchmarks of the CPU engine's own work), `start-bench.cs`, and `LinkedKernel.targets` (the kernel linked into the CLIs' Native AOT executables, compiled with the profile `aot-pgo.mibc`, which `aot-pgo.cs` makes), `pack-native-tool.sh` |
 
 ## Running Tests
 
@@ -81,6 +81,12 @@ eng/update-kernel.sh
 
 # Windows PowerShell
 eng/update-kernel.ps1
+```
+
+The script saves them on the .NET runtime of the projects' `TargetFramework` (.NET 10), whose `System.Private.CoreLib` they reference, and checks it with `eng/kernel-runtime.cs`, a file-based app of that `TargetFramework` that `dotnet run` starts as it starts the CLI that saves them: before anything is saved, that it runs on that .NET, and once they are saved (into a temporary directory), that they reference its `System.Private.CoreLib`; nothing is put into `kernel/` otherwise. Install that runtime beside the SDK, whichever SDK it is. The script then makes the profile that the Native AOT executables (`-p:RulidotAot=true`: what a release builds of `rulidot` and `rulic`) are compiled with again (`eng/aot-pgo.mibc`, static PGO; see [Architecture](architecture.md), The profile of the linked kernel), about a minute more: it is of the code it was counted on, and so of the assemblies just saved. Commit it with them. It installs `dotnet-pgo` from the .NET team's public feed once, under `artifacts/aot-pgo` (tried on Linux x64). When only the host's code has changed much, make the profile alone:
+
+```bash
+dotnet run --file eng/aot-pgo.cs -c Release
 ```
 
 To rebuild `kernel/unkernel.wasm` from upstream `unkernel` + `kernel/patches/` + `kernel/cpu/kw_emu.c` (Linux), run `eng/build-kernel.sh`. See [kernel/SOURCE.md](../kernel/SOURCE.md) for full details.
@@ -120,6 +126,8 @@ eng/pack-native-tool.sh linux-x64 artifacts/packages -p:Version=0.1.0
 A plain `dotnet publish -p:PublishAot=true src/Rulidot.Containers.Cli` (with or without `-r`) links the kernel in as well: a Native AOT process can neither load nor compile a kernel, so a `rulic` or `rulidot` without it would run no machine, and a bundle made of it none either (`rulic bundle` refuses such a `rulic`).
 
 The RIDs are `linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` and `win-arm64` (`RulidotAotRuntimeIdentifiers`). `dotnet tool install` (.NET SDK 10+) picks the package of the machine's RID and falls back to `<id>.any` (framework-dependent, with the kernel as files) elsewhere, e.g. `osx-x64`, where the CPU engine makes no machine code and needs the runtime's JIT. `RULIDOT_AOT=false eng/pack.sh` packs the tools as one framework-dependent package each, as before.
+
+They are compiled with a profile of what the kernel, its CPU engine and the host do (`eng/aot-pgo.mibc`, static PGO, which `eng/update-kernel` makes again with the kernel's saved assemblies; `-p:RulidotAotPgo=false` leaves it out): process starts and system calls take a tenth to a quarter less time with it. It is made on Linux x64 and serves every RID.
 
 What the executables cannot do: one machine of each kernel (UP, SMP) at a time per process (`rulic` runs each container in a helper process anyway), only the linked kernel (no `--precompile`, no `--kernel` of another build), and no `--cpu-engine il`. The x64 executables are built for x86-64-v3 (AVX2, BMI1, LZCNT) and do not start on older CPUs, and the Linux ones for glibc: a musl system (Alpine) gets the `linux-x64`/`linux-arm64` package by the RID graph, which does not start there (no musl package yet).
 

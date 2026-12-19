@@ -1,14 +1,13 @@
-using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
+using Rulidot.Host;
 
 namespace Rulidot.Containers.Store;
 
 /// <summary>
 /// A JSON file of the store that the engine's processes share: read without a lock (it is replaced whole, never
 /// written in place), changed under a lock file next to it (<c>NAME.lock</c>, held open with no sharing, which other
-/// processes cannot open meanwhile).
+/// processes cannot open meanwhile). Its type reads and writes its JSON (<see cref="IJsonValue{TSelf}"/>).
 /// </summary>
-internal sealed class StoreFile<T>(string path, JsonTypeInfo<T> type) where T : class, new()
+internal sealed class StoreFile<T>(string path) where T : class, IJsonValue<T>, new()
 {
     private readonly SemaphoreSlim _local = new(1, 1);
 
@@ -20,8 +19,13 @@ internal sealed class StoreFile<T>(string path, JsonTypeInfo<T> type) where T : 
         {
             try
             {
-                using var stream = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                return JsonSerializer.Deserialize(stream, type) ?? new T();
+                byte[] json;
+                using (var stream = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 0))
+                {
+                    json = new byte[stream.Length];
+                    stream.ReadExactly(json);
+                }
+                return Utf8Json.Parse<T>(json) ?? new T();
             }
             catch (FileNotFoundException)
             {
@@ -62,8 +66,10 @@ internal sealed class StoreFile<T>(string path, JsonTypeInfo<T> type) where T : 
         string temp = $"{Path}.{Guid.NewGuid():N}.tmp";
         try
         {
-            await using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                await JsonSerializer.SerializeAsync(stream, value, type, cancellationToken);
+            // (a few KiB, written at once, as the file is read)
+            byte[] json = Utf8Json.ToUtf8Bytes(value, indented: true);
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0))
+                stream.Write(json);
             for (int attempt = 0; ; attempt++)
             {
                 try

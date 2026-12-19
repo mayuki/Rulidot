@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using Rulidot.Runtime.Execution;
 
@@ -192,7 +191,7 @@ internal sealed class WasiHost
 
     private int RandomGet(int buf, int len)
     {
-        RandomNumberGenerator.Fill(Mem.GetSpan((uint)buf, len));
+        HostRandom.Fill(Mem.GetSpan((uint)buf, len));
         return ErrnoSuccess;
     }
 
@@ -311,12 +310,11 @@ internal sealed class WasiHost
 
     private readonly record struct Subscription(ulong UserData, byte Tag, int Clock, long Deadline, int Fd);
 
-    private List<Subscription> ReadSubscriptions(uint inp, uint n)
+    private void ReadSubscriptions(uint inp, Span<Subscription> subs)
     {
-        var subs = new List<Subscription>((int)n);
-        for (uint i = 0; i < n; i++)
+        for (int i = 0; i < subs.Length; i++)
         {
-            uint b = inp + 48 * i;
+            uint b = inp + 48 * (uint)i;
             ulong userdata = Mem.ReadU64(b);
             byte tag = Mem.ReadU8(b + 8);
             if (tag == EventTypeClock)
@@ -325,14 +323,13 @@ internal sealed class WasiHost
                 long timeout = (long)Mem.ReadU64(b + 24);
                 bool abs = (Mem.ReadU16(b + 40) & SubclockAbstime) != 0;
                 long deadline = abs ? timeout : SaturatingAdd(ClockNs(clock), timeout);
-                subs.Add(new Subscription(userdata, tag, clock, deadline, -1));
+                subs[i] = new Subscription(userdata, tag, clock, deadline, -1);
             }
             else
             {
-                subs.Add(new Subscription(userdata, tag, 0, 0, (int)Mem.ReadU32(b + 16)));
+                subs[i] = new Subscription(userdata, tag, 0, 0, (int)Mem.ReadU32(b + 16));
             }
         }
-        return subs;
     }
 
     private static long SaturatingAdd(long a, long b)
@@ -343,19 +340,19 @@ internal sealed class WasiHost
 
     private readonly record struct PollEvent(ulong UserData, byte Type, ushort Error, ulong NBytes);
 
-    private List<PollEvent> Ready(List<Subscription> subs)
+    private ReadOnlySpan<PollEvent> Ready(ReadOnlySpan<Subscription> subs, Span<PollEvent> events)
     {
-        var events = new List<PollEvent>();
+        int count = 0;
         foreach (var s in subs)
         {
             if (s.Tag == EventTypeClock)
             {
-                if (ClockNs(s.Clock) >= s.Deadline) events.Add(new PollEvent(s.UserData, s.Tag, 0, 0));
+                if (ClockNs(s.Clock) >= s.Deadline) events[count++] = new PollEvent(s.UserData, s.Tag, 0, 0);
                 continue;
             }
             if (!_fds.TryGetValue(s.Fd, out var f) || f is DirFd)
             {
-                events.Add(new PollEvent(s.UserData, s.Tag, ErrnoBadf, 0));
+                events[count++] = new PollEvent(s.UserData, s.Tag, ErrnoBadf, 0);
             }
             else if (s.Tag == EventTypeFdRead)
             {
@@ -363,32 +360,32 @@ internal sealed class WasiHost
                 {
                     int q = _k.ConsoleInputQueued;
                     if (q == 0) continue;
-                    events.Add(new PollEvent(s.UserData, s.Tag, 0, (ulong)q));
+                    events[count++] = new PollEvent(s.UserData, s.Tag, 0, (ulong)q);
                 }
                 else if (f is FileFd file)
                 {
-                    events.Add(new PollEvent(s.UserData, s.Tag, 0, (ulong)(file.Data.Length - file.Position)));
+                    events[count++] = new PollEvent(s.UserData, s.Tag, 0, (ulong)(file.Data.Length - file.Position));
                 }
                 else
                 {
-                    events.Add(new PollEvent(s.UserData, s.Tag, ErrnoBadf, 0));
+                    events[count++] = new PollEvent(s.UserData, s.Tag, ErrnoBadf, 0);
                 }
             }
             else if (s.Tag != EventTypeFdWrite || f is StdinFd)
             {
-                events.Add(new PollEvent(s.UserData, s.Tag, ErrnoBadf, 0));
+                events[count++] = new PollEvent(s.UserData, s.Tag, ErrnoBadf, 0);
             }
             else
             {
-                events.Add(new PollEvent(s.UserData, s.Tag, 0, 0));
+                events[count++] = new PollEvent(s.UserData, s.Tag, 0, 0);
             }
         }
-        return events;
+        return events[..count];
     }
 
-    private void WriteEvents(uint outp, uint nevents, List<PollEvent> events)
+    private void WriteEvents(uint outp, uint nevents, ReadOnlySpan<PollEvent> events)
     {
-        for (int i = 0; i < events.Count; i++)
+        for (int i = 0; i < events.Length; i++)
         {
             uint b = outp + 32 * (uint)i;
             var ev = events[i];
@@ -398,17 +395,21 @@ internal sealed class WasiHost
             Mem.WriteU8(b + 10, ev.Type);
             Mem.WriteU64(b + 16, ev.NBytes);
         }
-        Mem.WriteU32(nevents, (uint)events.Count);
+        Mem.WriteU32(nevents, (uint)events.Length);
     }
 
     // Nothing is ready: park the kernel thread until a host event or the timeout.
     private int PollOneoff(int inp, int outp, int nsubs, int nevents)
     {
         _k.ThrowIfExited();
-        if (nsubs == 0) return ErrnoInval;
-        var subs = ReadSubscriptions((uint)inp, (uint)nsubs);
-        var now = Ready(subs);
-        if (now.Count > 0)
+        if (nsubs <= 0) return ErrnoInval;
+        // Between incoming packets the guest usually polls just stdin and a timer.
+        // Each subscription can produce at most one event, even when we check again after an IRQ.
+        Span<Subscription> subs = nsubs <= 8 ? stackalloc Subscription[nsubs] : new Subscription[nsubs];
+        Span<PollEvent> events = nsubs <= 8 ? stackalloc PollEvent[nsubs] : new PollEvent[nsubs];
+        ReadSubscriptions((uint)inp, subs);
+        var now = Ready(subs, events);
+        if (!now.IsEmpty)
         {
             WriteEvents((uint)outp, (uint)nevents, now);
             return ErrnoSuccess;
@@ -416,7 +417,7 @@ internal sealed class WasiHost
         // Do not wait if a host event arrived (returning no events is fine)
         if (_k.DeliverPendingIrqs())
         {
-            WriteEvents((uint)outp, (uint)nevents, Ready(subs));
+            WriteEvents((uint)outp, (uint)nevents, Ready(subs, events));
             return ErrnoSuccess;
         }
 
@@ -427,7 +428,7 @@ internal sealed class WasiHost
         _k.Idle(waitNs);
         _k.ThrowIfExited();
         _k.DeliverPendingIrqs();
-        WriteEvents((uint)outp, (uint)nevents, Ready(subs));
+        WriteEvents((uint)outp, (uint)nevents, Ready(subs, events));
         return ErrnoSuccess;
     }
 

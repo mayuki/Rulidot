@@ -93,9 +93,11 @@ internal static class TestModule
     private static void VerifySaved(WasmModule module, bool guarded)
     {
         var compiled = CompileSaved(module, out var context, guarded);
-        // (the state class's instance methods too: the exports of code that takes its state as an object)
+        // (the state class's instance methods too: the exports of code that takes its state as an object; and the
+        // binding's, and the import stubs' if the module has any)
         const BindingFlags flags = BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;
-        foreach (var type in compiled.FunctionClasses.Prepend(compiled.StateType))
+        Type[] generated = [compiled.StateType, compiled.Binding.GetType(), .. compiled.StateType.Assembly.GetType("Wasm.Stub") is { } stubs ? [stubs] : Type.EmptyTypes];
+        foreach (var type in compiled.FunctionClasses.Concat(generated))
             foreach (var method in type.GetMethods(flags))
                 RuntimeHelpers.PrepareMethod(method.MethodHandle); // throws InvalidProgramException on bad IL or tokens
         context.Unload();

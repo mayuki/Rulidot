@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 
@@ -5,7 +6,7 @@ namespace Rulidot;
 
 /// <summary>
 /// Forwards TCP connections from a host port to a port on the guest's 127.0.0.1 (<see cref="LinuxMachine.ForwardPort"/>),
-/// through the guest's kwtty server over vsock. Half-closes pass through in both directions.
+/// over vsock. Half-closes pass through in both directions.
 /// </summary>
 public sealed class PortForward : IDisposable
 {
@@ -62,28 +63,55 @@ public sealed class PortForward : IDisposable
             }
             await using (guest.ConfigureAwait(false))
             {
-                var socket = client.Client;
-                var toGuest = CopyAsync(client.GetStream(), guest, guest.ShutdownSend);
-                var toHost = CopyAsync(guest, client.GetStream(), () => socket.Shutdown(SocketShutdown.Send));
-                try
-                {
-                    await Task.WhenAll(toGuest, toHost).ConfigureAwait(false);
-                }
-                catch (Exception)
-                {
-                    // One side reset: dropping both ends resets the other
-                }
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                var network = client.GetStream();
+                await Task.WhenAll(CopyAsync(network, guest, guest.ShutdownSend, stop),
+                    CopyAsync(guest, network, () => client.Client.Shutdown(SocketShutdown.Send), stop)).ConfigureAwait(false);
             }
         }
     }
 
-    private async Task CopyAsync(Stream from, Stream to, Action shutdown)
+    private static async Task CopyAsync(Stream from, Stream to, Action shutdown, CancellationTokenSource stop)
     {
-        var buffer = new byte[64 * 1024];
-        int n;
-        while ((n = await from.ReadAsync(buffer, _cts.Token).ConfigureAwait(false)) > 0)
-            await to.WriteAsync(buffer.AsMemory(0, n), _cts.Token).ConfigureAwait(false);
-        shutdown();
+        const int bufferSize = 16 * 1024;
+        var ct = stop.Token;
+        try
+        {
+            while (true)
+            {
+                int size = bufferSize;
+                if (from is GuestSocket guest)
+                {
+                    size = Math.Min(bufferSize, await guest.WaitForDataAsync(ct).ConfigureAwait(false));
+                    if (size == 0) break;
+                }
+                else
+                {
+                    // A zero-byte NetworkStream read waits for readability. Only the next read can tell EOF.
+                    await from.ReadAsync(Memory<byte>.Empty, ct).ConfigureAwait(false);
+                }
+
+                byte[] buffer = ArrayPool<byte>.Shared.Rent(size);
+                int n = buffer.Length; // Clear the whole buffer if the read throws.
+                try
+                {
+                    n = await from.ReadAsync(buffer, ct).ConfigureAwait(false);
+                    if (n == 0) break;
+                    await to.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    buffer.AsSpan(0, n).Clear();
+                    ArrayPool<byte>.Shared.Return(buffer);
+                }
+            }
+            shutdown();
+        }
+        catch (Exception)
+        {
+            // A reset must also release the opposite pump, which may be waiting on an idle socket.
+            stop.Cancel();
+        }
     }
 
     /// <summary>Stops listening and drops the forwarded connections.</summary>

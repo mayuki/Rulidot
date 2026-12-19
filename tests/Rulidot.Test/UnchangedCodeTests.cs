@@ -47,9 +47,9 @@ public class UnchangedCodeTests
         Assert.SkipUnless((OperatingSystem.IsMacOS() || OperatingSystem.IsWindows()) && RuntimeInformation.ProcessArchitecture == Architecture.Arm64, "the guest's code runs unchanged on macOS on Apple silicon and on Windows on Arm");
         var unchanged = await RunAsync(o => o with { Hypervisor = GuestCpuHypervisor.Auto, HypervisorMode = mode, Cpus = cpus });
         Assert.SkipUnless(unchanged.Runner.Contains("unchanged in a virtual machine"), $"this process can have no virtual machine: {unchanged.Runner}");
-        Assert.SkipWhen(OperatingSystem.IsWindows() && unchanged.Cpu["blocks"] != 0, "another machine of this process had the virtual machine");
-        // Nothing is made of the guest's code, and next to nothing is interpreted
-        Assert.Equal(0, unchanged.Cpu["blocks"]);
+        Assert.SkipWhen(OperatingSystem.IsWindows() && unchanged.Cpu["unchangedCpus"] == 0, "another machine of this process had the virtual machine");
+        // Nothing is made of the guest's code (but for stretches on the engine's), and next to nothing is interpreted
+        if (BootedMachine.MakesNoBlocks(unchanged.Runner)) Assert.Equal(0, unchanged.Cpu["blocks"]);
         Assert.True(unchanged.Cpu["instructionsInBlocks"] > 50_000_000, $"only {unchanged.Cpu["instructionsInBlocks"]:N0} ns of the guest's code");
         Assert.True(unchanged.Cpu["instructionsInterpreted"] * 10 < unchanged.Cpu["instructionsInBlocks"], $"{unchanged.Cpu["instructionsInterpreted"]:N0} instructions were interpreted");
 

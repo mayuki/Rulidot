@@ -112,8 +112,11 @@ public sealed unsafe partial class KernelCpu : IDisposable
     /// "latency", the virtual processor stays in the machine on a thread of its own, and the two hand calls and
     /// faults to each other through memory without exits, which takes a core of the host's beside the kernel's
     /// while the guest runs; "efficiency", every way out of the engine's code and every page fault is an exit, of
-    /// microseconds each, and no core waits (on macOS: each side sleeps while the other works). Null: what
-    /// RULIDOT_HYPERVISOR_MODE says, or "latency".
+    /// microseconds each, and no core waits (on macOS: a thread that runs the guest's code runs a virtual processor of
+    /// its own, as far as the process has them, and each side sleeps while the other works where it has none; and, on
+    /// macOS and on Windows on Arm, the stretches between the kernel's calls run on the engine's own code, with no
+    /// exit at all, RULIDOT_CPU_HVF_STRETCH and RULIDOT_CPU_WHP_STRETCH).
+    /// Null: what RULIDOT_HYPERVISOR_MODE says, or "latency".
     /// </param>
     public KernelCpu(bool severalCpus = false, string? engine = null, object? shared = null, int cpus = 1, string? hypervisor = null, string? hypervisorMode = null)
     {
@@ -289,8 +292,12 @@ public sealed unsafe partial class KernelCpu : IDisposable
             + (_options.Hypervisor ? $" in a virtual machine of {GuestCpu.Hypervisor.PlatformName} ({HypervisorMode})" : ""),
     };
 
+    // (the efficiency mode on macOS and on Windows on Arm: the stretches between the kernel's calls on the engine's own code, CpuEngine.Unchanged.cs)
+    private string Stretches => CpuEngine.StretchMost > 0 && CpuEngine.CanStretch(_options) ? $", and stretches of up to {CpuEngine.StretchMost:N0} instructions on the engine's code" : "";
+
     /// <summary>How the engine and the virtual machine hand work to each other (the constructor's hypervisorMode).</summary>
-    private string HypervisorMode => RunsUnchanged && AppleHypervisor.IsHost ? (_options.HypervisorEfficiency ? "efficiency: each side sleeps while the other works" : "latency: without exits")
+    private string HypervisorMode => RunsUnchanged && AppleHypervisor.IsHost ? (_options.HypervisorEfficiency ? (AppleProcessor.LanesOn ? "efficiency: with exits, a virtual processor for each thread" : "efficiency: each side sleeps while the other works") + Stretches : "latency: without exits")
+        : RunsUnchanged && Arm64Machine.IsHost ? (_options.HypervisorEfficiency ? "efficiency: with exits" + Stretches : "latency: without exits")
         : _options.HypervisorEfficiency ? $"efficiency: with exits{(GuestCpu.Hypervisor.ProcessorPerThread ? ", a virtual processor for each thread" : "")}"
         : "latency: without exits";
 
@@ -347,6 +354,9 @@ public sealed unsafe partial class KernelCpu : IDisposable
                 ["handBacks"] = e.HandBacks,
                 ["addressSpaceChanges"] = e.Switches,
                 ["entriesBroughtBack"] = e.BroughtBack,
+                // (the CPUs that have a virtual machine for the guest's code: with RULIDOT_HYPERVISOR=auto one may have
+                // none, where another machine of the process has the host's one)
+                ["unchangedCpus"] = RunsUnchanged ? _cores.Count(core => core.Engine.RunsUnchanged) : 0,
             };
             // (RULIDOT_CPU_SYSCALLS=1: "systemCalls", and "systemCall113" for each number that was called)
             if (SystemCalls is { } calls)

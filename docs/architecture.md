@@ -93,6 +93,16 @@ WACS and the other existing compilers were not evaluated. They remain candidates
   are then methods of an object per instance, which the type's `Open()` gives. The SMP kernel is compiled so (see
   Several CPUs); the UP kernel, of which a machine has one instance, keeps the static fields, which are faster.
 - `Wasm.F{n}`: the Wasm functions as static methods, 2,048 per class. Method names come from the name section, so stack traces show kernel function names.
+- `Wasm.Binding`: the generated code's `WasmBinding`, which does what instantiation and a host ask of the code with
+  the state's fields and the functions' methods themselves: it makes the state object, sets the memory, an import
+  (a switch on its index, with the delegate checked to be of its type), a global (boxed), the table and the
+  passive data, fills the table's entry points, calls the start function, makes an export's delegate (`ldftn` and
+  the delegate's constructor) and clears the state for another instance. `WasmCompiler.Load` makes one, and
+  nothing of the generated types is looked up by name: by reflection, finding a field among a hundred by its name
+  and setting it, or invoking a method, was tens of microseconds each, compiled ahead of time above all, and most of
+  a kernel's instantiation (4 to 5 ms). `Wasm.Stub` is the class of the stubs for imports that a host does not
+  serve (`WasmImports.AddTrap`, `AddConstant`): an object holds the trap's message or the constant, and the class has
+  a method of each kind per delegate type, which the binding makes the import's delegate of.
 - The Wasm operand stack maps onto the CIL evaluation stack. Values are spilled to temporary locals only when a branch must drop extra operands.
 - Memory accesses, checked (`WasmCompilerOptions.GuardedMemory` off, the compiler's default): they compute
   `ea = (ulong)(uint)addr + offset`, compare it with `MemLimitN` and trap when out of bounds; nothing wraps around.
@@ -352,6 +362,19 @@ Upstream suspends and resumes a Wasm stack per Linux task with JSPI. Rulidot fol
 - The thread of a dead task (or of a dropped stack) does not end: it waits for the next new task, up to 16 of them
   (`TaskSwitcher.MaxIdleThreads`). A loop of `fork` and `exec` otherwise starts a thread per process: a stack to map
   and unmap, and the runtime's set-up for a thread.
+- Nor does a machine's thread end with the machine (`TaskThreadPool`): one that its machine lets go of (it has 16
+  idle already, or it has stopped) waits for the next machine of the process, by its stack size, the last to come
+  first out, at most 64 of a size and for 30 s at most. A thread is given its next work with nothing of its last
+  machine's: the switcher clears what it keeps of a thread, and the thread allows itself the processors it may run
+  on again (a placed wake-up allows it one) before it leaves. A restore starts every task of the snapshot afresh at
+  once, so the host starts the threads it will want ahead, on a thread of its own, while it makes the machine
+  (`KernelHost.PrepareRestore`: one for each CPU, and one for each task the snapshot had parked, its header's
+  `tasks`, and four for a first program; a container's helper when its template is read). The threads of a machine
+  whose CPU may run the guest's code in a virtual machine (`--hypervisor`, `RULIDOT_HYPERVISOR`) are its own as
+  before: a hypervisor ties things to a thread (a virtual processor of its own on macOS, a placement on Windows on
+  arm64). `RULIDOT_TASK_POOL=0` keeps every machine's threads to it and starts none ahead. A new task's thread is
+  started, or taken from those that wait, outside the switcher's lock (Start-up, A restore's threads kept and started
+  ahead).
 - What a thread waits on (`TaskBaton`) is a futex on Linux and a `SemaphoreSlim` elsewhere. A parked task is not
   resumed soon, so the wait does not spin first, as a semaphore does (some hundred `sched_yield` calls each time).
 - On Linux the task that hands over first allows the sleeping thread only the processor it is on itself
@@ -383,7 +406,7 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 
 - Arguments `["vmlinux", cmdline]`; the file `initrd` in a read-only preopened directory.
 - `fd_write` to 1 is console output. Writes to 2 keep the last 4 KiB, used as the exit reason of a panic.
-- `clock_time_get` (realtime from `DateTime.UtcNow`, monotonic from `Stopwatch`), `random_get` (`RandomNumberGenerator`),
+- `clock_time_get` (realtime from `DateTime.UtcNow`, monotonic from `Stopwatch`), `random_get` (`HostRandom`: /dev/urandom on Linux, `RandomNumberGenerator` elsewhere),
   `poll_oneoff` (clock waits; returns early when an IRQ is pending), `sched_yield`, `proc_exit`.
 - The monotonic clock is also told to the kernel's parts, as two numbers of the stopwatch (`WasiHost.MonotonicClock`,
   the part option `clock`): the kernel's CPU makes the counter that the guest's code reads that clock, and the
@@ -404,7 +427,8 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_driver_net_*` | kwnet: `NetDevice` (below) |
 | `wasm_driver_shm_*` | kwshm: `ShmDevice` (below; offered with `EnableShm`) |
 | `wasm_driver_virtio_*` | kwvirtio: `VirtioHost` (below; its one device is the graphics card of `Gpu`) |
-| Other `wasm_driver_*_init` | No device (`-ENODEV`): display, input, sound, camera, serial, USB, Bluetooth |
+| `wasm_driver_sound_*` | kwsnd, with `Sound`: `SoundDevice` ([sound.md](sound.md)); without it the probe answers `-ENODEV` |
+| Other `wasm_driver_*_init` | No device (`-ENODEV`): display, input, camera, serial, USB, Bluetooth |
 | Everything else | Stubs that trap when called (none is called during boot) |
 
 ### IRQs and console input
@@ -524,6 +548,41 @@ control characters on stdin become signals as on any terminal, and `GuestProcess
 (the program gets SIGWINCH). A terminal has no end of input, so disposing its stdin stream leaves it open, and the
 session ends when the program (the session leader) ends.
 
+#### In-kernel TCP relay
+
+The bundled single-CPU and SMP kernels include the [TCP relay](../kernel/patches/0013-kernel-relay-host-vsock-streams-to-loopback-TCP.patch).
+The host uses it by default. Set `LinuxMachineOptions.EnableKernelTcpRelay` to `false` or set `RULIDOT_KERNEL_RELAY=0` in the host process to turn it off.
+The host checks the loaded kernel for the Wasm export `kw_tcp_relay_v1`. With an older kernel, or until kwtty
+has answered once after boot or restore, it uses kwtty CONNECT. This keeps the boot wait for loopback.
+The setting applies to `ConnectGuestAsync`, TCP forwards and published TCP ports. UDP keeps using the network stack.
+
+Each client gets its own vsock stream on guest port 1017. Only host CID 2 may connect. The host sends the four
+bytes `RLT1` followed by the destination TCP port as a little-endian u32. The guest connects to `127.0.0.1`
+and replies with a little-endian u32, zero on success or a positive Linux errno. The host reads exactly four
+bytes so it leaves any server greeting in the stream. It never retries a relay request through kwtty, even
+if the reply is lost. After success, the sockets carry raw data and either side can half-close its send direction.
+
+The host sends one request to a TCP port at a time and sends the next once the reply has arrived. The guest
+kernel starts a connect as soon as the request arrives, with no process start in between. When requests arrive
+together, their SYNs reach the loopback queue before the first SYN-ACK is processed. A listener with a small
+backlog (busybox `nc`: 1) then drops all but one, and the retransmits, after the same 1, 3 and 7 s, collide
+again until the relay's 10 s connect limit (kwtty's is the same). One request at a time lets each handshake
+finish before the next SYN.
+
+On the host, `PortForward` waits for input before renting a copy buffer. A zero-byte `NetworkStream` read
+waits for TCP data or shutdown. The next read distinguishes data from EOF. On the guest side the forward
+checks bytes left over from kwtty CONNECT first, then waits on the vsock receive queue without consuming
+credit. Each direction returns its buffer (up to 16 KiB) after the write completes, including on error.
+The vsock device parses the header directly in guest memory. Only the payload is copied into a rented array,
+which the connection returns after the last byte is read or discarded. A reset from the peer leaves queued
+bytes readable. A connection normally reuses the same read notification for successive replies.
+
+A work item for each pair wakes when either socket is ready. Each direction reads up to 64 KiB at a time, as
+kwtty CONNECT does, so a bulk transfer moves in loopback segments and vsock packets of tens of KiB. With one page
+each was 4 KiB, and the relay ran at about 0.6 times kwtty's throughput. A slow receiver can leave up to 64 KiB of
+data in the relay per direction, in addition to the socket buffers. On snapshot restore, kwvsock resets
+established relay streams and the listener can accept new connections.
+
 ### Host directories and managed file systems (9P2000.L over vsock)
 
 `P9Server` is a port of upstream's 9p server: it listens on vsock port 564 and serves each mounted file system under
@@ -549,6 +608,16 @@ rest of a short read (it stops only at a full buffer or a read of 0), so the ser
 without the page cache with 0 itself: a program's `read(2)` of a stream or an exchange returns what the file gave.
 `ManagedFileTree` (a tree in memory, upstream's `MemoryFs`), `ManagedFile.FromBytes` and `ManagedFile.FromPipe` are
 the helpers; `samples/Rulidot.Samples.FileSystems` uses them.
+
+What a request allocates: its frame is copied into an array of the shared pool, which goes back once the request is
+done (a write's data is read from it in place), the request is its own `CancellationTokenSource`, and replies are
+written into pooled buffers; 80 bytes a request, besides what its handler makes. A handler's failure becomes its
+Rlerror in the handler's own frame, not through each async method above it, and a walk to a name that is not there
+(programs probe for files a lot) is an answer of null from a host directory or a tree (the internal
+`ManagedFileSystem.FindInfoAsync`), not an exception: 160–460 bytes and a third of the time it took. A host directory
+lists without a `FileSystemInfo` per entry, and its listings and a tree's are arrays of their own, which the server
+keeps for the guest's readdir as they are (another file system's it copies): 5.5 KB for 64 names of a host
+directory, 2 KB of a tree (33 KB and 11 KB before).
 
 Departures from upstream: no per-request timeout (a guest caller waits until the handler answers, the caller is
 killed, or the mount goes away); and .NET gives no inode numbers or hard links, so qid paths are hashes of the path
@@ -934,23 +1003,27 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   `MemoryBlockDevice` can be in one only until it is written, its blocks not being saved (an overlay over a
   read-only image that nothing wrote yet). A restore with a missing data disk is refused rather than given a new one.
 - **Format.** `KernelSnapshot.WriteTo` writes version 2: `KWSNAP1\n`, a u32 header length, a JSON header (version,
-  fingerprint, the memory's size, the chunk count, the disks, the devices), the input, the index of each chunk that is
-  kept (a u32 each), zeros up to the next multiple of 64 KiB, then the chunks' bytes one after another. The chunks so
-  start at a multiple of the system's page in the file. Version 1 is upstream's, with each chunk's index before its
-  bytes, and is still read (`ReadFrom`); upstream's readers refuse version 2 by its number. (A snapshot is of one
-  kernel build and one host either way: its fingerprint and `"host": "rulidot"` say which.)
+  fingerprint, the memory's size, the chunk count, the tasks it had parked, the disks, the devices), the input, the
+  index of each chunk that is kept (a u32 each), zeros up to the next multiple of 64 KiB, then the chunks' bytes one
+  after another. The chunks so start at a multiple of the system's page in the file. Version 1 is upstream's, with
+  each chunk's index before its bytes, and is still read (`ReadFrom`); upstream's readers refuse version 2 by its
+  number. (A snapshot is of one kernel build and one host either way: its fingerprint and `"host": "rulidot"` say
+  which.)
 - **A file's chunks stay in the file** (Linux; `KernelSnapshot.LoadAsync`, `SnapshotMemory.IsInFile`). Of a version 2
   file the header, the input and the indices are read, and the file is kept open. A restore into a guarded memory
   maps each run of chunks that are side by side from the file, private to the process (`mmap` with `MAP_PRIVATE` and
   `MAP_FIXED`: a page is read when the guest first touches it and copied when the guest first writes to it), so
   nothing of the memory is read or copied when the machine starts, and machines restored from one file share the
   pages none of them has written. A memory that is not guarded, or a mapping that is refused, has the chunks read
-  from the file straight into their places; `RULIDOT_SNAPSHOT_MAP=0` asks for that. Elsewhere, and for a snapshot
-  read from a stream, the chunks are read into arrays and copied as before. What follows from the mapping: the
-  mapped part of the guest's memory has the system's small pages, not the large ones the rest asks for; the pages
-  the guest gives back there (free page reporting) read as the file has them again, not as zero, which the guest
-  does not rely on; and the file is to stay as it is while a machine restored from it runs (`SaveAsync` replaces a
-  file and leaves the one that is open as it was).
+  from the file straight into their places; `RULIDOT_SNAPSHOT_MAP=0` asks for that. A snapshot that is taken
+  (`SnapshotAsync`), or read from a stream, has its chunks in an anonymous file in memory (Linux, `memfd_create`:
+  `SnapshotMemoryFile`, `SnapshotMemory.IsInMemoryFile`), written to it as they are copied (`pwrite`, a run of chunks
+  side by side in one write) and mapped from it as a snapshot file's are. Elsewhere, where the system gives no such
+  file, and with `RULIDOT_SNAPSHOT_MAP=0`, they are in arrays and copied as before. What follows from the mapping: the
+  mapped part of the guest's memory has the system's small pages, not the large ones the rest asks for; the pages the
+  guest gives back there (free page reporting) read as the file has them again, not as zero, which the guest does not
+  rely on; and the file is to stay as it is while a machine restored from it runs (`SaveAsync` replaces a file and
+  leaves the one that is open as it was).
 - **Mounts** survive a restore, as upstream's (`mounts.ts`, `9p.ts`): of host directories and of managed file systems
   ([managed-file-systems.md](managed-file-systems.md), Snapshots). At the consistent point every 9p session must
   be quiet: no request runs or waits, its reader has answered every byte the guest sent (`P9Server` counts the bytes
@@ -973,7 +1046,8 @@ Departures from upstream: guest programs, port forwards and the guest's TCP conn
 Network frames, and without a mount vsock packets, queued for the guest do not make a snapshot fail as upstream's
 do: the restored machine starts without them, which is a frame lost on the network and nothing on vsock, whose
 other connections are reset. Upstream's detachable terminal sessions (`tty.ts`) and the devices
-Rulidot has no host side for (display, input, sound, camera, serial, USB, Bluetooth) are not there either.
+Rulidot has no host side for (display, input, camera, serial, USB, Bluetooth) are not there either. The sound card's
+streams are, as upstream's ([sound.md](sound.md), Snapshots).
 
 Measured on the 4-core container that runs the tests (Release, the precompiled kernel): a snapshot of Alpine with
 the network and vsock, 256 MiB, stores 26.6 MiB (209 MiB of free pages left out), parked and copied in 27 ms and
@@ -1351,10 +1425,43 @@ the result of its first program, and a restore of a snapshot 80 ms. Of those:
   kernel back for the next (Tear-down), and the next looked up the assembly's 14,000 methods by name anew. What is
   handed back now is the compiled module as it is bound (`CompiledModule.MarkReleased`, `KernelLoadContext`).
 - 5 ms (and 27 ms in a new process, where it was the first use of the expression compiler) were the stubs for
-  the fifty imports the host does not serve, compiled for every machine. They are made once for the process
-  (`ImportStubs`), and as IL written out, not as expression trees.
+  the fifty imports the host does not serve, compiled for every machine. They were made once for the process, and
+  as IL written out, not as expression trees; compiled ahead of time, where IL cannot be compiled, they were
+  expression trees after all, interpreted, and 2.5 ms of a container's start. The generated code's binding makes
+  them now (`Wasm.Stub`, above), with nothing compiled or interpreted.
 - 10 ms of a restore were its copy of the snapshot's memory where that is 24 MiB (a machine of 1 GiB: most of it
   the kernel's page structures). Several threads copy it now, a share of the chunks each (4 ms).
+- 7 ms of a container's start compiled ahead of time (Native AOT) were the kernel's instantiation by reflection:
+  from the template's load to `kw_resume`, 10.3 ms, of which the imports (and their stubs, interpreted) were 2.9,
+  the instance (fields found by their names and set, the fill invoked) 3.8, and the parts' exports and the rest
+  2.5. The generated code's binding does it now (`Wasm.Binding`, above): 3.1 ms, most of it the data segments'
+  copy into the memory and the snapshot's mapping. And the kernel's CPU engine no longer asks for its loops' and
+  forms' methods when there is nothing to compile, which had the runtime make a table of every method whose
+  address the executable takes (5 ms of CPU while the guest resumed); taking the machine apart is 3 ms less (its
+  state cleared by the binding). `rulic run --rm alpine:3.21 cat /etc/alpine-release`, in turns with the build
+  before (31 runs, two rounds): 98.7 and 95.1 ms before, 87.1 and 84.8 after; `redis:7-alpine` to its first
+  `PONG` (15 runs), 167.9 and 179.9 before, 159.0 and 171.4 after.
+- 0.7 ms of every Native AOT process were the kernel's compiler, never run. Such an executable rebuilds the data
+  of every type it keeps (method tables, generic dictionaries, frozen strings) from a compact form at each start,
+  before `Main` (the runtime's `RehydrateData`: 4.3 MiB, 3.5 ms), and it kept the compiler and what writes an
+  assembly (Reflection.Emit's `PersistedAssemblyBuilder`, System.Reflection.Metadata's `MetadataBuilder`), of
+  which a process that can load no assembly has no use: `KernelHost`'s compile and
+  `KernelPrecompiler.PrecompileAsync` could be reached as far as the AOT compiler could tell. Both test
+  `RuntimeFeature.IsDynamicCodeSupported` where it sees the test now (the precompiler outside its async method:
+  in one, the code after such a test is still reached from where the method resumes after an await), and the
+  data is 3.7 MiB, the executable 1.8 MB smaller. `rulic --version`, 80 runs of each in batches in turns, medians
+  by probes: the rehydration 3.51 ms before, 2.99 after; process start to exit 6.07 and 5.35. A container's start
+  is two such processes, and `rulic run --rm` gained less than its runs vary by (60 runs of each: no difference;
+  80 more: 1.4 ms).
+- 5 ms of a container's start resumed from its template were the system giving the guest's memory its pages: some
+  2,200 faults at a page's first write, nearly all on the guest's one CPU. The pages are the same every time, so
+  the first container resumed from a template records them and the next ones have them written ahead of the
+  guest by a thread of their own (`SnapshotMemory.WrittenPages`; containers.md, The sandbox, The pages a resumed
+  machine writes): `rulic run --rm alpine:3.21 true`, 80 runs of each in turns, 61.3 ms before and 56.5 after.
+  On macOS, where the restore copies the template rather than maps it, the list was some 270 pages of 16 KiB,
+  written before the guest is entered, and the start did not change with it (48.1 ms without, 48.9 with), so none
+  is recorded there. Nor on Windows, where the restore copies it too: 1,665 pages of 4 KiB, which saved about 1 ms
+  of a container's start of 107 ms in one process.
 
 What is left is the guest. Its kernel is at `/init` 27 ms after it is entered, of which 5 to 10 ms are the CPU
 engine's start (below). User space then takes 70 ms to the first program's result: the base's init and its
@@ -1634,6 +1741,72 @@ grown disk image of 9 MB is read into memory, written to the container's file an
 restore in a process that has run machines, a snapshot of hundreds of megabytes, whose small pages a long-running
 guest would feel more, and anything but Linux x64.
 
+**A snapshot in memory mapped as a file's is.** A snapshot taken in a process (`SnapshotAsync`) kept its chunks in
+arrays, and each restore of it copied them into the new machine's memory: 4 ms of its start for the booted base
+shell's 11 MiB, on four threads, and 27 to 29 ms for a snapshot of 136 MiB. The chunks are in an anonymous file in
+memory now (Linux: Snapshots, A file's chunks stay in the file), mapped into each restored machine as a snapshot
+file's are. In one process (Release, the precompiled kernel), from `LinuxMachine.Create` to the result of
+`/bin/true` as `eng/start-bench.cs` takes it, 30 restores of one snapshot after three machines, three runs of each
+build in turns (medians):
+
+| | Before | Now |
+|---|---|---|
+| The base shell's snapshot, 11 MiB kept | 26.1, 24.6, 23.0 ms | 21.5, 21.3, 21.9 ms |
+| Of which before the kernel is entered | 6.9, 6.7, 6.1 ms | 3.2, 3.3, 3.0 ms |
+| Of which the kernel's resume and the first program | 18.7, 17.6, 16.0 ms | 18.3, 18.3, 19.1 ms |
+| With 125 MB written to a tmpfs before the snapshot, 136.5 MiB kept | 49.7, 46.7, 47.6 ms | 24.2, 24.3, 25.2 ms |
+
+What the copy took is gone from the start; the guest takes back a part of it for the small snapshot, whose pages it
+now faults in as it touches them, and small ones, where the copy had given it large pages that were there already.
+The larger a snapshot, the more of it a restore does not touch. Taking a snapshot is as it was: the copy at the
+consistent point took 16 ms before and 15 to 18 ms now for the first snapshot of a process, and 6 to 13 ms before, 4
+to 9 now, for the ones after it (four processes of each, four snapshots each), the arrays of the copy no longer
+allocated. A first version wrote the chunks through a shared mapping of the file, which took a fault for each of its
+pages: `SnapshotMemory.Copy` alone of 136 MiB took 98 to 104 ms where the arrays took 51 to 54 (medians of 15), so
+they are written with `pwrite` (52.9 and 55.8 ms), the file mapped for reading once they are all there.
+
+In a Native AOT executable with the kernel linked in (the same steps, published as the start-up program of docs/perf
+is, 31 restores in a process, five processes of each build in turns, on main as it is with this and without;
+medians), a restore of the base shell's snapshot took 15.2 to 15.5 ms before and 13.1 to 13.8 now (1.7 to 1.9 ms of
+it before the kernel is entered, where it was 4.9 to 8.9), and of the snapshot of 136 MiB 27.1 to 30.7 ms before and
+14.6 to 15.0 now (three processes of each). The process's largest resident set was 132 to 157 MiB before and 92 to 96
+now with the small snapshot, 396 to 399 and 217 to 219 with the large one, of which taking the snapshot took 86 to
+134 ms before and 55 to 63 now. `rulidot --restore` of a file, `uname -r`, process start to exit, is as it was (46.6
+and 46.7 ms, 24 runs of each in turns, on main before #63): a file's chunks were mapped before. Its `{suspend=FILE}`
+parks and copies in 11 to 16 ms where it took 15 to 33, and writes the file in 15 to 24 ms where it took 12 to 15,
+the chunks now read through the mapping of the file in memory (six runs of each). Not measured: many machines
+restored from one snapshot at once (the pages they share), and anything but Linux x64.
+
+**A restore's threads kept and started ahead.** A restore starts every task of the snapshot afresh at once (the
+kernel resumes them from their park points, each on a fresh stack: Snapshots), and each task's stack is a thread of
+the host's (Task switching): the base shell's snapshot has 27 tasks, and the restore started 28 threads, its first
+program a few more. By the probes of a restore in a process that has run machines, the starts took 5.4 to 8.7 ms of
+a restore of 15 to 18 ms (the single file's JIT; 0.1 to 0.4 ms each, and up to 2.7 ms where the new thread, which
+starts on the starting one's processor, wanted the switcher's lock that the start held), and in the Native AOT
+executable some 4.5 ms of 14 (a temporary build that took every task's thread from threads kept across machines).
+A machine's threads are kept for the process's next machine now, a snapshot says how many tasks it had parked, and
+a restore has as many threads started ahead while it makes the machine (Task switching; `TaskThreadPool`,
+`KernelHost.PrepareRestore`). Restores in one process (31 of one snapshot after six machines, as
+`eng/start-bench.cs` takes them, five processes of each build in turns, medians; main 9940e40 against this):
+
+| | Before | Now |
+|---|---|---|
+| Native AOT, the base shell's snapshot | 11.8 to 14.3 ms | 8.9 to 9.6 ms |
+| Native AOT, the same, the interpreter (three processes) | 14.7 to 15.6 ms | 12.2 to 12.8 ms |
+| Native AOT, a snapshot of 136 MiB (three processes) | 11.2 to 12.3 ms | 8.7 to 9.0 ms |
+| The runtime's JIT, `eng/start-bench.cs machines --precompile` (three runs) | 23, 23, 25 ms | 14, 13, 15 ms |
+
+A process's first restore has no threads kept, and those started ahead are ready some 0 to 4 ms after the kernel is
+entered: `rulidot --restore` of the base shell's snapshot, `uname -r`, process start to exit, took 27.7 ms before and
+24.7 now (Native AOT, 40 runs of each in turns, medians), and a boot as long as before (66.9 and 66.4 ms). Two or
+three threads that start them side by side made it no shorter (26.0 and 26.4 ms where one took 25.2). A container's
+helper starts them when it has read the template: there the kernel's resume to the first program's server took 7.3 to
+8.7 ms before and 5.2 to 6.2 now (medians of 31 to 50 runs, five comparisons), and `rulic run --rm alpine cat
+/etc/alpine-release` as long as before within what its runs differ by (72.0 against 72.3 ms, 81.1 against 77.0),
+the container's own setup after it (its root, its main process) being most of the helper's 40 ms. Starting a new
+task's thread outside the switcher's lock or under it made no difference that the restores could tell (10.3 and 10.2
+ms). Not measured: Windows and macOS, where a thread's start costs more, and SMP machines.
+
 **What is left**, by what it would gain:
 
 - The code that a start runs once. A third of a boot's time in user space is translating blocks that run a few
@@ -1726,7 +1899,9 @@ What such an executable does not do, and what the spike leaves open:
 - Machine code or the interpreter for the guest: the engine's blocks as CIL (`--cpu-engine il`) need the runtime's
   JIT. The engine's x64 back end asks for AVX2, LZCNT and BMI1, which code compiled ahead of time for the least
   x64 CPU answers with no, so the executable is built for x86-64-v3 (`IlcInstructionSet`) and does not start on
-  an older CPU.
+  an older CPU. The interpreter alone (`--cpu-engine interpreter`) runs as fast here as where the JIT compiles the
+  same code; it took a third to a half again as long, till its forms read nothing from static fields (The
+  interpreter's forms compiled ahead of time, below).
 - Tried on Linux x64 only: the base shell and Alpine with the network, a host directory, the data disk, a host
   command, stdin and exit status, a snapshot saved and resumed. Not tried: arm64, Windows and macOS, the
   graphics card and the desktop, .NET in the guest, and the test suites, which run the other builds. A release
@@ -1772,6 +1947,61 @@ Engine API. Containers of 2, 4 and 8 CPUs: `nproc` in them, `exec`, work on all 
 none --no-net --exec true` 72 ms on one CPU, 327 on two and 351 on four (nine runs; the kernel brings the other
 CPUs up once init has idled, and the shell's server answers once they are all online). Not run: the containers' test suites (they run the library in the test
 process, on the runtime's JIT), Testcontainers and Aspire through the daemon, arm64, Windows, macOS.
+
+**The profile of the linked kernel** (static PGO: `eng/aot-pgo.mibc`, which `eng/LinkedKernel.targets` gives the
+compiler, so `rulidot` and `rulic` have it as a release builds them, for every runtime identifier; `eng/aot-pgo.cs`
+makes it, and `eng/update-kernel` runs that once it has saved the kernel's assemblies; `-p:RulidotAotPgo=false`
+leaves it out). Code
+compiled ahead of time is compiled once, from its IL alone: what the runtime's tiers learn as a process runs (the
+counts of dynamic PGO, by which the last tier lays out blocks, inlines and guesses the targets of calls) is not
+there to learn. A profile gives the compiler those counts from a run of the same IL where a JIT counts them: the
+build that the publish compiles (`dotnet build src/Rulidot.Cli -r RID --self-contained -p:RulidotAot=true`: the same assemblies, the kernel's
+saved assemblies as references and linked as in the executable, the switches of the executable, and the runtime of
+the compiler's own version, 10.0.16 here, whose JIT is the compiler's) runs workloads in the base shell, with the
+tiers instrumenting every method at their first tier (`DOTNET_TieredPGO_InstrumentOnlyHotCode=0`, and
+`DOTNET_ReadyToRun=0` for the framework), and the runtime writes the JIT's events with the counts to an EventPipe
+trace (`DOTNET_EnableEventPipe`, `Microsoft-Windows-DotNETRuntime:0x1F000080018:5`). `dotnet-pgo`, the runtime's
+tool for it, makes a profile of each trace and merges them; it is not on nuget.org, and the script installs the
+build of the runtime's version from the .NET team's public feed (`dotnet10-transport`). The workloads: guest code
+on machine code, on the interpreter alone, on two CPUs (the SMP kernel) and through a host directory, BusyBox's
+shell, `awk`, `sort`, the digests, `gzip` and `bzip2`, hundreds of processes, pipes and files; about a minute in
+all, four traces of 16 to 19 MiB, a profile of 680 KB. Made on Linux x64, it has nothing of what only another
+platform runs (the engine's arm64 back end, the hosts of Windows and macOS), which those builds compile as they
+would without it; the rest of it is theirs too.
+
+- The kernel's saved assemblies ask the JIT to optimize 13 of their methods at once (14 in the SMP kernel: the split
+  functions and their parts, the engine's loops), and the tiers neither instrument nor count such a method. The
+  copies that the run uses have the flag taken off as the precompiler takes it off for crossgen2 (`KernelPrecompiler`);
+  their IL and tokens are unchanged, so the counts are the executable's methods' too. The interpreter's forms keep
+  it (`JitOnly`): they jump from one to the next only where they are optimized, and are straight code.
+- Of the 70,000 methods that the compiler makes, 3,000 have the profile as it was counted ("Static PGO" by
+  `--codegenopt JitDisasmSummary=1`), and 4,000 more had it and kept its branches' likelihoods while their weights
+  were made consistent again after inlining ("Synthesized PGO", which is not a profile thrown away: the engine's
+  `Loop`, `Interpret` and `Decode` are among them, `Decode` with the 9,929 calls that the run counted). Four fifths
+  of them are the kernel's (its functions and its engine). The executable is 0.3 MB larger (48.6 MB).
+- What it changed, the executable without and with the profile in turns (medians, and the ratio of each pair of
+  adjacent runs, median): the kernel's own work gains most, 1,000 `sh -c true` in 0.84 of the time (shorter in
+  every one of ten pairs) and 50,000 reads of `/proc/uptime` in 0.93 (eight of ten); the guest's own code on
+  machine code is as it was (a shell loop 1.00 to 1.02, `awk` 0.98 to 1.01, `sha256sum` 1.00, `gzip` 1.02; `sort`
+  and `md5sum` 0.93 and 0.94, within what the runs differ by); `--distro none --no-net --exec true` from the
+  process's start to its exit 94 ms for 95 (98 for 105 with the network, 25 runs each). The interpreter alone is
+  as it was (0.99 to 1.03 in every workload long enough to tell; so too with its forms as they are now, below).
+
+**The interpreter's forms compiled ahead of time.** In the build that the profile is made with (the same sources
+and runtime, and the runtime's JIT) the interpreter alone took 0.64 to 0.77 of the Native AOT executable's time,
+where guest code on machine code took the same in both. The difference was in the forms
+(CpuEngine.Interpreter.Threaded.cs), which run once for every guest instruction: `Form_Add64` was 207 bytes of
+machine code compiled ahead of time and 78 from the JIT. A form read where the forms' code is counted from, and
+`GoOn`'s code, from static readonly fields, which the JIT has as constants and code compiled ahead of time reads
+behind a check that the type's static constructor has run, whose call into the runtime, rarely taken, made 207
+of the 209 forms save six registers around their few instructions; and a call through a function pointer looked
+first whether the pointer was a "fat" one (a method with a generic context), keeping the op on the stack across
+that branch. A profile changed neither (and has nothing of the forms, which are not counted). The forms read
+both from the interpreter's lap now (`Lap.Forms`, `Lap.GoOn`, which `LoopThreaded` fills), and their call is in a
+type named `RawCalliHelper`, which the compiler makes no such look in: `Form_Add64` is 71 bytes, the JIT's 75,
+and the interpreter alone takes 0.62 to 0.80 of the time it took, as long as with the JIT, on one CPU and on two.
+The JIT's build takes what it took, and so does guest code on machine code. The details and the numbers are in
+[guest-cpu-engine.md](guest-cpu-engine.md) (The forms as methods that jump to one another: Compiled ahead of time).
 
 ## Performance
 

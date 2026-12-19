@@ -1,5 +1,5 @@
+using System.Buffers.Binary;
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Rulidot.Devices;
@@ -26,6 +26,12 @@ namespace Rulidot.Containers.Sandboxes;
 /// (and the grown data disks, <see cref="GrownDiskAsync"/>, past <see cref="KeptDisks"/>).
 /// </para>
 /// <para>
+/// Beside a template, <c>templates/KEY.pages</c> lists the pages of the guest's memory that the first container
+/// resumed from it wrote as it started (<see cref="WrittenPagesRecorder"/>), which the machines resumed from it
+/// afterwards have written ahead of their guests (<see cref="SnapshotMemory.WrittenPages"/>). The list goes with its
+/// template.
+/// </para>
+/// <para>
 /// What the machines resumed from one template share is what the base had made up by then: the kernel's boot ID
 /// if anything had read it, the seeds of its hash tables. The kernel reseeds its random generator when it is
 /// resumed (as for a virtual machine that was forked), so what is drawn afterwards differs, the addresses and
@@ -37,7 +43,11 @@ internal sealed class SandboxTemplates(string directory, Action<string>? log)
     // Bump when a template is made another way (what is in it at the snapshot)
     private const int Format = 1;
     private const int KeptFiles = 8, KeptInMemory = 4, KeptDisks = 4;
-    private const string Extension = ".kwsnap", DiskPrefix = "disk-", DiskExtension = ".kwsparse";
+    private const string Extension = ".kwsnap", DiskPrefix = "disk-", DiskExtension = ".kwsparse", PagesExtension = ".pages";
+    // A list of written pages: "RLPG", the format, the system's page size and the count (32-bit little-endian), then
+    // the pages
+    private const uint PagesMagic = 0x47504C52, PagesFormat = 1;
+    private const int PagesHeader = 16;
 
     private readonly Lock _lock = new();
     // By key, the least recently used first
@@ -49,21 +59,21 @@ internal sealed class SandboxTemplates(string directory, Action<string>? log)
     /// <summary>
     /// What names the template of a sandbox: the kernel as it is now (its file, or the linked kernel where there is
     /// none: <see cref="SandboxKernel.Identity"/>), the machine's memory and CPUs, the shapes of its disks in their
-    /// order, the agent's scripts (they are in the template), and this build of the host, whose devices' state the
-    /// snapshot holds.
+    /// order, and the builds of the host (whose devices' state the snapshot holds) and of this library (whose
+    /// resources, agent.sh and rulidoc, are the agent the template holds: a build's module version ID is a hash of
+    /// its assembly, resources included).
     /// </summary>
-    public static string Key(string kernelPath, int memoryMiB, int cpus, IReadOnlyList<IBlockDevice> disks, string agent)
+    public static string Key(string kernelPath, int memoryMiB, int cpus, IReadOnlyList<IBlockDevice> disks)
     {
         var text = new StringBuilder()
             .Append(CultureInfo.InvariantCulture, $"format={Format}\n")
             .Append(CultureInfo.InvariantCulture, $"host={typeof(KernelHost).Module.ModuleVersionId:N}\n")
             .Append(CultureInfo.InvariantCulture, $"containers={typeof(SandboxTemplates).Module.ModuleVersionId:N}\n")
             .Append(CultureInfo.InvariantCulture, $"kernel={SandboxKernel.Identity(kernelPath)}\n")
-            .Append(CultureInfo.InvariantCulture, $"memory={memoryMiB}\ncpus={cpus}\n")
-            .Append("agent=").Append(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(agent)))).Append('\n');
+            .Append(CultureInfo.InvariantCulture, $"memory={memoryMiB}\ncpus={cpus}\n");
         foreach (var disk in disks)
             text.Append("disk=").Append(PlaceholderBlockDevice.For(disk).GetSnapshotState().Identity).Append('\n');
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())))[..32];
+        return Convert.ToHexStringLower(ManagedSha256.HashData(Encoding.UTF8.GetBytes(text.ToString())))[..32];
     }
 
     private int _made, _resumed;
@@ -79,6 +89,8 @@ internal sealed class SandboxTemplates(string directory, Action<string>? log)
 
     private string PathOf(string key) => Path.Combine(directory, key + Extension);
 
+    private string PagesPathOf(string key) => Path.Combine(directory, key + PagesExtension);
+
     /// <summary>
     /// The image of a new disk of <paramref name="size"/> bytes whose file system fills it: the kernel's data disk
     /// template as a guest has grown it (<see cref="DataDisk.GrowAsync"/>), made once for a kernel and a size and
@@ -88,7 +100,7 @@ internal sealed class SandboxTemplates(string directory, Action<string>? log)
     public Task<KwsparseImage> GrownDiskAsync(string kernelPath, long size, Func<Task<KwsparseImage>> make)
     {
         string identity = string.Create(CultureInfo.InvariantCulture, $"grown={Format}\nkernel={SandboxKernel.Identity(kernelPath)}\nsize={size}\n");
-        string key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..32];
+        string key = Convert.ToHexStringLower(ManagedSha256.HashData(Encoding.UTF8.GetBytes(identity)))[..32];
         lock (_lock)
         {
             if (_grown.TryGetValue(key, out var found) && !found.IsFaulted && !found.IsCanceled) return found;
@@ -170,6 +182,7 @@ internal sealed class SandboxTemplates(string directory, Action<string>? log)
             try
             {
                 var loaded = await KernelSnapshot.LoadAsync(path).ConfigureAwait(false);
+                loaded.Memory.WrittenPages = ReadPages(PagesPathOf(key));
                 StartTrace.Mark("sandbox: template loaded");
                 Touch(path);
                 return loaded;
@@ -198,6 +211,7 @@ internal sealed class SandboxTemplates(string directory, Action<string>? log)
             Directory.CreateDirectory(directory);
             await template.SaveAsync(path).ConfigureAwait(false);
             Trim("*" + Extension, KeptFiles);
+            TrimPages();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -213,6 +227,78 @@ internal sealed class SandboxTemplates(string directory, Action<string>? log)
         try
         {
             File.Delete(PathOf(key));
+            File.Delete(PagesPathOf(key));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// The pages of the guest's memory that a machine resumed from the template of a key wrote as it started
+    /// (<see cref="WrittenPagesRecorder"/>): kept in the store beside the template where it has none yet, and given to
+    /// <paramref name="template"/> (that template as this process has it) for the machines it resumes next. Where
+    /// another process has kept a list meanwhile, that one is taken.
+    /// </summary>
+    public void KeepWrittenPages(string key, KernelSnapshot template, int[] pages)
+    {
+        string path = PagesPathOf(key);
+        if (File.Exists(path) && ReadPages(path) is { IsEmpty: false } kept)
+        {
+            template.Memory.WrittenPages = kept;
+            return;
+        }
+        template.Memory.WrittenPages = pages;
+        string temp = $"{path}.{Environment.ProcessId}.tmp";
+        try
+        {
+            if (!File.Exists(PathOf(key))) return; // (a template that is not in the store, or no longer)
+            var bytes = new byte[PagesHeader + pages.Length * sizeof(int)];
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes, PagesMagic);
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4), PagesFormat);
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(8), Environment.SystemPageSize);
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(12), pages.Length);
+            for (int i = 0; i < pages.Length; i++) BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(PagesHeader + i * sizeof(int)), pages[i]);
+            File.WriteAllBytes(temp, bytes);
+            File.Move(temp, path, overwrite: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            try { File.Delete(temp); } catch (Exception f) when (f is IOException or UnauthorizedAccessException) { }
+            log?.Invoke($"the written pages of the sandbox template {key} were not saved: {e.Message}");
+        }
+    }
+
+    // A list of written pages, or none where there is no file, it is not one of this format or of this system's page size
+    private static ReadOnlyMemory<int> ReadPages(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return default;
+            byte[] bytes = File.ReadAllBytes(path);
+            if (bytes.Length < PagesHeader
+                || BinaryPrimitives.ReadUInt32LittleEndian(bytes) != PagesMagic
+                || BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4)) != PagesFormat
+                || BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(8)) != Environment.SystemPageSize
+                || BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(12)) is var count && (count < 0 || bytes.Length != PagesHeader + (long)count * sizeof(int)))
+                return default;
+            var pages = new int[count];
+            for (int i = 0; i < count; i++) pages[i] = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(PagesHeader + i * sizeof(int)));
+            return pages;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return default;
+        }
+    }
+
+    // The lists of written pages whose templates are gone
+    private void TrimPages()
+    {
+        try
+        {
+            foreach (var pages in new DirectoryInfo(directory).GetFiles("*" + PagesExtension))
+                if (!File.Exists(Path.ChangeExtension(pages.FullName, Extension))) pages.Delete();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

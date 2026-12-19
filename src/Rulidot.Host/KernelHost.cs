@@ -88,7 +88,10 @@ public sealed record KernelOptions
     /// <summary>Verbose host diagnostics.</summary>
     public Action<string>? Trace { get; init; }
     /// <summary>The stack size (reservation) of the CLR threads that run kernel tasks.</summary>
-    public int TaskStackSize { get; init; } = 16 * 1024 * 1024;
+    public int TaskStackSize { get; init; } = DefaultTaskStackSize;
+
+    /// <summary>What <see cref="TaskStackSize"/> is unless it is set.</summary>
+    internal const int DefaultTaskStackSize = 16 * 1024 * 1024;
     /// <summary>
     /// Wake a task's thread on the processor of the task that hands over to it (Linux; ignored elsewhere). The
     /// kernel runs one task at a time, each on a thread of its own, and a thread woken on another processor starts
@@ -145,6 +148,12 @@ public sealed record KernelOptions
     /// <summary>The guest's Ethernet device (kwnet), e.g. a <see cref="NetStack"/>; null for no network.</summary>
     public INetworkDevice? Network { get; init; }
     /// <summary>
+    /// Offer a sound card (kwsnd, <see cref="SoundDevice"/>: ALSA card 0 and OSS /dev/dsp in the guest) whose playback
+    /// goes to <see cref="SoundOptions.Output"/> and, with <see cref="SoundOptions.Input"/>, whose capture comes from
+    /// it; null, the default, for none.
+    /// </summary>
+    public SoundOptions? Sound { get; init; }
+    /// <summary>
     /// What the kernel's CPU engine makes of the guest's code (docs/guest-cpu-engine.md; the kernel's side brings
     /// the engine: <see cref="KernelPart"/>). With an SMP kernel every CPU has an engine of its own.
     /// </summary>
@@ -167,7 +176,7 @@ public sealed record KernelOptions
     /// <summary>
     /// Resume this snapshot (<see cref="KernelHost.SnapshotAsync"/>) instead of booting: the same kernel build, the same
     /// disks unchanged (<see cref="DiskSnapshots.Mismatch"/>), the same devices configured (vsock, network with the same
-    /// MAC, shm; no graphics card, no managed devices) and the same number of CPUs. The memory size, command line and
+    /// MAC, shm, a sound card with or without capture; no graphics card, no managed devices) and the same number of CPUs. The memory size, command line and
     /// initramfs are the snapshot's: <see cref="MemoryMiB"/>, <see cref="CommandLine"/> and <see cref="Initrd"/> do not
     /// apply.
     /// </summary>
@@ -221,6 +230,11 @@ public sealed class KernelHost : IDisposable
     private TaskSwitcher? _tasks;
     private WasmInstance? _instance;
     private LinearMemory? _memory;
+    // The pages that a restore writes ahead of the guest (SnapshotMemory.WrittenPages), until the memory is freed
+    private MemoryPages? _pagesAhead;
+    // After a restore that copied the snapshot into the memory rather than mapped it: whether a page is one the restore
+    // put there itself (SnapshotMemory.IsRestoredPage), which GetWrittenMemoryPages leaves out
+    private Predicate<int>? _restoredPages;
     private ulong _irqAddr;
     private ExitResult? _result;
     private int _consoleSize;
@@ -230,6 +244,7 @@ public sealed class KernelHost : IDisposable
     private readonly NetDevice _net;
     private readonly ShmDevice _shm;
     private readonly VirtioHost _virtio;
+    private readonly SoundDevice? _sound;
     private readonly VirtioBalloon? _balloon;
     private readonly int _balloonIndex;
     // The parts of the kernel that its side brings (KernelPart): CPU 0's instance's; every other CPU has its own
@@ -239,6 +254,8 @@ public sealed class KernelHost : IDisposable
     // An SMP kernel (it imports wasm_cpu_start, and its memory is shared): the CPUs it is offered, the other CPUs it
     // has started, and their copies of the compiled kernel
     private readonly bool _smp;
+    // The machine's threads come from the process's that wait for work and go back there (TaskThreadPool)
+    private readonly bool _shareThreads;
     private readonly List<SecondaryCpu> _secondaries = [];
     private readonly Lock _consoleLock = new();
     private Task<CompiledModule>[] _kernelCopies = [];
@@ -267,11 +284,15 @@ public sealed class KernelHost : IDisposable
         _options = options;
         _smp = IsSmpKernel(module);
         Cpus = _smp ? Math.Clamp(options.Cpus, 1, MaxCpus) : 1;
+        _shareThreads = SharesThreads(options.Hypervisor);
+        // (a restore needs a thread for every task of the snapshot at once: they are started while the machine is made)
+        if (options.Restore is { } restore) PrepareRestore(restore, options.Hypervisor, options.TaskStackSize);
         if (options.ConsoleSize is { } cs) _consoleSize = (cs.Rows << 16) | (cs.Columns & 0xFFFF);
         _block = new BlockHost(options.Disks, () => Memory, RaiseIrq, Log);
         _vsockDevice = new VsockDevice(options.EnableVsock, () => Memory, RaiseIrq);
         _net = new NetDevice(options.Network, () => Memory, RaiseIrq);
         _shm = new ShmDevice(options.EnableShm, () => Memory, RaiseIrq);
+        if (options.Sound is { } sound) _sound = new SoundDevice(sound, () => Memory, Log);
         _virtio = new VirtioHost(() => Memory, RaiseIrq, Log);
         if (options.Gpu is { } gpu)
         {
@@ -449,6 +470,16 @@ public sealed class KernelHost : IDisposable
         }
     }
 
+    /// <summary>
+    /// The pages of the guest's memory that this process has written (page numbers, in pages of
+    /// <see cref="Environment.SystemPageSize"/>, in order), for <see cref="SnapshotMemory.WrittenPages"/> of the
+    /// snapshot that the machine was restored from: asked some way into the machine's work, they are what the next
+    /// machine restored from it will write that far. A page that the snapshot maps from its file counts once it is
+    /// written; where the restore copied the snapshot into the memory instead (it could not map it), the pages it put
+    /// there itself do not count. Null where the system does not tell (Linux tells), or before the memory is there.
+    /// </summary>
+    public int[]? GetWrittenMemoryPages() => _memory is { } memory ? MemoryPages.Written(memory, _restoredPages) : null;
+
     /// <summary>The host's end of vsock, or null when the device is disabled.</summary>
     public VsockHost? Vsock { get; }
 
@@ -457,6 +488,9 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>The virtio-gpu device, or null when the kernel is offered none (<see cref="KernelOptions.Gpu"/>).</summary>
     public VirtioGpu? Gpu { get; }
+
+    /// <summary>The host's end of the sound card, or null when the kernel is offered none (<see cref="KernelOptions.Sound"/>).</summary>
+    public SoundDevice? Sound => _sound;
 
     /// <summary>The nodes of rlcdev, or null when the kernel is offered none (<see cref="KernelOptions.ManagedDevices"/>).</summary>
     public ManagedDeviceCollection? ManagedDevices { get; }
@@ -651,6 +685,11 @@ public sealed class KernelHost : IDisposable
         }
         else
         {
+            // (a process that can compile nothing runs the linked kernel, above, and never gets here. The test tells
+            // Native AOT's compiler so, which then leaves the kernel's compiler out of the executable: the types it
+            // keeps are data that the executable rehydrates at every start, before Main)
+            if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
+                throw new PlatformNotSupportedException("this process can neither load nor compile a kernel (Native AOT): it runs the one linked into it");
             var compilerOptions = (_options.CompilerOptions ?? new WasmCompilerOptions()) with { GuardedMemory = _memory.IsGuarded, StateMode = StateModeOf(_module) };
             if (_options.SplitKernelFunctions) compilerOptions = compilerOptions with { SplitFunctions = compilerOptions.SplitFunctions ?? FunctionSplitOptions.OutsideLoops };
             another = () => WasmCompiler.Compile(_module, compilerOptions);
@@ -703,14 +742,14 @@ public sealed class KernelHost : IDisposable
         }
 
         var retFromFork = _instance.GetFunction<Action<long, long>>("ret_from_fork");
-        _tasks = new TaskSwitcher(retFromFork, OnTrap, Fatal, _options.TaskStackSize, _options.PlaceTasks, threads: _threads, stayPlaced: Cpus == 1);
+        _tasks = new TaskSwitcher(retFromFork, OnTrap, Fatal, _options.TaskStackSize, _options.PlaceTasks, threads: _threads, stayPlaced: Cpus == 1, shareThreads: _shareThreads);
         // A restored snapshot enters at kw_resume: CPU 0's idle task on a fresh stack
         string entry = restore is null ? "_start" : "kw_resume";
         var start0 = _instance.GetFunction<Action>(entry);
         Timings = new BootTimings(parse, compile, sw.Elapsed - parse - compile, precompiled);
 
         if (!_threads.TryEnter()) return _exited.Task; // stopped while it started
-        var thread = new Thread(() =>
+        void Enter()
         {
             try
             {
@@ -728,15 +767,12 @@ public sealed class KernelHost : IDisposable
             {
                 _threads.Leave();
             }
-        }, Math.Max(_options.TaskStackSize, 64 * 1024 * 1024))
-        {
-            IsBackground = true,
-            Name = $"kernel {entry}",
-        };
+        }
         HostProfile.Start();
         try
         {
-            thread.Start();
+            if (_shareThreads) TaskThreadPool.Run(Enter, CpuStackSize(_options.TaskStackSize), "kernel CPU");
+            else new Thread(Enter, CpuStackSize(_options.TaskStackSize)) { IsBackground = true, Name = $"kernel {entry}" }.Start();
             StartTrace.Mark($"kernel: {entry} entered");
         }
         catch
@@ -763,6 +799,7 @@ public sealed class KernelHost : IDisposable
         ManagedDevices?.Stop(result.Reason);
         _net.Close();
         _shm.Close();
+        _sound?.Close();
         _wake.Set();
         HostProfile.Report();
         _exited.TrySetResult(result);
@@ -1063,6 +1100,8 @@ public sealed class KernelHost : IDisposable
         {
             Fingerprint = Banner ?? "",
             Cpus = Cpus,
+            // (every task is parked here, each on a thread of its CPU's switcher; the idle tasks are on the CPUs' own)
+            Tasks = (_tasks?.ParkedCount ?? 0) + Secondaries.Sum(cpu => cpu.Tasks?.ParkedCount ?? 0),
             Memory = SnapshotMemory.Copy(Memory, free, freeBits, out long freeBytes),
             FreeBytes = freeBytes,
             MonotonicNanoseconds = _wasi!.MonotonicNs(),
@@ -1077,6 +1116,8 @@ public sealed class KernelHost : IDisposable
                 Network = _net.SaveState(),
                 Shm = _shm.SaveState(),
                 Balloon = _balloon is not null ? new BalloonSnapshot(_virtio.SaveState(_balloonIndex), _balloon.Actual) : null,
+                Sound = _sound?.SaveState(),
+                SoundIn = _sound?.SaveCaptureState(),
             },
         };
         Trace($"[host] snapshot: {snapshot.Memory.StoredBytes / 1048576.0:F1} MiB of {snapshot.Memory.Size / 1048576} MiB kept ({freeBytes / 1048576.0:F1} MiB free left out), copied in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F0} ms");
@@ -1154,7 +1195,7 @@ public sealed class KernelHost : IDisposable
         if (DiskSnapshots.Mismatch(snapshot.Disks, _options.Disks) is { } disks) throw new SnapshotException($"snapshot: {disks}");
         var network = _options.Network;
         if (snapshot.Devices.Mismatch(_options.EnableVsock, network is not null, network is not null ? network.MacAddress : default, _options.EnableShm,
-            _options.FreePageReporting) is { } devices)
+            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true) is { } devices)
             throw new SnapshotException($"snapshot: {devices}");
         if (_options.Gpu is not null) throw new SnapshotException("snapshot: the snapshot has no graphics card, but this machine is given one");
         if (_options.ManagedDevices is not null) throw new SnapshotException("snapshot: the snapshot has no managed devices, but this machine is given some");
@@ -1182,7 +1223,13 @@ public sealed class KernelHost : IDisposable
         if (snapshot.Fingerprint != Banner)
             throw new SnapshotException($"snapshot: saved by another kernel build (\"{snapshot.Fingerprint}\", this one is \"{Banner}\")");
         long end = _instance!.HasExport("_end") ? Convert.ToInt64(_instance.GetGlobal("_end")) : (long)_memory!.Size;
-        snapshot.Memory.RestoreInto(_memory!, end);
+        var restored = snapshot.Memory;
+        if (!restored.RestoreInto(_memory!, end))
+        {
+            long pageSize = Environment.SystemPageSize;
+            _restoredPages = page => restored.IsRestoredPage(page * pageSize, end);
+        }
+        _pagesAhead = MemoryPages.WriteAhead(_memory!, restored.WrittenPages);
         // Requests raised before the snapshot are gone; a console of another size makes hvc_wasm read the new one
         int size = Volatile.Read(ref _consoleSize);
         bool resized = size != 0 && size != snapshot.ConsoleSize;
@@ -1205,6 +1252,7 @@ public sealed class KernelHost : IDisposable
             _vsockDevice.KeepConnections(vsock.Mounts.Select(m => (m.Connection.RemotePort, m.Connection.LocalPort)));
         }
         if (snapshot.Devices.Network is { } network) _net.RestoreState(network);
+        _sound?.RestoreState(snapshot.Devices.Sound, snapshot.Devices.SoundIn);
         if (snapshot.Devices.Shm is { } shm) _shm.RestoreState(shm);
         if (snapshot.Devices.Balloon is { } balloon && _balloon is not null)
         {
@@ -1263,6 +1311,16 @@ public sealed class KernelHost : IDisposable
         imports.AddFunction(M, "wasm_driver_shm_detach", new Action<int>(_shm.Detach));
         imports.AddFunction(M, "wasm_driver_shm_reply", new Action<int, int>(_shm.Reply));
 
+        // kwsnd: without a sound card the probe answers -ENODEV (a stub) and the kernel calls none of the others
+        if (_sound is { } sound)
+        {
+            imports.AddFunction(M, "wasm_driver_sound_init", new Func<long>(sound.Init));
+            imports.AddFunction(M, "wasm_driver_sound_event", new Action<int, int, int, int>(sound.PlaybackEvent));
+            imports.AddFunction(M, "wasm_driver_sound_capture_event", new Action<int, int, int, int>(sound.CaptureEvent));
+            imports.AddFunction(M, "wasm_driver_sound_write", new Func<long, long, long>(sound.Write));
+            imports.AddFunction(M, "wasm_driver_sound_read", new Func<long, long, long>(sound.Read));
+        }
+
         // kwvirtio: with no device, init answers 0 and the kernel calls none of the others
         imports.AddFunction(M, "wasm_driver_virtio_init", new Func<int, int>(_virtio.Init));
         imports.AddFunction(M, "wasm_driver_virtio_features", new Func<int, long>(_virtio.Features));
@@ -1295,7 +1353,7 @@ public sealed class KernelHost : IDisposable
     {
         if (!_smp || cpu < 1 || cpu >= Cpus || Result is not null) return -ENOSYS;
         if (!_threads.TryEnter()) return -ENOSYS; // the kernel has exited
-        var secondary = new SecondaryCpu(this, _wasi!, _options, cpu, idle, _threads);
+        var secondary = new SecondaryCpu(this, _wasi!, _options, cpu, idle, _threads, _shareThreads);
         lock (_secondaries) _secondaries.Add(secondary);
         // A restored kernel starts its CPUs only to resume them (__kw_resume)
         secondary.Start(_kernelCopies[cpu - 1], InitFlag(), resume: _restored);
@@ -1321,12 +1379,14 @@ public sealed class KernelHost : IDisposable
         foreach (var imp in _module.FunctionImports)
         {
             if (imports.TryGetFunction(imp.Module, imp.Name, out _)) continue;
-            var ft = _module.Types[imp.TypeIndex];
+            // (the generated code's binding makes the stubs: WasmBinding.SetImportStub)
             bool isProbe = imp.Module == "unkernel" && imp.Name.StartsWith("wasm_driver_", StringComparison.Ordinal) && imp.Name.EndsWith("_init", StringComparison.Ordinal);
-            imports.AddFunction(imp.Module, imp.Name, isProbe
-                ? ImportStubs.Constant(ft, -ENODEV)
-                : ImportStubs.Throwing(ft, $"{imp.Module}.{imp.Name}"));
-            if (!isProbe) stubbed.Add($"{imp.Module}.{imp.Name}");
+            if (isProbe) imports.AddConstant(imp.Module, imp.Name, -ENODEV);
+            else
+            {
+                imports.AddTrap(imp.Module, imp.Name);
+                stubbed.Add($"{imp.Module}.{imp.Name}");
+            }
         }
         if (stubbed.Count > 0)
             Trace($"[host] imports without a device (trap if called): {stubbed.Count}");
@@ -1340,6 +1400,40 @@ public sealed class KernelHost : IDisposable
     /// file waits for a machine already: one loaded ahead before, or the one of a machine that was taken apart.
     /// </summary>
     public static Task PreloadAsync(WasmModule module, string kernelAssemblyPath) => KernelLoadContext.Preload(module, kernelAssemblyPath);
+
+    /// <summary>The stack of a thread that enters the kernel for a CPU (its idle task, and a boot's first tasks): the tasks' or 64 MiB, whichever is more.</summary>
+    internal static int CpuStackSize(int taskStackSize) => Math.Max(taskStackSize, 64 * 1024 * 1024);
+
+    /// <summary>
+    /// Whether a machine shares its threads with the process's other machines (<see cref="TaskThreadPool"/>): not
+    /// where its CPU may run the guest's code in a virtual machine, whose hypervisor ties things to a thread (a
+    /// virtual processor of its own on macOS, a placement on Windows on arm64), nor with RULIDOT_TASK_POOL=0.
+    /// </summary>
+    internal static bool SharesThreads(GuestCpuHypervisor hypervisor) => TaskThreadPool.Enabled && hypervisor switch
+    {
+        GuestCpuHypervisor.Off => true,
+        // (as the kernel's CPU reads it: KernelCpu)
+        GuestCpuHypervisor.Default => Environment.GetEnvironmentVariable("RULIDOT_HYPERVISOR") is not { Length: > 0 } setting || setting == "off",
+        _ => false,
+    };
+
+    // The tasks that a first program adds after a restore (its session's and its own), which a restore is mostly for
+    private const int FirstProgramTasks = 4;
+
+    /// <summary>
+    /// Starts ahead, on threads of their own, the threads that a restore of <paramref name="snapshot"/> will want
+    /// (<see cref="TaskThreadPool.Prepare"/>): one for each CPU, and one for each of the snapshot's tasks
+    /// (<see cref="KernelSnapshot.Tasks"/>) and a first program's. A restore starts every task afresh at once, and
+    /// started ahead their threads are there when the kernel asks for them. A host that is made to restore calls it
+    /// itself; a caller that knows sooner what it will restore (a container's template, while its disks are made)
+    /// may call it then.
+    /// </summary>
+    internal static void PrepareRestore(KernelSnapshot snapshot, GuestCpuHypervisor hypervisor, int taskStackSize)
+    {
+        if (!SharesThreads(hypervisor)) return;
+        TaskThreadPool.Prepare(snapshot.Cpus, CpuStackSize(taskStackSize), "kernel CPU");
+        if (snapshot.Tasks > 0) TaskThreadPool.Prepare(snapshot.Tasks + FirstProgramTasks, taskStackSize, "kernel task");
+    }
 
     /// <summary>How long <see cref="TearDownAsync"/> waits for the kernel's threads by default.</summary>
     public static readonly TimeSpan DefaultTearDownTimeout = TimeSpan.FromSeconds(10);
@@ -1412,6 +1506,7 @@ public sealed class KernelHost : IDisposable
         if (Gpu is null && !_shm.Enabled)
         {
             Volatile.Write(ref _irqAddr, 0); // a late interrupt from the host (console input) no longer writes the word
+            _pagesAhead?.Dispose();
             _memory?.Dispose();
         }
         Trace($"[host] tear-down: done in {waited.Elapsed.TotalMilliseconds:F0} ms");
@@ -1472,22 +1567,12 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>
     /// Clears the static fields that a compiled module's generated code keeps its instance's state in (the memory's
-    /// address and size, the imports, the table, the globals): what the imports reach can then be collected, and the
-    /// module can be bound for another instance (<see cref="WasmCompiler.Load"/>; instantiation sets every one of
-    /// them again). No thread may run the module's code.
+    /// address and size, the imports, the table, the globals), by its binding (<see cref="WasmBinding.Clear"/>): what the
+    /// imports reach can then be collected, and the module can be bound for another instance
+    /// (<see cref="WasmCompiler.Load"/>; instantiation sets every one of them again). No thread may run the module's
+    /// code. (A module whose state is an object per instance has nothing static to clear.)
     /// </summary>
-    internal static unsafe void ReleaseState(CompiledModule compiled)
-    {
-        foreach (var type in (IEnumerable<Type>)[compiled.StateType, .. compiled.FunctionClasses])
-            foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly))
-            {
-                if (field.IsLiteral || field.IsInitOnly) continue;
-                object? empty = field.FieldType.IsPointer ? Pointer.Box(null, field.FieldType)
-                    : field.FieldType.IsValueType ? Activator.CreateInstance(field.FieldType)
-                    : null;
-                field.SetValue(null, empty);
-            }
-    }
+    internal static void ReleaseState(CompiledModule compiled) => compiled.Binding.Clear(null);
 
     public void Dispose()
     {

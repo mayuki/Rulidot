@@ -1,11 +1,9 @@
 using System.Buffers.Binary;
 using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
 using Rulidot.Containers.Images;
+using Rulidot.Host;
 
 namespace Rulidot.Containers.Sandboxes;
 
@@ -16,45 +14,92 @@ namespace Rulidot.Containers.Sandboxes;
 // to the guest's port, as they are, each side half-closing its direction. After the result of udp, datagram frames
 // both ways (one datagram each), between the guest's port and the source given, until either side closes.
 
-internal sealed class HelperRequest
+// A message is one line, and leaves out what is default (0, false), not only what is null: the reader takes a line a
+// byte at a time.
+internal sealed class HelperRequest : IJsonValue<HelperRequest>
 {
     /// <summary>start, attach, kill, stop, exec, connect, udp, resize (the main process's terminal).</summary>
-    [JsonPropertyName("op")] public string Op { get; set; } = "";
+    public string Op { get; set; } = "";
 
     /// <summary>The guest's port (connect, udp).</summary>
-    [JsonPropertyName("port")] public int Port { get; set; }
+    public int Port { get; set; }
 
     /// <summary>udp: the address and port the datagrams come from, as the guest sees them (another container's).</summary>
-    [JsonPropertyName("source")] public string? SourceAddress { get; set; }
-    [JsonPropertyName("sourcePort")] public int SourcePort { get; set; }
-    [JsonPropertyName("signal")] public string? Signal { get; set; }
-    [JsonPropertyName("timeout")] public double? TimeoutSeconds { get; set; }
-    [JsonPropertyName("stdin")] public bool Stdin { get; set; }
-    [JsonPropertyName("command")] public List<string>? Command { get; set; }
-    [JsonPropertyName("env")] public Dictionary<string, string>? Environment { get; set; }
-    [JsonPropertyName("workdir")] public string? WorkingDirectory { get; set; }
-    [JsonPropertyName("user")] public string? User { get; set; }
+    public string? SourceAddress { get; set; }
+    public int SourcePort { get; set; }
+    public string? Signal { get; set; }
+    public double? TimeoutSeconds { get; set; }
+    public bool Stdin { get; set; }
+    public List<string>? Command { get; set; }
+    public Dictionary<string, string>? Environment { get; set; }
+    public string? WorkingDirectory { get; set; }
+    public string? User { get; set; }
 
     /// <summary>exec: on a terminal of <see cref="Columns"/> by <see cref="Rows"/> (0: the default size).</summary>
-    [JsonPropertyName("tty")] public bool Tty { get; set; }
+    public bool Tty { get; set; }
 
     /// <summary>The terminal's size (exec, resize).</summary>
-    [JsonPropertyName("columns")] public int Columns { get; set; }
-    [JsonPropertyName("rows")] public int Rows { get; set; }
+    public int Columns { get; set; }
+    public int Rows { get; set; }
+
+    public static HelperRequest ReadJson(ref Utf8JsonReader reader)
+    {
+        var request = new HelperRequest();
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("op"u8)) request.Op = reader.ReadString() ?? "";
+            else if (reader.ValueTextEquals("port"u8)) request.Port = reader.ReadInt32();
+            else if (reader.ValueTextEquals("source"u8)) request.SourceAddress = reader.ReadString();
+            else if (reader.ValueTextEquals("sourcePort"u8)) request.SourcePort = reader.ReadInt32();
+            else if (reader.ValueTextEquals("signal"u8)) request.Signal = reader.ReadString();
+            else if (reader.ValueTextEquals("timeout"u8)) request.TimeoutSeconds = reader.ReadDoubleOrNull();
+            else if (reader.ValueTextEquals("stdin"u8)) request.Stdin = reader.ReadBoolean();
+            else if (reader.ValueTextEquals("command"u8)) request.Command = reader.ReadStrings();
+            else if (reader.ValueTextEquals("env"u8)) request.Environment = reader.ReadStringDictionary();
+            else if (reader.ValueTextEquals("workdir"u8)) request.WorkingDirectory = reader.ReadString();
+            else if (reader.ValueTextEquals("user"u8)) request.User = reader.ReadString();
+            else if (reader.ValueTextEquals("tty"u8)) request.Tty = reader.ReadBoolean();
+            else if (reader.ValueTextEquals("columns"u8)) request.Columns = reader.ReadInt32();
+            else if (reader.ValueTextEquals("rows"u8)) request.Rows = reader.ReadInt32();
+            else reader.SkipValue();
+        }
+        return request;
+    }
+
+    public void WriteJson(Utf8JsonWriter writer)
+    {
+        writer.WriteStartObject();
+        writer.WriteStringUnlessNull("op"u8, Op);
+        if (Port != 0) writer.WriteNumber("port"u8, Port);
+        writer.WriteStringUnlessNull("source"u8, SourceAddress);
+        if (SourcePort != 0) writer.WriteNumber("sourcePort"u8, SourcePort);
+        writer.WriteStringUnlessNull("signal"u8, Signal);
+        writer.WriteNumberUnlessNull("timeout"u8, TimeoutSeconds);
+        if (Stdin) writer.WriteBoolean("stdin"u8, true);
+        writer.WriteStrings("command"u8, Command);
+        writer.WriteStringDictionary("env"u8, Environment);
+        writer.WriteStringUnlessNull("workdir"u8, WorkingDirectory);
+        writer.WriteStringUnlessNull("user"u8, User);
+        if (Tty) writer.WriteBoolean("tty"u8, true);
+        if (Columns != 0) writer.WriteNumber("columns"u8, Columns);
+        if (Rows != 0) writer.WriteNumber("rows"u8, Rows);
+        writer.WriteEndObject();
+    }
 }
 
-internal sealed class HelperResponse
+internal sealed class HelperResponse : IJsonValue<HelperResponse>
 {
-    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    public bool Ok { get; set; }
 
     /// <summary>conflict, notfound, image, volume-in-use, refused (nothing listens on the port), container.</summary>
-    [JsonPropertyName("kind")] public string? Kind { get; set; }
-    [JsonPropertyName("error")] public string? Error { get; set; }
+    public string? Kind { get; set; }
+    public string? Error { get; set; }
 
     /// <summary>A precompile progress line (not the result).</summary>
-    [JsonPropertyName("progress")] public string? Progress { get; set; }
-    [JsonPropertyName("loaded")] public long Loaded { get; set; }
-    [JsonPropertyName("total")] public long? Total { get; set; }
+    public string? Progress { get; set; }
+    public long Loaded { get; set; }
+    public long? Total { get; set; }
 
     public static HelperResponse Success { get; } = new() { Ok = true };
 
@@ -81,19 +126,63 @@ internal sealed class HelperResponse
         "refused" => new GuestProcessException("ECONNREFUSED", Error ?? "connection refused"),
         _ => new ContainerException(Error ?? "the sandbox helper failed"),
     };
+
+    public static HelperResponse ReadJson(ref Utf8JsonReader reader)
+    {
+        var response = new HelperResponse();
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("ok"u8)) response.Ok = reader.ReadBoolean();
+            else if (reader.ValueTextEquals("kind"u8)) response.Kind = reader.ReadString();
+            else if (reader.ValueTextEquals("error"u8)) response.Error = reader.ReadString();
+            else if (reader.ValueTextEquals("progress"u8)) response.Progress = reader.ReadString();
+            else if (reader.ValueTextEquals("loaded"u8)) response.Loaded = reader.ReadInt64();
+            else if (reader.ValueTextEquals("total"u8)) response.Total = reader.ReadInt64OrNull();
+            else reader.SkipValue();
+        }
+        return response;
+    }
+
+    public void WriteJson(Utf8JsonWriter writer)
+    {
+        writer.WriteStartObject();
+        if (Ok) writer.WriteBoolean("ok"u8, true);
+        writer.WriteStringUnlessNull("kind"u8, Kind);
+        writer.WriteStringUnlessNull("error"u8, Error);
+        writer.WriteStringUnlessNull("progress"u8, Progress);
+        if (Loaded != 0) writer.WriteNumber("loaded"u8, Loaded);
+        writer.WriteNumberUnlessNull("total"u8, Total);
+        writer.WriteEndObject();
+    }
 }
 
-internal sealed class HelperExit
+internal sealed class HelperExit : IJsonValue<HelperExit>
 {
-    [JsonPropertyName("exitCode")] public int ExitCode { get; set; }
-    [JsonPropertyName("signal")] public string? Signal { get; set; }
-}
+    public int ExitCode { get; set; }
+    public string? Signal { get; set; }
 
-[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault)]
-[JsonSerializable(typeof(HelperRequest))]
-[JsonSerializable(typeof(HelperResponse))]
-[JsonSerializable(typeof(HelperExit))]
-internal sealed partial class HelperJson : JsonSerializerContext;
+    public static HelperExit ReadJson(ref Utf8JsonReader reader)
+    {
+        var exit = new HelperExit();
+        reader.ExpectObject();
+        while (reader.NextProperty())
+        {
+            if (reader.ValueTextEquals("exitCode"u8)) exit.ExitCode = reader.ReadInt32();
+            else if (reader.ValueTextEquals("signal"u8)) exit.Signal = reader.ReadString();
+            else reader.SkipValue();
+        }
+        return exit;
+    }
+
+    public void WriteJson(Utf8JsonWriter writer)
+    {
+        writer.WriteStartObject();
+        if (ExitCode != 0) writer.WriteNumber("exitCode"u8, ExitCode);
+        writer.WriteStringUnlessNull("signal"u8, Signal);
+        writer.WriteEndObject();
+    }
+}
 
 internal static class HelperFrames
 {
@@ -154,9 +243,9 @@ internal static class HelperFrames
         return (header[0], data);
     }
 
-    public static async Task WriteLineAsync<T>(Stream stream, SemaphoreSlim gate, T message, JsonTypeInfo<T> type, CancellationToken cancellationToken = default)
+    public static async Task WriteLineAsync<T>(Stream stream, SemaphoreSlim gate, T message, CancellationToken cancellationToken = default) where T : IJsonValue<T>
     {
-        byte[] line = [.. JsonSerializer.SerializeToUtf8Bytes(message, type), (byte)'\n'];
+        byte[] line = [.. Utf8Json.ToUtf8Bytes(message), (byte)'\n'];
         await gate.WaitAsync(cancellationToken);
         try
         {
@@ -170,7 +259,7 @@ internal static class HelperFrames
     }
 
     /// <summary>Reads a JSON line, a byte at a time (frames may follow it); null at the end of the stream.</summary>
-    public static async Task<T?> ReadLineAsync<T>(Stream stream, JsonTypeInfo<T> type, CancellationToken cancellationToken = default) where T : class
+    public static async Task<T?> ReadLineAsync<T>(Stream stream, CancellationToken cancellationToken = default) where T : class, IJsonValue<T>
     {
         var line = new MemoryStream();
         byte[] one = new byte[1];
@@ -185,7 +274,7 @@ internal static class HelperFrames
             line.WriteByte(one[0]);
             if (line.Length > MaxLine) throw new InvalidDataException("a line of more than 1 MiB from the sandbox helper");
         }
-        return JsonSerializer.Deserialize(line.GetBuffer().AsSpan(0, (int)line.Length), type)
+        return Utf8Json.Parse<T>(line.GetBuffer().AsSpan(0, (int)line.Length))
             ?? throw new InvalidDataException("an empty message from the sandbox helper");
     }
 }
@@ -200,7 +289,7 @@ internal static class HelperPaths
     {
         string path = Path.Combine(storeDirectory, "run", id[..12] + ".sock");
         if (Encoding.UTF8.GetByteCount(path) < 100) return path;
-        string hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(storeDirectory)))[..12];
+        string hash = Convert.ToHexStringLower(ManagedSha256.HashData(Encoding.UTF8.GetBytes(storeDirectory)))[..12];
         return Path.Combine(Path.GetTempPath(), "rulidot-" + hash, id[..12] + ".sock");
     }
 

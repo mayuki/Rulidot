@@ -217,6 +217,32 @@ public sealed class ManagedFileTreeTests
         Assert.Equal("computed", tree.ReadText("/plain"));
     }
 
+    /// <summary>
+    /// The guest's lookups and the host's take the same paths: a name that is not there is ENOENT (null for
+    /// <see cref="ManagedFileSystem.FindInfoAsync"/>, which the server's walks use), a name below a file ENOTDIR, and a
+    /// path with ".." or a name too long is refused before anything is looked up.
+    /// </summary>
+    [Fact]
+    public void LookupsOfNamesThatAreNotThere()
+    {
+        var tree = new ManagedFileTree();
+        tree.WriteFile("/a/b/hello.txt", "hi\n");
+
+        Assert.Equal(ManagedFileType.File, Done(tree.FindInfoAsync("/a/b/hello.txt", Ct))!.Type);
+        Assert.Equal(ManagedFileType.File, tree.GetInfo("a//b/./hello.txt/")!.Type);
+        Assert.Null(Done(tree.FindInfoAsync("/a/missing", Ct)));
+        Assert.Equal(LinuxErrno.ENOENT, ErrnoOf(() => Done(tree.GetInfoAsync("/a/missing", Ct))));
+        Assert.Equal(LinuxErrno.ENOTDIR, ErrnoOf(() => Done(tree.FindInfoAsync("/a/b/hello.txt/x", Ct))));
+        Assert.Equal(LinuxErrno.ENOTDIR, ErrnoOf(() => Done(tree.OpenAsync("/a/b/hello.txt/x", ReadOnly, Ct))));
+        Assert.Null(tree.GetInfo("/a/b/hello.txt/x"));
+        Assert.False(tree.Exists("/missing/x"));
+
+        // Refused whatever comes before: the host's mistake, not a lookup
+        Assert.Throws<ArgumentException>(() => tree.GetInfo("/missing/../a"));
+        Assert.Throws<ArgumentException>(() => tree.Exists("/a/b/hello.txt/" + new string('x', 256)));
+        Assert.Throws<ArgumentException>(() => tree.ReadFile("/missing/\0"));
+    }
+
     [Fact]
     public void Stats()
     {

@@ -283,7 +283,7 @@ public sealed class GuestProcess : IAsyncDisposable
 }
 
 /// <summary>
-/// A TCP connection to a port on the guest's loopback, made by the guest's kwtty server (CONNECT) and carried over vsock
+/// A TCP connection to a port on the guest's loopback, carried over vsock
 /// (<see cref="LinuxMachine.ConnectGuestAsync"/>). <see cref="ShutdownSend"/> is a half-close: the guest passes it on as
 /// shutdown(SHUT_WR); disposing closes both directions.
 /// </summary>
@@ -304,6 +304,12 @@ public sealed class GuestSocket : Stream
     public override bool CanSeek => false;
     public override long Length => throw new NotSupportedException();
     public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+    // A kwtty OPENED frame may have carried the first bytes of the TCP stream.
+    internal ValueTask<int> WaitForDataAsync(CancellationToken cancellationToken)
+        => _pendingOffset < _pending.Length
+            ? ValueTask.FromResult(_pending.Length - _pendingOffset)
+            : _connection.WaitForDataAsync(cancellationToken);
 
     public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
@@ -510,7 +516,7 @@ internal static class Kwtty
                 try
                 {
                     connection = await vsock.ConnectAsync(Port, timeout, ct).ConfigureAwait(false);
-                    if (StartTrace.Enabled && Interlocked.Exchange(ref vsock.TtyAnswered, 1) == 0) StartTrace.Mark("guest: kwtty answers");
+                    if (Interlocked.Exchange(ref vsock.TtyAnswered, 1) == 0 && StartTrace.Enabled) StartTrace.Mark("guest: kwtty answers");
                     break;
                 }
                 catch (VsockException ex) when (ex.Code == "ECONNREFUSED")

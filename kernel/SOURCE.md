@@ -6,7 +6,7 @@
 | `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`KernelAssembly.SaveAsync`, for a guarded memory, the functions too large for the JIT split), with the kernel's CPU of `cpu/` in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
 | `unkernel.smp.cil.dll` | The SMP kernel that `unkernel.wasm` carries as a patch (its custom section `unkernel.kernel.smp.kwpatch`, applied by `KernelPatch`), compiled to CIL the same way | GPL-2.0-only |
 | `cpu/` | The kernel's CPU for guest code, in source: Rulidot's engine, which runs the guest's code where upstream's kernel has kwemu, built as `Rulidot.Kernel.Cpu.dll`; and `cpu/kw_emu.c`, by which the kernel calls it | GPL-2.0-or-later |
-| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
+| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
 | `COPYING` | The text of the GNU General Public License, version 2 | |
 
 The binaries are covered by the GNU General Public License, version 2 ([COPYING](COPYING)). See
@@ -38,7 +38,7 @@ assembly to be in.
 
 ## What is changed of upstream (`patches/`)
 
-Seven things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
+Eight things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
 memory for each CPU) one page where upstream has 9 MiB. kwemu keeps its TLBs, its decoded blocks and its JIT's
 tables there; this kernel's CPU keeps its own outside the kernel's memory and uses 144 bytes of the block (the
 public fields of `struct kw_cpu`, and the optional parts of the instruction set that the kernel left on, for a
@@ -106,8 +106,18 @@ then. A barrier is now an atomic read-modify-write of a word of the stack, as x8
 the optimizer keeps it, and it is a full barrier on every host (`Interlocked.Or` in the kernel's CIL). The kernel
 for one CPU is built without atomics and has nothing for it, as before.
 
-kwemu answers none of these versions; Rulidot's CPU answers no other than the last. Linux but those six, the
-base initramfs and everything else are as upstream has them.
+And `0013` adds a TCP relay to the Linux series (`net/vmw_vsock/kwrelay.c`, `CONFIG_KWVSOCK_RELAY=y`). When
+kwvsock has a host, the relay listens on vsock port 1017. Only the host (CID 2) may request a connection to
+`127.0.0.1` in the guest's initial network namespace. Each vsock stream carries `RLT1` and a TCP port, then the
+reply (zero or a positive Linux errno), then the TCP data in both directions. The port and reply are little-endian
+32-bit words. A work item wakes on either socket and buffers up to 64 KiB per direction, as kwtty does: a page at a
+time made every loopback segment and every vsock packet of a bulk transfer 4 KiB, and the relay slower than kwtty. A half-close leaves
+the other direction open. Once the host closes both directions, the relay gives a stalled TCP receiver up to
+eight seconds to drain the remaining data. The Wasm export `kw_tcp_relay_v1` identifies kernels that support this
+protocol so the host can still use kwtty with older kernels.
+
+kwemu answers none of these versions of the CPU contract. Rulidot's CPU answers only the last. Apart from the
+seven Linux patches above, the Linux sources and the base initramfs are as upstream has them.
 
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next
@@ -158,10 +168,10 @@ have the AArch64 target as well as the WebAssembly one, and `ld.lld` beside it o
 builds unkernel's patched wasm-ld, about 20 minutes on 4 cores; a run after that takes a few minutes.
 
 unkernel's kernels are reproducible: the same sources built with the same toolchain give the same file. The
-toolchain names itself in the kernel's banner (`kernel.linuxBanner`: the compiler and the linker with their
-revisions, the linker's being a commit of the locally patched LLVM tree), so a build with another clang, or with
+toolchain names itself in the kernel's banner (`kernel.linuxBanner`), so a build with another clang, or with
 another build of the patched wasm-ld, differs from the committed file in that string and in what follows from its
-length. The committed kernel was built with clang 22.1.8 from LLVM's release binaries and Binaryen 133.
+length. The committed kernel was built with Debian clang 22.1.8, the patched wasm-ld built against Debian
+LLVM and LLD 22.1.8, and Binaryen 133.
 The banner's build number, which upstream makes of the kernel tree and of kwemu's sources, is made here of
 upstream's commit, `patches/`, its Linux patch series, its wasm-ld patches, the compiler's version and
 `cpu/kw_emu.c`: it is
@@ -185,8 +195,9 @@ build of the same sources at another commit of this repository differs from the 
    manifest (npm version, commit, hashes) and `DistroImages.DefaultReleaseUrl`, and update the versions above and in
    [../THIRD-PARTY.md](../THIRD-PARTY.md).
 3. Run `eng/build-kernel.sh`, then `eng/update-kernel.sh` (or `eng/update-kernel.ps1`), which saves
-   `unkernel.cil.dll` and `unkernel.smp.cil.dll` again.
-4. Commit `kernel/` and `upstream/manifest.json`.
+   `unkernel.cil.dll` and `unkernel.smp.cil.dll` again, and makes the profile of the Native AOT executables of
+   them (`../eng/aot-pgo.mibc`) again.
+4. Commit `kernel/`, `eng/aot-pgo.mibc` and `upstream/manifest.json`.
 
 `unkernel.cil.dll` and `unkernel.smp.cil.dll` are tied to the source of `src/Rulidot.Runtime`: after any change to
 it, the files are stale and Rulidot compiles the kernel at start-up as it would without them (the integration tests

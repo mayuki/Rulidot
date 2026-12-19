@@ -1,8 +1,8 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Text;
+using Rulidot.Host;
 
 namespace Rulidot.Networking;
 
@@ -659,7 +659,12 @@ public sealed class NetStack : INetworkDevice
             SendTcp(dst, seg.DestinationPort, seg.SourcePort, seg.Seq + (uint)payload.Length + ((seg.Flags & Fin) != 0 ? 1u : 0u), Rst | Ack, 0, [], [], 0);
     }
 
-    internal static uint RandomIss() => BinaryPrimitives.ReadUInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+    internal static uint RandomIss()
+    {
+        Span<byte> bytes = stackalloc byte[4];
+        HostRandom.Fill(bytes);
+        return BinaryPrimitives.ReadUInt32LittleEndian(bytes);
+    }
 }
 
 internal struct TcpSegment

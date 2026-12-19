@@ -159,3 +159,57 @@ public class AnnounceCode
         for (int p = 0; p < 16; p++) _engines[0].CodeChanged(GuestCode.BlockAt(p, 0));
     }
 }
+
+/// <summary>The interpreter on already decoded code, and the cost of changing a single instruction.</summary>
+[MemoryDiagnoser]
+public unsafe class Interpreter
+{
+    private const int Pages = 32;
+    // X3 is zero, so B.NE skips one instruction of every eight.
+    private const int Instructions = Pages * GuestCode.BlocksPerPage * (GuestCode.BlockWords - 1);
+    private readonly CpuEngineOptions _options = new() { Backend = CpuBackend.None, Complete = true, SvcExits = true };
+    private GuestCode _code = null!;
+    private CpuEngine _engine = null!;
+    private ulong* _x;
+
+    [GlobalSetup]
+    public void Setup()
+    {
+        _code = new GuestCode(Pages);
+        _engine = new CpuEngine(_options, _code);
+        // The register file follows the two words accessed by the guest, in the zeroed data page.
+        _x = (ulong*)(_code.Page(Pages) + 64);
+        _x[2] = GuestCode.BlockAt(Pages, 0);
+        if (Run() != (ulong)(Pages * GuestCode.BlocksPerPage) || _x[32] != _x[2])
+            throw new InvalidOperationException("The interpreter did not run all the blocks.");
+    }
+
+    [GlobalCleanup] public void Cleanup() { _engine.Dispose(); _code.Dispose(); }
+
+    [Benchmark]
+    public void MakeAndDispose()
+    {
+        using var engine = new CpuEngine(_options, _code);
+    }
+
+    [Benchmark(OperationsPerInvoke = Instructions)]
+    public ulong Run()
+    {
+        _x[32] = GuestCode.CodeAt;
+        long left = Instructions;
+        _engine.Run((byte*)_x, ref left);
+        return _x[0];
+    }
+
+    [Benchmark]
+    public ulong ChangeAndRun()
+    {
+        uint* word = (uint*)_code.Page(0);
+        *word ^= 3u << 10; // ADD X0, X0, #1 or #2
+        _engine.Revalidate((byte*)word);
+        _x[32] = GuestCode.CodeAt;
+        long left = 1;
+        _engine.Run((byte*)_x, ref left);
+        return _x[0];
+    }
+}

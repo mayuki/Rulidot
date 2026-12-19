@@ -29,11 +29,14 @@ internal sealed class SecondaryCpu
     /// <summary>The parts of the kernel's side for this CPU's instance (<see cref="KernelHost.PartsFor"/>).</summary>
     public IReadOnlyList<KernelPart> Parts => Volatile.Read(ref _parts);
     private readonly KernelThreads _threads;
+    // Its threads come from the process's that wait for work and go back there (TaskThreadPool)
+    private readonly bool _shareThreads;
 
-    public SecondaryCpu(KernelHost host, WasiHost wasi, KernelOptions options, int number, long idle, KernelThreads threads)
+    public SecondaryCpu(KernelHost host, WasiHost wasi, KernelOptions options, int number, long idle, KernelThreads threads, bool shareThreads = false)
     {
         _host = host;
         _threads = threads;
+        _shareThreads = shareThreads;
         _wasi = wasi;
         _options = options;
         Number = number;
@@ -51,7 +54,7 @@ internal sealed class SecondaryCpu
     /// <param name="resume">The kernel was restored from a snapshot: the CPU's idle task goes on from where it was (kw_secondary_resume), without the bring-up.</param>
     public void Start(Task<CompiledModule> kernel, long initFlag, bool resume = false)
     {
-        var thread = new Thread(() =>
+        void Enter()
         {
             try
             {
@@ -61,14 +64,11 @@ internal sealed class SecondaryCpu
             {
                 _threads.Leave();
             }
-        }, Math.Max(_options.TaskStackSize, 64 * 1024 * 1024))
-        {
-            IsBackground = true,
-            Name = $"kernel CPU {Number}",
-        };
+        }
         try
         {
-            thread.Start();
+            if (_shareThreads) TaskThreadPool.Run(Enter, KernelHost.CpuStackSize(_options.TaskStackSize), "kernel CPU");
+            else new Thread(Enter, KernelHost.CpuStackSize(_options.TaskStackSize)) { IsBackground = true, Name = $"kernel CPU {Number}" }.Start();
         }
         catch
         {
@@ -95,15 +95,13 @@ internal sealed class SecondaryCpu
             foreach (var import in compiled.Module.FunctionImports)
             {
                 if (imports.TryGetFunction(import.Module, import.Name, out _)) continue;
-                string name = $"{import.Module}.{import.Name}";
-                imports.AddFunction(import.Module, import.Name, ImportStubs.Throwing(compiled.Module.Types[import.TypeIndex],
-                    $"{name} on CPU {Number}, which only CPU 0's host serves"));
+                imports.AddTrap(import.Module, import.Name, $"unimplemented import {import.Module}.{import.Name} called on CPU {Number}, which only CPU 0's host serves");
             }
 
             var instance = WasmInstance.Instantiate(compiled, imports);
             _host.StartParts(_parts, instance, log: false);
             Volatile.Write(ref _tasks, new TaskSwitcher(instance.GetFunction<Action<long, long>>("ret_from_fork"), _host.OnTrap, _host.Fatal,
-                _options.TaskStackSize, _options.PlaceTasks, threads: _threads));
+                _options.TaskStackSize, _options.PlaceTasks, threads: _threads, shareThreads: _shareThreads));
             if (_host.Result is not null) return;
             string entry = resume ? "kw_secondary_resume" : "kw_secondary_entry";
             if (!instance.HasExport(entry))

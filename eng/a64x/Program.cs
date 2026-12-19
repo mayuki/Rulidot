@@ -25,6 +25,9 @@ using Rulidot.GuestCpu;
 //                         --record FILE (when nothing differs: the run's digests, a golden file of the unit tests)
 //     --il                blocks made as CIL that the runtime's JIT compiles (CpuBackend.Il), not as x64 code;
 //                         RULIDOT_CPU_BACKEND=il says the same, also to --fuzz
+//     --interp            no blocks: the engine's interpreter runs everything (CpuBackend.None, with Complete)
+//     --complete          the engine runs everything itself (CpuEngineOptions.Complete): what has no block is
+//                         interpreted, not handed to the harness
 //     --translate-all FILE [ROUNDS]
 //                         translate every instruction of an ELF's executable segments and report the time
 //     --host arm64|x64    the instruction set of the code the engine makes (default: the process's own). Arm64 on
@@ -33,6 +36,7 @@ using Rulidot.GuestCpu;
 unsafe
 {
     bool il = Environment.GetEnvironmentVariable("RULIDOT_CPU_BACKEND") == "il";
+    bool interp = false, complete = false;
     bool fixedOffset = false, lockstep = false, alwaysSave = false, abiFlags = false, callRet = true, lazyFlags = false, fpsr = false, shared = false;
     long fuzz = 0;
     int seed = 1;
@@ -48,6 +52,8 @@ unsafe
         {
             case "--fixed-offset": fixedOffset = true; break;
             case "--il": il = true; break;
+            case "--interp": interp = true; break;
+            case "--complete": complete = true; break;
             case "--max-block": maxBlock = int.Parse(args[++ai]); break;
             case "--abi-flags": abiFlags = true; break;
             case "--always-save": alwaysSave = true; break;
@@ -92,7 +98,8 @@ unsafe
         FixedOffset = fixedOffset, FixedOffsetBase = (nint)memory.Base, NoChain = lockstep, AlwaysSaveFlags = alwaysSave, AbiFlags = abiFlags,
         CallRet = callRet, SvcExits = true, MaxBlock = maxBlock, HostArchitecture = host,
         Mapped = autoMap ? AutoMap(elf) : mapped ?? (host == Architecture.X64 ? [31, 0, 1, 8, 9, 19, 20, 2, 10] : null),
-        Backend = il ? CpuBackend.Il : CpuBackend.Native,
+        Backend = interp ? CpuBackend.None : il ? CpuBackend.Il : CpuBackend.Native,
+        Complete = interp || complete,
     }, memory);
     e.Emulated?.Map(memory.Base, (nuint)MemSize);
     ulong* x = (ulong*)NativeMemory.AlignedAlloc(800, 16); // struct kw_regs
@@ -187,7 +194,8 @@ unsafe
     if (il)
         Console.Error.WriteLine($"[a64x] CIL: {st.IlBytes:N0} bytes ({(double)st.IlBytes / Math.Max(1, st.Instructions):F1} per instruction), " +
             $"the JIT's part of the time {st.JitTime.TotalMilliseconds:F2} ms ({st.JitTime.TotalMilliseconds * 1e6 / Math.Max(1, st.Instructions):F0} ns per instruction); " +
-            $"{st.LinkExits:N0} link exits, {st.IndirectMisses:N0} jump cache misses; by reason {string.Join(",", e.ExitsByReason)}");
+            $"{st.LinkExits:N0} link exits, {st.IndirectMisses:N0} jump cache misses; by reason {string.Join(",", e.ExitsByReason)}; " +
+            $"{e.IlSha256Pairs:N0} pairs of SHA256H and SHA256H2 made as one");
     return status;
 }
 

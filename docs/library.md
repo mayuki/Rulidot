@@ -119,6 +119,22 @@ Configure `LinuxMachineOptions.ManagedDevices` (or call `machine.ManagedDevices.
 ### Graphics Card (`virtio-gpu`)
 Set `Gpu = new VirtioGpuOptions { Virgl = VirglMode.Preferred }` to expose a `virtio-gpu` display (`/dev/dri/card0`, `renderD128`) with optional 3D acceleration via `virglrenderer` on Windows. Read display frames, GPU resources, and counters through `machine.Gpu`.
 
+### Sound Card (`kwsnd`)
+Set `Sound = new SoundOptions { Output = ..., Input = ... }` to give the guest a sound card (ALSA `hw:0,0` and OSS `/dev/dsp`): its playback goes to an `ISoundSink` and, with `Input`, its capture comes from an `ISoundSource`, both called on the kernel's thread with spans over guest memory.
+- `Rulidot.Audio`'s `HostAudio.OpenOutput()` / `OpenInput()` give the host's default speakers and microphone (WASAPI, AudioQueue, PulseAudio or ALSA, with format conversion and drift correction); `null` where the host has no audio system.
+- `SoundSinks.Null`, `SoundSinks.Wav(path)`, `SoundSinks.Create(...)`; `SoundSources.Silence`, `Tone(...)`, `Wav(path)`, `FromSamples(...)`, and `MonoSoundSource` for float sources.
+- `machine.Sound` gives the streams' state and counters; snapshots keep the streams' state.
+- Design doc: [Sound](sound.md)
+
+```csharp
+await using var speakers = HostAudio.OpenOutput();
+await using var machine = LinuxMachine.Create(new LinuxMachineOptions
+{
+    DistroImage = alpine,
+    Sound = new SoundOptions { Output = (ISoundSink?)speakers ?? SoundSinks.Null },
+});
+```
+
 ### Snapshots & Restore
 `machine.SnapshotAsync(options)` captures a running machine (excluding free pages reported by the kernel):
 - **No options:** saves the snapshot and lets the machine continue running (the next disk write invalidates restoring against that disk).

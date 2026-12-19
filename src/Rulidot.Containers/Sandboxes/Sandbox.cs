@@ -86,6 +86,22 @@ internal sealed class Sandbox : IAsyncDisposable
     private const string AgentPath = "/run/kw-ctr/agent";
     private const string Rulidoc = "/run/kw-ctr/rulidoc";
     private const string VolumeLabel = "kwvol";
+
+    /// <summary>
+    /// The host port on which the container's main process (the agent's <c>start</c>) tells the host what the host
+    /// would otherwise start a process of the agent's for, a line each: <c>init PID</c> once the container's init
+    /// runs its command (or has ended without), <c>ended</c> once the init has ended, and <c>synced</c> once the
+    /// guest's file systems are synced after that, before the main process ends (<c>HOST_PORT</c> in
+    /// <c>Agent/rulidoc.c</c>).
+    /// </summary>
+    internal const uint AgentPort = 1021;
+
+    /// <summary>How long a sync of the guest's file systems may take at a container's end.</summary>
+    public static readonly TimeSpan SyncTimeout = TimeSpan.FromSeconds(30);
+
+    // rulidoc signal's exit code when the process has ended already
+    private const int SignalEnded = 3;
+
     private static readonly Lazy<(string Agent, byte[] Rulidoc)> Scripts = new(() => (ReadScript("agent.sh"), ReadResource("rulidoc")));
 
     // What PrepareRootAsync does in one call of the agent, collected as it is asked for: the container's disk to
@@ -107,6 +123,16 @@ internal sealed class Sandbox : IAsyncDisposable
     private readonly List<UdpPortForward> _udpForwards = [];
     private readonly List<GuestMount> _mounts = [];
 
+    // What the main process tells (StartAsync, HearMainAsync): the init's PID (null: none was told), the command's
+    // end, that the guest synced after it, and the telling itself, which ends once the main process has
+    private readonly TaskCompletionSource<int?> _initPid = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile bool _synced;
+    private Task? _told;
+
+    // The pages this machine writes as it starts, for a template that has no list of them yet (WrittenPagesRecorder)
+    private WrittenPagesRecorder? _pages;
+
     private Sandbox(LinuxMachine machine, NetStack network, INetworkBackend? backend, IBlockDevice[] disks, (string, long[])? layers)
     {
         _machine = machine;
@@ -123,6 +149,13 @@ internal sealed class Sandbox : IAsyncDisposable
 
     /// <summary>The guest PID of the container's init (PID 1 in its namespace), once started.</summary>
     public int? InitPid { get; private set; }
+
+    /// <summary>
+    /// Completes once the container's command has ended, and every process of its PID namespace with it: what its
+    /// main process says before it syncs the guest's file systems and ends as the command did (a stop has nothing
+    /// left to signal then), or the main process's end.
+    /// </summary>
+    public Task CommandEnded => _ended.Task;
 
     /// <summary>The ports forwarded from the host, by container port.</summary>
     public IReadOnlyList<PortForward> Forwards
@@ -169,6 +202,10 @@ internal sealed class Sandbox : IAsyncDisposable
                     .. layerDisk is null ? (IBlockDevice[])[] : [PlaceholderBlockDevice.For(layerDisk)],
                 ];
                 template = TemplateOf(templates, kernel, options, shapes);
+                // (the threads of the machine that resumes it are started while the disks are made: a restore wants
+                // one for every task of the template at once)
+                _ = template.Value.Template.ContinueWith(t => KernelHost.PrepareRestore(t.Result, options.Hypervisor, KernelOptions.DefaultTaskStackSize),
+                    CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
 
             // New disks are made of the template as a guest has grown it once, where the engine keeps such things
@@ -228,6 +265,7 @@ internal sealed class Sandbox : IAsyncDisposable
             }
             sandbox ??= await StartAsync(kernel, options, [.. disks], layers, template: null, cancellationToken);
             StartTrace.Mark("sandbox: agent ready");
+            sandbox._pages?.Step();
             // The volumes' disks, to be mounted in the machine (the container's init binds them into its root), and
             // the disks still being made, which the agent's mounting them waits for
             for (int i = 0; i < fresh.Length; i++)
@@ -337,8 +375,7 @@ internal sealed class Sandbox : IAsyncDisposable
     /// <summary>The template of a sandbox with disks of these shapes, being read or made (<see cref="SandboxTemplates.GetAsync"/>), and its key.</summary>
     private static (string Key, Task<KernelSnapshot> Template) TemplateOf(SandboxTemplates templates, string kernel, SandboxOptions options, IBlockDevice[] shapes)
     {
-        var (agent, rulidoc) = Scripts.Value;
-        string key = SandboxTemplates.Key(kernel, options.MemoryMiB, options.Cpus, shapes, agent + "\0" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(rulidoc)));
+        string key = SandboxTemplates.Key(kernel, options.MemoryMiB, options.Cpus, shapes);
         return (key, templates.GetAsync(key, () => MakeTemplateAsync(kernel, options, shapes)));
     }
 
@@ -363,6 +400,7 @@ internal sealed class Sandbox : IAsyncDisposable
         {
             var sandbox = await StartAsync(kernel, options, disks, layers, template, cancellationToken);
             templates.CountResumed();
+            if (template.Memory.WrittenPages.IsEmpty) sandbox._pages = new WrittenPagesRecorder(sandbox._machine, templates, key, template);
             return sandbox;
         }
         catch (Exception e) when (e is SnapshotException or ContainerException or GuestProcessException or TimeoutException or InvalidOperationException)
@@ -516,6 +554,7 @@ internal sealed class Sandbox : IAsyncDisposable
             foreach (var task in making) await task;
         }
         StartTrace.Mark("sandbox: prepared");
+        _pages?.Step();
         if (result.ExitCode == 0) return result.StandardOutput.Trim();
         string detail = result.StandardError.Trim();
         string what = result.ExitCode switch
@@ -729,12 +768,72 @@ internal sealed class Sandbox : IAsyncDisposable
     public async Task<GuestProcess> StartAsync(string hostname, ExecSpec exec, GuestTerminal? terminal, CancellationToken cancellationToken)
     {
         if (Main is not null) throw new InvalidOperationException("the container's main process has started already");
-        Main = await _machine.SpawnAsync(Rulidoc, ["start", hostname, .. exec.ToArguments()], Root() with { Timeout = null, Terminal = terminal }, cancellationToken);
+        // It connects first thing, to tell this host what it would otherwise ask the agent in a process of its own
+        var listener = (_machine.Vsock ?? throw new InvalidOperationException("a container's machine needs its vsock device")).Listen(AgentPort);
+        try
+        {
+            Main = await _machine.SpawnAsync(Rulidoc, ["start", hostname, .. exec.ToArguments()], Root() with { Timeout = null, Terminal = terminal }, cancellationToken);
+        }
+        catch
+        {
+            listener.Close();
+            throw;
+        }
+        _told = HearMainAsync(listener, Main.Exited);
         // Started once its init runs the container's command (after its mounts, and a new volume's copy-up), as
         // docker start returns once exec can run in it; not if it ended before
-        var init = await _machine.ExecuteAsync(Rulidoc, ["init-pid", Main.Pid.ToString()], Root(timeout: TimeSpan.FromMinutes(10)), cancellationToken);
-        if (init.ExitCode == 0 && int.TryParse(init.StandardOutput.Trim(), out int pid)) InitPid = pid;
+        var runs = TimeSpan.FromMinutes(10);
+        try { await Task.WhenAny(_initPid.Task, Main.Exited).WaitAsync(runs, cancellationToken); }
+        catch (TimeoutException) { throw new TimeoutException($"the container's command did not start within {runs.TotalSeconds:F0} s"); }
+        if (_initPid.Task.IsCompleted) InitPid = _initPid.Task.Result;
+        if (_pages is { } pages)
+        {
+            pages.Step();
+            _ = KeepPagesAsync(pages);
+        }
         return Main;
+    }
+
+    // The pages the command's start writes too, if it ends soon (WrittenPagesRecorder), and the list kept
+    private async Task KeepPagesAsync(WrittenPagesRecorder pages)
+    {
+        await Task.WhenAny(_ended.Task, Task.Delay(WrittenPagesRecorder.CommandTime));
+        if (_ended.Task.IsCompleted) pages.Step(WrittenPagesRecorder.MostOfTheCommand);
+        pages.Keep();
+    }
+
+    // What the main process tells, until it ends (Agent/rulidoc.c's start): its init's PID, the command's end, and
+    // that the guest synced after it
+    private async Task HearMainAsync(VsockListener listener, Task exited)
+    {
+        VsockConnection? connection = null;
+        try
+        {
+            // (one that ended without connecting has nothing to tell)
+            var accept = listener.AcceptAsync();
+            await Task.WhenAny(accept, exited);
+            if (!accept.IsCompleted || await accept is not { } accepted) return;
+            connection = accepted;
+            listener.Close();
+            using var reader = new StreamReader(connection.AsStream(), Encoding.ASCII);
+            while (await reader.ReadLineAsync() is { } line)
+            {
+                if (line.StartsWith("init ", StringComparison.Ordinal) && int.TryParse(line.AsSpan(5), out int pid)) _initPid.TrySetResult(pid);
+                else if (line == "ended") _ended.TrySetResult();
+                else if (line == "synced") _synced = true;
+            }
+        }
+        catch (Exception e) when (e is VsockException or IOException or ObjectDisposedException)
+        {
+            // the machine ended
+        }
+        finally
+        {
+            listener.Close();
+            if (connection is not null) await connection.DisposeAsync();
+            _initPid.TrySetResult(null);
+            _ended.TrySetResult();
+        }
     }
 
     /// <summary>Starts another process in the running container (<c>docker exec</c>), on pipes or on a terminal of its own.</summary>
@@ -747,7 +846,7 @@ internal sealed class Sandbox : IAsyncDisposable
     /// <summary>Sends a signal to the container's init.</summary>
     public async Task SignalAsync(string signal, CancellationToken cancellationToken)
     {
-        if (InitPid is not { } pid || Main is null || Main.Exited.IsCompleted) return;
+        if (InitPid is not { } pid || Main is null || Main.Exited.IsCompleted || CommandEnded.IsCompleted) return;
         string name = signal.StartsWith("SIG", StringComparison.OrdinalIgnoreCase) ? signal[3..] : signal;
         GuestExecResult result;
         try
@@ -759,17 +858,26 @@ internal sealed class Sandbox : IAsyncDisposable
         {
             return; // the signal ended it, and its machine was stopped before the agent's answer came
         }
-        if (result.ExitCode != 0 && !Main.Exited.IsCompleted)
+        // (an init that has ended just now: its main process says so, and ends after it)
+        if (result.ExitCode is not (0 or SignalEnded) && !Main.Exited.IsCompleted)
             throw new ContainerException($"sending SIG{name} failed: {result.StandardError.Trim()}");
     }
 
     /// <summary>Flushes the container's disk (before the machine is stopped, which does not shut the guest down).</summary>
     public async Task SyncAsync()
     {
+        // The main process syncs the guest's file systems itself once the container's init has ended, and says so
+        // before it ends: what it told is all there once its connection has closed, which it does as it ends
+        if (_told is { } told && Main is { Exited.IsCompleted: true })
+        {
+            try { await told.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (TimeoutException) { }
+            if (_synced) return;
+        }
         try
         {
             if (_machine.State == LinuxMachineState.Running)
-                await _machine.ExecuteAsync(Busybox, ["sync"], Root(timeout: TimeSpan.FromSeconds(30)));
+                await _machine.ExecuteAsync(Busybox, ["sync"], Root(timeout: SyncTimeout));
         }
         catch (Exception e) when (e is GuestProcessException or TimeoutException or InvalidOperationException)
         {
@@ -778,6 +886,8 @@ internal sealed class Sandbox : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        // (what was recorded is kept now, before the machine and its memory go)
+        _pages?.Keep();
         PortForward[] forwards;
         lock (_forwards)
         {

@@ -6,8 +6,10 @@
 # Run it after eng/build-kernel.sh, or when Rulidot.Runtime or kernel/cpu has changed and the saved assemblies
 # should be current again (the integration tests TheRepositorysKernelAssemblyIsCurrent,
 # TheRepositorysSmpKernelAssemblyIsCurrent and TheRepositorysKernelAssembliesHoldTheKernelsCpu report stale ones). It refuses
-# a kernel file that is not the one upstream/manifest.json names (kernel.sha256). Commit kernel/ and
-# upstream/manifest.json together.
+# a kernel file that is not the one upstream/manifest.json names (kernel.sha256), and puts nothing into kernel/ that is
+# not saved on the runtime it is to be saved on (eng/kernel-runtime.cs, below). Then it makes the profile of the
+# Native AOT executables again (eng/aot-pgo.mibc, by eng/aot-pgo.cs: about a minute), which is of the code it was
+# counted on and so of these assemblies. Commit kernel/, eng/aot-pgo.mibc and upstream/manifest.json together.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 wasm="$root/kernel/unkernel.wasm"
@@ -19,16 +21,36 @@ if [[ "$have" != "$want" ]]; then
   exit 1
 fi
 # On the oldest runtime the project supports (.NET 10): the assembly references the System.Private.CoreLib it is
-# saved on, and one saved on a newer runtime would not load on an older one
+# saved on, and what of a newer one is not in an older one may fail there when the code that uses it is first
+# compiled (an assembly saved on a newer runtime loads on an older one all the same, and the kernel boots)
 export DOTNET_ROLL_FORWARD=Major
-dotnet run --project "$root/src/Rulidot.Cli" -c Release -- --kernel "$wasm" --save-assembly "$root/kernel/unkernel.cil.dll" --cpu-in-assembly
-dotnet run --project "$root/src/Rulidot.Cli" -c Release --no-build -- --kernel "$wasm" --cpus 2 --save-assembly "$root/kernel/unkernel.smp.cil.dll" --cpu-in-assembly
+# Where dotnet run finds no such runtime, the roll forward runs the CLI on a newer one, and the assemblies saved
+# are for that one, without a word. eng/kernel-runtime.cs, an application of the projects' TargetFramework that
+# dotnet run starts as it starts the CLI, says whether it runs on that .NET before anything is saved, and whether
+# what was saved references that .NET's System.Private.CoreLib before anything is put into kernel/
+dotnet run --file "$root/eng/kernel-runtime.cs"
+saved=$(mktemp -d)
+trap 'rm -rf "${saved:?}"' EXIT
+dotnet run --project "$root/src/Rulidot.Cli" -c Release -- --kernel "$wasm" --save-assembly "$saved/unkernel.cil.dll" --cpu-in-assembly
+dotnet run --project "$root/src/Rulidot.Cli" -c Release --no-build -- --kernel "$wasm" --cpus 2 --save-assembly "$saved/unkernel.smp.cil.dll" --cpu-in-assembly
 # The kernel's CPU into each: its assembly as the build above laid it beside the application (ILRepack, a tool
 # of the build alone: .config/dotnet-tools.json)
 bin="$root/src/Rulidot.Cli/bin/Release/net10.0"
 runtime=$(dotnet --list-runtimes | awk '$1 == "Microsoft.NETCore.App" { v = $2; d = $3 } END { gsub(/[][]/, "", d); print d "/" v }')
+# (ILRepack names the assembly after its output's file without the extension, and the saved assembly is named as its
+# file, extension and all: so the output is NAME.one, and becomes NAME once it is checked)
 (cd "$root" && dotnet tool restore)
-for assembly in "$root/kernel/unkernel.cil.dll" "$root/kernel/unkernel.smp.cil.dll"; do
-  (cd "$root" && dotnet tool run ilrepack "/out:$assembly.one" "/lib:$runtime" "/lib:$bin" "$assembly" "$bin/Rulidot.Kernel.Cpu.dll") > /dev/null
-  mv "$assembly.one" "$assembly"
+for name in unkernel.cil.dll unkernel.smp.cil.dll; do
+  (cd "$root" && dotnet tool run ilrepack "/out:$saved/$name.one" "/lib:$runtime" "/lib:$bin" "$saved/$name" "$bin/Rulidot.Kernel.Cpu.dll") > /dev/null
 done
+dotnet run --file "$root/eng/kernel-runtime.cs" -- "$saved/unkernel.cil.dll.one" "$saved/unkernel.smp.cil.dll.one"
+for name in unkernel.cil.dll unkernel.smp.cil.dll; do
+  mv "$saved/$name.one" "$root/kernel/$name"
+done
+# The profile of the Native AOT executables (eng/LinkedKernel.targets), counted on the assemblies just saved: the
+# workloads run the build that the publish compiles, which links them
+if ! dotnet run --file "$root/eng/aot-pgo.cs" -c Release; then
+  echo "the kernel's assemblies are saved, but the profile of the Native AOT executables is not made again: run" >&2
+  echo "  dotnet run --file eng/aot-pgo.cs -c Release" >&2
+  exit 1
+fi

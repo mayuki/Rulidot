@@ -52,6 +52,56 @@ public class LinkingTests
     }
 
     [Fact]
+    public void AnImportTheHostDoesNotServeTrapsOrAnswersAConstant()
+    {
+        // The stubs that the generated code's binding makes (WasmImports.AddTrap and AddConstant): one stub method of
+        // each kind per delegate type, and a call of an export per import here
+        var b = new WasmModuleBuilder();
+        int i32 = b.ImportFunction("host", "probe", [ValType.I32, ValType.I64], I32);
+        int i64 = b.ImportFunction("host", "probe64", [], [ValType.I64]);
+        int f32 = b.ImportFunction("host", "probef", [ValType.F32], [ValType.F32]);
+        int f64 = b.ImportFunction("host", "probed", [], [ValType.F64]);
+        int none = b.ImportFunction("host", "none", [ValType.I32, ValType.F64], []);
+        int same = b.ImportFunction("host", "same", [ValType.I32, ValType.I64], I32);
+        int missing = b.ImportFunction("host", "missing", [ValType.I64], I32);
+        int told = b.ImportFunction("host", "told", [], []);
+        b.Export("i32", b.Function([], I32, c => c.I32(1).I64(2).Call(i32)));
+        b.Export("i64", b.Function([], [ValType.I64], c => c.Call(i64)));
+        b.Export("f32", b.Function([], [ValType.F32], c => c.F32(1.5f).Call(f32)));
+        b.Export("f64", b.Function([], [ValType.F64], c => c.Call(f64)));
+        b.Export("none", b.Function([], [], c => c.I32(5).F64(2.5).Call(none)));
+        b.Export("same", b.Function([], I32, c => c.I32(1).I64(2).Call(same)));
+        b.Export("missing", b.Function([], I32, c => c.I64(1).Call(missing)));
+        b.Export("told", b.Function([], [], c => c.Call(told)));
+
+        var imports = new WasmImports()
+            .AddConstant("host", "probe", -19).AddConstant("host", "probe64", -19).AddConstant("host", "probef", 3)
+            .AddConstant("host", "probed", 3).AddConstant("host", "none", 0).AddConstant("host", "same", 7)
+            .AddTrap("host", "missing").AddTrap("host", "told", "nobody serves host.told here");
+        var instance = Instantiate(b, imports);
+
+        Assert.Equal(-19, instance.GetFunction<Func<int>>("i32")());
+        Assert.Equal(-19L, instance.GetFunction<Func<long>>("i64")());
+        Assert.Equal(3f, instance.GetFunction<Func<float>>("f32")());
+        Assert.Equal(3d, instance.GetFunction<Func<double>>("f64")());
+        instance.GetFunction<Action>("none")();
+        // (another import of the same type: a stub of its own value, on the same method)
+        Assert.Equal(7, instance.GetFunction<Func<int>>("same")());
+        AssertTrap(() => instance.GetFunction<Func<int>>("missing")(), "unimplemented import host.missing called");
+        AssertTrap(() => instance.GetFunction<Action>("told")(), "nobody serves host.told here");
+    }
+
+    [Fact]
+    public void AnImportNeitherServedNorStubbedIsNamed()
+    {
+        var b = new WasmModuleBuilder();
+        b.ImportFunction("host", "served", I32, I32);
+        b.ImportFunction("host", "unserved", [ValType.I64], []);
+        var error = Assert.Throws<InvalidOperationException>(() => Instantiate(b, new WasmImports().AddFunction("host", "served", (Func<int, int>)(x => x))));
+        Assert.Contains("host.unserved", error.Message);
+    }
+
+    [Fact]
     public void ImportsCanBeDeclaredWithACompatibleDelegateType()
     {
         var b = new WasmModuleBuilder();

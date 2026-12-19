@@ -1,0 +1,869 @@
+{
+  "meta": {
+    "measured": "2026-12-18",
+    "host": "Intel Xeon @ 2.30 GHz, 4-core VM, 15 GiB, Ubuntu 24.04, .NET 11.0.1 (SDK 11.0.101), Go 1.26, no KVM",
+    "versions": {
+      "Rulidot": "b99bb55",
+      "go-linux": "14f4f8e",
+      "cs-linux": "51e6196 (LinuxWasm2Cs 0.14.0)"
+    },
+    "images": "linux/arm64 alpine:3.21, redis:7-alpine, node:22-alpine (mirror.gcr.io/library), mcr.microsoft.com/dotnet/sdk:10.0; memory 1 GiB for Node.js, 2 GiB for the SDK, each runtime's default otherwise",
+    "method": "Times inside the guest from /proc/uptime (10 ms resolution). Shell workloads: the 3rd of 3 rounds in one boot; in-process start-up: medians; everything else: a single run, which varies by about ±10% (Redis up to ±50%). Rulidot was measured at 05:35, go-linux and cs-linux at 02:06–02:40 on the same host and day.",
+    "notes": [
+      "Redis PING_INLINE is left out: cs-linux's first redis-benchmark test always runs at about 400 req/s.",
+      "Rulidot's Native AOT build cannot run the IL engine or --precompile."
+    ]
+  },
+  "configs": [
+    {
+      "id": "rulidot_interp",
+      "implementation": "Rulidot",
+      "mode": "interpreter",
+      "label": "Rulidot interpreter",
+      "build": "single file (-p:RulidotSingleFile=true), --precompile, RULIDOT_CPU_BACKEND=none"
+    },
+    {
+      "id": "rulidotaot_interp",
+      "implementation": "Rulidot",
+      "mode": "interpreter",
+      "label": "Rulidot interp. (AOT)",
+      "build": "Native AOT (-p:RulidotAot=true), RULIDOT_CPU_BACKEND=none"
+    },
+    {
+      "id": "golinux_interp",
+      "implementation": "go-linux",
+      "mode": "interpreter",
+      "label": "go-linux interpreter",
+      "build": "go install ./cmd/golinux (its JITs are arm64-only)"
+    },
+    {
+      "id": "cslinux_interp",
+      "implementation": "cs-linux",
+      "mode": "interpreter",
+      "label": "cs-linux interpreter",
+      "build": "Native AOT, --jit=none"
+    },
+    {
+      "id": "rulidot_il",
+      "implementation": "Rulidot",
+      "mode": "il",
+      "label": "Rulidot IL",
+      "build": "single file, --precompile, RULIDOT_CPU_BACKEND=il"
+    },
+    {
+      "id": "rulidot_jit",
+      "implementation": "Rulidot",
+      "mode": "jit",
+      "label": "Rulidot JIT",
+      "build": "single file, --precompile (default engine)"
+    },
+    {
+      "id": "rulidotaot_jit",
+      "implementation": "Rulidot",
+      "mode": "jit",
+      "label": "Rulidot JIT (AOT)",
+      "build": "Native AOT (-p:RulidotAot=true), default engine"
+    },
+    {
+      "id": "cslinux_region",
+      "implementation": "cs-linux",
+      "mode": "jit",
+      "label": "cs-linux JIT region",
+      "build": "JIT build (-p:PublishAot=false; region needs a JIT), --jit=region"
+    },
+    {
+      "id": "cslinux_block",
+      "implementation": "cs-linux",
+      "mode": "jit",
+      "label": "cs-linux JIT block",
+      "build": "Native AOT, --jit=block (the CLI's default)"
+    }
+  ],
+  "datasets": {
+    "startup": {
+      "title": "Start-up",
+      "items": [
+        {
+          "id": "warm",
+          "label": "In process: a machine's start to its first result (2nd–4th machine, median)",
+          "unit": "ms",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 58.0,
+            "rulidotaot_interp": 41.0,
+            "golinux_interp": 71.0,
+            "cslinux_interp": 70.0,
+            "rulidot_il": 118.0,
+            "rulidot_jit": 58.0,
+            "rulidotaot_jit": 50.0,
+            "cslinux_region": 87.0,
+            "cslinux_block": 300.0
+          }
+        },
+        {
+          "id": "first",
+          "label": "In process: the first machine's start to its first result",
+          "unit": "ms",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 213.0,
+            "rulidotaot_interp": 57.0,
+            "golinux_interp": 98.0,
+            "cslinux_interp": 134.0,
+            "rulidot_il": 287.0,
+            "rulidot_jit": 199.0,
+            "rulidotaot_jit": 67.0,
+            "cslinux_region": 211.0,
+            "cslinux_block": 405.0
+          }
+        },
+        {
+          "id": "restore",
+          "label": "In process: restore from a snapshot to the first result",
+          "unit": "ms",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 19.0,
+            "rulidotaot_interp": 13.0,
+            "golinux_interp": 15.4,
+            "cslinux_interp": 16.7,
+            "rulidot_il": 24.0,
+            "rulidot_jit": 15.0,
+            "rulidotaot_jit": 13.0,
+            "cslinux_region": 20.0,
+            "cslinux_block": 48.9
+          }
+        },
+        {
+          "id": "snapshot",
+          "label": "In process: taking a snapshot",
+          "unit": "ms",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 17.0,
+            "rulidotaot_interp": 8.0,
+            "golinux_interp": 12.0,
+            "cslinux_interp": 18.0,
+            "rulidot_il": 51.0,
+            "rulidot_jit": 16.0,
+            "rulidotaot_jit": 10.0,
+            "cslinux_region": 23.0,
+            "cslinux_block": 20.0
+          }
+        },
+        {
+          "id": "exec",
+          "label": "In process: one Exec",
+          "unit": "ms",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 0.85,
+            "rulidotaot_interp": 0.45,
+            "golinux_interp": 1.4,
+            "cslinux_interp": 1.1,
+            "rulidot_il": 2.8,
+            "rulidot_jit": 0.55,
+            "rulidotaot_jit": 0.45,
+            "cslinux_region": 1.3,
+            "cslinux_block": 5.4
+          }
+        },
+        {
+          "id": "cli_alpine",
+          "label": "CLI: run --rm alpine:3.21 cat /etc/alpine-release",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 0.364,
+            "rulidotaot_interp": 0.078,
+            "golinux_interp": 0.459,
+            "cslinux_interp": 0.146,
+            "rulidot_il": 0.388,
+            "rulidot_jit": 0.329,
+            "rulidotaot_jit": 0.083,
+            "cslinux_region": 0.366,
+            "cslinux_block": 0.177
+          }
+        },
+        {
+          "id": "cli_uname",
+          "label": "CLI: uname -r in the base system",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 0.231,
+            "rulidotaot_interp": 0.086,
+            "golinux_interp": null,
+            "cslinux_interp": 0.088,
+            "rulidot_il": 0.283,
+            "rulidot_jit": 0.241,
+            "rulidotaot_jit": 0.083,
+            "cslinux_region": 0.23,
+            "cslinux_block": 0.109
+          }
+        },
+        {
+          "id": "redis_pong",
+          "label": "CLI: redis:7-alpine start to its first PONG",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 0.451,
+            "rulidotaot_interp": 0.161,
+            "golinux_interp": 1.219,
+            "cslinux_interp": 1.116,
+            "rulidot_il": 0.692,
+            "rulidot_jit": 0.37,
+            "rulidotaot_jit": 0.133,
+            "cslinux_region": 0.614,
+            "cslinux_block": 0.273
+          }
+        }
+      ]
+    },
+    "shell": {
+      "title": "Shell workloads (alpine:3.21 BusyBox, 3rd round)",
+      "items": [
+        {
+          "id": "loop",
+          "label": "Shell loop, 100,000 iterations",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 6.41,
+            "rulidotaot_interp": 6.42,
+            "golinux_interp": 11.71,
+            "cslinux_interp": 10.65,
+            "rulidot_il": 1.23,
+            "rulidot_jit": 0.59,
+            "rulidotaot_jit": 0.55,
+            "cslinux_region": 3.34,
+            "cslinux_block": 0.95
+          }
+        },
+        {
+          "id": "uptime",
+          "label": "Read /proc/uptime 20,000 times",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 2.44,
+            "rulidotaot_interp": 2.37,
+            "golinux_interp": 3.98,
+            "cslinux_interp": 3.66,
+            "rulidot_il": 0.57,
+            "rulidot_jit": 0.35,
+            "rulidotaot_jit": 0.34,
+            "cslinux_region": 1.63,
+            "cslinux_block": 0.5
+          }
+        },
+        {
+          "id": "sort",
+          "label": "seq 100000 | sort -r",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 1.92,
+            "rulidotaot_interp": 2.04,
+            "golinux_interp": 5.25,
+            "cslinux_interp": 4.37,
+            "rulidot_il": 0.52,
+            "rulidot_jit": 0.3,
+            "rulidotaot_jit": 0.31,
+            "cslinux_region": 1.85,
+            "cslinux_block": 0.47
+          }
+        },
+        {
+          "id": "sha256",
+          "label": "dd 16M | sha256sum",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 1.78,
+            "rulidotaot_interp": 1.77,
+            "golinux_interp": 2.46,
+            "cslinux_interp": 1.88,
+            "rulidot_il": 0.21,
+            "rulidot_jit": 0.15,
+            "rulidotaot_jit": 0.15,
+            "cslinux_region": 0.29,
+            "cslinux_block": 0.12
+          }
+        },
+        {
+          "id": "true300",
+          "label": "/bin/true 300 times",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 0.16,
+            "rulidotaot_interp": 0.14,
+            "golinux_interp": 0.43,
+            "cslinux_interp": 0.28,
+            "rulidot_il": 0.19,
+            "rulidot_jit": 0.07,
+            "rulidotaot_jit": 0.05,
+            "cslinux_region": 0.39,
+            "cslinux_block": 0.1
+          }
+        },
+        {
+          "id": "total",
+          "label": "Whole run (start + 3 rounds)",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 38.8,
+            "rulidotaot_interp": 38.0,
+            "golinux_interp": 72.2,
+            "cslinux_interp": 63.3,
+            "rulidot_il": 9.5,
+            "rulidot_jit": 4.8,
+            "rulidotaot_jit": 4.5,
+            "cslinux_region": 25.2,
+            "cslinux_block": 7.0
+          }
+        }
+      ]
+    },
+    "redis": {
+      "title": "Redis 7 (redis-benchmark -n 20000, 50 clients)",
+      "items": [
+        {
+          "id": "set",
+          "label": "SET",
+          "unit": "req/s",
+          "better": "higher",
+          "values": {
+            "rulidot_interp": 13996.0,
+            "rulidotaot_interp": 11848.0,
+            "golinux_interp": 7669.0,
+            "cslinux_interp": 6293.0,
+            "rulidot_il": 19940.0,
+            "rulidot_jit": 23529.0,
+            "rulidotaot_jit": 23838.0,
+            "cslinux_region": 7166.0,
+            "cslinux_block": 19782.0
+          }
+        },
+        {
+          "id": "get",
+          "label": "GET",
+          "unit": "req/s",
+          "better": "higher",
+          "values": {
+            "rulidot_interp": 14609.0,
+            "rulidotaot_interp": 12121.0,
+            "golinux_interp": 7527.0,
+            "cslinux_interp": 5333.0,
+            "rulidot_il": 19743.0,
+            "rulidot_jit": 24272.0,
+            "rulidotaot_jit": 20704.0,
+            "cslinux_region": 7045.0,
+            "cslinux_block": 13569.0
+          }
+        },
+        {
+          "id": "incr",
+          "label": "INCR",
+          "unit": "req/s",
+          "better": "higher",
+          "values": {
+            "rulidot_interp": 16474.0,
+            "rulidotaot_interp": 12796.0,
+            "golinux_interp": 6944.0,
+            "cslinux_interp": 5889.0,
+            "rulidot_il": 21810.0,
+            "rulidot_jit": 27586.0,
+            "rulidotaot_jit": 25284.0,
+            "cslinux_region": 8147.0,
+            "cslinux_block": 12804.0
+          }
+        },
+        {
+          "id": "lpush",
+          "label": "LPUSH",
+          "unit": "req/s",
+          "better": "higher",
+          "values": {
+            "rulidot_interp": 10288.0,
+            "rulidotaot_interp": 11154.0,
+            "golinux_interp": 3794.0,
+            "cslinux_interp": 4076.0,
+            "rulidot_il": 15528.0,
+            "rulidot_jit": 23474.0,
+            "rulidotaot_jit": 21413.0,
+            "cslinux_region": 6935.0,
+            "cslinux_block": 16992.0
+          }
+        },
+        {
+          "id": "lrange",
+          "label": "LRANGE_100",
+          "unit": "req/s",
+          "better": "higher",
+          "values": {
+            "rulidot_interp": 6433.0,
+            "rulidotaot_interp": 6937.0,
+            "golinux_interp": 2992.0,
+            "cslinux_interp": 3160.0,
+            "rulidot_il": 11383.0,
+            "rulidot_jit": 16906.0,
+            "rulidotaot_jit": 17467.0,
+            "cslinux_region": 5472.0,
+            "cslinux_block": 14265.0
+          }
+        },
+        {
+          "id": "ping_mbulk",
+          "label": "PING_MBULK",
+          "unit": "req/s",
+          "better": "higher",
+          "values": {
+            "rulidot_interp": 18657.0,
+            "rulidotaot_interp": 15936.0,
+            "golinux_interp": 8227.0,
+            "cslinux_interp": 6918.0,
+            "rulidot_il": 16313.0,
+            "rulidot_jit": 25674.0,
+            "rulidotaot_jit": 21209.0,
+            "cslinux_region": 6766.0,
+            "cslinux_block": 19249.0
+          }
+        },
+        {
+          "id": "set_p50",
+          "label": "SET p50 latency",
+          "unit": "ms",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 3.087,
+            "rulidotaot_interp": 3.647,
+            "golinux_interp": 5.383,
+            "cslinux_interp": 6.711,
+            "rulidot_il": 1.903,
+            "rulidot_jit": 1.943,
+            "rulidotaot_jit": 1.887,
+            "cslinux_region": 6.215,
+            "cslinux_block": 2.223
+          }
+        },
+        {
+          "id": "rss",
+          "label": "Host process RSS while Redis runs",
+          "unit": "MiB",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 414.7,
+            "rulidotaot_interp": 339.2,
+            "golinux_interp": 107.2,
+            "cslinux_interp": 300.8,
+            "rulidot_il": 519.9,
+            "rulidot_jit": 415.9,
+            "rulidotaot_jit": 339.5,
+            "cslinux_region": 460.9,
+            "cslinux_block": 430.8
+          }
+        }
+      ]
+    },
+    "node": {
+      "title": "Node.js 22 (node:22-alpine)",
+      "items": [
+        {
+          "id": "bench2",
+          "label": "bench.js (2nd run)",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 7.94,
+            "rulidotaot_interp": 7.77,
+            "golinux_interp": 14.07,
+            "cslinux_interp": 12.34,
+            "rulidot_il": 3.18,
+            "rulidot_jit": 1.26,
+            "rulidotaot_jit": 1.04,
+            "cslinux_region": 7.51,
+            "cslinux_block": 2.14
+          }
+        },
+        {
+          "id": "json",
+          "label": "JSON (~2 MB x 5)",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 3.29,
+            "rulidotaot_interp": 3.33,
+            "golinux_interp": 6.41,
+            "cslinux_interp": 5.43,
+            "rulidot_il": 1.46,
+            "rulidot_jit": 0.44,
+            "rulidotaot_jit": 0.4,
+            "cslinux_region": 3.14,
+            "cslinux_block": 0.64
+          }
+        },
+        {
+          "id": "sort",
+          "label": "Array sort (200k)",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 1.04,
+            "rulidotaot_interp": 1.02,
+            "golinux_interp": 2.34,
+            "cslinux_interp": 2.04,
+            "rulidot_il": 0.57,
+            "rulidot_jit": 0.25,
+            "rulidotaot_jit": 0.22,
+            "cslinux_region": 1.4,
+            "cslinux_block": 0.31
+          }
+        },
+        {
+          "id": "map",
+          "label": "Map and strings (200k)",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 1.05,
+            "rulidotaot_interp": 0.88,
+            "golinux_interp": 2.02,
+            "cslinux_interp": 1.79,
+            "rulidot_il": 0.75,
+            "rulidot_jit": 0.42,
+            "rulidotaot_jit": 0.32,
+            "cslinux_region": 1.19,
+            "cslinux_block": 0.59
+          }
+        },
+        {
+          "id": "regex",
+          "label": "Regex 50k",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 0.37,
+            "rulidotaot_interp": 0.38,
+            "golinux_interp": 0.81,
+            "cslinux_interp": 0.63,
+            "rulidot_il": 0.26,
+            "rulidot_jit": 0.06,
+            "rulidotaot_jit": 0.06,
+            "cslinux_region": 0.37,
+            "cslinux_block": 0.08
+          }
+        },
+        {
+          "id": "fib",
+          "label": "fib(27)",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 0.1,
+            "rulidotaot_interp": 0.09,
+            "golinux_interp": 0.31,
+            "cslinux_interp": 0.35,
+            "rulidot_il": 0.12,
+            "rulidot_jit": 0.07,
+            "rulidotaot_jit": 0.07,
+            "cslinux_region": 0.12,
+            "cslinux_block": 0.1
+          }
+        },
+        {
+          "id": "sha256",
+          "label": "crypto sha256 (8 MiB)",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 0.55,
+            "rulidotaot_interp": 0.42,
+            "golinux_interp": 0.25,
+            "cslinux_interp": 0.29,
+            "rulidot_il": 0.37,
+            "rulidot_jit": 0.03,
+            "rulidotaot_jit": 0.02,
+            "cslinux_region": 0.28,
+            "cslinux_block": 0.23
+          }
+        },
+        {
+          "id": "aes",
+          "label": "crypto aes-256-gcm (8 MiB)",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 0.55,
+            "rulidotaot_interp": 0.55,
+            "golinux_interp": 0.61,
+            "cslinux_interp": 0.62,
+            "rulidot_il": 0.14,
+            "rulidot_jit": 0.03,
+            "rulidotaot_jit": 0.03,
+            "cslinux_region": 0.7,
+            "cslinux_block": 0.26
+          }
+        },
+        {
+          "id": "gzip",
+          "label": "zlib gzip (2 MB)",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 0.25,
+            "rulidotaot_interp": 0.19,
+            "golinux_interp": 0.26,
+            "cslinux_interp": 0.3,
+            "rulidot_il": 0.11,
+            "rulidot_jit": 0.03,
+            "rulidotaot_jit": 0.02,
+            "cslinux_region": 0.1,
+            "cslinux_block": 0.04
+          }
+        },
+        {
+          "id": "node_e0_1",
+          "label": "node -e 0 (1st)",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 0.35,
+            "rulidotaot_interp": 0.38,
+            "golinux_interp": 5.2,
+            "cslinux_interp": 3.58,
+            "rulidot_il": 0.61,
+            "rulidot_jit": 0.25,
+            "rulidotaot_jit": 0.18,
+            "cslinux_region": 0.58,
+            "cslinux_block": 0.39
+          }
+        },
+        {
+          "id": "node_e0_2",
+          "label": "node -e 0 (2nd)",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 0.22,
+            "rulidotaot_interp": 0.28,
+            "golinux_interp": 0.45,
+            "cslinux_interp": 0.4,
+            "rulidot_il": 0.29,
+            "rulidot_jit": 0.11,
+            "rulidotaot_jit": 0.09,
+            "cslinux_region": 0.33,
+            "cslinux_block": 0.18
+          }
+        },
+        {
+          "id": "npm",
+          "label": "npm --version",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 1.51,
+            "rulidotaot_interp": 1.37,
+            "golinux_interp": 4.06,
+            "cslinux_interp": 3.44,
+            "rulidot_il": 2.41,
+            "rulidot_jit": 0.66,
+            "rulidotaot_jit": 0.6,
+            "cslinux_region": 3.33,
+            "cslinux_block": 0.84
+          }
+        },
+        {
+          "id": "total",
+          "label": "Whole run",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 18.8,
+            "rulidotaot_interp": 17.9,
+            "golinux_interp": 39.3,
+            "cslinux_interp": 33.1,
+            "rulidot_il": 11.6,
+            "rulidot_jit": 4.4,
+            "rulidotaot_jit": 3.4,
+            "cslinux_region": 21.0,
+            "cslinux_block": 6.8
+          }
+        }
+      ]
+    },
+    "sdk": {
+      "title": ".NET SDK 10 (mcr.microsoft.com/dotnet/sdk:10.0)",
+      "items": [
+        {
+          "id": "total",
+          "label": "Whole run: --version, new console, restore, build, the app, build --no-incremental",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 109.3,
+            "rulidotaot_interp": 105.1,
+            "golinux_interp": 242.6,
+            "cslinux_interp": 234.1,
+            "rulidot_il": 147.2,
+            "rulidot_jit": 28.0,
+            "rulidotaot_jit": 30.7,
+            "cslinux_region": 219.8,
+            "cslinux_block": 63.4
+          }
+        },
+        {
+          "id": "build",
+          "label": "dotnet build",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 61.3,
+            "rulidotaot_interp": 59.5,
+            "golinux_interp": 143.2,
+            "cslinux_interp": 140.0,
+            "rulidot_il": 90.6,
+            "rulidot_jit": 15.1,
+            "rulidotaot_jit": 17.6,
+            "cslinux_region": 134.7,
+            "cslinux_block": 35.0
+          }
+        },
+        {
+          "id": "restore",
+          "label": "dotnet restore",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 16.1,
+            "rulidotaot_interp": 14.9,
+            "golinux_interp": 35.6,
+            "cslinux_interp": 32.7,
+            "rulidot_il": 19.6,
+            "rulidot_jit": 3.8,
+            "rulidotaot_jit": 4.2,
+            "cslinux_region": 31.3,
+            "cslinux_block": 10.0
+          }
+        },
+        {
+          "id": "new",
+          "label": "dotnet new console",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 10.5,
+            "rulidotaot_interp": 10.9,
+            "golinux_interp": 23.2,
+            "cslinux_interp": 22.6,
+            "rulidot_il": 13.2,
+            "rulidot_jit": 2.9,
+            "rulidotaot_jit": 2.8,
+            "cslinux_region": 19.5,
+            "cslinux_block": 5.4
+          }
+        },
+        {
+          "id": "noinc",
+          "label": "dotnet build --no-incremental",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 18.1,
+            "rulidotaot_interp": 17.0,
+            "golinux_interp": 30.3,
+            "cslinux_interp": 28.3,
+            "rulidot_il": 18.4,
+            "rulidot_jit": 4.7,
+            "rulidotaot_jit": 5.0,
+            "cslinux_region": 28.6,
+            "cslinux_block": 10.2
+          }
+        },
+        {
+          "id": "version1",
+          "label": "dotnet --version (1st)",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 1.3,
+            "rulidotaot_interp": 1.08,
+            "golinux_interp": 5.91,
+            "cslinux_interp": 6.84,
+            "rulidot_il": 2.61,
+            "rulidot_jit": 0.63,
+            "rulidotaot_jit": 0.54,
+            "cslinux_region": 2.57,
+            "cslinux_block": 1.09
+          }
+        },
+        {
+          "id": "version2",
+          "label": "dotnet --version (2nd)",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 1.07,
+            "rulidotaot_interp": 1.05,
+            "golinux_interp": 2.13,
+            "cslinux_interp": 1.85,
+            "rulidot_il": 1.7,
+            "rulidot_jit": 0.34,
+            "rulidotaot_jit": 0.31,
+            "cslinux_region": 1.99,
+            "cslinux_block": 0.74
+          }
+        },
+        {
+          "id": "app",
+          "label": "The built app",
+          "unit": "s",
+          "better": "lower",
+          "values": {
+            "rulidot_interp": 0.32,
+            "rulidotaot_interp": 0.44,
+            "golinux_interp": 0.55,
+            "cslinux_interp": 0.52,
+            "rulidot_il": 0.17,
+            "rulidot_jit": 0.07,
+            "rulidotaot_jit": 0.07,
+            "cslinux_region": 0.53,
+            "cslinux_block": 0.27
+          }
+        }
+      ]
+    }
+  },
+  "charts": [
+    {
+      "dataset": "startup",
+      "item": "cli_alpine",
+      "title": "Start-up: an alpine container (CLI)",
+      "subtitle": "Command start to exit, ms — lower is better",
+      "scale": 1000,
+      "decimals": 0,
+      "suffix": " ms"
+    },
+    {
+      "dataset": "sdk",
+      "item": "total",
+      "title": ".NET SDK 10: new → restore → build",
+      "subtitle": "Total, seconds — lower is better",
+      "scale": 1,
+      "decimals": 1,
+      "suffix": " s"
+    },
+    {
+      "dataset": "redis",
+      "item": "set",
+      "title": "Redis 7: SET throughput",
+      "subtitle": "Requests per second — higher is better",
+      "scale": 0.001,
+      "decimals": 1,
+      "suffix": "k/s"
+    }
+  ]
+}

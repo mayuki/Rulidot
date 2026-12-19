@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using Rulidot;
+using Rulidot.Audio;
 using Rulidot.Devices;
 using Rulidot.Host;
 using Rulidot.Networking;
@@ -167,6 +168,57 @@ using var network = opts.NoNet ? null : new NetStack(new NetStackOptions
     Log = opts.Verbose ? msg => Console.Error.WriteLine(msg) : null,
 });
 
+// The sound card (kwsnd, docs/sound.md): its playback to the host's default output (--sound), nowhere (--sound=null)
+// or a WAV file (--sound-wav); its capture, if asked for, from the host's default input, a tone or a WAV file
+var audioOptions = new HostAudioOptions
+{
+    Log = msg => Console.Error.WriteLine($"\r{msg}"),
+    Trace = opts.Verbose ? msg => Console.Error.WriteLine($"\r{msg}") : null,
+};
+WavSoundSink? soundWav = null;
+HostAudioOutput? speakers = null;
+HostAudioInput? microphone = null;
+SoundOptions? sound = null;
+if (opts.Sound is not null || opts.SoundWav is not null || opts.SoundIn is not null || opts.SoundInWav is not null)
+{
+    ISoundSink output;
+    try
+    {
+        output = opts.SoundWav is { } wav ? soundWav = SoundSinks.Wav(wav)
+            : opts.Sound == "null" ? SoundSinks.Null
+            : (speakers = HostAudio.OpenOutput(audioOptions)) ?? SoundSinks.Null;
+    }
+    catch (IOException ex)
+    {
+        Console.Error.WriteLine($"[host] --sound-wav {opts.SoundWav}: {ex.Message}");
+        return 2;
+    }
+    if (opts.SoundWav is null && opts.Sound != "null" && speakers is null)
+        Console.Error.WriteLine("[host] sound: this host has no audio system (on Linux PulseAudio or ALSA; RULIDOT_AUDIO): the guest's sound is dropped");
+    ISoundSource? input;
+    try
+    {
+        input = opts.SoundInWav is { } inWav
+            ? SoundSources.Wav(inWav, () => Console.Error.WriteLine($"\r[host] sound in: {inWav} has ended; silence from now on"))
+            : opts.SoundIn switch
+            {
+                "tone" => SoundSources.Tone(),
+                "host" => (microphone = HostAudio.OpenInput(audioOptions)) ?? SoundSources.Silence,
+                _ => null,
+            };
+    }
+    catch (Exception ex) when (ex is IOException or InvalidDataException)
+    {
+        Console.Error.WriteLine($"[host] --sound-in-wav {opts.SoundInWav}: {ex.Message}");
+        return 2;
+    }
+    sound = new SoundOptions { Output = output, Input = input };
+}
+// (disposed after the machine, which is declared after them)
+await using var _speakers = speakers;
+await using var _microphone = microphone;
+using var _soundWav = soundWav;
+
 var disks = new List<IBlockDevice>();
 foreach (var spec in opts.Disks)
 {
@@ -229,6 +281,7 @@ await using var machine = LinuxMachine.Create(new LinuxMachineOptions
     PrecompilerOptions = new KernelPrecompilerOptions { Progress = PrecompileProgress() },
     GuardedMemory = !opts.CheckedMemory,
     Network = network,
+    Sound = sound,
     Restore = restore,
     RestoreMounts = [.. restoreMounts.Select(m => m.Mount)],
     Commands = commands,
@@ -323,6 +376,7 @@ if (opts.Exec is not null)
     int status = await ExecCommand.RunAsync(machine, opts.Exec, opts.User, opts.TimeoutSeconds, stdout, stderr);
     await machine.StopAsync();
     if (opts.Verbose) PrintStatistics(machine, sw);
+    FinishSound();
     return status;
 }
 bool interactive = opts.Input is null && !Console.IsInputRedirected;
@@ -371,9 +425,22 @@ else
 }
 
 if (opts.Verbose) PrintStatistics(machine, sw);
+FinishSound();
 foreach (var f in forwards) f.Dispose();
 foreach (var d in disks) d.Dispose();
 return code;
+
+// The host's devices' counters (-v), and the WAV file written and closed
+void FinishSound()
+{
+    if (opts.Verbose && speakers is not null) Console.Error.WriteLine($"[host] sound out: {speakers.Statistics}");
+    if (opts.Verbose && microphone is not null) Console.Error.WriteLine($"[host] sound in: {microphone.Statistics}");
+    if (soundWav is null) return;
+    soundWav.Dispose();
+    Console.Error.WriteLine(soundWav.Format is { } f
+        ? $"[host] sound: wrote {soundWav.Path} ({f}, {soundWav.Duration.TotalSeconds:F3} s)"
+        : $"[host] sound: nothing played, {soundWav.Path} is empty");
+}
 
 static void PrintStatistics(LinuxMachine machine, Stopwatch sw)
 {
@@ -384,6 +451,16 @@ static void PrintStatistics(LinuxMachine machine, Stopwatch sw)
     // (what the kernel's CPU reports of itself, as its side words it)
     if (machine.GuestCpuReport is { } cpuLines)
         foreach (string line in cpuLines) Console.Error.WriteLine(line);
+    if (machine.Sound is { } card)
+    {
+        var s = card.Statistics;
+        Console.Error.WriteLine($"[host] sound: {s.Opens} opens, {s.Starts} starts, {s.Stops} stops (not drains), {s.Chunks} chunks, {s.Frames} frames, max lag {s.MaxLag.TotalMilliseconds:F1} ms");
+        if (card.HasCapture)
+        {
+            var c = card.CaptureStatistics;
+            Console.Error.WriteLine($"[host] sound in: {c.Opens} opens, {c.Starts} starts, {c.Stops} stops (not drains), {c.Frames} frames, {c.SilentFrames} of them silence");
+        }
+    }
     if (machine.FreePageReporting is { Reports: > 0 } fpr)
         Console.Error.WriteLine($"[host] free page reporting: {fpr.Reports} reports of {fpr.ReportedBytes / 1048576.0:F1} MiB, {fpr.DiscardedBytes / 1048576.0:F1} MiB given back");
 }
@@ -447,6 +524,10 @@ internal sealed record CliOptions
     public bool Shm { get; init; }
     public bool Gpu { get; init; }
     public bool Gl { get; init; }
+    public string? Sound { get; init; }
+    public string? SoundWav { get; init; }
+    public string? SoundIn { get; init; }
+    public string? SoundInWav { get; init; }
     public bool NoNet { get; init; }
     public bool NoFreePageReporting { get; init; }
     public GuestCpuEngine CpuEngine { get; init; }
@@ -490,6 +571,19 @@ internal sealed record CliOptions
           --gl               that device with 3D: the guest's Mesa (its virtio_gpu driver) renders on the host's
                              OpenGL through virglrenderer (Windows; eng/fetch-virglrenderer gets the native library).
                              Without it, or without OpenGL, the device is as with --gpu
+          --sound[=host|null]
+                             offer a sound card (ALSA hw:0,0 and OSS /dev/dsp: 8 or 16 bit, 1 or 2 channels, 8 to 48
+                             kHz) whose playback goes to the host's default output (host, the default: WASAPI,
+                             AudioQueue, PulseAudio or ALSA; RULIDOT_AUDIO names one or none) or is dropped (null)
+          --sound-wav FILE   a sound card whose playback is written to FILE as a WAV, in the format of the first
+                             stream (later ones are converted; gaps are not recorded)
+          --sound-in[=host|tone]
+                             capture on the card (/dev/snd/pcmC0D0c, reads of /dev/dsp; implies --sound): from the
+                             host's default input (host, the default; open only while the guest records) or a 440 Hz
+                             tone (tone)
+          --sound-in-wav FILE
+                             capture on the card that records FILE (8 or 16 bit PCM WAV, mixed to mono, resampled to
+                             the program's rate), once from the first recording on, then silence
           --cpu-engine NAME  how the kernel's CPU engine runs guest code: interpreter (its interpreter alone), il
                              (the interpreter, and hot code as CIL for the runtime's JIT) or jit (machine code that
                              the engine writes itself, x64 or arm64, and the interpreter for the rest). Default: the
@@ -506,7 +600,9 @@ internal sealed record CliOptions
                              Default: RULIDOT_HYPERVISOR, else off
           --hypervisor-mode latency|efficiency
                              with a hypervisor: latency (no exits; a core beside the kernel's while the guest
-                             runs) or efficiency (microseconds for each system call and fault; no core waits).
+                             runs) or efficiency (no core waits; microseconds for each exit, which on macOS and
+                             Windows on Arm the code between system calls has none of: it runs on the engine's
+                             own code).
                              Default: RULIDOT_HYPERVISOR_MODE, else latency
           --cpus N           the guest's CPUs (default 1; at most 16). More than one run the bundle's SMP kernel, a
                              CPU on threads of its own each: guest programs run at the same time
@@ -539,7 +635,8 @@ internal sealed record CliOptions
                              {save=FILE} = save a snapshot of the machine to FILE and run on, {suspend=FILE} = save
                              it and stop)
           --restore FILE     resume a snapshot instead of booting: the same kernel, --disk and --data images (unchanged
-                             since), devices (--no-net, --no-vsock, --shm, --no-free-page-reporting) and CPUs,
+                             since), devices (--no-net, --no-vsock, --shm, --no-free-page-reporting, a sound card
+                             with or without capture) and CPUs,
                              and a --mount for each of its mounts (the same guest path, :ro as it was); the distro
                              image is the one the snapshot names unless --distro is given; --mem, --initrd and
                              --append do not apply
@@ -588,6 +685,12 @@ internal sealed record CliOptions
                     "--shm" => o with { Shm = true },
                     "--gpu" => o with { Gpu = true },
                     "--gl" => o with { Gl = true },
+                    "--sound" or "--sound=host" => o with { Sound = "host" },
+                    "--sound=null" => o with { Sound = "null" },
+                    "--sound-wav" => o with { SoundWav = Next() },
+                    "--sound-in" or "--sound-in=host" => o with { SoundIn = "host" },
+                    "--sound-in=tone" => o with { SoundIn = "tone" },
+                    "--sound-in-wav" => o with { SoundInWav = Next() },
                     "--no-net" => o with { NoNet = true },
                     "--no-free-page-reporting" => o with { NoFreePageReporting = true },
                     "--cpu-engine" => o with

@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text;
+using Rulidot.Audio;
 using Rulidot.Devices;
 using Rulidot.Networking;
 using Rulidot.Wayland.Link;
@@ -34,6 +35,10 @@ internal sealed record SessionOptions
     /// there (virglrenderer; without it, or without this, there is no card and GL apps render in software).
     /// </summary>
     public bool Gl { get; init; } = true;
+    /// <summary>The guest's sound card plays on the host's default output (docs/sound.md); off with --no-sound.</summary>
+    public bool Sound { get; init; } = true;
+    /// <summary>The card records from the host's default input, opened only while a guest program records (--sound-in).</summary>
+    public bool SoundIn { get; init; }
     /// <summary>
     /// The time zone of the commands the desktop runs in the guest (<see cref="GuestSession.RunAsync"/>): an IANA name
     /// such as Asia/Tokyo, given to them as TZ, so that their local time is the host's. By default the host's
@@ -70,6 +75,8 @@ internal sealed class GuestSession(CompositorHost host) : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private LinuxMachine? _machine;
     private NetStack? _network;
+    private HostAudioOutput? _speakers;
+    private HostAudioInput? _microphone;
     private VsockListener? _listener;
     // SessionOptions.TimeZone, for the commands RunAsync runs
     private string? _timeZone;
@@ -100,6 +107,12 @@ internal sealed class GuestSession(CompositorHost host) : IAsyncDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(dataDisk)!);
         _network = new NetStack(new NetStackOptions { HostLoopback = true });
         var console = new ConsoleLines(line => Log?.Invoke($"[console] {line}"));
+        var audio = new HostAudioOptions { Log = msg => Log?.Invoke(msg), Trace = msg => Log?.Invoke(msg) };
+        if (options.Sound) _speakers = HostAudio.OpenOutput(audio);
+        if (options.SoundIn) _microphone = HostAudio.OpenInput(audio);
+        Log?.Invoke(!options.Sound && !options.SoundIn ? "[host] no sound card"
+            : HostAudio.Backend is { } backend ? $"[host] sound on {backend}{(options.SoundIn ? ", with the microphone" : "")}"
+            : "[host] this host has no audio system: the guest's sound is dropped");
         _machine = LinuxMachine.Create(new LinuxMachineOptions
         {
             MemoryMiB = options.MemoryMiB,
@@ -123,6 +136,9 @@ internal sealed class GuestSession(CompositorHost host) : IAsyncDisposable
                 },
             },
             Network = _network,
+            Sound = options.Sound || options.SoundIn
+                ? new SoundOptions { Output = (ISoundSink?)_speakers ?? SoundSinks.Null, Input = options.SoundIn ? (ISoundSource?)_microphone ?? SoundSources.Silence : null }
+                : null,
             ConsoleSize = (120, 40),
             ConsoleOutput = data => console.Write(data),
             ConsoleCaptureLimit = 0,
@@ -153,6 +169,18 @@ internal sealed class GuestSession(CompositorHost host) : IAsyncDisposable
             var link = new StreamLinkTransport(connection.AsStream());
             _ = host.ServeAsync(link, buffers, gpu, _cts.Token).ContinueWith(_ => Log?.Invoke("[host] the Wayland relay disconnected"), TaskScheduler.Default);
         });
+    }
+
+    /// <summary>The sound card's state and counters, and the host devices' (the control pipe's <c>sound</c>).</summary>
+    public string SoundStatus()
+    {
+        if (_machine?.Sound is not { } card) return "no sound card";
+        var sb = new StringBuilder();
+        sb.AppendLine($"playback {card.Playback} {card.Statistics}");
+        if (card.HasCapture) sb.AppendLine($"capture {card.Capture} {card.CaptureStatistics}");
+        if (_speakers is not null) sb.AppendLine($"output {_speakers.Statistics}");
+        if (_microphone is not null) sb.AppendLine($"input {_microphone.Statistics}");
+        return sb.ToString();
     }
 
     /// <summary>
@@ -200,6 +228,8 @@ internal sealed class GuestSession(CompositorHost host) : IAsyncDisposable
             foreach (string line in cpu) Log?.Invoke(line);
         if (_machine is not null) await _machine.DisposeAsync().ConfigureAwait(false);
         _network?.Dispose();
+        if (_speakers is not null) await _speakers.DisposeAsync().ConfigureAwait(false);
+        if (_microphone is not null) await _microphone.DisposeAsync().ConfigureAwait(false);
         _cts.Dispose();
     }
 

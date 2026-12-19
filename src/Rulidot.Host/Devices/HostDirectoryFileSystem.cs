@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.IO.Enumeration;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -74,18 +76,22 @@ internal sealed class HostDirectoryFileSystem : ManagedFileSystem
     /// <summary>The host path of a guest path; every directory on the way must be a real directory.</summary>
     private string Real(string path, bool checkParents = true)
     {
-        if (!path.StartsWith('/') || path.Contains('\0') || path.Split('/').Any(c => c is "." or ".."))
+        if (!path.StartsWith('/') || path.Contains('\0'))
             throw new FileSystemException(LinuxErrno.EINVAL, $"bad path {path}");
+        foreach (var component in path.AsSpan().Split('/'))
+            if (path.AsSpan(component) is "." or "..")
+                throw new FileSystemException(LinuxErrno.EINVAL, $"bad path {path}");
         // On Windows a guest's name may hold what the host reads as a separator, a drive or a stream
         if (OperatingSystem.IsWindows() && (path.Contains('\\') || path.Contains(':')))
             throw new FileSystemException(LinuxErrno.EINVAL, $"bad path {path}");
         if (path == "/") return _root;
-        string real = _root + path.Replace('/', Path.DirectorySeparatorChar);
+        string real = Path.DirectorySeparatorChar == '/' ? _root + path : _root + path.Replace('/', Path.DirectorySeparatorChar);
         if (checkParents)
         {
+            // Each directory on the way is a prefix of the host path, separators and all
             for (int at = path.LastIndexOf('/'); at > 0; at = path.LastIndexOf('/', at - 1))
             {
-                var dir = new DirectoryInfo(_root + path[..at].Replace('/', Path.DirectorySeparatorChar));
+                var dir = new DirectoryInfo(real[..(_root.Length + at)]);
                 if (!dir.Exists || dir.Attributes.HasFlag(FileAttributes.ReparsePoint))
                     throw new FileSystemException(LinuxErrno.ESTALE, $"{path}: a directory on its path is not one");
             }
@@ -93,21 +99,44 @@ internal sealed class HostDirectoryFileSystem : ManagedFileSystem
         return real;
     }
 
+    /// <summary>
+    /// A name in the directory: its entry (never its symlink target, and as a FileInfo whatever it is: what is read
+    /// of it is the same), its type, and whether it is a directory or a link to one.
+    /// </summary>
+    private readonly record struct Found(FileInfo Info, ManagedFileType Type, bool AsDirectory)
+    {
+        /// <summary>
+        /// The entry as the FileSystemInfo of its kind: a DirectoryInfo for a directory or a link to one, through which
+        /// Windows sets a directory's times and deletes a link to a directory.
+        /// </summary>
+        public FileSystemInfo Kind => AsDirectory ? new DirectoryInfo(Info.FullName) : Info;
+    }
+
     /// <summary>The entry itself (never its symlink target), or null when there is none.</summary>
-    private static FileSystemInfo? Entry(string real)
+    private static Found? Entry(string real)
     {
         var file = new FileInfo(real);
-        if (file.Exists) return file;
-        var dir = new DirectoryInfo(real);
-        if (dir.Exists) return dir;
-        // A dangling symlink exists although neither sees it
-        return file.LinkTarget is not null ? file : null;
+        // A file, or a link to one
+        if (file.Exists) return new Found(file, file.LinkTarget is not null ? ManagedFileType.SymbolicLink : ManagedFileType.File, false);
+        // A directory or a link to one, a dangling link, or nothing (or what cannot be seen): one look, which the
+        // FileInfo took already (a DirectoryInfo of it would look again)
+        FileAttributes attributes;
+        try
+        {
+            attributes = file.Attributes;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            attributes = (FileAttributes)(-1);
+        }
+        if (attributes == (FileAttributes)(-1)) return file.LinkTarget is not null ? new Found(file, ManagedFileType.SymbolicLink, false) : null;
+        bool directory = (attributes & FileAttributes.Directory) != 0;
+        // Every link is a reparse point (on Unix a reparse point is a link)
+        if ((attributes & FileAttributes.ReparsePoint) != 0 && file.LinkTarget is not null) return new Found(file, ManagedFileType.SymbolicLink, directory);
+        return directory ? new Found(file, ManagedFileType.Directory, true) : null;
     }
 
     private static FileSystemException NotFound(string path) => new(LinuxErrno.ENOENT, path);
-
-    private static ManagedFileType TypeOf(FileSystemInfo e)
-        => e.LinkTarget is not null ? ManagedFileType.SymbolicLink : e is DirectoryInfo ? ManagedFileType.Directory : ManagedFileType.File;
 
     private static UnixFileMode ModeOf(FileSystemInfo e, ManagedFileType type)
     {
@@ -117,12 +146,12 @@ internal sealed class HostDirectoryFileSystem : ManagedFileSystem
         return e.UnixFileMode & (UnixFileMode)0xFFF;
     }
 
-    private static ManagedFileInfo InfoOf(FileSystemInfo e)
+    private static ManagedFileInfo InfoOf(Found found)
     {
-        var type = TypeOf(e);
+        var (e, type, _) = found;
         long size = type switch
         {
-            ManagedFileType.File => ((FileInfo)e).Length,
+            ManagedFileType.File => e.Length,
             ManagedFileType.SymbolicLink => Encoding.UTF8.GetByteCount(e.LinkTarget!),
             _ => 4096,
         };
@@ -140,35 +169,77 @@ internal sealed class HostDirectoryFileSystem : ManagedFileSystem
     public override ValueTask<ManagedFileInfo> GetInfoAsync(string path, CancellationToken cancellationToken)
         => new(InfoOf(Entry(Real(path)) ?? throw NotFound(path)));
 
+    internal override ValueTask<ManagedFileInfo?> FindInfoAsync(string path, CancellationToken cancellationToken)
+        => new(Entry(Real(path)) is { } found ? InfoOf(found) : null);
+
     public override ValueTask<IReadOnlyList<ManagedDirectoryEntry>> ReadDirectoryAsync(string path, CancellationToken cancellationToken)
     {
-        var dir = new DirectoryInfo(Real(path));
-        if (!dir.Exists) throw new FileSystemException(new FileInfo(dir.FullName).Exists ? LinuxErrno.ENOTDIR : LinuxErrno.ENOENT, path);
-        var list = new List<ManagedDirectoryEntry>();
-        foreach (var e in dir.EnumerateFileSystemInfos())
+        string real = Real(path);
+        if (!Directory.Exists(real)) throw new FileSystemException(File.Exists(real) ? LinuxErrno.ENOTDIR : LinuxErrno.ENOENT, path);
+        // The entries as they are read, without a FileSystemInfo (and its path) for each but a link's
+        var entries = new FileSystemEnumerable<ManagedDirectoryEntry>(real, ListedEntry, ListAll)
         {
             // Names the guest could not use (Windows reserved characters are fine to list, but not '/')
-            if (e.Name.Contains('/')) continue;
-            list.Add(new ManagedDirectoryEntry(e.Name, TypeOf(e)));
+            ShouldIncludePredicate = static (ref FileSystemEntry e) => !e.FileName.Contains('/'),
+        };
+        // Gathered in a pooled array and given in an array of their number (a list would grow through several)
+        var pool = ArrayPool<ManagedDirectoryEntry>.Shared;
+        var gathered = pool.Rent(64);
+        int n = 0;
+        try
+        {
+            foreach (var e in entries)
+            {
+                if (n == gathered.Length)
+                {
+                    var bigger = pool.Rent(n * 2);
+                    gathered.AsSpan(0, n).CopyTo(bigger);
+                    gathered.AsSpan(0, n).Clear();
+                    pool.Return(gathered);
+                    gathered = bigger;
+                }
+                gathered[n++] = e;
+            }
+            return new(gathered.AsSpan(0, n).ToArray());
         }
-        return new(list);
+        finally
+        {
+            gathered.AsSpan(0, n).Clear(); // no names kept in the pool
+            pool.Return(gathered);
+        }
+    }
+
+    internal override bool FreshListings => true;
+
+    /// <summary>
+    /// Every entry, hidden and system ones too, and an error for one that cannot be read: the options of
+    /// <see cref="DirectoryInfo.EnumerateFileSystemInfos()"/>.
+    /// </summary>
+    private static readonly EnumerationOptions ListAll = new() { MatchType = MatchType.Win32, AttributesToSkip = 0, IgnoreInaccessible = false };
+
+    private static ManagedDirectoryEntry ListedEntry(ref FileSystemEntry e)
+    {
+        // Every link is a reparse point; one of Windows' that is not a link is what it holds
+        var type = (e.Attributes & FileAttributes.ReparsePoint) != 0 && e.ToFileSystemInfo().LinkTarget is not null ? ManagedFileType.SymbolicLink
+            : e.IsDirectory ? ManagedFileType.Directory : ManagedFileType.File;
+        return new ManagedDirectoryEntry(e.FileName.ToString(), type);
     }
 
     public override ValueTask<string> ReadSymbolicLinkAsync(string path, CancellationToken cancellationToken)
     {
         var e = Entry(Real(path)) ?? throw NotFound(path);
-        return new(e.LinkTarget ?? throw new FileSystemException(LinuxErrno.EINVAL, $"{path} is not a symlink"));
+        return new(e.Info.LinkTarget ?? throw new FileSystemException(LinuxErrno.EINVAL, $"{path} is not a symlink"));
     }
 
     public override ValueTask<ManagedFile> OpenAsync(string path, ManagedFileOpenContext context, CancellationToken cancellationToken)
     {
         string real = Real(path);
-        var e = Entry(real) ?? throw NotFound(path);
-        var type = TypeOf(e);
+        var type = (Entry(real) ?? throw NotFound(path)).Type;
         if (type == ManagedFileType.Directory) throw new FileSystemException(LinuxErrno.EISDIR, path);
         if (type == ManagedFileType.SymbolicLink) throw new FileSystemException(LinuxErrno.ELOOP, $"{path} is a symlink");
-        var stream = new FileStream(real, FileMode.Open, context.Access, FileShare.ReadWrite | FileShare.Delete, bufferSize: 0);
-        return new(new HostFile(stream, context.Access != FileAccess.Read));
+        // A handle, without a FileStream around it: every read and write is positional
+        var handle = File.OpenHandle(real, FileMode.Open, context.Access, FileShare.ReadWrite | FileShare.Delete);
+        return new(new HostFile(handle, context.Access != FileAccess.Read));
     }
 
     /// <summary>Creates the file open for reading and writing, whatever the guest asked (the guest checks its own access).</summary>
@@ -184,7 +255,9 @@ internal sealed class HostDirectoryFileSystem : ManagedFileSystem
             BufferSize = 0,
         };
         if (!OperatingSystem.IsWindows()) options.UnixCreateMode = mode & (UnixFileMode)0xFFF;
-        return new(new HostFile(new FileStream(real, options), writable: true));
+        // A FileStream for the mode a new file is made with (File.OpenHandle takes none)
+        var stream = new FileStream(real, options);
+        return new(new HostFile(stream.SafeFileHandle, writable: true, stream));
     }
 
     public override ValueTask CreateDirectoryAsync(string path, UnixFileMode mode, CancellationToken cancellationToken)
@@ -215,7 +288,7 @@ internal sealed class HostDirectoryFileSystem : ManagedFileSystem
     {
         string real = Real(path);
         var e = Entry(real) ?? throw NotFound(path);
-        var type = TypeOf(e);
+        var type = e.Type;
         if (directory && type != ManagedFileType.Directory) throw new FileSystemException(LinuxErrno.ENOTDIR, path);
         if (!directory && type == ManagedFileType.Directory) throw new FileSystemException(LinuxErrno.EISDIR, path);
         if (type == ManagedFileType.Directory)
@@ -223,7 +296,7 @@ internal sealed class HostDirectoryFileSystem : ManagedFileSystem
             if (Directory.EnumerateFileSystemEntries(real).Any()) throw new FileSystemException(LinuxErrno.ENOTEMPTY, path);
             Directory.Delete(real);
         }
-        else e.Delete();
+        else e.Kind.Delete();
         return default;
     }
 
@@ -232,10 +305,10 @@ internal sealed class HostDirectoryFileSystem : ManagedFileSystem
         string src = Real(from), dst = Real(to);
         var source = Entry(src) ?? throw NotFound(from);
         var target = Entry(dst);
-        bool sourceIsDir = TypeOf(source) == ManagedFileType.Directory;
-        if (target is not null)
+        bool sourceIsDir = source.Type == ManagedFileType.Directory;
+        if (target is { } t)
         {
-            bool targetIsDir = TypeOf(target) == ManagedFileType.Directory;
+            bool targetIsDir = t.Type == ManagedFileType.Directory;
             if (sourceIsDir && !targetIsDir) throw new FileSystemException(LinuxErrno.ENOTDIR, to);
             if (!sourceIsDir && targetIsDir) throw new FileSystemException(LinuxErrno.EISDIR, to);
             if (targetIsDir)
@@ -253,14 +326,15 @@ internal sealed class HostDirectoryFileSystem : ManagedFileSystem
     public override ValueTask SetInfoAsync(string path, ManagedFileChanges changes, CancellationToken cancellationToken)
     {
         string real = Real(path);
-        var e = Entry(real) ?? throw NotFound(path);
-        var type = TypeOf(e);
+        var found = Entry(real) ?? throw NotFound(path);
+        var type = found.Type;
         if (type == ManagedFileType.SymbolicLink)
         {
             // Only times could change on a link itself, and .NET cannot set them without following it: ignore
             if (changes.Size is not null) throw new FileSystemException(LinuxErrno.EINVAL);
             return default;
         }
+        var e = found.Kind;
         if (changes.Size is { } length)
         {
             if (type == ManagedFileType.Directory) throw new FileSystemException(LinuxErrno.EISDIR, path);
@@ -296,11 +370,12 @@ internal sealed class HostDirectoryFileSystem : ManagedFileSystem
         }
     }
 
-    /// <summary>An open host file: positional reads and writes on one handle (it survives renames and unlink).</summary>
-    private sealed class HostFile(FileStream stream, bool writable) : ManagedFile
+    /// <summary>
+    /// An open host file: positional reads and writes on one handle (it survives renames and unlink), and the stream
+    /// that opened it, if one did (a created file).
+    /// </summary>
+    private sealed class HostFile(SafeFileHandle handle, bool writable, FileStream? stream = null) : ManagedFile
     {
-        private readonly SafeFileHandle handle = stream.SafeFileHandle;
-
         public override ValueTask<int> ReadAsync(long offset, Memory<byte> buffer, CancellationToken cancellationToken)
         {
             var span = buffer.Span;
@@ -355,10 +430,15 @@ internal sealed class HostDirectoryFileSystem : ManagedFileSystem
 
         public override ValueTask FlushAsync(CancellationToken cancellationToken)
         {
-            if (writable) stream.Flush(flushToDisk: true);
+            if (writable) RandomAccess.FlushToDisk(handle);
             return default;
         }
 
-        public override ValueTask DisposeAsync() => stream.DisposeAsync();
+        public override ValueTask DisposeAsync()
+        {
+            if (stream is not null) return stream.DisposeAsync();
+            handle.Dispose();
+            return default;
+        }
     }
 }

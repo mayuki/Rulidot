@@ -68,12 +68,15 @@ eng/fetch-virglrenderer.ps1
 | `--hypervisor off\|auto\|required` | Run guest code in a host hypervisor VM (`auto`, `required`, or `off`; same as `rulidot`, default: `RULIDOT_HYPERVISOR` or `off`) |
 | `--hypervisor-mode latency\|efficiency` | Hypervisor mode (`latency` or `efficiency`; default: `RULIDOT_HYPERVISOR_MODE` or `latency`) |
 | `--no-gl` | Disable the 3D graphics card on Windows (force software rendering) |
+| `--no-sound` | No sound card (by default the guest's sound card plays on the host's default output; see [Sound](sound.md)) |
+| `--sound-in` | The sound card also records from the host's default input, opened only while a guest program records |
 | `--tz NAME\|none` | IANA time zone for guest commands (e.g. `UTC`, `America/New_York`; default: host's time zone; `none` keeps guest UTC) |
 | `--verbose` | Log Wayland compositor protocol traces (window, pointer, and state changes) |
-| `--control` | Listen for automation commands (`run`, `exec CMD`, `windows`, `screenshot DIR`, `stats`, `counters`, `type TEXT`, `key NAME`, `click X Y`, `wheel X Y VALUE120 [COUNT [INTERVAL]]`). Uses named pipe `rulidot-desktop` on Windows, and Unix socket `CoreFxPipe_rulidot-desktop` in the temporary directory on Linux and macOS |
+| `--control` | Listen for automation commands (`run`, `exec CMD`, `windows`, `screenshot DIR`, `stats`, `counters`, `sound`, `type TEXT`, `key NAME`, `click X Y`, `wheel X Y VALUE120 [COUNT [INTERVAL]]`). Uses named pipe `rulidot-desktop` on Windows, and Unix socket `CoreFxPipe_rulidot-desktop` in the temporary directory on Linux and macOS |
 
 ## Current Limitations
 
 - Host clipboard integration and input methods (IME) are not yet implemented.
+- The guest's sound card plays one program at a time unless the guest mixes (an `asound.conf` with `dmix`, or PipeWire or PulseAudio in the guest); Firefox needs a Pulse server in the guest. See [Sound](sound.md#guest-user-space).
 - 3D `virglrenderer` acceleration is Windows-only; Linux and macOS render OpenGL in software.
 - `Rulidot.Wayland`, `Rulidot.Desktop.Windows`, and `Rulidot.Desktop.Avalonia` are not currently published as NuGet packages.

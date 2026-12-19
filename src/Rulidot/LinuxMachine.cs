@@ -67,6 +67,11 @@ public sealed record LinuxMachineOptions
     /// <summary>Offer the vsock device, which <see cref="LinuxMachine.ExecuteAsync"/> and <see cref="LinuxMachine.SpawnAsync"/> need.</summary>
     public bool EnableVsock { get; init; } = true;
     /// <summary>
+    /// Use the guest kernel's TCP relay for <see cref="LinuxMachine.ConnectGuestAsync"/> and port forwards
+    /// once kwtty has answered. Older kernels keep using kwtty CONNECT. On by default; set RULIDOT_KERNEL_RELAY=0 to opt out.
+    /// </summary>
+    public bool EnableKernelTcpRelay { get; init; } = Environment.GetEnvironmentVariable("RULIDOT_KERNEL_RELAY") != "0";
+    /// <summary>
     /// Offer kwshm (/dev/kwshm in the guest, <see cref="LinuxMachine.Shm"/> on the host): guest shmem files read and
     /// written in place. The guest's Wayland relay passes its apps' buffers to the host through it. Off by default.
     /// </summary>
@@ -98,6 +103,14 @@ public sealed record LinuxMachineOptions
     /// ownership and disposes it.
     /// </summary>
     public INetworkDevice? Network { get; init; }
+    /// <summary>
+    /// Offer a sound card (<see cref="LinuxMachine.Sound"/>; docs/sound.md): ALSA card 0 (<c>hw:0,0</c>) and OSS
+    /// <c>/dev/dsp</c> in the guest, whose playback goes to <see cref="SoundOptions.Output"/> (the host's speakers
+    /// from Rulidot.Audio's <c>HostAudio.OpenOutput</c>, a WAV file, code of the application's) and whose capture,
+    /// with <see cref="SoundOptions.Input"/>, comes from it. Null, the default, for none. The caller keeps ownership
+    /// of the sink and source and disposes them.
+    /// </summary>
+    public SoundOptions? Sound { get; init; }
     /// <summary>
     /// How the kernel's CPU engine (kernel/cpu, docs/guest-cpu-engine.md) runs the guest's code: by its interpreter
     /// alone, with blocks of hot code as CIL, or with blocks as machine code of its own. Default: the best this
@@ -171,7 +184,8 @@ public sealed record LinuxMachineOptions
     /// Resume this snapshot (<see cref="LinuxMachine.SnapshotAsync"/>) instead of booting. It needs the same kernel, the
     /// same disks unchanged (<see cref="DistroImage"/>, <see cref="Disks"/> and <see cref="DataDiskPath"/> as they were;
     /// <see cref="KernelSnapshot.DistroDisk"/> names the distro image) and the same devices (<see cref="EnableVsock"/>,
-    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="FreePageReporting"/>; no <see cref="Gpu"/>), and runs on the
+    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="FreePageReporting"/>, <see cref="Sound"/> with or
+    /// without its <see cref="SoundOptions.Input"/>; no <see cref="Gpu"/>), and runs on the
     /// snapshot's CPUs: <see cref="Cpus"/>, <see cref="MemoryMiB"/>, <see cref="CommandLine"/>,
     /// <see cref="ExtraCommandLine"/> and <see cref="Initrd"/> do not apply. <see cref="LinuxMachine.StartAsync"/> fails
     /// with a <see cref="SnapshotException"/> naming what does not match. Mounts survive, given their file systems again
@@ -254,6 +268,7 @@ public sealed class LinuxMachine : IAsyncDisposable
         foreach (string message in kernel.Traces) options.Trace?.Invoke(message);
         foreach (string message in kernel.Logs) options.Log?.Invoke(message);
         var module = _module = kernel.Module;
+        KernelTcpRelayEnabled = options.EnableKernelTcpRelay && module.Exports.Any(e => e.Name == "kw_tcp_relay_v1");
         var disks = new List<IBlockDevice>();
         try
         {
@@ -303,6 +318,7 @@ public sealed class LinuxMachine : IAsyncDisposable
             Gpu = options.Gpu,
             ManagedDevices = options.ManagedDevices,
             Network = options.Network,
+            Sound = options.Sound,
             CpuEngine = options.CpuEngine,
             Hypervisor = options.Hypervisor,
             HypervisorMode = options.HypervisorMode,
@@ -435,6 +451,14 @@ public sealed class LinuxMachine : IAsyncDisposable
 
     /// <summary>What the kernel's CPU engine did, as its side words it for a log.</summary>
     public IReadOnlyList<string>? GuestCpuReport => _host.GuestCpuReport;
+
+    /// <summary>
+    /// The pages of the guest's memory that this process has written so far (page numbers, in pages of
+    /// <see cref="Environment.SystemPageSize"/>, in order): for <see cref="SnapshotMemory.WrittenPages"/> of the
+    /// snapshot that the machine was restored from, which has the next machine restored from it write them ahead of
+    /// its guest. Null where the system does not tell (Linux tells).
+    /// </summary>
+    public int[]? GetWrittenMemoryPages() => _host.GetWrittenMemoryPages();
 
     /// <summary>The guest's CPUs: one unless the kernel is an SMP kernel (<see cref="LinuxMachineOptions.Cpus"/>).</summary>
     public int Cpus => _host.Cpus;
@@ -842,6 +866,12 @@ public sealed class LinuxMachine : IAsyncDisposable
     public VirtioGpu? Gpu => _host.Gpu;
 
     /// <summary>
+    /// The sound card's host side (its streams' state and counters), or null when the guest is offered none
+    /// (<see cref="LinuxMachineOptions.Sound"/>).
+    /// </summary>
+    public SoundDevice? Sound => _host.Sound;
+
+    /// <summary>
     /// The guest's nodes served by this machine (<see cref="ManagedDeviceCollection.AddAsync(ManagedDeviceDefinition, CancellationToken)"/>
     /// adds one while it runs), or null without <see cref="LinuxMachineOptions.ManagedDevices"/>.
     /// </summary>
@@ -880,6 +910,8 @@ public sealed class LinuxMachine : IAsyncDisposable
         }
     }
 
+    internal bool KernelTcpRelayEnabled { get; }
+
     private VsockHost RequireVsock()
         => _host.Vsock ?? throw new InvalidOperationException("guest programs need the vsock device (LinuxMachineOptions.EnableVsock)");
 
@@ -917,21 +949,26 @@ public sealed class LinuxMachine : IAsyncDisposable
     }
 
     /// <summary>
-    /// Connects to a TCP port on the guest's 127.0.0.1 (the guest's kwtty server makes the connection; it travels over
-    /// vsock, so no network device is needed).
+    /// Connects to a TCP port on the guest's 127.0.0.1 over vsock, with no network device needed.
+    /// See <see cref="LinuxMachineOptions.EnableKernelTcpRelay"/>.
     /// </summary>
-    /// <exception cref="GuestProcessException">ECONNREFUSED: nothing listens there; ETIMEDOUT: no kwtty server in time.</exception>
+    /// <exception cref="GuestProcessException">ECONNREFUSED if nothing listens there, ETIMEDOUT if the connection timed out.</exception>
     public async Task<GuestSocket> ConnectGuestAsync(int port, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
         if (State is not (LinuxMachineState.Starting or LinuxMachineState.Running)) throw new InvalidOperationException($"the machine is {State}");
         var vsock = RequireVsock();
         await Commands.WaitReadyAsync(cancellationToken).ConfigureAwait(false);
+        var connectTimeout = timeout ?? TimeSpan.FromSeconds(60);
+        // The kernel listens before init brings loopback up. Let kwtty wait out the boot as usual.
+        // Once a relay request is sent, even a lost reply may mean a TCP connection was made.
+        if (KernelTcpRelayEnabled && Volatile.Read(ref vsock.TtyAnswered) != 0)
+            return await KernelTcpRelay.ConnectAsync(vsock, port, connectTimeout, cancellationToken).ConfigureAwait(false);
         VsockConnection connection;
         Kwtty.FrameReader reader;
         Kwtty.OpenedInfo opened;
         try
         {
-            (connection, reader, opened) = await Kwtty.OpenSessionAsync(vsock, Kwtty.EncodeConnect(port), timeout ?? TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
+            (connection, reader, opened) = await Kwtty.OpenSessionAsync(vsock, Kwtty.EncodeConnect(port), connectTimeout, cancellationToken).ConfigureAwait(false);
         }
         catch (GuestProcessException ex) when (ex.Code == "EREMOTE" && ex.Message.IndexOf(':') is > 0 and var colon && ex.Message[..colon].All(char.IsAsciiLetterUpper))
         {
