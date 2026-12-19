@@ -110,7 +110,8 @@ And `0013` adds a TCP relay to the Linux series (`net/vmw_vsock/kwrelay.c`, `CON
 kwvsock has a host, the relay listens on vsock port 1017. Only the host (CID 2) may request a connection to
 `127.0.0.1` in the guest's initial network namespace. Each vsock stream carries `RLT1` and a TCP port, then the
 reply (zero or a positive Linux errno), then the TCP data in both directions. The port and reply are little-endian
-32-bit words. A work item wakes on either socket and buffers at most one page per direction. A half-close leaves
+32-bit words. A work item wakes on either socket and buffers up to 64 KiB per direction, as kwtty does: a page at a
+time made every loopback segment and every vsock packet of a bulk transfer 4 KiB, and the relay slower than kwtty. A half-close leaves
 the other direction open. Once the host closes both directions, the relay gives a stalled TCP receiver up to
 eight seconds to drain the remaining data. The Wasm export `kw_tcp_relay_v1` identifies kernels that support this
 protocol so the host can still use kwtty with older kernels.
