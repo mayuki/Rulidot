@@ -670,6 +670,11 @@ public sealed class KernelHost : IDisposable
         }
         else
         {
+            // (a process that can compile nothing runs the linked kernel, above, and never gets here. The test tells
+            // Native AOT's compiler so, which then leaves the kernel's compiler out of the executable: the types it
+            // keeps are data that the executable rehydrates at every start, before Main)
+            if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
+                throw new PlatformNotSupportedException("this process can neither load nor compile a kernel (Native AOT): it runs the one linked into it");
             var compilerOptions = (_options.CompilerOptions ?? new WasmCompilerOptions()) with { GuardedMemory = _memory.IsGuarded, StateMode = StateModeOf(_module) };
             if (_options.SplitKernelFunctions) compilerOptions = compilerOptions with { SplitFunctions = compilerOptions.SplitFunctions ?? FunctionSplitOptions.OutsideLoops };
             another = () => WasmCompiler.Compile(_module, compilerOptions);

@@ -153,9 +153,18 @@ public static class KernelPrecompiler
     /// seconds on four cores, plus crossgen2's download the first time). Pass the path to
     /// <see cref="Host.KernelHost.StartAsync"/>, or let <see cref="LinuxMachine"/> do all this (<see cref="LinuxMachineOptions.Precompile"/>).
     /// </summary>
-    /// <exception cref="PlatformNotSupportedException">There is no crossgen2 for this machine, or Rulidot.Runtime has no file (a single-file app).</exception>
+    /// <exception cref="PlatformNotSupportedException">There is no crossgen2 for this machine, Rulidot.Runtime has no file (a single-file app), or this process can load no assembly (Native AOT).</exception>
     /// <exception cref="InvalidOperationException">crossgen2 failed.</exception>
-    public static async Task<string> PrecompileAsync(WasmModule kernel, KernelPrecompilerOptions? options = null, CancellationToken cancellationToken = default)
+    public static Task<string> PrecompileAsync(WasmModule kernel, KernelPrecompilerOptions? options = null, CancellationToken cancellationToken = default)
+        // A process that can load no assembly has no use for the image and no way to build it: it runs the kernel
+        // that is linked into it. Told here, outside the async method, for Native AOT's compiler to leave the build
+        // out of the executable, and with it the kernel's compiler that saves the assembly: in an async method, the
+        // code after such a test is still reached from where the method resumes after an await
+        => System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported
+            ? GetOrBuildAsync(kernel, options, cancellationToken)
+            : Task.FromException<string>(new PlatformNotSupportedException("this process can neither load nor compile a kernel (Native AOT): it runs the one linked into it, and has no use for a precompiled image"));
+
+    private static async Task<string> GetOrBuildAsync(WasmModule kernel, KernelPrecompilerOptions? options, CancellationToken cancellationToken)
     {
         string image = GetImagePath(kernel, options);
         if (File.Exists(image)) return image;
