@@ -9,8 +9,8 @@ without the guest user-space relay. The Wasm export kw_tcp_relay_v1
 identifies kernels with this service.
 ---
  kernel/patches/linux/series                        |   1 +
- ...-relay-host-vsock-streams-to-loopback-TCP.patch | 477 +++++++++++++++++++++
- 2 files changed, 478 insertions(+)
+ ...-relay-host-vsock-streams-to-loopback-TCP.patch | 487 +++++++++++++++++++++
+ 2 files changed, 488 insertions(+)
 
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 index d28e776..0946fb5 100644
@@ -26,7 +26,7 @@ new file mode 100644
 index 0000000..a3fee5c
 --- /dev/null
 +++ b/kernel/patches/linux/wasm-relay-host-vsock-streams-to-loopback-TCP.patch
-@@ -0,0 +1,477 @@
+@@ -0,0 +1,487 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: Codex <codex@localhost>
 +Date: Sat, 19 Dec 2026 16:47:00 +0000
@@ -38,8 +38,10 @@ index 0000000..a3fee5c
 +only connect to 127.0.0.1 in the initial network namespace.
 +
 +One work item per stream pair runs on socket wakeups, including for
-+the nonblocking connect. Buffer at most a page per direction. Either
-+side may finish sending while the other still has data. A restore
++the nonblocking connect. Buffer up to 64 KiB per direction, as the
++guest's kwtty does for the same relay: a page at a time made every
++loopback segment and every vsock packet 4 KiB. Either side may finish
++sending while the other still has data. A restore
 +resets the vsocks through the existing kwvsock error notification.
 +
 +The address of kw_tcp_relay_v1 is a Wasm export so the host can tell
@@ -49,10 +51,10 @@ index 0000000..a3fee5c
 + arch/wasm/configs/kw_defconfig |   1 +
 + net/vmw_vsock/Kconfig          |   9 ++
 + net/vmw_vsock/Makefile         |   1 +
-+ net/vmw_vsock/kwrelay.c        | 357 +++++++++++++++++++++++++++++++++++++++++
++ net/vmw_vsock/kwrelay.c        | 365 +++++++++++++++++++++++++++++++++++++++++
 + net/vmw_vsock/kwrelay.h        |  11 ++
 + net/vmw_vsock/kwvsock.c        |   3 +
-+ 7 files changed, 383 insertions(+)
++ 7 files changed, 391 insertions(+)
 +
 +diff --git a/arch/wasm/Makefile b/arch/wasm/Makefile
 +--- a/arch/wasm/Makefile
@@ -110,7 +112,7 @@ index 0000000..a3fee5c
 +new file mode 100644
 +--- /dev/null
 ++++ b/net/vmw_vsock/kwrelay.c
-+@@ -0,0 +1,357 @@
++@@ -0,0 +1,365 @@
 ++// SPDX-License-Identifier: GPL-2.0-only
 ++/*
 ++ * Rulidot port forwarding. One stream from the host on vsock port 1017
@@ -126,6 +128,7 @@ index 0000000..a3fee5c
 ++#include <linux/init.h>
 ++#include <linux/jiffies.h>
 ++#include <linux/net.h>
+++#include <linux/sizes.h>
 ++#include <linux/slab.h>
 ++#include <linux/tcp.h>
 ++#include <linux/timer.h>
@@ -137,6 +140,13 @@ index 0000000..a3fee5c
 ++
 ++/* Its address is exported by the Wasm module to advertise the protocol. */
 ++const u32 kw_tcp_relay_v1 = 1017;
+++
+++/*
+++ * Bytes in flight per direction, as kwtty's RELAY_BUF and the largest
+++ * vsock packet. Each read is one TCP segment or one vsock packet: with a
+++ * page, a bulk transfer cost the host and the guest 16 times as many.
+++ */
+++#define RELAY_BUF	SZ_64K
 ++
 ++struct relay_dir {
 ++	u8 *buf;
@@ -201,8 +211,8 @@ index 0000000..a3fee5c
 ++	if (r->tcp)
 ++		sock_release(r->tcp);
 ++	sock_release(r->vsock);
-++	kfree(r->to_guest.buf);
-++	kfree(r->to_host.buf);
+++	kvfree(r->to_guest.buf);
+++	kvfree(r->to_host.buf);
 ++	kfree(r);
 ++}
 ++
@@ -223,7 +233,7 @@ index 0000000..a3fee5c
 ++}
 ++
 ++/*
-++ * At most one page ahead in each direction. Read again only after all
+++ * At most RELAY_BUF ahead in each direction. Read again only after all
 ++ * outstanding bytes have been accepted. Thus EOF never overtakes data
 ++ * and the opposite direction stays open after a half-close.
 ++ *
@@ -236,7 +246,7 @@ index 0000000..a3fee5c
 ++	if (dir->eof)
 ++		return 0;
 ++	if (!dir->len) {
-++		n = relay_recv(from, dir->buf, PAGE_SIZE);
+++		n = relay_recv(from, dir->buf, RELAY_BUF);
 ++		if (n < 0)
 ++			return n == -EAGAIN ? 0 : n;
 ++		if (!n) {
@@ -272,8 +282,8 @@ index 0000000..a3fee5c
 ++			return -EPROTO;
 ++		if (!port || port > U16_MAX)
 ++			return -EINVAL;
-++		r->to_guest.buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
-++		r->to_host.buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
+++		r->to_guest.buf = kvmalloc(RELAY_BUF, GFP_KERNEL);
+++		r->to_host.buf = kvmalloc(RELAY_BUF, GFP_KERNEL);
 ++		if (!r->to_guest.buf || !r->to_host.buf)
 ++			return -ENOMEM;
 ++		err = sock_create_kern(&init_net, AF_INET, SOCK_STREAM, IPPROTO_TCP, &r->tcp);

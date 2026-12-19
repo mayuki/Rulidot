@@ -570,7 +570,9 @@ The vsock device parses the header directly in guest memory. Only the payload is
 which the connection returns after the last byte is read or discarded. A reset from the peer leaves queued
 bytes readable. A connection normally reuses the same read notification for successive replies.
 
-A work item for each pair wakes when either socket is ready. A slow receiver can leave up to one page of
+A work item for each pair wakes when either socket is ready. Each direction reads up to 64 KiB at a time, as
+kwtty CONNECT does, so a bulk transfer moves in loopback segments and vsock packets of tens of KiB. With one page
+each was 4 KiB, and the relay ran at about 0.6 times kwtty's throughput. A slow receiver can leave up to 64 KiB of
 data in the relay per direction, in addition to the socket buffers. On snapshot restore, kwvsock resets
 established relay streams and the listener can accept new connections.
 
