@@ -68,9 +68,9 @@ public sealed record LinuxMachineOptions
     public bool EnableVsock { get; init; } = true;
     /// <summary>
     /// Use the guest kernel's TCP relay for <see cref="LinuxMachine.ConnectGuestAsync"/> and port forwards
-    /// once kwtty has answered. Older kernels keep using kwtty CONNECT. Set RULIDOT_KERNEL_RELAY=1 to opt in.
+    /// once kwtty has answered. Older kernels keep using kwtty CONNECT. On by default; set RULIDOT_KERNEL_RELAY=0 to opt out.
     /// </summary>
-    public bool EnableKernelTcpRelay { get; init; } = Environment.GetEnvironmentVariable("RULIDOT_KERNEL_RELAY") == "1";
+    public bool EnableKernelTcpRelay { get; init; } = Environment.GetEnvironmentVariable("RULIDOT_KERNEL_RELAY") != "0";
     /// <summary>
     /// Offer kwshm (/dev/kwshm in the guest, <see cref="LinuxMachine.Shm"/> on the host): guest shmem files read and
     /// written in place. The guest's Wayland relay passes its apps' buffers to the host through it. Off by default.

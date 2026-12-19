@@ -548,10 +548,10 @@ control characters on stdin become signals as on any terminal, and `GuestProcess
 (the program gets SIGWINCH). A terminal has no end of input, so disposing its stdin stream leaves it open, and the
 session ends when the program (the session leader) ends.
 
-#### Experimental in-kernel TCP relay
+#### In-kernel TCP relay
 
 The bundled single-CPU and SMP kernels include the [TCP relay](../kernel/patches/0013-kernel-relay-host-vsock-streams-to-loopback-TCP.patch).
-Set `LinuxMachineOptions.EnableKernelTcpRelay` to `true` or set `RULIDOT_KERNEL_RELAY=1` in the host process to use it.
+The host uses it by default. Set `LinuxMachineOptions.EnableKernelTcpRelay` to `false` or set `RULIDOT_KERNEL_RELAY=0` in the host process to turn it off.
 The host checks the loaded kernel for the Wasm export `kw_tcp_relay_v1`. With an older kernel, or until kwtty
 has answered once after boot or restore, it uses kwtty CONNECT. This keeps the boot wait for loopback.
 The setting applies to `ConnectGuestAsync`, TCP forwards and published TCP ports. UDP keeps using the network stack.
