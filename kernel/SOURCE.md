@@ -167,10 +167,10 @@ have the AArch64 target as well as the WebAssembly one, and `ld.lld` beside it o
 builds unkernel's patched wasm-ld, about 20 minutes on 4 cores; a run after that takes a few minutes.
 
 unkernel's kernels are reproducible: the same sources built with the same toolchain give the same file. The
-toolchain names itself in the kernel's banner (`kernel.linuxBanner`: the compiler and the linker with their
-revisions, the linker's being a commit of the locally patched LLVM tree), so a build with another clang, or with
+toolchain names itself in the kernel's banner (`kernel.linuxBanner`), so a build with another clang, or with
 another build of the patched wasm-ld, differs from the committed file in that string and in what follows from its
-length. The committed kernel was built with clang 22.1.8 from LLVM's release binaries and Binaryen 133.
+length. The committed kernel was built with Debian clang 22.1.8, the patched wasm-ld built against Debian
+LLVM and LLD 22.1.8, and Binaryen 133.
 The banner's build number, which upstream makes of the kernel tree and of kwemu's sources, is made here of
 upstream's commit, `patches/`, its Linux patch series, its wasm-ld patches, the compiler's version and
 `cpu/kw_emu.c`: it is
