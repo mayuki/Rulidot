@@ -534,6 +534,12 @@ public sealed unsafe partial class CpuEngine
     [StructLayout(LayoutKind.Sequential)]
     private struct Lap
     {
+        // Keep Forms at offset zero. On x64 the jump to the next form then needs no displacement
+        // to read the base, saving one byte at each dispatch site.
+        public nint Forms;      // the base for Op.Form (s_formsBase)
+        public nint GoOn;       // GoOn's code (*s_goOn)
+        public ulong* Regs;     // the guest register file, for the forms as methods
+
         // The instruction that runs is at At, in the host's memory, and Left of them may run, that one with them.
         // pc is At and ToPc; the instruction's op is at At, four times (an op is four words), and ToOp. After a
         // page's last instruction the ops have one more, which says that the page has ended (Kind.End)
@@ -544,9 +550,6 @@ public sealed unsafe partial class CpuEngine
         public ulong Target;    // where a branch was taken to, and the pc when the loop is done
         public byte* Heat;      // PageCode.Heat, or null
         public Reached* Pages;  // (an engine that makes no blocks) the pages of code the loop may go on in, or null
-        public ulong* Regs;     // the guest register file, for the forms as methods
-        public nint Forms;      // (the forms as methods) where their code is counted from (s_formsBase), and
-        public nint GoOn;       // GoOn's code (*s_goOn): found here, and not in those static fields (Threaded.cs)
         public int Left;
         public uint F;          // NZCV (N 8, Z 4, C 2, V 1)
         public int More;        // stretches after the first

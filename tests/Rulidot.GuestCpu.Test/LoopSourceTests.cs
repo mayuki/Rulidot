@@ -101,11 +101,13 @@ public class LoopSourceTests
             }
             if (goesOn)
             {
+                // With TieredPGO off (the CLI default), the x64 JIT lets the common path fall through
+                // to the tail jump when the exit comes first. A branch already counted itself at jump.
                 made.Append($$"""
                         next:
                             op++;
-                            if ({{(jumps ? "left" : "--left")}} != 0) return NextForm{{FormPass}};
-                            return LeftDone{{FormPass}};
+                            if ({{(jumps ? "left" : "--left")}} == 0) return LeftDone{{FormPass}};
+                            return NextForm{{FormPass}};
 
                     """);
             }

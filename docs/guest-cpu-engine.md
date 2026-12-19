@@ -2552,10 +2552,10 @@ subtract `SLap` from the lap's address. `Interpret` fills these fields once, inc
 to the forms many times to decode instructions or fill the TLB. The test for tail calls at startup needs just
 the lap and a row of 65 ops. The JIT prepares forms from one table of delegates indexed by kind.
 
-In the x64 JIT's code an ordinary instruction falls through to its jump to the next form while it has budget.
 A conditional branch tests the condition directly and counts once on either path. The standalone interpreter's
 `Step` already counts one stretch per call, so its in-page branches can omit updates to `Lap.More`. The first tier of
-translated blocks still counts those stretches. On Linux x64 (.NET 10.0.16, AMD EPYC 9V74 virtual machine),
+translated blocks still counts those stretches. The first measurements below compare `9940e40` and `ce08eb5`.
+On Linux x64 (.NET 10.0.16, AMD EPYC 9V74 virtual machine), a test driver with dynamic PGO enabled and
 `DOTNET_JitDisasm='Form_* GoOn'` showed tail jumps in all 209 forms in both builds. The forms together went
 from 24,251 to 22,870 bytes, including `Form_Cbnz64` from 212 to 141 and `Form_Bcond` from 195 to 136.
 `GoOn` went from 249 to 220 bytes.
@@ -2606,14 +2606,16 @@ alternating rounds on one virtual CPU, changing a word and running it took 426 a
 pages of mixed instructions took 1.54 and 1.57 ns per instruction. The same loop on one page took 1.50 and
 1.51 ns. The improvement in steady execution seen with the JIT did not carry over here.
 
-The two compilers laid out the count check in opposite orders. Reversing the condition in the source gave
-Native AOT a fall-through to the next form. This helped a short arithmetic loop (1.24 to 1.12 ns per
-instruction) but hurt the load/store loop (1.85 to 2.13 ns) and the CBNZ loop (1.38 to 1.67 ns).
+Native AOT and the test driver's JIT laid out the count check in opposite orders. Reversing the condition
+in the source gave Native AOT a fall-through to the next form. This helped a short arithmetic loop
+(1.24 to 1.12 ns per instruction) but hurt the load/store loop (1.85 to 2.13 ns) and the CBNZ loop
+(1.38 to 1.67 ns).
 
 With the JIT, six more rounds rotating all three builds on two virtual CPUs gave 1,370, 1,375 and 1,350 ms
 for md5sum of 48 MiB (original, updated, reversed). In the same order gzip took 1,005, 890 and 930 ms
-and awk took 1,375, 1,170 and 1,255 ms. The earlier md5sum slowdown varied with the run and remains
-unexplained. Changing the branch order alone gave no consistent advantage.
+and awk took 1,375, 1,170 and 1,255 ms. The earlier md5sum slowdown varied with the run.
+The [check with the CLI's JIT settings](#the-count-check-at-the-end-of-a-form) below isolates the
+cost of the extra branch on the usual path.
 
 **Inlining a conditional branch after CMP.** In a separate instrumented shell run, 70.7 million of 995.6
 million dispatches went from one of the four common CMP forms straight to B.cond. Inlining the branch into
@@ -2694,6 +2696,50 @@ we compared the resulting interpreter with that revision in 51 paired rounds of 
 `Interpreter.MakeAndDispose` per build. Each call allocated 1,300,408 managed bytes before and
 104,056 after (−92.0%). With 12 idle interpreters, the median increase in process RSS per engine
 over four runs fell from 15.04 MiB to 0.61 MiB.
+
+### The count check at the end of a form
+
+The [CLI](../src/Rulidot.Cli/Rulidot.Cli.csproj) disables dynamic PGO. With that setting the x64 JIT
+laid out the two exits from an ordinary form in the opposite order to the test driver's. In `ce08eb5`
+the common path took a conditional jump and then an indirect jump to the next form. The generator
+now puts the exit at zero first. As a result, `Form_AddImm32` and `Form_Eor32` decrement the count,
+branch to `LeftDone` only at zero and otherwise fall through to the indirect jump. A conditional
+guest branch has already decremented the count when it reaches this check.
+
+With `DOTNET_TieredPGO=0` and `DOTNET_JitDisasm='Form_* GoOn'` on Linux x64, all 209 forms kept
+their tail jumps. The change from `jne` to `je` left the combined size of the forms unchanged at
+22,946 bytes on .NET 10.0.16 and 22,158 bytes on .NET 11.0.1.
+
+On .NET 11.0.1 we ran the base shell's `dd if=/dev/zero bs=1M count=60 | md5sum` three times in
+each of five fresh guests per build, rotating the order of five builds. All ran the same CLI and
+Wasm kernel with one guest CPU and `--cpu-engine interpreter`. The medians of the 15 timings per
+build were 1,270 ms on `1c5862b`, 1,520 ms before the fix (`1dbcfea`) and 1,350 ms with only the
+branch order fixed. Two other builds also restored the old compilation order of the forms or the
+old placement of the interrupt checks in `GoOn`. They took 1,370 and 1,390 ms respectively.
+
+Putting `Forms` first in `Lap` lets the JIT read the base at offset zero. For instance, the addition
+before the tail jump in `Form_AddImm32` on .NET 11 uses `[rsi]` in place of `[rsi+0x48]`. This saved
+212 bytes across the forms on both runtimes. The register file pointer and the address of `GoOn`
+remain within a short displacement.
+
+We repeated the 60 MiB test with four builds, rotating which ran first. Each cell is the median
+of 12 timings from four fresh guests on the same Linux x64 host.
+
+| Host runtime | `1c5862b` | Before the fix | Branch order only | Branch order and `Forms` first |
+|---|---:|---:|---:|---:|
+| .NET 10.0.16 | 1,435 ms | 1,515 ms | 1,345 ms | 1,370 ms |
+| .NET 11.0.1 | 1,290 ms | 1,535 ms | 1,420 ms | 1,295 ms |
+
+With both changes the per-boot median improved over the unfixed build in all four rounds on
+each runtime. Compared with the branch change alone, putting `Forms` first helped in all four
+rounds on .NET 11 and in two on .NET 10. The extra reduction in code size was consistent.
+
+On .NET 11 we also ran the full guest scripts twice per build, reversing the order on the second
+pass. Compared with `1c5862b`, the medians with both changes were up 1.2% for Node.js and 0.1% for
+Debian's six programs, down 0.9% for the SDK, 0.4% for the base shell's eight programs and 2.2%
+for `shell-work.sh`. The three `bench.js` runs together took 10.5% longer in the Node.js script.
+In four more rounds running only its first five steps, those same three runs took 2.0% less time.
+These small samples leave the effect on Node.js uncertain.
 
 ## The guest's clocks without a system call
 

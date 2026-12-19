@@ -9,7 +9,7 @@ BenchmarkDotNet: how long it takes and what it allocates on the runtime's heap. 
 ```bash
 dotnet run -c Release -- --filter '*'                    # all of them (BenchmarkDotNet's options follow --)
 dotnet run -c Release -- --filter '*MakeBlocks*' --job short
-dotnet run -c Release -- --filter '*Interpreter*' --job short
+DOTNET_TieredPGO=0 dotnet run -c Release -- --filter '*Interpreter*' --job short
 dotnet run -c Release -- --filter '*FindBlocks*' --disasm --disasmDepth 3   # and the JIT's code for it (DisassemblyDiagnoser)
 ```
 
@@ -33,6 +33,12 @@ use `CpuBackend.None` and run all guest instructions in the interpreter.
 skips one of its eight instructions. Setup checks X0 and the final PC. Set `RULIDOT_CPU_THREADED=0` for
 `LoopAlone` or `RULIDOT_CPU_OWN_JUMPS=0` for `Loop`. The allocation column counts managed memory. For the
 cost of touching mapped pages, measure the change in resident memory with several live engines.
+
+The CLI disables dynamic PGO. Set `DOTNET_TieredPGO=0` for the same JIT settings when comparing the
+interpreter's forms. For a separate check of the branch layout, set
+`DOTNET_JitDisasm='Form_AddImm32 Form_Eor32'` and run the benchmark in process with `--inProcess`.
+On .NET 10 and 11 x64, the usual path after decrementing the count should fall through to the
+indirect tail jump. Enabling PGO can reverse this branch even when the method's size stays the same.
 
 `--disasm` writes what the JIT made of a benchmark and of what it calls, to the depth given, into
 `BenchmarkDotNet.Artifacts/results/*-asm.md`: that is how the question for a block was found to store its answer

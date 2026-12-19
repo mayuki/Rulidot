@@ -475,8 +475,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -488,8 +488,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -501,8 +501,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -514,8 +514,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -527,8 +527,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -540,8 +540,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -553,8 +553,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -568,8 +568,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -581,8 +581,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -594,8 +594,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -607,8 +607,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -620,8 +620,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -633,8 +633,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -646,8 +646,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -659,8 +659,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -672,8 +672,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -685,8 +685,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -698,8 +698,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -711,8 +711,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -724,8 +724,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -737,8 +737,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -750,8 +750,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -763,8 +763,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -776,8 +776,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -789,8 +789,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -802,8 +802,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -817,8 +817,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -830,8 +830,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -843,8 +843,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -856,8 +856,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -869,8 +869,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -882,8 +882,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -895,8 +895,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -910,8 +910,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -923,8 +923,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -936,8 +936,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -949,8 +949,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -962,8 +962,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -975,8 +975,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -988,8 +988,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1001,8 +1001,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1014,8 +1014,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1027,8 +1027,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1040,8 +1040,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1053,8 +1053,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1066,8 +1066,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1079,8 +1079,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1092,8 +1092,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1105,8 +1105,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1118,8 +1118,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1131,8 +1131,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1144,8 +1144,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1157,8 +1157,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1170,8 +1170,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1183,8 +1183,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1196,8 +1196,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1209,8 +1209,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1222,8 +1222,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1237,8 +1237,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1250,8 +1250,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1263,8 +1263,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1276,8 +1276,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1289,8 +1289,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1302,8 +1302,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1321,8 +1321,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1340,8 +1340,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1359,8 +1359,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1380,8 +1380,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1393,8 +1393,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1406,8 +1406,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1419,8 +1419,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1432,8 +1432,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1445,8 +1445,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1458,8 +1458,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1471,8 +1471,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1484,8 +1484,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1497,8 +1497,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1510,8 +1510,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1523,8 +1523,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1538,8 +1538,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1559,8 +1559,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1580,8 +1580,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1601,8 +1601,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1622,8 +1622,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1643,8 +1643,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1664,8 +1664,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1685,8 +1685,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1706,8 +1706,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1727,8 +1727,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1748,8 +1748,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1769,8 +1769,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1790,8 +1790,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1811,8 +1811,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1832,8 +1832,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1853,8 +1853,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1874,8 +1874,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1895,8 +1895,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1916,8 +1916,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1937,8 +1937,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1958,8 +1958,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -1981,8 +1981,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2003,8 +2003,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2025,8 +2025,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2047,8 +2047,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2069,8 +2069,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2091,8 +2091,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2113,8 +2113,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2135,8 +2135,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2159,8 +2159,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2183,8 +2183,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2206,8 +2206,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2229,8 +2229,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2254,8 +2254,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2278,8 +2278,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2303,8 +2303,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2329,8 +2329,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2352,8 +2352,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2375,8 +2375,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2399,8 +2399,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2420,8 +2420,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2441,8 +2441,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2464,8 +2464,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2490,8 +2490,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2513,8 +2513,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2539,8 +2539,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2568,8 +2568,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2597,8 +2597,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2628,8 +2628,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2657,8 +2657,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2684,8 +2684,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2711,8 +2711,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2738,8 +2738,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2765,8 +2765,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2792,8 +2792,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2819,8 +2819,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2857,8 +2857,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2870,8 +2870,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2885,8 +2885,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2898,8 +2898,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2911,8 +2911,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2924,8 +2924,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2937,8 +2937,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2959,8 +2959,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -2981,8 +2981,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3003,8 +3003,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3025,8 +3025,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3047,8 +3047,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3069,8 +3069,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3091,8 +3091,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3113,8 +3113,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3135,8 +3135,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3157,8 +3157,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3179,8 +3179,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3201,8 +3201,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3223,8 +3223,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3245,8 +3245,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3267,8 +3267,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3289,8 +3289,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3311,8 +3311,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3333,8 +3333,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3355,8 +3355,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3377,8 +3377,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3390,8 +3390,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3403,8 +3403,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3416,8 +3416,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3429,8 +3429,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3442,8 +3442,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3455,8 +3455,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3468,8 +3468,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3481,8 +3481,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3494,8 +3494,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3507,8 +3507,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3520,8 +3520,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3533,8 +3533,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3546,8 +3546,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3571,8 +3571,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3596,8 +3596,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3615,8 +3615,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3634,8 +3634,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3653,8 +3653,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3672,8 +3672,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3685,8 +3685,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3698,8 +3698,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3711,8 +3711,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3724,8 +3724,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3737,8 +3737,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3750,8 +3750,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3763,8 +3763,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3776,8 +3776,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3789,8 +3789,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3802,8 +3802,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3815,8 +3815,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3828,8 +3828,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3841,8 +3841,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3854,8 +3854,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3867,8 +3867,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3880,8 +3880,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3901,8 +3901,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3922,8 +3922,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3943,8 +3943,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3964,8 +3964,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -3985,8 +3985,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -4006,8 +4006,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -4027,8 +4027,8 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 
     [JitOnly]
@@ -4048,7 +4048,7 @@ public sealed unsafe partial class CpuEngine
         }
     next:
         op++;
-        if (--left != 0) return NextForm(op, lap, f, left);
-        return LeftDone(op, lap, f, left);
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
     }
 }
