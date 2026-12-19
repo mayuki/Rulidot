@@ -2664,9 +2664,36 @@ follow the slot history in its zero-filled mapping. The chain heads take 256 KiB
 two 32-bit integers and four bytes, so the mapping grows by 1 MiB at the default 65,536 entries.
 The engine accesses these tables through bounded spans and releases them with the slot history.
 
-On the same Linux x64 host, creating and disposing of a warm interpreter allocated 103,048 managed
-bytes on the calling thread, down from 1,151,816 at `ce08eb5`. The tables still need storage.
+On the same Linux x64 host, moving these tables reduced managed allocations for creating and
+disposing of a warm interpreter from 1,151,816 bytes at `ce08eb5` to 103,048 bytes on the calling
+thread. The tables still need storage.
 On Linux the host supplies physical pages as the engine touches them.
+
+The engine sets and saves an entry's age and lifetime together, so each pair occupies two adjacent
+bytes. When moving a write entry to another chain, `Chain` keeps the spans of heads and links and a
+reference to the entry's chain number. With tiering disabled, the x64 JIT emitted 189 bytes for
+`Chain`, down from 261 with repeated lookups of the spans.
+
+To measure the TLB changes alone, we compared this layout with `ce08eb5` before merging the later
+host and hypervisor changes. Across 164 paired trials, the median change in time per fill was −2.4%
+when two sets of pages competed for the same entries and +1.3% when filling 1,024 consecutive pages
+and flushing the TLB. The same guest scripts as above gave the following medians in a separate run.
+
+| Work | Before moving the tables | With the paired fields | Change |
+|---|---:|---:|---:|
+| Node.js, four rounds | 53.586 s | 53.236 s | −0.7% |
+| .NET SDK, two rounds | 142.596 s | 138.416 s | −2.9% |
+| Debian's six programs, two rounds | 33.739 s | 33.257 s | −1.4% |
+
+Individual steps went both ways. The three runs of `bench.js` together took 0.4% longer and the
+SDK rebuild took 1.9% longer. Node.js TLB fills varied from 0.38 to 3.04 million with the new
+layout. These few runs cannot establish a consistent speedup.
+
+**All changes together.** After incorporating the host and hypervisor changes from `69f25d8`,
+we compared the resulting interpreter with that revision in 51 paired rounds of 12 calls to
+`Interpreter.MakeAndDispose` per build. Each call allocated 1,300,408 managed bytes before and
+104,056 after (−92.0%). With 12 idle interpreters, the median increase in process RSS per engine
+over four runs fell from 15.04 MiB to 0.61 MiB.
 
 ## The guest's clocks without a system call
 
