@@ -8,14 +8,21 @@ namespace Rulidot.Audio.Test;
 /// <summary>The sink and the source of the host's devices, on a backend whose device the test drives.</summary>
 public class HostAudioTests
 {
-    private sealed class FakeStream(bool output, Action<Exception> onError) : IAudioStream
+    private sealed class FakeStream(bool output, Action<Exception> onError, TimeSpan startTime) : IAudioStream
     {
         public bool Output => output;
         public Delegate? Handler { get; private set; }
         public bool Disposed { get; private set; }
         public AudioDeviceFormat Format => new(48000, 2);
         public TimeSpan Latency => TimeSpan.FromMilliseconds(10);
-        public void Start(Delegate handler) => Handler = handler;
+
+        public void Start(Delegate handler)
+        {
+            // (a device that takes its time to start: the handler is the thread's once Start returns)
+            if (startTime > TimeSpan.Zero) Thread.Sleep(startTime);
+            Handler = handler;
+        }
+
         public void Dispose() => Disposed = true;
         public void Fail(Exception ex) => onError(ex);
 
@@ -35,6 +42,7 @@ public class HostAudioTests
     {
         public ConcurrentQueue<FakeStream> Opened { get; } = new();
         public volatile bool FailOpen;
+        public TimeSpan StartTime { get; init; }
         public string Name => "fake";
         public int PreferredRate => 44100;
 
@@ -44,7 +52,7 @@ public class HostAudioTests
         private FakeStream Open(bool output, Action<Exception> onError)
         {
             if (FailOpen) throw new AudioException("no device");
-            var stream = new FakeStream(output, onError);
+            var stream = new FakeStream(output, onError, StartTime);
             Opened.Enqueue(stream);
             return stream;
         }
@@ -164,6 +172,33 @@ public class HostAudioTests
         var second = backend.Opened.Last();
         sink.Write(Tone(4800), S16Stereo);
         Assert.True(Energy(second.Render()) > 1);
+    }
+
+    [Fact]
+    public void ADeviceIsOpenInTheStatisticsOnceItHasStarted()
+    {
+        // (a device whose start takes a while: the statistics have it closed until then, so a device they have open
+        // has its handler, and its rate)
+        var backend = new FakeBackend { StartTime = TimeSpan.FromMilliseconds(100) };
+        using var output = new HostAudioOutput(backend, new HostAudioOptions());
+        ISoundSink sink = output;
+        sink.OnStateChanged(new SoundState(true, false, S16Stereo), SoundEvent.Prepare);
+        sink.OnStateChanged(new SoundState(true, true, S16Stereo), SoundEvent.Start);
+        Eventually(() => output.Statistics.DeviceOpen, "the speaker opened");
+        var speaker = Assert.Single(backend.Opened);
+        Assert.NotNull(speaker.Handler);
+        Assert.Equal(48000, output.Statistics.DeviceRate);
+
+        using var input = new HostAudioInput(backend, new HostAudioOptions());
+        ISoundSource source = input;
+        var guest = new SoundFormat(16000, 1, SoundSampleFormat.S16LE);
+        source.OnStateChanged(new SoundState(true, false, guest), SoundEvent.Prepare);
+        source.OnStateChanged(new SoundState(true, true, guest), SoundEvent.Start);
+        Eventually(() => input.Statistics.DeviceOpen, "the microphone opened");
+        var microphone = backend.Opened.Last();
+        Assert.False(microphone.Output);
+        Assert.NotNull(microphone.Handler);
+        Assert.Equal(48000, input.Statistics.DeviceRate);
     }
 
     [Fact]

@@ -79,7 +79,7 @@ public sealed class HostAudioOutput : ISoundSink, IAsyncDisposable, IDisposable
         {
             var device = _device;
             var pump = Volatile.Read(ref _pump);
-            return new HostAudioStatistics(_backend.Name, Volatile.Read(ref _state) == Running, device?.Format.Rate ?? 0, device?.Format.Channels ?? 0,
+            return new HostAudioStatistics(_backend.Name, device is not null, device?.Format.Rate ?? 0, device?.Format.Channels ?? 0,
                 device?.Latency ?? TimeSpan.Zero, pump?.Underruns ?? 0, Interlocked.Read(ref _dropped) + (pump?.Cut ?? 0), (pump?.Adjust ?? 0) * 1e6,
                 Interlocked.Read(ref _deviceErrors));
         }
@@ -186,8 +186,9 @@ public sealed class HostAudioOutput : ISoundSink, IAsyncDisposable, IDisposable
         pump.Begin(info?.Format, info?.Running == true);
         _stream = stream;
         Volatile.Write(ref _pump, pump);
-        _device = new DeviceInfo(format, stream.Latency);
         stream.Start(new RenderHandler(pump.Render));
+        // (the statistics have the device as open from here: once its thread has the handler, not from Running on)
+        _device = new DeviceInfo(format, stream.Latency);
         _trace($"[audio] {_backend.Name}: output {format.Rate} Hz, {format.Channels} ch, {stream.Latency.TotalMilliseconds:F0} ms");
     }
 

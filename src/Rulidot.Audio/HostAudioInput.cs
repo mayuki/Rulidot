@@ -106,8 +106,9 @@ public sealed class HostAudioInput : ISoundSource, IAsyncDisposable, IDisposable
         var pump = new InputPump(ring, format, device.Rate, device.Channels, _options.TargetLatency);
         _stream = stream;
         Volatile.Write(ref _pump, pump);
-        _device = new DeviceInfo(device, stream.Latency);
         stream.Start(new CaptureHandler(pump.Capture));
+        // (the statistics have the device as open from here: once its thread has the handler)
+        _device = new DeviceInfo(device, stream.Latency);
         _trace($"[audio] {_backend.Name}: input {device.Rate} Hz, {device.Channels} ch, for the guest's {format}");
     }
 

@@ -7,7 +7,8 @@ The chart in the top-level README is drawn from the numbers in this folder:
 | `benchmark.json` | Every number measured, for nine configurations of Rulidot, go-linux and cs-linux, with the host, versions and method (`meta`), the configurations (`configs`), the results (`datasets`), and which three results the chart shows (`charts`) |
 | `make-chart.cs` | A file-based .NET app that reads `benchmark.json` and writes the two SVG files |
 | `benchmark-light.svg`, `benchmark-dark.svg` | The chart, for light and dark themes (the README shows the one that matches the reader's) |
-| `workloads/` | The scripts run inside the guest: `shell.sh`, `node-run.sh` with `node-bench.js`, and `sdk-run.sh` |
+| `workloads/` | Guest scripts for the shell, Node.js, .NET SDK and [VP9](#vp9-video-encoding) workloads |
+| `prepare-vp9.sh` | Host script that fetches and verifies the VP9 encoder, libraries and video input |
 | `startup/` | The in-process start-up programs: `rulidot-startup.cs`, `golinux-startup.go` and `cslinux-startup.cs` |
 
 ## Regenerating the chart
@@ -113,3 +114,34 @@ Redis, with the server's port published on 16400:
 4. `rss`: `ps -o rss=` of the process that runs the container (for `rulic`, the largest `rulic` process: the
    container's helper).
 5. Stop it: `rulic rm -f rb`, or SIGINT and, 2 s later, SIGKILL (cs-linux does not stop on one SIGINT).
+
+## VP9 video encoding
+
+This additional workload exercises Arm64 SIMD instructions such as `UABAL` and `UABDL` during motion estimation.
+It encodes the first 24 frames of [Foreman](https://media.xiph.org/video/derf/y4m/foreman_cif.y4m)
+(352×288, YUV 4:2:0) with a single thread and one pass of libvpx 1.15.0. The workload was added after
+the measurements in `benchmark.json`.
+
+From the repository root on a Linux host with Bash, curl, GNU coreutils and dpkg-deb, prepare the files once.
+The script checks the SHA-256 of the clip and each arm64 package from Debian Snapshot. It extracts the files
+under `artifacts/vp9` without installing anything on the host.
+
+```bash
+bash docs/perf/prepare-vp9.sh
+VP9="$PWD/artifacts/vp9"
+```
+
+Run the JIT in a fresh guest from outside the repository. The guest needs no network access.
+
+```bash
+(cd /tmp && rulidot --precompile --distro none --no-net --cpu-engine jit --timeout 120 \
+    --mount "$VP9:/vp9:ro" --exec 'sh /vp9/vp9-run.sh')
+```
+
+For the container configurations above, use `RUN -v "$VP9:/vp9:ro" $IMG/alpine:3.21 sh /vp9/vp9-run.sh`.
+
+The script starts `vpxenc` twice in the same boot. Record **round 2** for the warm run and keep round 1
+separate because it includes initial JIT translation. Each time covers encoder startup, input reads, encoding
+and output writes, measured with `/proc/uptime` (10 ms resolution). Guest startup, copying the files to
+`/tmp` and checking the output are outside the timer. Each round must produce a 24-frame IVF file with
+the expected SHA-256 before the script prints a time.
