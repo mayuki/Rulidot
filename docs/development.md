@@ -44,7 +44,8 @@
 | `tests/Rulidot.Testcontainers.Test` | Testcontainers auto-start module initializer end-to-end tests |
 | `tests/Rulidot.Wayland.Test` | Wayland compositor unit tests against a scripted relay |
 | `tests/Rulidot.Desktop.Avalonia.Test` | Avalonia desktop window, popup, and input unit tests on Avalonia's headless platform |
-| `tests/guest` | Guest .NET test apps (runtime checks and ASP.NET Core app), built into `artifacts/guest`, and `vdsotest`, a C program that checks the kernel's vDSO in the guest (`eng/build-guest-vdsotest.sh`) |
+| `tests/guest` | Guest .NET test apps (runtime checks and ASP.NET Core app), built into `artifacts/guest`, and two C programs that check the kernel in the guest: `vdsotest`, its vDSO (`eng/build-guest-vdsotest.sh`), and `uaccesstest`, its reads of strings in user memory (`eng/build-guest-uaccesstest.sh`) |
+| `tests/kernel/uaccess` | The kernel's `strnlen_user()` and `strncpy_from_user()` (`kernel/patches`, 0013 and 0014) against Linux's generic ones, compiled for the host from the kernel tree (`run.sh`) |
 | `samples/Rulidot.Aspire.Sample` | Aspire AppHost using `UseRulidotContainers()` (not in solution; requires Aspire CLI) |
 | `samples/Rulidot.Containers.AspireCheck` | Self-checking Aspire AppHost against `rulic daemon` (not in solution; requires Aspire & Docker CLIs) |
 | `samples/Rulidot.Samples.FileSystems` | Managed file system examples (in-memory tree with live log, directory cache, inter-VM wormhole) |
@@ -68,6 +69,7 @@ Notes on test coverage and environment-dependent tests:
 - The Aspire DCP integration test runs when the Aspire CLI's DCP is on `PATH` (or `RULIDOT_DCP_PATH`), and is skipped otherwise.
 - Guest .NET Native AOT tests require `eng/build-guest-aot.sh` first; the long-running guest SDK test requires `eng/fetch-guest-sdk.sh` and `dotnet test -- --explicit on`.
 - The vDSO tests that run a program in the guest (`VdsoTests`) require `eng/build-guest-vdsotest.sh` first (clang with lld, or `aarch64-linux-gnu-gcc`), and are skipped otherwise.
+- So do the tests of the kernel's reads of strings in user memory (`UaccessTests`), with `eng/build-guest-uaccesstest.sh`. What no system call shows of them (the bytes the kernel writes after a string's NUL, the pages it reads) `tests/kernel/uaccess/run.sh` compares with Linux's generic code, on the host, in the kernel tree that `eng/build-kernel.sh` made.
 - The data disk's checksum test (`DeviceTests.TheKernelsChecksumsOnTheDataDiskAreE2fsprogss`) also checks the image with the host's `e2fsck` where e2fsprogs is installed; without it the kernel's own checks are the test.
 - 3D GPU tests run only when `virglrenderer` has been fetched and host OpenGL is available.
 

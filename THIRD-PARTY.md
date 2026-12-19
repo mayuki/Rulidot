@@ -13,6 +13,7 @@ downloads, and under which license each is.
 | `kernel/patches/` | Rulidot's changes to unkernel's sources, as patches: the contract's header (`include/kw_emu.h`), and patches added to unkernel's Linux series ([kernel/SOURCE.md](kernel/SOURCE.md)) | GPL-2.0-or-later, as the file of unkernel it changes; the patches for Linux GPL-2.0-only, as Linux |
 | `kernel/cpu/` | The kernel's CPU for guest code: Rulidot's engine in kwemu's place (docs/guest-cpu-engine.md), built as `Rulidot.Kernel.Cpu.dll`, and the file by which the kernel calls it (`kw_emu.c`, linked into `kernel/unkernel.wasm`) | GPL-2.0-or-later ([kernel/COPYING](kernel/COPYING)): a part of the kernel, © Mayuki Sawatari |
 | `upstream/manifest.json` | The upstream commit and release the kernel is built from, and hashes | Facts about upstream; MIT as the rest |
+| `tests/kernel/uaccess/` | A test that compiles Linux's `lib/strncpy_from_user.c` and `lib/strnlen_user.c` and the kernel's own of both for the host, against a stub of the kernel that has `arch/wasm`'s `get_user()` | GPL-2.0-only, as the code it is built with |
 | `eng/a64x/bench/kb.c` | Micro-benchmarks for the translator prototype; four of its kernels are from upstream unkernel's `test/guest/kbench.c` and one from `test/guest/a64/bench.c` | GPL-2.0-or-later, as the files they come from |
 
 ## Ports of unkernel's JavaScript SDK

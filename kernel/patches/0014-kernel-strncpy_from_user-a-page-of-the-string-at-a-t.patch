@@ -1,0 +1,244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 02:00:00 +0000
+Subject: [PATCH] kernel: strncpy_from_user() a page of the string at a time
+
+Rulidot's change to unkernel's Linux patches, for the kernel Rulidot
+carries.
+
+The kernel reaches user memory only through kw_user_addr(), its walk of
+the current task's page tables, and Linux's generic strncpy_from_user()
+copies a string with get_user() a word at a time where the source and
+the destination are both aligned, and a byte at a time otherwise: a
+walk for every 8 bytes, or for every byte. Every system call with a
+path copies it so.
+
+The Linux patch added to the series
+(wasm-strncpy_from_user-that-reads-a-page-of-the-stri.patch) gives
+arch/wasm a strncpy_from_user() of its own (ARCH_HAS_STRNCPY_FROM_USER)
+with a walk for each page of the string, read there a word at a time
+at any alignment, and the generic one's results to the byte: what it
+returns, the bytes it writes after the NUL, and the pages it reads, in
+its order.
+---
+ kernel/patches/linux/series                   |   1 +
+ ...m_user-that-reads-a-page-of-the-stri.patch | 201 ++++++++++++++++++
+ 2 files changed, 202 insertions(+)
+ create mode 100644 kernel/patches/linux/wasm-strncpy_from_user-that-reads-a-page-of-the-stri.patch
+
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+index 54bc03b..a032e45 100644
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -48,3 +48,4 @@ wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
+ wasm-CRC-32C-by-the-kernel-s-CPU.patch
+ wasm-barriers-that-the-lowering-to-a-32-bit-memory-k.patch
+ wasm-strnlen_user-that-reads-a-page-of-the-string-at.patch
++wasm-strncpy_from_user-that-reads-a-page-of-the-stri.patch
+diff --git a/kernel/patches/linux/wasm-strncpy_from_user-that-reads-a-page-of-the-stri.patch b/kernel/patches/linux/wasm-strncpy_from_user-that-reads-a-page-of-the-stri.patch
+new file mode 100644
+index 0000000..f3e25ec
+--- /dev/null
++++ b/kernel/patches/linux/wasm-strncpy_from_user-that-reads-a-page-of-the-stri.patch
+@@ -0,0 +1,201 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Sat, 19 Dec 2026 02:00:00 +0000
++Subject: [PATCH] wasm: strncpy_from_user() that reads a page of the string at
++ a time
++
++User memory is reached only through kw_user_addr(), which walks the
++current task's page tables in software and may fault the page in. The
++generic strncpy_from_user() copies a word at a time with get_user()
++where the source and the destination are both aligned and a byte at a
++time otherwise, and every one of those reads walked the tables again:
++a path of 224 bytes at an odd address took 225 walks, one of 16 bytes
++at an aligned one 3. Every system call with a path copies it so.
++
++arch/wasm has its own now (ARCH_HAS_STRNCPY_FROM_USER), with each page
++translated once, for the part of the string that may be on it, and
++read there a word at a time at any alignment: the generic code's
++test for a NUL in a word, the rest of the page's part a byte at a
++time. The address stays valid until the CPU's next poll point, which
++nothing reaches before the next page is translated, and the next page
++is translated only when the string goes on there: the pages read, and
++faulted in, are the generic code's, in its order. A word is read once,
++and the value read is the one that is tested and copied, also where
++another thread changes the string meanwhile.
++
++What the caller gets is the generic code's to the byte: the length,
++the count where there is no NUL before it, -EFAULT where a page of the
++string cannot be read or the string runs into the end of the address
++space, with what came before that copied; and in the buffer after the
++NUL, the rest of its word zeroed where both pointers are aligned (the
++generic code copied words there, the last one masked), nothing where
++it copied bytes.
++
++A newfstatat() of a path of 224 bytes at an odd address takes 0.29 of
++the time it took, at an aligned one 0.80; of 64 bytes 0.40 and 0.81; of
++16 bytes 0.67 and 0.92. A find over 4,000 files takes 0.8 to 0.95 of
++its time on tmpfs, ext4 and 9p.
++---
++ arch/wasm/Kconfig                |   2 +
++ arch/wasm/mm/Makefile            |   1 +
++ arch/wasm/mm/strncpy_from_user.c | 129 +++++++++++++++++++++++++++++++
++ 3 files changed, 132 insertions(+)
++ create mode 100644 arch/wasm/mm/strncpy_from_user.c
++
++diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
++index a262629c7..4734e51a3 100644
++--- a/arch/wasm/Kconfig
+++++ b/arch/wasm/Kconfig
++@@ -51,6 +51,8 @@ config WASM
++ 	select VMALLOC_FLAT
++ 	select HAVE_ARCH_MMAP_RND_BITS
++ 	select LOCK_MM_AND_FIND_VMA
+++	# strncpy_from_user() that reads a page of the string at a time (mm/)
+++	select ARCH_HAS_STRNCPY_FROM_USER
++ 	select GENERIC_SMP_IDLE_THREAD if SMP
++ 	select ARCH_USE_QUEUED_RWLOCKS if SMP
++ 	select ARCH_TASKS_STAY_ON_CPU if SMP
++diff --git a/arch/wasm/mm/Makefile b/arch/wasm/mm/Makefile
++index adf8f2607..dde8ac51b 100644
++--- a/arch/wasm/mm/Makefile
+++++ b/arch/wasm/mm/Makefile
++@@ -5,3 +5,4 @@ obj-y += init.o
++ obj-y += fault.o
++ obj-y += sigpage.o
++ obj-y += tlb.o
+++obj-y += strncpy_from_user.o
++diff --git a/arch/wasm/mm/strncpy_from_user.c b/arch/wasm/mm/strncpy_from_user.c
++new file mode 100644
++index 000000000..318287cce
++--- /dev/null
+++++ b/arch/wasm/mm/strncpy_from_user.c
++@@ -0,0 +1,129 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * strncpy_from_user(): lib/strncpy_from_user.c's results, with each page of
+++ * the string translated once.
+++ *
+++ * User memory is reached only through kw_user_addr() (fault.c), which walks
+++ * the page tables and may fault the page in. The generic strncpy_from_user()
+++ * copies a word at a time with get_user() where the source and the
+++ * destination are both aligned and a byte at a time otherwise, and every one
+++ * of those reads walked the tables again: a path of 224 bytes at an odd
+++ * address took 225 walks. Here each page is translated once, for the part of
+++ * the string that can be on it, and read a word at a time at any alignment.
+++ * The address stays valid until this CPU's next poll point (kw_user_addr()),
+++ * which nothing below reaches; the next page is translated only when the
+++ * string goes on there, so the pages read, and faulted in, are the generic
+++ * code's, in its order. A word is read once, and the value read is the one
+++ * that is tested and copied, also where another thread changes the string
+++ * meanwhile.
+++ *
+++ * What the caller gets is the generic code's to the byte: the length without
+++ * the NUL; @count where there is no NUL before it; -EFAULT where a page of
+++ * the string cannot be read, or the string runs into the end of the address
+++ * space, with what came before that copied. In @dst after the NUL: the rest
+++ * of its word zeroed where @src and @dst are both aligned (the generic code
+++ * copied words there, the last one masked), nothing otherwise (it copied
+++ * bytes).
+++ */
+++#include <linux/compiler.h>
+++#include <linux/export.h>
+++#include <linux/fault-inject-usercopy.h>
+++#include <linux/kasan-checks.h>
+++#include <linux/kernel.h>
+++#include <linux/minmax.h>
+++#include <linux/mm.h>
+++#include <linux/thread_info.h>
+++#include <linux/uaccess.h>
+++#include <linux/unaligned.h>
+++#include <asm/word-at-a-time.h>
+++
+++/* A word at any alignment, in one load that is neither split nor repeated */
+++static __always_inline unsigned long load_word(const u8 *p)
+++{
+++	return ((const volatile struct { unsigned long v; } __packed *)p)->v;
+++}
+++
+++long strncpy_from_user(char *dst, const char __user *src, long count)
+++{
+++	const struct word_at_a_time constants = WORD_AT_A_TIME_CONSTANTS;
+++	unsigned long addr, max, res = 0;
+++	bool masked_word;
+++
+++	might_fault();
+++	if (should_fail_usercopy())
+++		return -EFAULT;
+++	if (unlikely(count <= 0))
+++		return 0;
+++
+++	kasan_check_write(dst, count);
+++	check_object_size(dst, count, false);
+++
+++	/* 'max': the user's limit, or the address space's if that is nearer */
+++	addr = (unsigned long)untagged_addr(src);
+++	if (unlikely(addr >= TASK_SIZE_MAX))
+++		return -EFAULT;
+++	max = TASK_SIZE_MAX - addr;
+++	if (max > count)
+++		max = count;
+++	if (!user_read_access_begin(src, max))
+++		return -EFAULT;
+++
+++	/* Where the generic code copied words, it wrote the last one whole */
+++	masked_word = !(((unsigned long)dst | addr) & (sizeof(unsigned long) - 1));
+++
+++	while (res < max) {
+++		/* The part of what may be read that is on this page */
+++		unsigned long n = min(max - res,
+++				      PAGE_SIZE - ((addr + res) & ~PAGE_MASK));
+++		const u8 *p = kw_user_addr((const void __user *)(addr + res),
+++					   n, false);
+++		char *d = dst + res;
+++		unsigned long i = 0;
+++
+++		if (unlikely(!p))
+++			goto efault;
+++		for (; n - i >= sizeof(unsigned long); i += sizeof(unsigned long)) {
+++			unsigned long c = load_word(p + i), data, z;
+++
+++			if (!has_zero(c, &data, &constants)) {
+++				put_unaligned(c, (unsigned long *)(d + i));
+++				continue;
+++			}
+++			data = prep_zero_mask(c, data, &constants);
+++			data = create_zero_mask(data);
+++			z = find_zero(data);
+++			if (masked_word) {
+++				*(unsigned long *)(d + i) = c & zero_bytemask(data);
+++			} else {
+++				/* The bytes up to the NUL (Wasm is little-endian) */
+++				unsigned long k;
+++
+++				for (k = 0; k <= z; k++)
+++					d[i + k] = (char)(c >> (8 * k));
+++			}
+++			user_read_access_end();
+++			return res + i + z;
+++		}
+++		for (; i < n; i++) {
+++			char c = READ_ONCE(p[i]);
+++
+++			d[i] = c;
+++			if (!c) {
+++				user_read_access_end();
+++				return res + i;
+++			}
+++		}
+++		res += n;
+++	}
+++	user_read_access_end();
+++
+++	/* The user's limit: as much as was asked for; the address space's: a fault */
+++	if (res >= count)
+++		return res;
+++	return -EFAULT;
+++
+++efault:
+++	user_read_access_end();
+++	return -EFAULT;
+++}
+++EXPORT_SYMBOL(strncpy_from_user);

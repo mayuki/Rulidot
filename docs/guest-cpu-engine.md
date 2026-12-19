@@ -2768,6 +2768,127 @@ compiler from Wasm to CIL could make it `Math.BigMul`). And the runtime's JIT is
 above, the kernel's functions compiled again in each process: what would take that away is the kernel's assembly
 compiled ahead of time, which is not a matter of the kernel's CPU.
 
+## The kernel's reads of strings in user memory
+
+The kernel cannot address the guest's memory. Every access it makes to user memory goes through `kw_user_addr()`
+(`arch/wasm/mm/fault.c`), which walks the task's page tables (four levels), checks the access, sets the accessed bit
+and faults the page in where it must, as a processor's walker and its fault would. The kernel's copies of buffers
+(`raw_copy_from_user()`, `raw_copy_to_user()`, `__clear_user()`) walk once for each page and copy the page's part
+with Wasm's `memory.copy`. Strings did not: Linux's generic `strnlen_user()` and `strncpy_from_user()` read one by
+`get_user()`, a word at a time, or a byte at a time where the string or the kernel's buffer is not aligned, and each
+`get_user()` was a walk. A study before the change counted the calls of `kw_user_addr()` by their callers (a counter
+compiled in before each call, in runs of their own): a `find` over 4,000 files in a directory whose name has 110
+bytes made 94,200 walks a run, 64,137 of them `strncpy_from_user()`'s, for the paths that `find` gives `newfstatat()`;
+a process started with an environment string of 32 KiB made 8,253 in `strnlen_user()`, which `execve()` calls for
+each argument and environment string twice (`copy_strings()`, `create_elf_tables()`).
+
+**What was done.** `kernel/patches` 0013 and 0014 give `arch/wasm` a `strnlen_user()` and a `strncpy_from_user()`
+of its own (`ARCH_HAS_STRNLEN_USER`, `ARCH_HAS_STRNCPY_FROM_USER`, in `arch/wasm/mm/`): one walk for each page of the
+string, and the page read through the address that walk gave.
+
+- `strnlen_user()` is the generic one's algorithm, aligned words with the bytes before the string masked; only its
+  reads change: the first word of a page through `kw_user_addr()`, the next words of that page at the address it
+  returned and on.
+- `strncpy_from_user()` takes, for each page, the part of the string that may be on it (the least of what is left of
+  the limit, of the address space and of the page), walks once for it and reads it a word at a time at any
+  alignment (one unaligned `i64.load`; the generic code's test for a NUL in a word), the last bytes of the page's part
+  one at a time. A word is read once, and the value read is the one tested and copied: a string that another thread
+  changes meanwhile is copied as it was at some time, never with a word that was tested and read again.
+- What they give the caller is the generic code's to the byte. The results: the length; the limit where there is no
+  NUL before it (for `strnlen_user()` more than the limit, which it may find up to a word past it, as there); a
+  fault, 0 or `-EFAULT`, where a page that must be read cannot be, or where the string runs into the end of the
+  address space. The bytes in the kernel's buffer: after the NUL, the rest of its word zeroed where the string and
+  the buffer are both aligned (where the generic code copied words, the last one masked, so that what follows a NUL
+  in user memory never reaches the kernel; BPF's maps are keyed by such strings), nothing where it copied bytes; and
+  on a fault, what came before the page that faulted. The pages read are the generic code's, in its order: the next
+  page is walked only when the string goes on there, so a string whose NUL is the last byte before a page that
+  cannot be read is no fault, and no page is faulted in that the generic code would not fault in.
+- An address may be kept for one call and not longer. `kw_user_addr()` gives one that is valid until the CPU's next
+  poll point, which the copies of buffers rely on already: on several CPUs, one that unmaps a page or frees a page
+  table waits for every other CPU of the address space to answer its flush, which a CPU does at a poll point, as
+  gup-fast relies on a processor's interrupts being off. Nothing between two words of a page reaches one; a new page
+  is walked afresh (which may fault, and sleep), and the address of the page before is not used after that. The
+  engine's own walks for the guest's code (`Core.Walk` in `kernel/cpu/KernelCpu.cs`) are forgotten whenever the kernel
+  runs (`ForgetWalks`); keeping one for the kernel's accesses past one string would need a lifetime that covers the
+  changes to the tables, permissions, copies on write, other CPUs' flushes and faults, which nothing here gives.
+
+**Measured** (4 cores of a Xeon at 2.3 GHz, family 6 model 167, in a virtual machine; Ubuntu 24.04, .NET 11.0.1, the
+CLI on one CPU; four builds, each in a checkout of its own with its own saved assemblies, run in turns: the kernel
+before, with 0013 alone (`strnlen_user()`), with 0014 alone (`strncpy_from_user()`), and with both. The handoff's
+programs: a static program that makes a million `newfstatat()` of one path in tmpfs, of 16, 64 and 224 bytes, at an
+aligned address and one byte past one; `/bin/true` started by BusyBox's shell 6,400 times, after 1,200, with no
+environment string added and with one of 4 and of 32 KiB; `find` over 4,000 files in a directory whose name has 110
+bytes, 40 times in tmpfs and in ext4 (the data disk), 10 over 9p (a directory of the host's); then Debian's
+`deb-loops.sh 500` and `ext4-work.sh` (above, the CRC). Medians, with the least and the most, ms; seven rounds, the
+processes nine, Debian's loops five, ext4's nine with a data disk of each build's own):
+
+| | Before | 0013 | 0014 | Both | Both / before |
+|---|---|---|---|---|---|
+| `newfstatat()`, 16 bytes, aligned | 240 [220–390] | 230 [220–400] | 220 [210–260] | 220 [210–320] | 0.92 |
+| 16 bytes, one past | 330 [330–570] | 340 [320–370] | 220 [210–250] | 220 [220–270] | 0.67 |
+| 64 bytes, aligned | 370 [350–490] | 360 [340–370] | 300 [290–350] | 300 [290–440] | 0.81 |
+| 64 bytes, one past | 750 [730–1260] | 750 [740–1110] | 300 [300–370] | 310 [300–360] | 0.41 |
+| 224 bytes, aligned | 800 [780–1030] | 790 [770–960] | 640 [620–870] | 640 [620–920] | 0.80 |
+| 224 bytes, one past | 2110 [2010–3310] | 2080 [2030–2350] | 620 [610–670] | 620 [610–640] | 0.29 |
+| `/bin/true` 6,400 times | 690 [670–770] | 750 [640–890] | 690 [660–840] | 710 [650–800] | 1.03 |
+| with 4 KiB more of environment | 610 [600–790] | 610 [550–910] | 630 [590–720] | 560 [540–640] | 0.92 |
+| with 32 KiB more | 980 [940–1350] | 670 [630–970] | 1000 [940–1410] | 640 [610–710] | 0.65 |
+| `find`, tmpfs | 490 [450–530] | 450 [430–660] | 430 [390–670] | 420 [400–690] | 0.86 |
+| ext4 | 470 [410–670] | 450 [400–720] | 440 [380–670] | 390 [370–740] | 0.83 |
+| 9p | 450 [390–680] | 400 [240–460] | 350 [230–450] | 370 [250–470] | 0.82 |
+| Debian: 500 `/bin/true` | 384 [375–436] | 379 [304–460] | 339 [302–369] | 353 [338–492] | 0.92 |
+| 500 `ls` | 485 [411–564] | 457 [401–585] | 404 [401–484] | 424 [413–587] | 0.87 |
+| 500 `bash -c` | 548 [416–595] | 478 [409–609] | 420 [409–464] | 517 [422–599] | 0.94 |
+| 500 pipes | 467 [329–507] | 443 [325–507] | 338 [325–370] | 338 [333–522] | 0.72 |
+| 500 `sed` | 651 [490–735] | 549 [487–767] | 527 [488–604] | 534 [501–784] | 0.82 |
+| ext4: 20,000 files made | 860 [790–962] | | | 835 [771–1095] | 0.97 |
+| renamed | 244 [192–345] | | | 216 [178–280] | 0.89 |
+| a tree copied in | 766 [697–929] | | | 764 [680–915] | 1.00 |
+| read again | 211 [189–336] | | | 196 [181–312] | 0.93 |
+| removed | 224 [192–263] | | | 191 [187–328] | 0.85 |
+
+The study before the change, of which these programs come, saw much the same with a prototype that the compiler of
+the kernel put in place of the functions' bodies (224 bytes one past 3,610 to 890 ms on another host, a process with
+32 KiB of environment 680 to 550).
+
+**What it gives a program** is what its system calls with paths cost, the more the longer the path and where it is
+not aligned (the paths a program makes, in a buffer on its stack or of `malloc()`'s, are at any address, and so is
+every path's second part that `openat()` is given): a quarter to two thirds of that time, and nothing lost where the
+path is short and aligned, where the study's prototype had seemed to lose a little. A process starts faster by what
+its environment and arguments have (two thirds of the time with 32 KiB more; the usual environment and arguments are
+a few hundred bytes, and their starts take what they took). `find` over many files, which gives every file's path to
+`newfstatat()`, takes a seventh less, and Debian's loops of short programs, whose dynamic linker opens and maps its
+libraries by their paths, a tenth or so; ext4's work with many files is the file system's own and changes within
+the noise. Most of what `find` costs in the kernel's accesses is now `getdents64()`'s (below).
+
+**Tested.** `tests/kernel/uaccess` compiles Linux's generic functions and these, from the kernel's tree, for the host,
+and compares them on a simulated user address space of pages that are each a mapping of the host's of its own
+between pages that may not be touched, some unmapped, one region at the end of the address space; every byte around
+a string is something else than NUL, so that what is written after a NUL shows: 9.1 million cases (strings of 0 to
+40 bytes, of a page and of two, and without a NUL, at each of the first and the last 16 or 24 bytes of a page, with
+no page unmapped and with the string's own, the next or the one after that unmapped; limits around the length and
+others; the kernel's buffer at each alignment; then random ones), and in every one the same result, the same bytes in
+the buffer and the same pages in the same order (by the generic code 2,649 million calls of `kw_user_addr()`, by
+these 11.7 million). Versions made wrong on purpose (the last word masked where the generic code copies bytes, a
+result one less, a page walked that the generic code does not walk) fail it. `UaccessTests` in `tests/Rulidot.Test`
+run `tests/guest/uaccesstest` in the guest, which checks what a program sees, against what Linux answers: symlink
+targets and paths read back, a task's name read to its 15 bytes, the types of `mount(2)` (`strndup_user()`), and
+`execve()`'s arguments and environment checked by the program that is started, at 16 alignments, across pages and
+before a page that cannot be read (a fault where the string goes on into it, none where its NUL is the byte before);
+`E2BIG` for an argument one byte longer than the longest; a string on a page that another thread takes away and gives
+back, and one whose byte another thread makes NUL and not again, a few thousand times each (whole or a fault, or the
+string as it was at some time, never a part of a word read twice); and each process's own string after a fork. On
+every kind of engine, on one CPU and on two and four, and in a snapshot restored. The program passes on the kernel
+before the change too.
+
+**What is left.** In the study's count of the `find` above, `getdents64()`'s `filldir64()` made 20,010 walks a run,
+where the paths made 4,004 with the prototype: five `put_user()`s for each entry it writes (the previous entry's `d_off`, and this one's `d_ino`,
+`d_reclen`, `d_type` and the NUL after its name; the name itself by `raw_copy_to_user()`), each a walk of the page that
+the buffer is on. One walk for the part of an entry that is on one page would take most of them, and would have to
+keep Linux's partial results: a short buffer, a fault in the middle, and the previous entry's `d_off`, which may be on
+another page. Then `copy_iovec_from_user()` (1,784 walks a run). A copy of the string by the host's C# (SIMD, on the
+range the walk gave) was tried in the study and was no faster than the Wasm's words.
+
 ## What is left
 
 Candidates for later work. By what the profiles above say, in the order of what each could give (for a browser

@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 02:00:00 +0000
+Subject: [PATCH] kernel: strnlen_user() a page of the string at a time
+
+Rulidot's change to unkernel's Linux patches, for the kernel Rulidot
+carries.
+
+The kernel reaches user memory only through kw_user_addr(), its walk of
+the current task's page tables, and Linux's generic strnlen_user()
+reads a string a word at a time with get_user(): a walk for every 8
+bytes, 512 for a page that one walk translates. execve() measures each
+of its arguments and environment strings so, twice.
+
+The Linux patch added to the series
+(wasm-strnlen_user-that-reads-a-page-of-the-string-at.patch) gives
+arch/wasm a strnlen_user() of its own (ARCH_HAS_STRNLEN_USER): the
+generic one's algorithm and results, with a walk for each page of the
+string, the next words of a page read through the address its first
+one was translated to.
+---
+ kernel/patches/linux/series                   |   1 +
+ ...r-that-reads-a-page-of-the-string-at.patch | 160 ++++++++++++++++++
+ 2 files changed, 161 insertions(+)
+ create mode 100644 kernel/patches/linux/wasm-strnlen_user-that-reads-a-page-of-the-string-at.patch
+
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+index d28e776..54bc03b 100644
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -47,3 +47,4 @@ wasm-tell-the-CPU-which-pages-hold-other-code.patch
+ wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
+ wasm-CRC-32C-by-the-kernel-s-CPU.patch
+ wasm-barriers-that-the-lowering-to-a-32-bit-memory-k.patch
++wasm-strnlen_user-that-reads-a-page-of-the-string-at.patch
+diff --git a/kernel/patches/linux/wasm-strnlen_user-that-reads-a-page-of-the-string-at.patch b/kernel/patches/linux/wasm-strnlen_user-that-reads-a-page-of-the-string-at.patch
+new file mode 100644
+index 0000000..f61f500
+--- /dev/null
++++ b/kernel/patches/linux/wasm-strnlen_user-that-reads-a-page-of-the-string-at.patch
+@@ -0,0 +1,160 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Sat, 19 Dec 2026 02:00:00 +0000
++Subject: [PATCH] wasm: strnlen_user() that reads a page of the string at a
++ time
++
++User memory is reached only through kw_user_addr(), which walks the
++current task's page tables in software and may fault the page in. The
++generic strnlen_user() reads the string a word at a time with
++get_user(), and every one of those words walked the tables again: 512
++walks for a page that one walk translates. execve() measures each of
++its arguments and environment strings so, twice (copy_strings() and
++create_elf_tables()).
++
++arch/wasm has its own now (ARCH_HAS_STRNLEN_USER): the generic one's
++algorithm and results, with each page translated once. The first word
++of a page is read through kw_user_addr() as before, and the next words
++of that page through the address it returned. That address stays valid
++until the CPU's next poll point, which nothing between two words of a
++page reaches; the next page is translated afresh when the string goes
++on there (which may fault and sleep), and the address of the one
++before is not used after that. So the pages read, and faulted in, are
++the generic code's, in its order, and so are the results: the length
++with the NUL, 0 for a fault, more than the count for a longer string.
++
++A process started from BusyBox's shell with an environment string of
++32 KiB starts in 0.68 of the time it took; one with the usual
++environment as fast as before.
++---
++ arch/wasm/Kconfig           |  2 +
++ arch/wasm/mm/Makefile       |  1 +
++ arch/wasm/mm/strnlen_user.c | 95 +++++++++++++++++++++++++++++++++++++
++ 3 files changed, 98 insertions(+)
++ create mode 100644 arch/wasm/mm/strnlen_user.c
++
++diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
++index 92bfc9051..a262629c7 100644
++--- a/arch/wasm/Kconfig
+++++ b/arch/wasm/Kconfig
++@@ -42,6 +42,8 @@ config WASM
++ 	select ARCH_HAVE_PANIC_NOTIFY
++ 	select ARCH_USE_BUILTIN_BSWAP
++ 	select ARCH_HAS_UBSAN
+++	# strnlen_user() that reads a page of the string at a time (mm/)
+++	select ARCH_HAS_STRNLEN_USER
++ 	select ARCH_HAS_SYSCALL_WRAPPER
++ 	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT
++ 	select ARCH_HAS_PTE_SPECIAL
++diff --git a/arch/wasm/mm/Makefile b/arch/wasm/mm/Makefile
++index 7e8addacd..adf8f2607 100644
++--- a/arch/wasm/mm/Makefile
+++++ b/arch/wasm/mm/Makefile
++@@ -1,5 +1,6 @@
++ # SPDX-License-Identifier: GPL-2.0-only
++ 
+++obj-y += strnlen_user.o
++ obj-y += init.o
++ obj-y += fault.o
++ obj-y += sigpage.o
++diff --git a/arch/wasm/mm/strnlen_user.c b/arch/wasm/mm/strnlen_user.c
++new file mode 100644
++index 000000000..76f82004b
++--- /dev/null
+++++ b/arch/wasm/mm/strnlen_user.c
++@@ -0,0 +1,95 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * strnlen_user(): lib/strnlen_user.c's, with each page of the string
+++ * translated once.
+++ *
+++ * User memory is reached only through kw_user_addr() (fault.c), which walks
+++ * the page tables and may fault the page in. The generic strnlen_user()
+++ * reads the string a word at a time with get_user(), and every one of those
+++ * walked the tables again: 512 walks for a page that one walk translates.
+++ * Here the first word of each page is read through kw_user_addr() as there,
+++ * and the next words of the same page through the address it returned. That
+++ * address stays valid until this CPU's next poll point (kw_user_addr()), and
+++ * nothing between two words of a page reaches one. The next page is
+++ * translated afresh when the string goes on there (which may fault and
+++ * sleep), and the address of the one before is not used after that: the
+++ * pages read, and faulted in, are the generic code's, in its order.
+++ *
+++ * The rest is the generic code's too: the aligned words, with the bytes
+++ * before the string masked, the limit of the address space, and the
+++ * results: the length with the NUL, 0 for a fault, and more than @count for
+++ * a longer string (which may also be found by up to a word past @count).
+++ */
+++#include <linux/export.h>
+++#include <linux/kernel.h>
+++#include <linux/mm.h>
+++#include <linux/uaccess.h>
+++#include <asm/word-at-a-time.h>
+++
+++long strnlen_user(const char __user *str, long count)
+++{
+++	const struct word_at_a_time constants = WORD_AT_A_TIME_CONSTANTS;
+++	unsigned long src, max, align, res = 0;
+++	const unsigned long *p;
+++	unsigned long c;
+++
+++	if (unlikely(count <= 0))
+++		return 0;
+++
+++	/* 'max': the user's limit, or the address space's if that is nearer */
+++	src = (unsigned long)untagged_addr(str);
+++	if (unlikely(src >= TASK_SIZE_MAX))
+++		return 0;
+++	max = TASK_SIZE_MAX - src;
+++	if (max > count)
+++		max = count;
+++	if (!user_read_access_begin(str, max))
+++		return 0;
+++
+++	/* Aligned words; the bytes before the string do not count */
+++	align = (sizeof(unsigned long) - 1) & src;
+++	src -= align;
+++	max += align;
+++
+++	p = kw_user_addr((const void __user *)src, sizeof(unsigned long), false);
+++	if (unlikely(!p))
+++		goto efault;
+++	c = READ_ONCE(*p) | aligned_byte_mask(align);
+++
+++	for (;;) {
+++		unsigned long data;
+++
+++		if (has_zero(c, &data, &constants)) {
+++			data = prep_zero_mask(c, data, &constants);
+++			data = create_zero_mask(data);
+++			user_read_access_end();
+++			return res + find_zero(data) + 1 - align;
+++		}
+++		res += sizeof(unsigned long);
+++		if (unlikely(max <= sizeof(unsigned long)))
+++			break;
+++		max -= sizeof(unsigned long);
+++		/* The next word: on this page, or the first of the next one */
+++		if (likely((src + res) & ~PAGE_MASK)) {
+++			p++;
+++		} else {
+++			p = kw_user_addr((const void __user *)(src + res),
+++					 sizeof(unsigned long), false);
+++			if (unlikely(!p))
+++				goto efault;
+++		}
+++		c = READ_ONCE(*p);
+++	}
+++	user_read_access_end();
+++	res -= align;
+++
+++	/* The user's limit: "too long"; the address space's: a fault */
+++	if (res >= count)
+++		return count + 1;
+++	return 0;
+++
+++efault:
+++	user_read_access_end();
+++	return 0;
+++}
+++EXPORT_SYMBOL(strnlen_user);

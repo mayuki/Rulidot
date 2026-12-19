@@ -38,7 +38,7 @@ assembly to be in.
 
 ## What is changed of upstream (`patches/`)
 
-Seven things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
+Nine things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
 memory for each CPU) one page where upstream has 9 MiB. kwemu keeps its TLBs, its decoded blocks and its JIT's
 tables there; this kernel's CPU keeps its own outside the kernel's memory and uses 144 bytes of the block (the
 public fields of `struct kw_cpu`, and the optional parts of the instruction set that the kernel left on, for a
@@ -106,7 +106,23 @@ then. A barrier is now an atomic read-modify-write of a word of the stack, as x8
 the optimizer keeps it, and it is a full barrier on every host (`Interlocked.Or` in the kernel's CIL). The kernel
 for one CPU is built without atomics and has nothing for it, as before.
 
-kwemu answers none of these versions; Rulidot's CPU answers no other than the last. Linux but those six, the
+And `0013` and `0014` have the kernel read strings in user memory a page at a time, by two patches added to
+unkernel's Linux series. The kernel reaches user memory only through its own walk of the page tables
+(`kw_user_addr()`, in `arch/wasm/mm/fault.c`), which also faults the page in, and Linux's generic `strnlen_user()`
+and `strncpy_from_user()` read a string by `get_user()`: a word at a time, or a byte at a time where the string or
+the kernel's buffer is not aligned, and a walk for each. Every system call with a path copies it so, and
+`execve()` measures each of its arguments and environment strings so, twice. `arch/wasm` now has its own of both
+(`ARCH_HAS_STRNLEN_USER` and `ARCH_HAS_STRNCPY_FROM_USER`, in `arch/wasm/mm/`): a walk for each page of the string,
+and the page read through the address that walk gave, a word at a time at any alignment. That address stays valid
+until the CPU's next poll point, as the kernel's copies of user memory have it (`raw_copy_from_user()`), and nothing
+between two words of a page reaches one. What they return, the bytes they write after the NUL and the pages they
+read, in their order (and so the faults they take), are the generic code's: `tests/kernel/uaccess` compares them
+with it, and `tests/guest/uaccesstest` checks what a program sees. A `stat()` of a path of 224 bytes at an odd
+address takes 0.29 of its time, of 16 bytes at an aligned one 0.92; a process started with an environment string of
+32 KiB 0.65 ([../docs/guest-cpu-engine.md](../docs/guest-cpu-engine.md), The kernel's reads of strings in user
+memory). Each of the two Linux patches applies without the other; `0014` adds its own to the series after `0013`'s.
+
+kwemu answers none of these versions; Rulidot's CPU answers no other than the last. Linux but those eight, the
 base initramfs and everything else are as upstream has them.
 
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
