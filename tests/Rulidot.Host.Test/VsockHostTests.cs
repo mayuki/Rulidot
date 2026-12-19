@@ -147,6 +147,45 @@ public class VsockHostTests
     }
 
     [Fact]
+    public async Task AForwardCanWaitWithoutConsumingDataOrGivingCredit()
+    {
+        var (guest, connection, port) = await ConnectedAsync(guestBuffer: 4096);
+        var ct = TestContext.Current.CancellationToken;
+        Assert.Equal(0, await connection.ReadAsync(Memory<byte>.Empty, ct));
+        var waiting = connection.WaitForDataAsync(ct);
+        Assert.False(waiting.IsCompleted);
+        guest.Send(port, VsockHeader.OpRw, bufAlloc: 4096, payload: new byte[3000]);
+        Assert.Equal(3000, await waiting);
+        Assert.Equal(3000, await connection.WaitForDataAsync(ct));
+        Assert.Empty(guest.FromHost);
+
+        var buffer = new byte[2048];
+        Assert.Equal(2048, await connection.ReadAsync(buffer, ct));
+        Assert.Equal(2048u, guest.Next().Header.FwdCnt);
+        guest.Send(port, VsockHeader.OpShutdown, VsockHeader.ShutdownSend);
+        Assert.Equal(952, await connection.WaitForDataAsync(ct));
+        Assert.Equal(952, await connection.ReadAsync(buffer, ct));
+        Assert.Equal(0, await connection.WaitForDataAsync(ct));
+    }
+
+    [Fact]
+    public async Task AnIdleForwardWakesOnCancellationAndReset()
+    {
+        var (guest, connection, port) = await ConnectedAsync();
+        var ct = TestContext.Current.CancellationToken;
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var waiting = connection.WaitForDataAsync(cancel.Token).AsTask();
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+
+        waiting = connection.WaitForDataAsync(ct).AsTask();
+        Assert.False(waiting.IsCompleted);
+        guest.Send(port, VsockHeader.OpRst);
+        var ex = await Assert.ThrowsAsync<VsockException>(() => waiting);
+        Assert.Equal("ECONNRESET", ex.Code);
+    }
+
+    [Fact]
     public async Task PeerResetLeavesTheUnreadTailUntilItIsConsumed()
     {
         var (guest, connection, hostPort) = await ConnectedAsync();

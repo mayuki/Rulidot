@@ -305,6 +305,12 @@ public sealed class GuestSocket : Stream
     public override long Length => throw new NotSupportedException();
     public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 
+    // A kwtty OPENED frame may have carried the first bytes of the TCP stream.
+    internal ValueTask<int> WaitForDataAsync(CancellationToken cancellationToken)
+        => _pendingOffset < _pending.Length
+            ? ValueTask.FromResult(_pending.Length - _pendingOffset)
+            : _connection.WaitForDataAsync(cancellationToken);
+
     public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
         if (_pendingOffset < _pending.Length)

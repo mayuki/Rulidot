@@ -236,8 +236,15 @@ public sealed class VsockConnection : IAsyncDisposable
     /// Reads what the guest sent; returns 0 once the guest shut down its sending side (or the connection closed).
     /// </summary>
     /// <exception cref="VsockException">ECONNRESET or ECONNABORTED: the connection was reset.</exception>
+    public ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        => ReadCoreAsync(buffer, peek: false, cancellationToken);
+
+    /// <summary>For a forward's sole reader, wait for data or EOF without taking bytes or returning credit.</summary>
+    internal ValueTask<int> WaitForDataAsync(CancellationToken cancellationToken)
+        => ReadCoreAsync(Memory<byte>.Empty, peek: true, cancellationToken);
+
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    private async ValueTask<int> ReadCoreAsync(Memory<byte> buffer, bool peek, CancellationToken cancellationToken)
     {
         ReadWaiter? waiter = null;
         while (true)
@@ -248,6 +255,7 @@ public sealed class VsockConnection : IAsyncDisposable
                 if (waiter is not null) _spareReader = waiter;
                 if (_rx.Count > 0)
                 {
+                    if (peek) return (int)_rxBytes; // bounded by the host's credit
                     int n = 0;
                     var span = buffer.Span;
                     while (n < span.Length && _rx.TryPeek(out var chunk))
@@ -274,7 +282,7 @@ public sealed class VsockConnection : IAsyncDisposable
                     if (_resetError is not null && !_peerShutSend) throw _resetError;
                     return 0;
                 }
-                if (buffer.Length == 0) return 0;
+                if (buffer.IsEmpty && !peek) return 0;
                 waiter = _spareReader ?? new ReadWaiter(this);
                 _spareReader = null;
                 waiter.Reset();

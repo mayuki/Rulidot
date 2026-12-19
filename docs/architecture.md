@@ -562,7 +562,10 @@ and replies with a little-endian u32, zero on success or a positive Linux errno.
 bytes so it leaves any server greeting in the stream. It never retries a relay request through kwtty, even
 if the reply is lost. After success, the sockets carry raw data and either side can half-close its send direction.
 
-On the host, `PortForward` rents a 16 KiB buffer for each direction and returns it when that direction ends.
+On the host, `PortForward` waits for input before renting a copy buffer. A zero-byte `NetworkStream` read
+waits for TCP data or shutdown. The next read distinguishes data from EOF. On the guest side the forward
+checks bytes left over from kwtty CONNECT first, then waits on the vsock receive queue without consuming
+credit. Each direction returns its buffer (up to 16 KiB) after the write completes, including on error.
 The vsock device parses the header directly in guest memory. Only the payload is copied into a rented array,
 which the connection returns after the last byte is read or discarded. A reset from the peer leaves queued
 bytes readable. A connection normally reuses the same read notification for successive replies.

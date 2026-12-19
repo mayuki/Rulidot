@@ -73,24 +73,44 @@ public sealed class PortForward : IDisposable
 
     private static async Task CopyAsync(Stream from, Stream to, Action shutdown, CancellationTokenSource stop)
     {
-        // Keep the two buffers small on idle connections. A read may span several vsock packets.
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
+        const int bufferSize = 16 * 1024;
+        var ct = stop.Token;
         try
         {
-            var ct = stop.Token;
-            int n;
-            while ((n = await from.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
-                await to.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false);
+            while (true)
+            {
+                int size = bufferSize;
+                if (from is GuestSocket guest)
+                {
+                    size = Math.Min(bufferSize, await guest.WaitForDataAsync(ct).ConfigureAwait(false));
+                    if (size == 0) break;
+                }
+                else
+                {
+                    // A zero-byte NetworkStream read waits for readability. Only the next read can tell EOF.
+                    await from.ReadAsync(Memory<byte>.Empty, ct).ConfigureAwait(false);
+                }
+
+                byte[] buffer = ArrayPool<byte>.Shared.Rent(size);
+                int n = buffer.Length; // Clear the whole buffer if the read throws.
+                try
+                {
+                    n = await from.ReadAsync(buffer, ct).ConfigureAwait(false);
+                    if (n == 0) break;
+                    await to.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    buffer.AsSpan(0, n).Clear();
+                    ArrayPool<byte>.Shared.Return(buffer);
+                }
+            }
             shutdown();
         }
         catch (Exception)
         {
             // A reset must also release the opposite pump, which may be waiting on an idle socket.
             stop.Cancel();
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
         }
     }
 

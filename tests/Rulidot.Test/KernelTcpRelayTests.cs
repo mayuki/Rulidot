@@ -56,6 +56,22 @@ public class KernelTcpRelayTests
     }
 
     [Fact]
+    public async Task AForwardSeesTheBytesAlreadyReadByKwtty()
+    {
+        var peer = new Peer();
+        var connection = new VsockConnection(peer.Host, 5000, Kwtty.Port, VsockConnection.ConnState.Established);
+        await using var socket = new GuestSocket(connection, [7, 8, 9]);
+        Assert.Equal(3, await socket.WaitForDataAsync(Token));
+        var data = new byte[2];
+        Assert.Equal(2, await socket.ReadAsync(data, Token));
+        Assert.Equal(new byte[] { 7, 8 }, data);
+        Assert.Equal(1, await socket.WaitForDataAsync(Token));
+        Assert.Equal(1, await socket.ReadAsync(data, Token));
+        Assert.Equal(9, data[0]);
+        connection.Reset();
+    }
+
+    [Fact]
     public async Task AReplyMayBeSplitAndEndWithServerData()
     {
         var peer = new Peer();
