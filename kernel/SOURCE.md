@@ -26,18 +26,13 @@ The host sends options and receives reports through a shared page. The exports a
 `rulidot_cpu_words`, `rulidot_cpu_option`, `rulidot_cpu_text` and `rulidot_cpu_close`.
 The host can also compile the Wasm at startup using the same module beside the application.
 
-### Provenance of build 089743d074bd
+### Provenance of build a5608cba0a75
 
-This build relinks the pinned Linux binaries from Rulidot commit `a9930ab3e89f`
-(original bundle SHA-256 `4210b57da07263a973709b6cd5dd1ca207d154fa610d07ced75d763ae8e76c85`).
-The original build's Linux source, patches, CPU interface and build scripts are in that revision.
-The module linker changed the fifteen CPU imports and four control exports in both kernels,
-preserved Linux's register layouts and reserved page, and replaced the build number. The new
-number is the first twelve hex digits of SHA-256 over the relinked UP and SMP modules concatenated
-in that order, before updating their banners and adding the bundle sections. The pinned upstream
-bundler regenerated the SMP patch and kept the original initramfs, command line and disk template.
-The Linux release string and toolchain identify the original compilation. A fresh source build
-uses the generator and build number scheme below.
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` at Rulidot commit
+`1136852169fb`. The Linux link used the generated CPU archives for UP and SMP.
+The module linker added the control exports to each lowered kernel before the upstream
+bundler computed the SMP patch. Only the initramfs, command line and disk template
+came from the pinned upstream release bundle.
 
 ## What is changed of upstream (`patches/`)
 
@@ -158,11 +153,13 @@ have the AArch64 target as well as the WebAssembly one, and `ld.lld` beside it o
 (LLVM's release binaries and the distributions' packages do). The first run
 builds unkernel's patched wasm-ld, about 20 minutes on 4 cores; a run after that takes a few minutes.
 
-unkernel's kernels are reproducible: the same sources built with the same toolchain give the same file. The
-toolchain names itself in the kernel's banner (`kernel.linuxBanner`: the compiler and the linker with their
-revisions, the linker's being a commit of the locally patched LLVM tree), so a build with another clang, or with
-another build of the patched wasm-ld, differs from the committed file in that string and in what follows from its
-length. The committed kernel was built with clang 22.1.8 from LLVM's release binaries and Binaryen 133.
+The committed build used Clang 22.1.8 from [LLVM's Debian packages](https://apt.llvm.org/)
+and Binaryen 133. Its `wasm-ld` was built from `lld/wasm` at `llvmorg-22.1.8` with all
+three patches in unkernel's `kernel/patches/llvm/`, linked with the Debian packages'
+`liblldCommon` and `libLLVM` 22.1.8. The default toolchain build compiles LLVM from
+source. Different compiler or linker version strings change the Linux banner and the
+bundle hash even when the kernel sources are the same.
+
 Fresh builds derive a common build number for UP and SMP from the upstream commit,
 Rulidot patches, Linux patch series, wasm-ld patches, compiler version, generated imports
 and module linker sources.

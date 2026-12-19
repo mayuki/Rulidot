@@ -61,10 +61,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-The host speaks to the kernel's drivers (`arch/wasm`, `drivers/block/kwblk.c`, `drivers/net/kwnet.c`, ...), to kwemu
-(`src/emu/jitcore.zig`) and to the guest's tools (`guest/src/kwtty.c`) through the interfaces they define. Those are
-GPL upstream; Rulidot implements the interfaces and copies none of their code. The comments name them as the other
-end of each interface.
+The host communicates with the kernel's drivers (`arch/wasm`, `drivers/block/kwblk.c`, `drivers/net/kwnet.c`, ...)
+and the guest's tools (`guest/src/kwtty.c`) through the interfaces they define. Those components are GPL upstream.
+Rulidot implements the interfaces and copies none of their code.
 
 `kernel/cpu`, the engine that runs the guest's code (docs/guest-cpu-engine.md), is a part of the kernel and not of
 its host: it stands where kwemu stands in the kernel, answers kwemu's contract with the kernel (upstream's
@@ -86,7 +85,7 @@ Pooya Parsa) and the Wayland protocols, and copies no code of wland's compositor
 ## The kernel (`kernel/`)
 
 `kernel/unkernel.wasm` is upstream unkernel's kernel, built by `eng/build-kernel.sh` from unkernel's source at the
-commit pinned in [upstream/manifest.json](upstream/manifest.json) with the patch in `kernel/patches/` applied, without kwemu (unkernel's emulator of the
+commit pinned in [upstream/manifest.json](upstream/manifest.json) with the patches in `kernel/patches/` applied, without kwemu (unkernel's emulator of the
 guest's CPU). The kernel imports the CPU of `kernel/cpu` through `rulidot_cpu` ([kernel/SOURCE.md](kernel/SOURCE.md)). It is bundled with
 the base initramfs, the command line and the data disk template of the upstream release pinned there (taken as they
 are from `dist/unkernel.wasm` of the npm package [`unkernel`](https://www.npmjs.com/package/unkernel)) and, as a
