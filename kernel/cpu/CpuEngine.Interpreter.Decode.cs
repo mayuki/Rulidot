@@ -83,8 +83,10 @@ public sealed unsafe partial class CpuEngine
         AndRor64, AndRor32, OrrRor64, OrrRor32, EorRor64, EorRor32,
         // the same shifted right arithmetically (Imm: the count, and bit 63 inverted)
         AndAsr64, AndAsr32, OrrAsr64, OrrAsr32, EorAsr64, EorAsr32,
-        // ANDS, BICS and TST of a register turned right or shifted right arithmetically (Imm as above): N and Z of the result, C and V clear
-        AndsRor64, AndsRor32, TstRor64, TstRor32, AndsAsr64, AndsAsr32, TstAsr64, TstAsr32,
+        // ANDS, BICS and TST of a register turned right or shifted right arithmetically (AndsShifted: Imm the count, bit 8
+        // turned, bit 9 TST, bit 63 inverted). Rare, and a helper of their own: as forms in the loop of one method each,
+        // eight of them, made the other forms there slower (an interpreter in the guest 8% slower in that loop)
+        AndsShifted64, AndsShifted32,
         // RORV: X[A] = X[B] turned right by X[C], modulo the width
         Rorv64, Rorv32,
         // The cryptographic extensions' instructions (IlTranslator.CryptoOp: Imm is how), where the CPU runs every optional part
@@ -355,6 +357,31 @@ public sealed unsafe partial class CpuEngine
     /// <summary><see cref="Arithmetic(ulong, long)"/> of 32 bits.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint Arithmetic(uint v, long how) => (uint)((int)v >> (int)how) ^ (uint)(how >> 63);
+
+    /// <summary>
+    /// ANDS, BICS and TST of a register shifted right arithmetically or turned right (<see cref="Kind.AndsShifted64"/>,
+    /// <see cref="Kind.AndsShifted32"/>): X[a] = X[b] AND the operand, but for TST; NZCV of the result (C and V clear).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint AndsShifted(ulong* x, int a, int b, int c, long how, bool wide)
+    {
+        bool turned = (how & 0x100) != 0;
+        ulong r;
+        uint nzcv;
+        if (wide)
+        {
+            r = x[b] & (turned ? Rotated(x[c], how & ~0x300L) : Arithmetic(x[c], how & ~0x300L));
+            nzcv = Nz(r);
+        }
+        else
+        {
+            uint r32 = (uint)x[b] & (turned ? Rotated((uint)x[c], how & ~0x300L) : Arithmetic((uint)x[c], how & ~0x300L));
+            nzcv = Nz(r32);
+            r = r32;
+        }
+        if ((how & 0x200) == 0) x[a] = r;
+        return nzcv;
+    }
 
     /// <summary>
     /// The second operand of ADD and SUB of an extended register: its low 64 - l bits (l: bits 0 to 5 of Imm),
@@ -726,8 +753,8 @@ public sealed unsafe partial class CpuEngine
                             op->Imm = (long)imm6 | (inverts ? long.MinValue : 0);
                             if (opc == 3)
                             {
-                                if (rd == 31) return ror ? sf ? Kind.TstRor64 : Kind.TstRor32 : sf ? Kind.TstAsr64 : Kind.TstAsr32;
-                                return ror ? sf ? Kind.AndsRor64 : Kind.AndsRor32 : sf ? Kind.AndsAsr64 : Kind.AndsAsr32;
+                                op->Imm |= (ror ? 0x100 : 0) | (rd == 31 ? 0x200 : 0);
+                                return sf ? Kind.AndsShifted64 : Kind.AndsShifted32;
                             }
                             if (rd == 31) return Kind.Slow;
                             if (ror) return opc == 0 ? sf ? Kind.AndRor64 : Kind.AndRor32 : opc == 1 ? sf ? Kind.OrrRor64 : Kind.OrrRor32 : sf ? Kind.EorRor64 : Kind.EorRor32;

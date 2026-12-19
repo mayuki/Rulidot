@@ -130,14 +130,8 @@ public sealed unsafe partial class CpuEngine
         forms[(int)Kind.OrrAsr32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_OrrAsr32;
         forms[(int)Kind.EorAsr64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_EorAsr64;
         forms[(int)Kind.EorAsr32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_EorAsr32;
-        forms[(int)Kind.AndsRor64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AndsRor64;
-        forms[(int)Kind.AndsRor32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AndsRor32;
-        forms[(int)Kind.TstRor64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_TstRor64;
-        forms[(int)Kind.TstRor32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_TstRor32;
-        forms[(int)Kind.AndsAsr64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AndsAsr64;
-        forms[(int)Kind.AndsAsr32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AndsAsr32;
-        forms[(int)Kind.TstAsr64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_TstAsr64;
-        forms[(int)Kind.TstAsr32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_TstAsr32;
+        forms[(int)Kind.AndsShifted64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AndsShifted64;
+        forms[(int)Kind.AndsShifted32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AndsShifted32;
         forms[(int)Kind.VecSame] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_VecSame;
         forms[(int)Kind.VecRev] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_VecRev;
         forms[(int)Kind.Crypto] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Crypto;
@@ -371,14 +365,8 @@ public sealed unsafe partial class CpuEngine
         (Kind.OrrAsr32, Form_OrrAsr32),
         (Kind.EorAsr64, Form_EorAsr64),
         (Kind.EorAsr32, Form_EorAsr32),
-        (Kind.AndsRor64, Form_AndsRor64),
-        (Kind.AndsRor32, Form_AndsRor32),
-        (Kind.TstRor64, Form_TstRor64),
-        (Kind.TstRor32, Form_TstRor32),
-        (Kind.AndsAsr64, Form_AndsAsr64),
-        (Kind.AndsAsr32, Form_AndsAsr32),
-        (Kind.TstAsr64, Form_TstAsr64),
-        (Kind.TstAsr32, Form_TstAsr32),
+        (Kind.AndsShifted64, Form_AndsShifted64),
+        (Kind.AndsShifted32, Form_AndsShifted32),
         (Kind.VecSame, Form_VecSame),
         (Kind.VecRev, Form_VecRev),
         (Kind.Crypto, Form_Crypto),
@@ -1397,10 +1385,10 @@ public sealed unsafe partial class CpuEngine
 
     [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_AndsRor64(Op* op, byte* state, uint f, int left)
+    private static Why Form_AndsShifted64(Op* op, byte* state, uint f, int left)
     {
         ulong* x = *(ulong**)(state + SRegs);
-        { { ulong r = x[op->B] & Rotated(x[op->C], op->Imm); f = Nz(r); x[op->A] = r; goto next; }
+        { f = AndsShifted(x, op->A, op->B, op->C, op->Imm, true); goto next;
         }
     next:
         op++;
@@ -1410,88 +1398,10 @@ public sealed unsafe partial class CpuEngine
 
     [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_AndsRor32(Op* op, byte* state, uint f, int left)
+    private static Why Form_AndsShifted32(Op* op, byte* state, uint f, int left)
     {
         ulong* x = *(ulong**)(state + SRegs);
-        { { uint r = (uint)x[op->B] & Rotated((uint)x[op->C], op->Imm); f = Nz(r); x[op->A] = r; goto next; }
-        }
-    next:
-        op++;
-        if (--left == 0) return LeftDone(op, state, f, left);
-        return NextForm(op, state, f, left);
-    }
-
-    [JitOnly]
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_TstRor64(Op* op, byte* state, uint f, int left)
-    {
-        ulong* x = *(ulong**)(state + SRegs);
-        { f = Nz(x[op->B] & Rotated(x[op->C], op->Imm)); goto next;
-        }
-    next:
-        op++;
-        if (--left == 0) return LeftDone(op, state, f, left);
-        return NextForm(op, state, f, left);
-    }
-
-    [JitOnly]
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_TstRor32(Op* op, byte* state, uint f, int left)
-    {
-        ulong* x = *(ulong**)(state + SRegs);
-        { f = Nz((uint)x[op->B] & Rotated((uint)x[op->C], op->Imm)); goto next;
-        }
-    next:
-        op++;
-        if (--left == 0) return LeftDone(op, state, f, left);
-        return NextForm(op, state, f, left);
-    }
-
-    [JitOnly]
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_AndsAsr64(Op* op, byte* state, uint f, int left)
-    {
-        ulong* x = *(ulong**)(state + SRegs);
-        { { ulong r = x[op->B] & Arithmetic(x[op->C], op->Imm); f = Nz(r); x[op->A] = r; goto next; }
-        }
-    next:
-        op++;
-        if (--left == 0) return LeftDone(op, state, f, left);
-        return NextForm(op, state, f, left);
-    }
-
-    [JitOnly]
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_AndsAsr32(Op* op, byte* state, uint f, int left)
-    {
-        ulong* x = *(ulong**)(state + SRegs);
-        { { uint r = (uint)x[op->B] & Arithmetic((uint)x[op->C], op->Imm); f = Nz(r); x[op->A] = r; goto next; }
-        }
-    next:
-        op++;
-        if (--left == 0) return LeftDone(op, state, f, left);
-        return NextForm(op, state, f, left);
-    }
-
-    [JitOnly]
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_TstAsr64(Op* op, byte* state, uint f, int left)
-    {
-        ulong* x = *(ulong**)(state + SRegs);
-        { f = Nz(x[op->B] & Arithmetic(x[op->C], op->Imm)); goto next;
-        }
-    next:
-        op++;
-        if (--left == 0) return LeftDone(op, state, f, left);
-        return NextForm(op, state, f, left);
-    }
-
-    [JitOnly]
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static Why Form_TstAsr32(Op* op, byte* state, uint f, int left)
-    {
-        ulong* x = *(ulong**)(state + SRegs);
-        { f = Nz((uint)x[op->B] & Arithmetic((uint)x[op->C], op->Imm)); goto next;
+        { f = AndsShifted(x, op->A, op->B, op->C, op->Imm, false); goto next;
         }
     next:
         op++;

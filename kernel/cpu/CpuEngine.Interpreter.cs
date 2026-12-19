@@ -686,14 +686,8 @@ public sealed unsafe partial class CpuEngine
             case Kind.OrrAsr32: x[op->A] = (uint)x[op->B] | Arithmetic((uint)x[op->C], op->Imm); break;
             case Kind.EorAsr64: x[op->A] = x[op->B] ^ Arithmetic(x[op->C], op->Imm); break;
             case Kind.EorAsr32: x[op->A] = (uint)x[op->B] ^ Arithmetic((uint)x[op->C], op->Imm); break;
-            case Kind.AndsRor64: { ulong r = x[op->B] & Rotated(x[op->C], op->Imm); f = Nz(r); x[op->A] = r; break; }
-            case Kind.AndsRor32: { uint r = (uint)x[op->B] & Rotated((uint)x[op->C], op->Imm); f = Nz(r); x[op->A] = r; break; }
-            case Kind.TstRor64: f = Nz(x[op->B] & Rotated(x[op->C], op->Imm)); break;
-            case Kind.TstRor32: f = Nz((uint)x[op->B] & Rotated((uint)x[op->C], op->Imm)); break;
-            case Kind.AndsAsr64: { ulong r = x[op->B] & Arithmetic(x[op->C], op->Imm); f = Nz(r); x[op->A] = r; break; }
-            case Kind.AndsAsr32: { uint r = (uint)x[op->B] & Arithmetic((uint)x[op->C], op->Imm); f = Nz(r); x[op->A] = r; break; }
-            case Kind.TstAsr64: f = Nz(x[op->B] & Arithmetic(x[op->C], op->Imm)); break;
-            case Kind.TstAsr32: f = Nz((uint)x[op->B] & Arithmetic((uint)x[op->C], op->Imm)); break;
+            case Kind.AndsShifted64: f = AndsShifted(x, op->A, op->B, op->C, op->Imm, true); break;
+            case Kind.AndsShifted32: f = AndsShifted(x, op->A, op->B, op->C, op->Imm, false); break;
             case Kind.VecSame: ThreeSameWhole(x, (uint)op->Imm); break;
             case Kind.VecRev: Reversed(x, op->A, op->B, (ulong)op->Imm, op->C != 0); break;
             case Kind.Crypto:
