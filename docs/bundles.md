@@ -515,6 +515,12 @@ the program a bundle is).
   (`["--publish", "8080:80", "--env", "A=1"]`), read again at each run, after them the environment's
   (`RULIDOT_HYPERVISOR`, `RULIDOT_HYPERVISOR_MODE`, `RULIDOT_BUNDLE_OPTIONS`) and the command line's. `rulic bundle`
   takes its options before or after the image, and the command after `--`.
+- **As main's containers have it since** (merged after the first build): the manifest is read and written by code
+  of its own with `Utf8JsonReader` and `Utf8JsonWriter` (`BundleJson`), not by the serializer, its image's config
+  being the config file as pulled, read as the store reads it (`OciJson.ReadImageConfig`); a run's directory is
+  named with `HostRandom`, so a run loads no OpenSSL; and the container's main process, which now syncs the disks
+  after its command, is waited for as `rulic` waits for it (its command's end is the container's for a stop, and
+  the process has `Sandbox.SyncTimeout` after it).
 - **The stub must have the kernel linked in.** A `rulic` published with `-p:PublishAot=true` alone had none (the
   kernel was linked only with `-p:RulidotAot=true` and a runtime identifier), made bundles of itself that failed
   as they ran (`unkernel.wasm was not found`), and could not run a container itself either: such a publish now

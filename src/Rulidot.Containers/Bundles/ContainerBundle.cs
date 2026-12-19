@@ -271,6 +271,7 @@ public sealed class ContainerBundle
                         Created = found.Created,
                         Pulled = found.Pulled,
                         Config = config,
+                        ConfigJson = engine.Images.GetConfigBytes(found),
                     },
                     Layers = sections,
                     Options = options.Options,
@@ -278,7 +279,7 @@ public sealed class ContainerBundle
                     RuntimeOptions = options.RuntimeOptions,
                     DataDirectory = options.DataDirectory,
                 };
-                byte[] json = JsonSerializer.SerializeToUtf8Bytes(manifest, BundleJson.Default.BundleManifest);
+                byte[] json = BundleJson.Write(manifest);
                 await PadAsync(file, BundleFile.Align(file.Position, 16), cancellationToken);
                 long manifestOffset = file.Position;
                 await file.WriteAsync(json, cancellationToken);
@@ -652,16 +653,25 @@ public sealed class BundleContainer : IAsyncDisposable
 
     private async Task<ContainerExitStatus> WaitAsync()
     {
+        // The main process ends after the command, once it has synced the disks: as long as a sync may take
+        using var settled = new CancellationTokenSource();
+        async Task OutlivesTheCommandAsync()
+        {
+            await _sandbox.CommandEnded.WaitAsync(settled.Token);
+            await Task.Delay(Sandbox.SyncTimeout, settled.Token);
+        }
         try
         {
-            var machine = _sandbox.Machine.Completion;
-            var status = await Task.WhenAny(_main.Exited, machine) == _main.Exited
-                ? await _main.Exited
+            var outlives = OutlivesTheCommandAsync();
+            var first = await Task.WhenAny(_main.Exited, _sandbox.Machine.Completion, outlives);
+            var status = first == _main.Exited ? await _main.Exited
+                : first == outlives ? throw new ContainerException($"its main process did not end within {Sandbox.SyncTimeout.TotalSeconds:F0} s of its command (syncing the disks)")
                 : throw new ContainerException($"the container's machine ended: {_sandbox.Machine.ExitResult?.Reason}");
             return new ContainerExitStatus(status.ShellExitCode, status.Signal);
         }
         finally
         {
+            settled.Cancel();
             StartWithoutCollections.End(_region);
         }
     }
@@ -681,20 +691,17 @@ public sealed class BundleContainer : IAsyncDisposable
         if (!await ExitsWithinAsync(TimeSpan.FromSeconds(5), cancellationToken)) await _sandbox.Machine.StopAsync();
     }
 
+    // (its command's end is the container's: its main process only syncs the disks after it, which no stop cuts short)
     private async Task<bool> ExitsWithinAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
         try
         {
-            await Exited.WaitAsync(timeout, cancellationToken);
+            await Task.WhenAny(Exited, _sandbox.CommandEnded).WaitAsync(timeout, cancellationToken);
             return true;
         }
         catch (TimeoutException)
         {
             return false;
-        }
-        catch (Exception e) when (e is ContainerException or GuestProcessException)
-        {
-            return true;
         }
     }
 
@@ -745,7 +752,7 @@ internal sealed class BundleRunDirectory : IDisposable
     {
         Directory.CreateDirectory(runs);
         RemoveStale(runs);
-        string path = System.IO.Path.Combine(runs, $"{Environment.ProcessId}-{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4))}");
+        string path = System.IO.Path.Combine(runs, $"{Environment.ProcessId}-{Convert.ToHexStringLower(HostRandom.GetBytes(4))}");
         Directory.CreateDirectory(path);
         return new BundleRunDirectory(path, new FileStream(System.IO.Path.Combine(path, "run.lock"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None));
     }
