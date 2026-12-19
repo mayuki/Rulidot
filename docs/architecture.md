@@ -548,6 +548,24 @@ control characters on stdin become signals as on any terminal, and `GuestProcess
 (the program gets SIGWINCH). A terminal has no end of input, so disposing its stdin stream leaves it open, and the
 session ends when the program (the session leader) ends.
 
+#### Experimental in-kernel TCP relay
+
+Set `LinuxMachineOptions.EnableKernelTcpRelay` to `true` or set `RULIDOT_KERNEL_RELAY=1` in the host process
+to try the relay with a kernel built with [patch 0013](../kernel/patches/0013-kernel-relay-host-vsock-streams-to-loopback-TCP.patch).
+The host checks the loaded kernel for the Wasm export `kw_tcp_relay_v1`. With an older kernel, or until kwtty
+has answered once after boot or restore, it uses kwtty CONNECT. This keeps the boot wait for loopback.
+The setting applies to `ConnectGuestAsync`, TCP forwards and published TCP ports. UDP keeps using the network stack.
+
+Each client gets its own vsock stream on guest port 1017. Only host CID 2 may connect. The host sends the four
+bytes `RLT1` followed by the destination TCP port as a little-endian u32. The guest connects to `127.0.0.1`
+and replies with a little-endian u32, zero on success or a positive Linux errno. The host reads exactly four
+bytes so it leaves any server greeting in the stream. It never retries a relay request through kwtty, even
+if the reply is lost. After success, the sockets carry raw data and either side can half-close its send direction.
+
+A work item for each pair wakes when either socket is ready. A slow receiver can leave up to one page of
+data in the relay per direction, in addition to the socket buffers. On snapshot restore, kwvsock resets
+established relay streams and the listener can accept new connections.
+
 ### Host directories and managed file systems (9P2000.L over vsock)
 
 `P9Server` is a port of upstream's 9p server: it listens on vsock port 564 and serves each mounted file system under

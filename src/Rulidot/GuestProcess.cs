@@ -283,7 +283,7 @@ public sealed class GuestProcess : IAsyncDisposable
 }
 
 /// <summary>
-/// A TCP connection to a port on the guest's loopback, made by the guest's kwtty server (CONNECT) and carried over vsock
+/// A TCP connection to a port on the guest's loopback, carried over vsock
 /// (<see cref="LinuxMachine.ConnectGuestAsync"/>). <see cref="ShutdownSend"/> is a half-close: the guest passes it on as
 /// shutdown(SHUT_WR); disposing closes both directions.
 /// </summary>
@@ -510,7 +510,7 @@ internal static class Kwtty
                 try
                 {
                     connection = await vsock.ConnectAsync(Port, timeout, ct).ConfigureAwait(false);
-                    if (StartTrace.Enabled && Interlocked.Exchange(ref vsock.TtyAnswered, 1) == 0) StartTrace.Mark("guest: kwtty answers");
+                    if (Interlocked.Exchange(ref vsock.TtyAnswered, 1) == 0 && StartTrace.Enabled) StartTrace.Mark("guest: kwtty answers");
                     break;
                 }
                 catch (VsockException ex) when (ex.Code == "ECONNREFUSED")

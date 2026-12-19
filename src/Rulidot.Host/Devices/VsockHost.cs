@@ -117,7 +117,7 @@ public sealed class VsockHost
         }
     }
 
-    /// <summary>The guest's kwtty server has taken a connection (for the start trace, which says so once).</summary>
+    /// <summary>kwtty has answered at least once. The guest has reached user space and brought loopback up.</summary>
     internal int TtyAnswered;
 
     /// <summary>

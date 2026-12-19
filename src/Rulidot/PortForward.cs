@@ -5,7 +5,7 @@ namespace Rulidot;
 
 /// <summary>
 /// Forwards TCP connections from a host port to a port on the guest's 127.0.0.1 (<see cref="LinuxMachine.ForwardPort"/>),
-/// through the guest's kwtty server over vsock. Half-closes pass through in both directions.
+/// over vsock. Half-closes pass through in both directions.
 /// </summary>
 public sealed class PortForward : IDisposable
 {

@@ -579,7 +579,9 @@ as Docker Desktop and OrbStack map `host.docker.internal` (Aspire's projects lis
 
 **In: published ports.** `-p HOSTIP:HOSTPORT:PORT` is a `PortForward`: a host listener (127.0.0.1 or the given
 address; a free port when HOSTPORT is empty or 0, which is how Testcontainers and Aspire publish everything) whose
-connections go over vsock to the guest's 127.0.0.1:PORT (kwtty CONNECT). `-p ...:PORT/udp` is a `UdpPortForward`
+connections go over vsock to the guest's 127.0.0.1:PORT (kwtty CONNECT by default). The host can opt into the
+[experimental kernel relay](architecture.md#experimental-in-kernel-tcp-relay) with `RULIDOT_KERNEL_RELAY=1`.
+`-p ...:PORT/udp` is a `UdpPortForward`
 on the sandbox's `NetStack` (see As built in milestone 9): the guest's server gets the datagrams from the gateway.
 
 **Between containers.** Docker networks are the engine's: a network has an ID, a name, a subnet (172.18.0.0/16 and
