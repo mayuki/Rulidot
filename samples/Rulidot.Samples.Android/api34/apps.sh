@@ -66,6 +66,7 @@ start_apps_support() {
         start /data/zygote --lmkd
         export lmkd=$!
         start /vendor/bin/hw/android.hardware.gnss-service.ranchu
+        start /vendor/bin/hw/android.hardware.usb-service.example
     fi
     chown 1017:1017 /data/misc/keystore
     start /vendor/bin/hw/android.hardware.security.keymint-service

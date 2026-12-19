@@ -163,6 +163,9 @@ fi
                 else
                     echo ro.hw_timeout_multiplier=4
                 fi
+                # Use the emulator lock screen default on the fresh tmpfs
+                # user. There is no physical power button or saved credential.
+                if [ "$trace" = --live ]; then echo ro.lockscreen.disable.default=true; fi
                 echo persist.wm.debug.shell_transit=false
             fi
         fi
@@ -223,8 +226,11 @@ elif [ -n "$probe" ]; then
     if [ -n "$apps" ]; then
         if [ "$trace" = --live ]; then
             # The desktop bounds startup and owns the lifetime of the VM.
-            /data/zygote --apps
-            exit $?
+            if ! /data/zygote --apps; then
+                tail -40 /data/boot-events >&2
+                exit 1
+            fi
+            exit 0
         fi
         limit=240
         if [ -n "$trace" ]; then limit=420; fi

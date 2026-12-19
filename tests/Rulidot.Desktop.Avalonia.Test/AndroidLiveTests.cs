@@ -24,7 +24,7 @@ public class AndroidLiveTests
     }
 
     [Fact]
-    public Task LauncherReceivesMouseAndHome()
+    public Task LauncherReceivesMouseAndKeys()
     {
         var dir = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_LIVE_TEST");
         Assert.SkipUnless(!string.IsNullOrEmpty(dir), "Run samples/Rulidot.Samples.Android/run.sh --api34 --live-test");
@@ -50,7 +50,30 @@ public class AndroidLiveTests
                 uint rgb = Pixel(x, y);
                 return rgb >> 16 is > 45 and < 135 && (rgb & 255) > 210 && ((rgb >> 8) & 255) is > 100 and < 190;
             }
+            // Sample the blue image and camera icons on the pinned SDK workspace.
             bool Launcher() => Blue(196, 920) && Blue(624, 1140);
+            // Light list, search field and the Network & internet icon.
+            bool Settings() => (Pixel(36, 640) >> 16) > 225 && (Pixel(680, 850) >> 16) > 225 &&
+                (Pixel(502, 342) >> 16) > 245 && (Pixel(64, 468) >> 16) < 165;
+            PixelPoint? FindSettings()
+            {
+                // The keyboard shortcut can appear late, moving Settings to
+                // the next row. Locate the white gear on its slate tile.
+                static bool Slate(uint rgb) => rgb >> 16 is > 60 and < 90 &&
+                    ((rgb >> 8) & 255) is > 78 and < 110 && (rgb & 255) is > 130 and < 165;
+                if ((Pixel(60, 992) >> 16) < 185) return null;
+                foreach (var p in new[] { new PixelPoint(80, 560), new PixelPoint(638, 380) })
+                    if (Slate(Pixel(p.X - 26, p.Y - 26)) && Slate(Pixel(p.X + 26, p.Y + 26)) &&
+                        Pixel(p.X, p.Y) >> 16 > 220)
+                        return p;
+                return null;
+            }
+            void Click(int x, int y, MouseButton button = MouseButton.Left)
+            {
+                var p = At(x, y);
+                window.MouseDown(p, button);
+                window.MouseUp(p, button);
+            }
             void Capture(string name)
             {
                 using var frame = window.CaptureRenderedFrame();
@@ -63,9 +86,14 @@ public class AndroidLiveTests
                 var end = clock.Elapsed + TimeSpan.FromSeconds(seconds);
                 for (;;)
                 {
-                    Desk.Pump();
                     if (window.Failure != null) throw window.Failure;
-                    if (window.Frames > 0 && condition()) { Capture(name); return; }
+                    if (window.Frames > 0)
+                    {
+                        // Guest event logs and the Avalonia render tick can both
+                        // arrive after the last frame of a static screen.
+                        Desk.Pump();
+                        if (condition()) { Capture(name); return; }
+                    }
                     if (clock.Elapsed >= end) Assert.Fail($"Timeout waiting for {name}");
                     await Task.Delay(100, timeout.Token);
                 }
@@ -73,18 +101,53 @@ public class AndroidLiveTests
             try
             {
                 await Wait("home", Launcher, 480);
-                var tap = At(220, 945);
-                window.MouseDown(tap, MouseButton.Left);
-                window.MouseUp(tap, MouseButton.Left);
+                Click(220, 945);
                 await Wait("gallery", () => Blue(268, 552) && Pixel(60, 300) == 0, 75);
                 Assert.Contains(events, s => s.Contains("Android input 0 220 945"));
                 Assert.Contains(events, s => s.Contains("Android input 1 220 945"));
+                int beforeHome = events.Count;
                 window.KeyPressQwerty(PhysicalKey.Home, RawInputModifiers.None);
                 window.KeyReleaseQwerty(PhysicalKey.Home, RawInputModifiers.None);
-                await Wait("return", Launcher, 105);
-                Assert.Contains(events, s => s.Contains("Android input KEY 3"));
+                await Wait("return", () => Launcher() && events.Skip(beforeHome).Any(s =>
+                    s.Contains("ActivityTaskManager START") && s.Contains("android.intent.category.HOME") &&
+                    s.Contains("com.android.launcher3")), 105);
+                Assert.Contains("Android input KEY 3", events);
+                Assert.DoesNotContain(events, s => s.Contains("Not going home"));
                 Assert.Contains(events, s => s.Contains("ActivityTaskManager START") &&
                     s.Contains("com.android.gallery3d/.app.GalleryActivity") && s.Contains("result code=0"));
+                // Allow the animation to finish accepting input after returning home.
+                await Task.Delay(1500, timeout.Token);
+                var start = At(360, 1080);
+                window.MouseDown(start, MouseButton.Left);
+                for (int i = 1; i <= 12; i++)
+                {
+                    await Task.Delay(40, timeout.Token);
+                    window.MouseMove(At(360, 1080 - i * 70));
+                }
+                window.MouseUp(At(360, 240), MouseButton.Left);
+                await Wait("drawer", () => FindSettings() != null, 120);
+                Assert.Contains("Android input 0 360 1080", events);
+                Assert.Contains("Android input 1 360 240", events);
+                // The Settings app used to terminate on the missing USB
+                // service when launched after the user had unlocked.
+                await Task.Delay(1200, timeout.Token);
+                Desk.Pump();
+                var settings = FindSettings();
+                Assert.NotNull(settings);
+                int beforeSettings = events.Count;
+                Click(settings.Value.X, settings.Value.Y);
+                // The launcher uses the Settings alias. A direct SETTINGS
+                // intent can be reported with the homepage class instead.
+                await Wait("settings", () => Settings() && events.Skip(beforeSettings).Any(s =>
+                    s.Contains("Displayed com.android.settings/.Settings ") ||
+                    s.Contains("Displayed com.android.settings/.homepage.SettingsHomepageActivity ")), 90);
+                await Task.Delay(5000, timeout.Token);
+                Desk.Pump();
+                Assert.True(Settings());
+                Assert.DoesNotContain(events, s => s.Contains("UsbManager.getPorts"));
+                Click(360, 240, MouseButton.Right);
+                await Wait("back", () => Launcher() || FindSettings() != null, 90);
+                Assert.Contains("Android input KEY 4", events);
             }
             catch
             {

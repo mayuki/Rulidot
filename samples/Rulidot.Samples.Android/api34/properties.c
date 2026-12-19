@@ -95,6 +95,8 @@ static int put(const char *key, const char *value)
         if (*p) p++;
     }
     if (node->property) {
+        // DevicePolicyManager publishes ownership once for the fresh user.
+        if (!strcmp(key, "ro.organization_owned")) return -1;
         update((void *)(area->data + node->property), value);
     } else {
         uint32_t offset = allocate(sizeof(struct property) + strlen(key) + 1);
@@ -136,9 +138,9 @@ static int permitted(uid_t uid, const char *key)
         "persist.sys.country", "persist.sys.localevar", "debug.tracing.battery_status", "debug.tracing.device_state",
         "debug.tracing.battery_stats.charging", "debug.tracing.plug_type",
         "debug.tracing.battery_stats.running", "debug.tracing.battery_stats.plugged",
-        "sys.retaildemo.enabled",
+        "sys.retaildemo.enabled", "persist.sys.device_provisioned", "ro.organization_owned",
         "debug.tracing.battery_stats.wake_lock", "debug.tracing.battery_stats.brightness",
-        "debug.tracing.battery_stats.screen", "debug.tracing.screen_brightness",
+        "debug.tracing.battery_stats.screen", "debug.tracing.screen_brightness", "debug.tracing.screen_state",
         "debug.force_rtl", "persist.sys.lmk.reportkills", "persist.sys.displayinset.top",
         // Binder cache entries from API 34 plat_property_contexts.
         "cache_key.app_inactive", "cache_key.volume_list", "cache_key.package_info",

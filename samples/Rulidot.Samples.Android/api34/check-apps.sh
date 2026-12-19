@@ -118,6 +118,28 @@ check_boot() {
     grep -Fqx 'SystemServiceManager Starting phase 1000' /data/boot-events
     "$dumpsys" input >/data/input-state
     grep -F 'DispatchEnabled: true' /data/input-state
+    test "$("$dumpsys" --pid usb)" = "$server"
+    echo "USB service registered in system_server"
+    if [ "$trace" = --live ]; then
+        # SdkSetup normally finishes the initial setup of this empty emulator.
+        # Without that step WindowManager ignores HOME and Recents. The boot
+        # flag and user unlock above must come from Android before this runs.
+        /system/bin/cmd settings put global device_provisioned 1
+        /system/bin/cmd settings put secure user_setup_complete 1
+        test "$(/system/bin/cmd settings get global device_provisioned)" = 1
+        test "$(/system/bin/cmd settings get secure user_setup_complete)" = 1
+        # Keep the virtual screen on during a long first boot. No power
+        # button is attached to this guest.
+        /system/bin/cmd settings put system screen_off_timeout 1800000
+        test "$(/system/bin/cmd lock_settings get-disabled)" = true
+        /system/bin/cmd input keyevent KEYCODE_WAKEUP
+        echo "Android emulator setup complete"
+        # The virtual display uses software composition on one emulated
+        # CPU. Avoid drawing a transition for every window change.
+        for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+            /system/bin/cmd settings put global "$scale" 0
+        done
+    fi
     if [ "$trace" = --boot ]; then
         cat /data/boot-events
         if grep -q 'FATAL EXCEPTION IN SYSTEM PROCESS' /data/boot-events; then return 1; fi

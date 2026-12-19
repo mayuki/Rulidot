@@ -6,6 +6,12 @@ prepare_offline() {
     cp -r /vendor/etc/permissions/. /data/features/
     {
         echo '<permissions>'
+        if [ -n "$trace" ]; then
+            # Start the framework USB service with the SDK's example HAL.
+            # The bus is empty. No host USB devices are passed through.
+            mkdir -p /dev/bus/usb
+            echo '<feature name="android.hardware.usb.host" />'
+        fi
         for feature in wifi wifi.direct wifi.aware wifi.rtt wifi.passpoint bluetooth bluetooth_le \
                        telephony telephony.gsm telephony.cdma ethernet lowpan fingerprint biometrics.face; do
             echo "<unavailable-feature name=\"android.hardware.$feature\" />"

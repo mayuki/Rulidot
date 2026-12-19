@@ -21,6 +21,10 @@ internal sealed class AndroidWindow : Window
     };
     private readonly TextBlock _label = new() { Foreground = Accent, Text = "Starting", FontSize = 13 };
     private readonly Border _loading;
+    private readonly ProgressBar _progress = new()
+    {
+        IsIndeterminate = true, Foreground = Accent, Height = 3, MaxWidth = 180
+    };
     private readonly Grid _navigation = new() { ColumnDefinitions = new("*,*,*"), IsEnabled = false };
     private readonly AndroidSession _session = new();
     private readonly CancellationTokenSource _stop = new();
@@ -67,11 +71,7 @@ internal sealed class AndroidWindow : Window
             Child = new StackPanel
             {
                 VerticalAlignment = VerticalAlignment.Center, Spacing = 18,
-                Children =
-                {
-                    _status,
-                    new ProgressBar { IsIndeterminate = true, Foreground = Accent, Height = 3, MaxWidth = 180 }
-                }
+                Children = { _status, _progress }
             }
         };
         panel.Children.Add(_loading);
@@ -154,20 +154,17 @@ internal sealed class AndroidWindow : Window
         {
             await Task.Run(() => _session.RunAsync(PresentAsync, _stop.Token));
         }
-        catch (Exception ex) when (!_stop.IsCancellationRequested)
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+        catch (Exception ex)
         {
             Failure = ex;
             Console.Error.WriteLine(ex);
             _status.Text = ex is OperationCanceledException ? "Android startup timed out" : ex.Message;
-            _loading.Child = _status.Parent == null ? _status : new TextBlock
-            {
-                Text = _status.Text, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center
-            };
+            _progress.IsVisible = false;
             _loading.IsVisible = true;
             _navigation.IsEnabled = false;
             _label.Text = "Stopped";
         }
-        catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
     }
 
     private async Task PresentAsync(ShmExport frame) =>
@@ -213,14 +210,14 @@ internal sealed class AndroidWindow : Window
 
     private void Press(object? sender, PointerPressedEventArgs e)
     {
-        if (_pointer != null || !_navigation.IsEnabled) return;
+        if (_pointer != null || !_navigation.IsEnabled ||
+            MapPoint(e.GetPosition(ScreenImage), ScreenImage.Bounds.Size, false) is not { } p) return;
         if (e.GetCurrentPoint(ScreenImage).Properties.IsRightButtonPressed)
         {
             _session.Send("KEY 4");
             return;
         }
-        if (!e.GetCurrentPoint(ScreenImage).Properties.IsLeftButtonPressed ||
-            MapPoint(e.GetPosition(ScreenImage), ScreenImage.Bounds.Size, false) is not { } p) return;
+        if (!e.GetCurrentPoint(ScreenImage).Properties.IsLeftButtonPressed) return;
         ScreenImage.Focus();
         _pointer = e.Pointer;
         e.Pointer.Capture(ScreenImage);
@@ -240,7 +237,9 @@ internal sealed class AndroidWindow : Window
     {
         if (e.Pointer != _pointer) return;
         _pointer = null;
-        Touch(1, MapPoint(e.GetPosition(ScreenImage), ScreenImage.Bounds.Size, true) ?? _last);
+        var end = MapPoint(e.GetPosition(ScreenImage), ScreenImage.Bounds.Size, true) ?? _last;
+        if (end != _last) Touch(2, end);
+        Touch(1, end);
         e.Pointer.Capture(null);
         e.Handled = true;
     }
@@ -251,7 +250,7 @@ internal sealed class AndroidWindow : Window
         if (e.Handled || !_navigation.IsEnabled || e.KeyModifiers != KeyModifiers.None) return;
         int code = e.Key switch
         {
-            Key.Escape => 4, Key.Home => 3, Key.F3 => 187,
+            Key.Escape => 4, Key.Home => 3, Key.F2 => 224, Key.F3 => 187,
             Key.Up => 19, Key.Down => 20, Key.Left => 21, Key.Right => 22,
             Key.Enter => 66, Key.Back => 67, Key.Space => 62, Key.Tab => 61,
             >= Key.A and <= Key.Z => 29 + (e.Key - Key.A),

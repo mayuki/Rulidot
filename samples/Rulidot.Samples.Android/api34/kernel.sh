@@ -5,7 +5,13 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 sample="$PWD/samples/Rulidot.Samples.Android/api34"
 out="$PWD/artifacts/android/kernel"
-[[ -f "$out/unkernel.wasm" ]] || { echo "Run eng/build-kernel.sh --binder first" >&2; exit 1; }
+# Re-saving after changing the .NET compiler or CPU does not require a
+# Linux build. Preserve a developer's explicitly rebuilt local kernel.
+if [[ ! -f "$out/unkernel.wasm" ]]; then
+    (cd kernel/android && sha256sum -c SHA256SUMS)
+    mkdir -p "$out"
+    cp kernel/android/unkernel.wasm "$out/"
+fi
 cpu="$PWD/artifacts/android/api34-cpu"
 mkdir -p "$cpu"
 cp kernel/cpu/*.{cs,csproj} "$cpu/"

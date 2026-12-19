@@ -1,14 +1,34 @@
-# Android on Rulidot — ART and Canvas prototype
+# Android on Rulidot
+
+The [Android 14 live desktop](api34/README.md#live-desktop) starts Launcher3 in a disposable,
+offline Rulidot VM. An Avalonia window shows the Android display and sends touch and keyboard
+events to the guest. The sample uses the Binder-enabled kernel and matching CPU in
+[`kernel/android`](../../kernel/android/). No Linux build is required.
+
+Follow the [image and guest setup instructions](api34/README.md#run), including the
+[Waydroid graphics files](api34/README.md#capture-the-android-14-display), then run
+
+```bash
+samples/Rulidot.Samples.Android/run.sh --api34 --live
+```
+
+Use only trusted test images. The guest runs with permissive SELinux and partial hardware
+services. Its data is discarded when the window closes.
+
+## Canvas demo
 
 Run a standalone DEX program with the [Android 14](api34/README.md) or Android 6.0 AOSP arm64 system image. Click **Switch to night** in the Android window, then **Switch to day**. Android's software Canvas draws the landscape, Roboto text and a framework drawable. The label reads the Android version and ABI from the image and the ART version from the running VM.
 
-The desktop experiment boots Debian under Rulidot for its Wayland relay. A separate Binder test boots the base initramfs and runs Android’s servicemanager and two Java processes. The Android 14 sample also starts Zygote and system_server. Its optional headless `--framework` test queries PackageManager and verifies a two-layer screenshot from SurfaceFlinger. The `--offline` variant starts more framework services, checks ConnectivityService with no available networks and asks PackageManager for home activities. The desktop runs without Android init, SurfaceFlinger or a launcher. The API 34 `--apps` and `--settings` probes run preinstalled system APKs in the headless guest. Third-party APK installation and booting the home screen remain unsupported.
+The Canvas demo uses Debian for the Wayland relay. A separate Binder test boots the
+base initramfs and runs Android’s servicemanager and two Java processes. The
+[API 34 probes](api34/README.md#run) also exercise Zygote, system_server,
+PackageManager, SurfaceFlinger and preinstalled system APKs.
 
 ![Day view captured from the Avalonia window](../../docs/images/android-canvas.png)
 
 ## Android 14 (API 34)
 
-See the [API 34 guide](api34/README.md) for the Binder kernel, the required CPU build and the `--api34` option.
+See the [API 34 guide](api34/README.md) for the Binder kernel, the included CPU and the `--api34` option.
 
 ![Android 14 captured from Avalonia](../../docs/images/android14-canvas.png)
 

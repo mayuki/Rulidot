@@ -28,10 +28,12 @@ sdkmanager "platforms;android-23" "build-tools;30.0.3"
 samples/Rulidot.Samples.Android/build.sh
 ```
 
-Only for kernel development, install the [kernel prerequisites](../../../kernel/SOURCE.md) and GNU patch, then use
+Only for changes to Linux itself, install the [kernel prerequisites](../../../kernel/SOURCE.md) and run
+`eng/build-kernel.sh --binder`. To refresh the saved assembly after changing the kernel,
+CPU or Rulidot.Runtime, install GNU patch and run the commands below. The script uses a
+local kernel in `artifacts/android/kernel/` if present. Otherwise it copies the checked-in Wasm.
 
 ```bash
-eng/build-kernel.sh --binder
 samples/Rulidot.Samples.Android/api34/kernel.sh
 export RULIDOT_KERNEL="$PWD/artifacts/android/kernel/unkernel.wasm"
 ```
@@ -59,11 +61,13 @@ demo=samples/Rulidot.Samples.Android/run.sh
 | `--boot` | Check boot phase 1000, system_server’s boot property, unlocked user 0, live WindowManager and enabled input dispatch. |
 | `--boot-trace` | Start the emulator GNSS service and check Android boot, user unlock and the foreground home activity. |
 | `--live` | Open an Avalonia window on the Android display. |
-| `--live-test` | Send a mouse click and a Home key to Launcher3 and check rendered frames through Avalonia Headless. |
+| `--live-test` | Check the home screen, Gallery launch, Home key, app drawer, Settings and Back in Avalonia Headless. |
 | `--test` | Headless Avalonia checks the reported API, title, size, day pixel, click, night pixel and clean exit. Frames are in `artifacts/android/screenshots/`. |
 | Interactive | The Android Canvas draws a landscape, text and framework icon. Click the switch to alternate between day and night. |
 
 ## Live desktop
+
+<img src="../../../docs/images/android14-live.png" width="360" alt="Android 14 app drawer in the Avalonia window after a swipe">
 
 Set the SDK and Waydroid paths as in [Capture the Android 14 display](#capture-the-android-14-display).
 With the guest files prepared, run one of the following from the repository root.
@@ -86,8 +90,10 @@ needed in the guest.
   Backspace and arrow keys map to Android key codes, without a host IME or clipboard.
 * The headless test drives the same window using Avalonia mouse and key events.
   It looks for the launcher's icons, clicks Gallery, checks for its splash screen and
-  the activity start event, presses Home and checks the icons again. It never responds
-  to permission dialogs. Rendered windows are saved under
+  the activity start event, presses Home and requires a new HOME activity event.
+  A drag then opens the app drawer. The test clicks Settings, checks its foreground
+  UI and sends Back with the right mouse button. It never responds to permission dialogs.
+  Rendered windows are saved under
   `artifacts/android/screenshots/live-test.XXXXXX/`.
 
 [LiveDisplay.java](LiveDisplay.java) runs under Android's app_process. A non-secure SurfaceControl
@@ -97,6 +103,15 @@ pins that file with kwshm. A message on stdout tells Avalonia to update the bitm
 the host sends a credit on stdin so the guest can reuse the frame. This avoids launching
 screencap or encoding PNGs in the display loop. Input goes through InputManagerGlobal.
 The protocol uses private APIs of this exact SDK build. The Canvas demo still uses Wayland.
+
+The boot probes and live mode enable Android's USB host service with the SDK example
+USB HAL and an empty bus. No host device is connected. This allows Settings to query
+the port list after unlocking. The live session alone also finishes the two emulator
+setup settings of the initial user after Android reports boot completion and unlock.
+The SDK setup APK would normally do this. WindowManager ignores Home until that
+step. The guest starts without a lock screen and uses a 30-minute screen timeout.
+Press F2 to wake it after inactivity. Window animations are disabled to reduce
+the work on the software CPU. These settings are lost at shutdown.
 
 ### Short development cycle
 
@@ -109,6 +124,13 @@ sample=samples/Rulidot.Samples.Android
 "$sample/build.sh" --scripts  # shell files only, no SDK or compiler
 "$sample/build.sh" --dex      # Java only, needs JDK and Android SDK tools
 RULIDOT_ANDROID_NO_BUILD=1 "$sample/run.sh" --api34 --live
+```
+
+The small property test can also run on Linux without booting a guest.
+
+```bash
+cc -Wall -Wextra -Werror "$sample/api34/tests/properties.c" -o artifacts/android/check-properties
+artifacts/android/check-properties
 ```
 
 Use the full `build.sh` after changing C code. The image and bundled kernel checks
@@ -170,7 +192,7 @@ Both app tests deliberately leave the emulator GNSS HAL stopped. This gives the 
 
 ### Boot trace
 
-Use the same API 34 and Waydroid images as for `--settings`. Both boot modes run the SDK GNSS service and the real Android low memory killer daemon (lmkd). The guest opens the init-style seqpacket socket with credential passing before running lmkd. Without that socket, priority updates take about three seconds each. Like the other test daemons, lmkd runs as guest root. The service is in the lmkd SELinux domain. These tests hide the SDK's SdkSetup APK with an empty bind mount just for the package scan. Its first-run HOME activity crashes on this image when it calls WifiManager.addNetwork without a Wi-Fi service. Android can instead select the normal Launcher3 HOME activity. This does not change any SDK file. They run the Android framework in the isolated base VM with a temporary data partition, software rendering, offline network stubs and permissive SELinux. A timeout of 420 seconds bounds the Zygote probe.
+Use the same API 34 and Waydroid images as for `--settings`. Both boot modes run the SDK GNSS service and the real Android low memory killer daemon (lmkd). The guest opens the init-style seqpacket socket with credential passing before running lmkd. Without that socket, priority updates take about three seconds each. Like the other test daemons, lmkd runs as guest root. The service is in the lmkd SELinux domain. These tests hide the SDK's SdkSetup APK with an empty bind mount just for the package scan. Its first-run HOME activity crashes on this image when it calls WifiManager.addNetwork without a Wi-Fi service. Android can instead select the normal Launcher3 HOME activity. This does not change any SDK file. They run the Android framework in the isolated base VM with a temporary data partition, software rendering, offline network stubs and permissive SELinux. A timeout of 420 seconds bounds the Zygote probe in these two modes.
 
 ```bash
 samples/Rulidot.Samples.Android/run.sh --api34 --boot
@@ -183,7 +205,7 @@ The longer diagnostic waits for Launcher3's QuickstepLauncher to be the foregrou
 
 <img src="../../../docs/images/android14-home.png" width="360" alt="Android 14 Launcher3 with Gallery on the offline Rulidot guest">
 
-The image above is a screencap from an offline diagnostic run. During startup the first frame can contain only the wallpaper, even when the launcher has focus. The test is timing sensitive. Earlier runs saw Launcher3 stop responding and restart. DeviceLockController can terminate in the background. Settings can crash on a missing USB service after the full user startup. The separate `--settings` probe captures it earlier. No personal data should be used here.
+The image above is a screencap from an offline diagnostic run. During startup the first frame can contain only the wallpaper, even when the launcher has focus. The test is timing sensitive. Earlier runs saw Launcher3 stop responding and restart. DeviceLockController can terminate in the background. The separate `--settings` probe still captures Settings earlier, before the user has finished unlocking. No personal data should be used here.
 
 ## How the sample boots
 

@@ -62,17 +62,27 @@ internal sealed class AndroidSession
 
         async Task ReadAsync(Stream pipe, bool display)
         {
+            bool firstFrame = true;
             using var reader = new StreamReader(pipe);
             while (await reader.ReadLineAsync(token) is { } line)
             {
                 if (display && line == "RULIDOT_FRAME")
                 {
-                    session.CancelAfter(Timeout.InfiniteTimeSpan);
+                    if (firstFrame)
+                    {
+                        session.CancelAfter(Timeout.InfiniteTimeSpan);
+                        firstFrame = false;
+                    }
                     // Do not return the buffer until the UI has copied it.
                     await present(frame);
                     Send("NEXT");
                 }
-                else Report(line);
+                else
+                {
+                    Report(line);
+                    if (line.StartsWith("AndroidRuntime *** FATAL EXCEPTION IN SYSTEM PROCESS:", StringComparison.Ordinal))
+                        throw new IOException("Android system_server stopped. See the guest log for details.");
+                }
             }
         }
 
