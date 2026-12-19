@@ -14,3 +14,4 @@ for r in 1 2; do
   wanted awk && $BT ${p}awk sh -c 'seq 1 900000 | awk "{s+=\$1} END {print s}"'
   wanted gzip && $BT ${p}gzip sh -c 'seq 1 600000 | gzip -c | wc -c'
 done
+exit 0

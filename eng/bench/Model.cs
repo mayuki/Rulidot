@@ -102,6 +102,17 @@ public sealed record SubjectSpec
     public string? Checkout { get; init; }
     /// <summary>The mode shown beside the implementation in a chart (interpreter, JIT, ...).</summary>
     public string? Mode { get; init; }
+    /// <summary>Left out with a warning, not an error, where it cannot be made (an executable that is not there).</summary>
+    public bool Optional { get; init; }
+
+    /// <summary>$VAR and ${VAR} in Build and Checkout (an unset variable makes the subject one that cannot be made).</summary>
+    public SubjectSpec Expanded() => this with { Build = Expand(Build), Checkout = Checkout is null ? null : Expand(Checkout) };
+
+    static string Expand(string s) => System.Text.RegularExpressions.Regex.Replace(s, @"\$\{(\w+)\}|\$(\w+)", m =>
+    {
+        string name = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+        return Environment.GetEnvironmentVariable(name) is { Length: > 0 } v ? v : throw new BenchException($"{name} is not set");
+    });
 }
 
 public sealed record SubjectsFile

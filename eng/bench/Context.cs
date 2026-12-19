@@ -22,6 +22,9 @@ public sealed record Options
     public string? Baseline { get; init; }
     public double TimeoutScale { get; init; } = 1;
     public bool Force { get; init; }
+    /// <summary>check's exit status: any (a time or an exact value worse, or a digest changed), exact (an exact value or a
+    /// digest: what a shared CI runner can tell), none.</summary>
+    public string FailOn { get; init; } = "any";
 }
 
 /// <summary>What every part of a run shares.</summary>

@@ -103,12 +103,15 @@ public static class Builds
         if (!File.Exists(project) || !OperatingSystem.IsLinux()) return null;
         string marker = Path.Combine(checkout, "artifacts", "bench", ".built-a64x");
         bool fixedCommit = checkout.StartsWith(context.Repo.Builds, StringComparison.Ordinal);
-        if (!context.Options.NoBuild && !(fixedCommit && File.Exists(marker)))
+        string bin = Path.Combine(checkout, "eng", "a64x", "bin", "Release");
+        string? Built() => Directory.Exists(bin) ? Directory.GetFiles(bin, "a64x.dll", SearchOption.AllDirectories).FirstOrDefault() : null;
+        // (built even with --no-build when it has never been)
+        if ((!context.Options.NoBuild && !(fixedCommit && File.Exists(marker))) || Built() is null)
         {
             await DotnetAsync(context, checkout, cancel, "build", project, "-c", "Release");
             if (fixedCommit) { Directory.CreateDirectory(Path.GetDirectoryName(marker)!); File.WriteAllText(marker, ""); }
         }
-        return Directory.GetFiles(Path.Combine(checkout, "eng", "a64x", "bin", "Release"), "a64x.dll", SearchOption.AllDirectories).FirstOrDefault();
+        return Built();
     }
 
     static string? FindBuilt(string binRelease, string exe)

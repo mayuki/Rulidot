@@ -156,10 +156,12 @@ public sealed class Runner(Context context, IReadOnlyList<Subject> subjects, IRe
                 }
             }
         }
-        catch (BenchException e)
+        catch (Exception e) when (e is not OperationCanceledException)
         {
-            results.Add(new Sample { Subject = s.Id, Workload = w.Id, Revision = w.Revision, Step = "*", Round = round, Repeat = repeat, Error = e.Message });
-            context.Warn($"{w.Id} · {s.Id}: {e.Message}");
+            // (one run that fails is recorded as failed; the others go on)
+            string message = e is BenchException ? e.Message : e.ToString();
+            results.Add(new Sample { Subject = s.Id, Workload = w.Id, Revision = w.Revision, Step = "*", Round = round, Repeat = repeat, Error = message.Split('\n')[0] });
+            context.Warn($"{w.Id} · {s.Id}: {message}");
         }
         finally
         {

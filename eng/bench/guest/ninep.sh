@@ -10,3 +10,4 @@ $BT small sh -c "mkdir $W/s && i=0 && while [ \$i -lt 2000 ]; do echo \$i > $W/s
 $BT stat sh -c "ls -lR $W/s | wc -l"
 $BT tree sh -c "mkdir $W/tree && tar -C /usr -cf - . | tar -C $W/tree -xf - && find $W/tree | wc -l"
 $BT remove sh -c "rm -rf $W/big $W/s $W/tree"
+exit 0

@@ -65,6 +65,8 @@ static class Cli
           --baseline ID                 the subject the others are compared with (default the first)
           --no-build, --no-pull, --no-warmup
           --timeout-scale X             multiply every workload's timeout (slow hosts)
+          --fail-on any|exact|none      check's exit status 1: on a time or an exact value worse beyond the noise, or a
+                                        step that printed something else (any); on exact values and digests (exact)
           --out DIR                     the results directory (default artifacts/bench/results/TIME-HOST)
           -v, --verbose                 commands and what they print
         """;
@@ -78,6 +80,7 @@ static class Cli
         int? rounds = null;
         double scale = 1;
         bool noBuild = false, noPull = false, noWarmup = false, verbose = false, force = false;
+        string failOn = "any";
         List<string> workloads = [], subjects = [], engines = [];
         List<int> cpus = [];
         for (int i = 1; i < args.Length; i++)
@@ -103,6 +106,7 @@ static class Cli
                 case "--out": outDir = Next(); break;
                 case "--to": to = Next(); break;
                 case "--force": force = true; break;
+                case "--fail-on": failOn = Next(); if (failOn is not ("any" or "exact" or "none")) throw new BenchException("--fail-on any|exact|none"); break;
                 case "-v" or "--verbose": verbose = true; break;
                 default:
                     if (a.StartsWith('-')) throw new BenchException($"unknown option {a}\n\n{Usage}");
@@ -115,7 +119,7 @@ static class Cli
         {
             Command = command, Positional = positional, Tier = tier, Workloads = workloads, Rounds = rounds, SubjectsFile = subjectsFile,
             Subjects = subjects, Base = baseRev, Engines = engines, CpusList = cpus, NoBuild = noBuild, NoPull = noPull,
-            NoWarmup = noWarmup, Verbose = verbose, Out = outDir, To = to, Baseline = baseline, TimeoutScale = scale, Force = force,
+            NoWarmup = noWarmup, Verbose = verbose, Out = outDir, To = to, Baseline = baseline, TimeoutScale = scale, Force = force, FailOn = failOn,
         };
     }
 }
@@ -169,11 +173,20 @@ static class Commands
         var duplicate = specs.GroupBy(s => s.Id).FirstOrDefault(g => g.Count() > 1);
         if (duplicate is not null) throw new BenchException($"two subjects are {duplicate.Key}");
         var subjects = new List<Subject>();
-        foreach (var spec in specs)
+        foreach (var given in specs)
         {
-            context.Log($"preparing {spec.Id} ({spec.Implementation}, {spec.Build}, {spec.Engine})");
-            subjects.Add(await Drivers.For(spec.Implementation).PrepareAsync(spec, context, cancel));
+            try
+            {
+                var spec = given.Expanded();
+                context.Log($"preparing {spec.Id} ({spec.Implementation}, {spec.Build}, {spec.Engine})");
+                subjects.Add(await Drivers.For(spec.Implementation).PrepareAsync(spec, context, cancel));
+            }
+            catch (BenchException e) when (given.Optional)
+            {
+                context.Warn($"{given.Id} left out: {e.Message}");
+            }
         }
+        if (subjects.Count == 0) throw new BenchException("no subjects");
         return subjects;
     }
 
@@ -258,9 +271,12 @@ static class Commands
         Console.WriteLine();
         Console.WriteLine(title + markdown);
         context.Log($"results: {dir}");
-        // check: a step slower beyond its threshold and the noise fails it (a git hook can use that)
-        bool worse = report.Changes.Any(c => c.Marked && c.Worse && c.Subject != baseline);
-        return o.Command == "check" && (worse || report.DigestChanges.Count > 0) ? 1 : 0;
+        // check: a step slower beyond its threshold and the noise fails it (a git hook can use that); --fail-on exact
+        // counts only the exact values and the digests, which a shared CI runner can tell
+        bool worse = report.Changes.Any(c => c.Marked && c.Worse && c.Subject != baseline && (o.FailOn == "any" || c.Exact));
+        bool failed = o.FailOn != "none" && (worse || report.DigestChanges.Count > 0);
+        if (Environment.GetEnvironmentVariable("GITHUB_STEP_SUMMARY") is { Length: > 0 } summary) File.AppendAllText(summary, title + markdown);
+        return o.Command == "check" && failed ? 1 : 0;
     }
 
     static MetaSubject MetaOf(Subject s) => new(s.Id, s.Label, s.Spec.Implementation, s.Spec.Engine, s.Spec.Executable, s.Version, s.BuildDescription,

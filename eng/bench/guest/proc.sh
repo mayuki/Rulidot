@@ -7,9 +7,9 @@ if [ "${1:-alpine}" = debian ]; then
   bash /a64x/os/deb-loops.sh $n
 else
   n=1500; check && n=500
-  sh /a64x/os/shell-loops.sh $n
+  sh /a64x/os/shell-loops.sh $n | sed 's/^sh-//'
 fi | awk '$NF == "us/op" {
-  name = $1; sub(/^sh-/, "", name); v = $(NF-1)
+  name = $1; v = $(NF-1)
   if (name ~ /^perl/) { name = "perl"; v = v * 5 }   # (perl runs N/5 times: its line is to be taken five times)
   if (name == "true" && !seen++) name = "first.true"
   printf "@@ %s value=%s unit=us/op\n", name, v }'

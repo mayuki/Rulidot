@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 namespace Rulidot.Bench;
 
 /// <summary>A value compared between the baseline and another subject.</summary>
-public sealed record Change(string Workload, string Step, string Subject, double Ratio, bool Marked, bool Worse, string Why);
+public sealed record Change(string Workload, string Step, string Subject, double Ratio, bool Marked, bool Worse, bool Exact, string Why);
 
 /// <summary>The report of a run (a table, in Markdown), and its summary in the shape of docs/perf/benchmark.json.</summary>
 public sealed class Report(IReadOnlyList<Sample> samples, IReadOnlyList<Workload> workloads, IReadOnlyList<MetaSubject> subjects, string baseline)
@@ -122,10 +122,11 @@ public sealed class Report(IReadOnlyList<Sample> samples, IReadOnlyList<Workload
         double threshold = spec?.Threshold ?? (exact ? 0.002 : w?.Threshold ?? 0.05);
         double noise = exact ? 0 : 2 * Math.Max(a.Spread, b.Spread);
         double change = Math.Abs(ratio - 1);
-        bool marked = change > threshold && change > noise;
+        // (a time is marked only where both sides have three runs or more: fewer say nothing of the noise)
+        bool marked = change > threshold && change > noise && (exact || (a.N >= 3 && b.N >= 3));
         bool worse = better == "lower" ? ratio > 1 : ratio < 1;
         string why = exact ? $"threshold {threshold:P1}" : $"threshold {threshold:P0}, noise {noise:P0}";
-        Changes.Add(new Change(w?.Id ?? "", step, a.Subject, ratio, marked, worse, why));
+        Changes.Add(new Change(w?.Id ?? "", step, a.Subject, ratio, marked, worse, exact, why));
         string mark = marked ? (worse ? " ▼" : " ▲") : "";
         return $"×{ratio:F3}{mark}";
     }
