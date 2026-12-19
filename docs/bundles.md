@@ -553,6 +553,10 @@ Templates off (the default) and on, with the Native AOT `rulic` of the change th
 | `nginx.exe` to its first `HTTP/1.1 200` | 253 ms (238 to 289) | 156 ms (144 to 202) | 11 runs |
 | What stays in the cache after a run | nothing (`bundles/runs/` empty) | 2 files, some 34 MB | |
 
+After main's changes to a container's start were merged (JSON without the serializer, no OpenSSL, the compiler left
+out of the executable, the agent kept running in a template; `-p:PublishAot=true`, 51.5 MB), `busybox.exe true`,
+15 runs in turns: 131.1 ms (128 to 137) booted, 42.4 ms (39 to 47) with `--templates`.
+
 By hand: arguments, exit codes and standard input (`echo piped | busybox.exe wc -c`); a terminal when there is one
 (`script` gave `/dev/pts/0`, `24 80`, `TERM=xterm`) and none when standard input is not; `--rulidot -p ... --` and
 `RULIDOT_BUNDLE_OPTIONS="-e GREETING='hi there' -m 512m"`; `-P` with port 80 taken on the host (`web: port 80 is at
