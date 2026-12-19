@@ -1,0 +1,77 @@
+# Android on Rulidot — ART and Canvas prototype
+
+Run a standalone DEX program with the [Android 14](api34/README.md) or Android 6.0 AOSP arm64 system image. Click **Switch to night** in the Android window, then **Switch to day**. Android's software Canvas draws the landscape, Roboto text and a framework drawable. The label reads the Android version and ABI from the image and the ART version from the running VM.
+
+The desktop experiment boots Debian under Rulidot for its Wayland relay. A separate Binder test boots the base initramfs and runs Android’s servicemanager and two Java processes. The Android 14 sample also starts Zygote and system_server. Its optional headless `--framework` test queries PackageManager and verifies a two-layer screenshot from SurfaceFlinger. The `--offline` variant starts more framework services, checks ConnectivityService with no available networks and asks PackageManager for home activities. The desktop runs without Android init, SurfaceFlinger or a launcher. The API 34 `--apps` and `--settings` probes run preinstalled system APKs in the headless guest. Third-party APK installation and booting the home screen remain unsupported.
+
+![Day view captured from the Avalonia window](../../docs/images/android-canvas.png)
+
+## Android 14 (API 34)
+
+See the [API 34 guide](api34/README.md) for the Binder kernel, the required CPU build and the `--api34` option.
+
+![Android 14 captured from Avalonia](../../docs/images/android14-canvas.png)
+
+## Android 6.0 (API 23)
+
+Use Bash, .NET 10 SDK, JDK 17 or 21, Zig 0.13.0 and the Android SDK command-line tools. Set `ANDROID_HOME` to the SDK root and put `sdkmanager`, `java`, `zig` and `dotnet` on PATH. Tested on Linux x64. From the repository root, install the SDK packages under their applicable terms and run the sample.
+
+```bash
+sdkmanager "system-images;android-23;default;arm64-v8a" "platforms;android-23" "build-tools;30.0.3"
+samples/Rulidot.Samples.Android/build.sh
+samples/Rulidot.Samples.Android/run.sh
+```
+
+If you already have the prebuilt guest files, place `bridge.so`, `classes.dex`, `guest.sh` and `binder-test.sh` in `artifacts/android/demo/` at the repository root. You only need the system image and .NET SDK to run them. Skip `build.sh`.
+
+The tested image is **API 23, default, arm64-v8a, revision 7** (build 8690019). The sample uses private interfaces specific to this image. Set `RULIDOT_ANDROID_IMAGE_DIR` to the absolute directory containing the raw ext4 `system.img` to override the SDK path. Only use a trusted image. The sample runs as guest root and the desktop guest has networking. Both that directory and `artifacts/android/demo` are shared read-only with the guest, including all files in them.
+
+The desktop fetches Rulidot's Debian image on first use and uses a separate `artifacts/android/debian-data.img`. The Android data directory is temporary. Close the Android window to exit the DEX program and close the desktop launcher to shut down the guest.
+
+## Run the Binder IPC test
+
+After building the guest files above, build the experimental single-CPU kernel on Linux with the [kernel prerequisites](../../kernel/SOURCE.md). Skip the kernel build if the prebuilt Binder bundle is already in `artifacts/android/kernel/unkernel.wasm`.
+
+```bash
+eng/build-kernel.sh --binder
+samples/Rulidot.Samples.Android/run.sh --binder
+```
+
+The [opt-in patch](../../kernel/patches/android/0013-kernel-android-binder.patch) enables the in-kernel C Binder driver and two static devices, `/dev/binder` and `/dev/hwbinder`. The build uses `artifacts/android/kernel-build`, leaves the release kernel and manifest unchanged and needs no C# device emulation. The CLI can compile the Wasm bundle on startup. Set `RULIDOT_KERNEL` to select a different bundle.
+
+The test uses a fresh 1536 MiB guest with networking disabled. It mounts `system.img` read-only as an ext4 disk, sets up bionic properties, reads `service_contexts` from the SDK ramdisk if present and starts the image's `/system/bin/servicemanager`. The services run as guest root, with no Android SELinux enforcement. The allocation shim for ART is still needed.
+
+[BinderDemo.java](BinderDemo.java) runs twice under the stock `app_process64`. One process registers `rulidot.echo`. The other looks it up, checks the interface, sends an integer and pipe FD, then verifies the incremented reply, both PIDs and the byte written to the pipe. A one-way call asks the server to exit. The client must receive its Binder death notification. [binder-test.sh](binder-test.sh) checks completion and propagates failure to the host. Expected output includes the following lines with varying PIDs and values.
+
+```text
+Found 1 services:
+0   rulidot.echo: [org.rulidot.IEcho]
+Binder RPC OK: client=130 server=94 request=1130 reply=1131 FD transfer OK
+Binder death notification OK
+```
+
+To launch the graphical demo with the same Binder kernel, set `RULIDOT_KERNEL` for the desktop command. This runs the Canvas program via `app_process64`. Add `--test` for headless verification.
+
+```bash
+RULIDOT_KERNEL="$PWD/artifacts/android/kernel/unkernel.wasm" samples/Rulidot.Samples.Android/run.sh
+```
+
+## Verify without a display
+
+After the build, run the Avalonia suite with the Android integration test enabled.
+
+```bash
+samples/Rulidot.Samples.Android/run.sh --test
+```
+
+The desktop test boots a real guest with a fresh data disk, waits for the Wayland window, checks its dimensions and a day pixel, injects a left click, checks the night pixel, then closes the window and checks the guest process exit status. The rendered frames are saved in `artifacts/android/screenshots/{day,night}.png`. Normal test runs skip this test unless both `RULIDOT_ANDROID_IMAGE_DIR` and `RULIDOT_ANDROID_DEMO_DIR` are set.
+
+## Android 6.0 desktop rendering
+
+1. [guest.sh](guest.sh) uses a private mount namespace to mount the system image read-only at `/system` through a loop device and a tmpfs at `/data`. It uses the boot class path from the image’s ramdisk. The default kernel runs `dalvikvm64`. With the Binder kernel it starts `servicemanager` and uses `app_process64` for the Canvas program.
+2. [bridge.c](bridge.c) maps ART's anonymous ashmem allocations to Linux memfd. It populates bionic's property area from `build.prop` and, only in the direct `dalvikvm64` path, calls `AndroidRuntime::startReg` to register the framework JNI methods. It provides no property service or ashmem pinning or purging.
+3. [AndroidDemo.java](AndroidDemo.java) draws into an Android Bitmap. [Wayland.java](Wayland.java) uses Android LocalSocket to create an xdg-shell window, passes a shared file descriptor for a wl_shm buffer, waits for buffer release before reuse and handles pointer clicks. The existing Debian wlandr relay, kwshm and Rulidot compositor carry frames and events to and from Avalonia.
+
+## Remaining work
+
+The Java Binder test uses two standalone processes. The [API 34 guest](api34/README.md#boot-trace) can also start the framework, reach boot phase 1000 and display Launcher3 offline. It uses guest scripts in place of Android init. Android security enforcement, complete device services and a live display path from SurfaceFlinger to the host remain open. The current desktop demo uses an app-specific Wayland client.

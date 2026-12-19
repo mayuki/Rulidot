@@ -1,0 +1,174 @@
+# Sourced after checking system_server's PID and UID. The outer Zygote
+# timeout also covers stalled framework calls.
+check_activity_service() {
+    package=$1
+    component=$2
+    pid=$(/system/bin/pidof "$package")
+    test "$pid" -gt 1
+    uid=$(sed -n "s/^package:$package uid://p" /data/packages-uids)
+    test "$uid" -ge 10000
+    grep -Eq "^Uid:[[:space:]]+$uid[[:space:]]+$uid[[:space:]]" "/proc/$pid/status"
+    grep -Eq "^PPid:[[:space:]]+$zygote$" "/proc/$pid/status"
+    "$dumpsys" activity services "$package" >"/data/$package.services"
+    grep -Fq "u0 $package/$component}" "/data/$package.services"
+    grep -F "app=ProcessRecord{" "/data/$package.services" | grep -Fq " $pid:$package/"
+    echo "Running APK: $package PID=$pid UID=$uid parent=$zygote service=$component"
+}
+
+check_apps() {
+    if [ -n "$trace" ]; then
+        check_boot
+        return
+    fi
+    # Phase 600 follows the initial permissions callback from the APK.
+    echo "Waiting for Android boot phase 600"
+    until grep -qx 'SystemServerTiming OnBootPhase_600' /data/boot-events; do
+        kill -0 "$server"
+        kill -0 "$zygote"
+        sleep 0.25
+    done
+    # Only a live window from SystemUI counts. Its drag target is normally
+    # hidden and by itself is not evidence of a visible launcher.
+    until "$dumpsys" window windows > /data/window-state &&
+        grep -Fq 'u0 ShellDropTarget}' /data/window-state; do
+        kill -0 "$server"
+        sleep 0.25
+    done
+    /system/bin/cmd package list packages -U >/data/packages-uids
+    check_activity_service com.android.systemui .wallpapers.ImageWallpaper
+    ui_pid=$pid
+    ui_uid=$uid
+    check_activity_service com.android.permissioncontroller .permission.service.PermissionControllerServiceImpl
+    permission_pid=$pid
+    test "$uid" != "$ui_uid"
+    grep -F "mOwnerUid=$ui_uid " /data/window-state | grep -Fq "package=com.android.systemui "
+    "$dumpsys" SurfaceFlinger --list >/data/layers
+    grep -F 'ShellDropTarget#' /data/layers
+    echo "WindowManager and SurfaceFlinger OK: SystemUI UID=$ui_uid"
+    cat /data/boot-events
+}
+
+# This is a separate test from the two Canvas layers. Start Settings during
+# the user-0 permissions callback, while ActivityManager can still dispatch
+# an activity before LocationManager blocks the main thread on the GPS HAL.
+check_settings() {
+    activity=com.android.settings/.homepage.SettingsHomepageActivity
+    echo "Waiting for PermissionController"
+    until /system/bin/pidof com.android.permissioncontroller >/dev/null; do
+        kill -0 "$server"
+        sleep 0.25
+    done
+    /system/bin/cmd activity start-activity --user 0 -a android.settings.SETTINGS
+    for attempt in $(seq 1 48); do
+        sleep 1
+        kill -0 "$server"
+        "$dumpsys" activity activities >/data/activities
+        if grep -F 'topResumedActivity=' /data/activities | grep -Fq "$activity" &&
+           grep -Fq 'reportedDrawn=true reportedVisible=true' /data/activities; then
+            break
+        fi
+    done
+    grep -F 'topResumedActivity=' /data/activities | grep -F "$activity"
+    grep -F 'reportedDrawn=true reportedVisible=true' /data/activities
+    settings_pid=$(/system/bin/pidof com.android.settings)
+    test "$settings_pid" -gt 1
+    grep -Eq "^PPid:[[:space:]]+$zygote$" "/proc/$settings_pid/status"
+    grep -Eq '^Uid:[[:space:]]+1000[[:space:]]+1000[[:space:]]' "/proc/$settings_pid/status"
+    echo "Settings APK PID=$settings_pid UID=1000 parent=$zygote"
+    "$dumpsys" SurfaceFlinger --list >/data/layers
+    grep -F 'com.android.settings/com.android.settings.homepage.SettingsHomepageActivity#' /data/layers
+    # Allow the window transition to settle. A solid black screencap of
+    # the virtual display is about 6 KiB. Verify frame content below.
+    for attempt in 1 2 3 4; do
+        sleep 1
+        /system/bin/screencap -p >/data/settings.png
+        if [ "$(wc -c </data/settings.png)" -gt 10000 ]; then break; fi
+    done
+    /system/bin/app_process64 -Xnorelocate $art_options /system/bin SurfaceDemo --settings
+    test "$(/system/bin/pidof com.android.settings)" = "$settings_pid"
+    test "$("$dumpsys" --pid window)" = "$server"
+    test "$("$getprop" sys.system_server.crash_java)" != 1
+    cp /data/settings.png /frames/settings.png
+    cat /data/boot-events
+}
+
+# The boot property can precede a user-storage failure. Check the writer,
+# the user state, and the live service owner before reporting success.
+check_boot() {
+    check_domain "$lmkd" lmkd
+    echo "Waiting for Android boot completion"
+    until [ "$("$getprop" sys.boot_completed)" = 1 ]; do
+        kill -0 "$server"
+        kill -0 "$zygote"
+        sleep 0.5
+    done
+    grep -Fx "Property set: pid=$server uid=1000 sys.boot_completed=1" /data/property.log
+    echo "Waiting for Android user 0 to unlock"
+    until "$dumpsys" user >/data/user-state &&
+            grep -Fq 'State: RUNNING_UNLOCKED' /data/user-state; do
+        kill -0 "$server"
+        kill -0 "$zygote"
+        sleep 0.5
+    done
+    grep -F 'State: RUNNING_UNLOCKED' /data/user-state
+    test "$("$dumpsys" --pid window)" = "$server"
+    test "$("$getprop" sys.system_server.crash_java)" != 1
+    echo "Android reported sys.boot_completed=1, user 0 unlocked"
+    kill -0 "$lmkd"
+    grep -Fqx 'SystemServiceManager Starting phase 1000' /data/boot-events
+    "$dumpsys" input >/data/input-state
+    grep -F 'DispatchEnabled: true' /data/input-state
+    if [ "$trace" = --boot ]; then
+        cat /data/boot-events
+        if grep -q 'FATAL EXCEPTION IN SYSTEM PROCESS' /data/boot-events; then return 1; fi
+        echo "Android 14 boot and user 0 checks passed"
+        return
+    fi
+    echo "Waiting for Launcher3"
+    launcher=com.android.launcher3/.uioverrides.QuickstepLauncher
+    window=com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher
+    # FallbackHome may still report a drawn window during the handoff.
+    # Match the launcher itself in both input focus and the layer list.
+    until "$dumpsys" input >/data/input-state &&
+            grep -A1 'FocusedWindows:' /data/input-state | grep -Fq "$window" &&
+            grep -F "$window" /data/input-state | grep -Fq "touchableRegion=[0,0][720,1280]" &&
+            "$dumpsys" activity activities >/data/activities &&
+            grep -F 'topResumedActivity=' /data/activities | grep -Fq "$launcher" &&
+            "$dumpsys" SurfaceFlinger --list >/data/layers &&
+            grep -Fq "$window#" /data/layers; do
+        kill -0 "$server"
+        sleep 1
+    done
+    grep -F 'topResumedActivity=' /data/activities | grep -F "$launcher"
+    grep -A1 'FocusedWindows:' /data/input-state | grep -F "$window"
+    grep -F "$window#" /data/layers
+    sleep 12
+    /system/bin/screencap -p >/data/boot.png
+    cp /data/boot.png /frames/boot.png
+    test "$("$dumpsys" --pid window)" = "$server"
+    cat /data/boot-events
+    if grep -q 'FATAL EXCEPTION IN SYSTEM PROCESS' /data/boot-events; then return 1; fi
+    echo "Launcher3 foreground and focus verified, display captured"
+    check_tap
+}
+
+# The pinned SDK's default workspace places Gallery at (220,945).
+# Leave any permission dialog untouched. Only a real activity launch counts.
+check_tap() {
+    echo "Injecting Android tap at 220 945"
+    /system/bin/cmd input tap 220 945
+    for attempt in $(seq 1 45); do
+        kill -0 "$server"
+        if grep -F 'ActivityTaskManager START u0' /data/boot-events | grep -Fq 'com.android.gallery3d/'; then
+            grep -F 'ActivityTaskManager START u0' /data/boot-events | grep -F 'com.android.gallery3d/'
+            sleep 8
+            /system/bin/screencap -p >/data/gallery.png
+            cp /data/gallery.png /frames/gallery.png
+            echo "Android tap launched Gallery"
+            return 0
+        fi
+        sleep 1
+    done
+    echo "No Gallery activity after tap" >&2
+    return 1
+}

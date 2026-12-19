@@ -1,0 +1,116 @@
+// Init normally opens these sockets before exec. Run a single primary
+// Zygote and check the real command protocol, entirely inside the base guest.
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static int inherited_socket(const char *name, int type)
+{
+    char env[64], value[16];
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "/dev/socket/%s", name);
+    // Match init. Both root and system_server (GID 1000) are clients.
+    int fd = socket(AF_UNIX, type, 0);
+    int pass = 1;
+    if (fd < 0 || (type == SOCK_SEQPACKET &&
+                   setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &pass, sizeof(pass))) ||
+        bind(fd, (void *)&addr, sizeof(addr)) ||
+        chown(addr.sun_path, type == SOCK_SEQPACKET ? 1000 : 0, 1000) || chmod(addr.sun_path, 0660) || listen(fd, 8)) {
+        perror(name);
+        exit(1);
+    }
+    snprintf(env, sizeof(env), "ANDROID_SOCKET_%s", name);
+    snprintf(value, sizeof(value), "%d", fd);
+    if (setenv(env, value, 1)) exit(1);
+    return fd;
+}
+
+static int query(int fd, const char *command, const char *expected)
+{
+    uint32_t length;
+    char response[64];
+    if (dprintf(fd, "1\n%s\n", command) < 0 ||
+        recv(fd, &length, sizeof(length), MSG_WAITALL) != sizeof(length)) return -1;
+    length = ntohl(length);
+    if (length != strlen(expected) || length > sizeof(response) ||
+        recv(fd, response, length, MSG_WAITALL) != length) return -1;
+    return memcmp(response, expected, length);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "--lmkd")) {
+        inherited_socket("lmkd", SOCK_SEQPACKET);
+        execl("/system/bin/lmkd", "lmkd", (char *)NULL);
+        perror("lmkd");
+        return 1;
+    }
+    int apps = argc == 2 && !strcmp(argv[1], "--apps");
+    int system_server = apps || (argc == 2 && !strcmp(argv[1], "--system-server"));
+    int server = inherited_socket("zygote", SOCK_STREAM);
+    int pool = inherited_socket("usap_pool_primary", SOCK_STREAM);
+    pid_t child = fork();
+    if (child < 0) return 1;
+    if (child == 0) {
+        // Keep the guest probe outside the Zygote group so we can stop
+        // the server and its parent before the property service exits.
+        if (setpgid(0, 0)) { perror("Zygote process group"); _exit(1); }
+        // Android init starts Zygote without the CLI's pipes. With full
+        // preloading the runtime retains a duplicate of a standard stream,
+        // and its descriptor check rejects FIFOs before the first fork.
+        if (apps && (!freopen("/dev/null", "r", stdin) ||
+                     !freopen("/dev/null", "w", stdout) ||
+                     !freopen("/dev/null", "w", stderr))) _exit(1);
+        unsetenv("CLASSPATH");
+        execl("/system/bin/app_process64", "app_process64", "-Xzygote", "-Xnorelocate",
+              "-Ximage:/system/framework/boot.art", "-Xnoimage-dex2oat",
+              "/system/bin", "--zygote", system_server ? "--start-system-server" : "--enable-lazy-preload",
+              system_server && !apps ? "--enable-lazy-preload" : NULL, (char *)NULL);
+        perror("exec Zygote");
+        _exit(1);
+    }
+    close(server);
+    close(pool);
+    signal(SIGPIPE, SIG_IGN);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un addr = { AF_UNIX, "/dev/socket/zygote" };
+    struct timeval timeout = { .tv_sec = 60 };
+    char pid[24];
+    snprintf(pid, sizeof(pid), "%d", child);
+    int ok = fd >= 0 && !setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout))
+        && !connect(fd, (void *)&addr, sizeof(addr))
+        && !query(fd, "--query-abi-list", "arm64-v8a")
+        && !query(fd, "--get-pid", pid);
+    close(fd);
+    if (ok) {
+        printf("Zygote socket OK: pid=%s abi=arm64-v8a\n", pid);
+        fflush(stdout);
+    }
+    if (ok && system_server) {
+        pid_t check = fork();
+        if (check == 0) {
+            signal(SIGPIPE, SIG_DFL);
+            execl("/bin/sh", "sh", "/demo/api34/check-services.sh", pid, (char *)NULL);
+            _exit(1);
+        }
+        int status;
+        ok = check > 0 && waitpid(check, &status, 0) == check &&
+             WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+    kill(-child, SIGKILL);
+    waitpid(child, NULL, 0);
+    if (!ok) {
+        fputs("Android startup probe failed\n", stderr);
+        return 1;
+    }
+    return 0;
+}

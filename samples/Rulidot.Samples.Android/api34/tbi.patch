@@ -1,0 +1,82 @@
+--- a/CpuEngine.cs
++++ b/CpuEngine.cs
+@@ -1763,5 +1763,5 @@
+                             // One page, and the guest may not access it so: a fault, which needs no interpreter.
+                             // (A group's range is checked by an instruction that makes such an access itself.)
+-                            FaultAddress = address;
++                            FaultAddress = DataAddress(address);
+                             FaultWrite = write;
+                             FaultExec = false;
+@@ -1882,7 +1882,7 @@
+         if (address + (ulong)size <= boundary || low >> 12 != address >> 12) return 0;
+         _pages.Accessing = true;
+-        byte* first = address >> 48 == 0 ? _pages.ResolveData(address >> 12, write) : null;
++        byte* first = DataAddress(address) >> 48 == 0 ? _pages.ResolveData(DataAddress(address) >> 12, write) : null;
+         _pages.Accessing = true;
+-        byte* second = boundary >> 48 == 0 ? _pages.ResolveData(boundary >> 12, write) : null;
++        byte* second = DataAddress(boundary) >> 48 == 0 ? _pages.ResolveData(DataAddress(boundary) >> 12, write) : null;
+         _pages.Accessing = false;
+         if (first == null || second == null) return 0;
+@@ -2595,17 +2595,23 @@
+     // ---- what the guest's page tables say, and when they change ----
+
++    // AArch64 TBI for user data pointers on the software CPU. Bits 55..48
++    // remain subject to the normal 48-bit address check. Do not change PCs.
++    private ulong DataAddress(ulong address) => _vm is null ? address & 0x00FF_FFFF_FFFF_FFFFUL : address;
++
+     private bool FillTlb(ulong address, bool write)
+     {
+-        ulong vpage = address >> 12;
++        // Generated loads compare the full tagged page and add its host offset.
++        // Only the guest page table walk and fault use the untagged address.
++        ulong vpage = address >> 12, lookup = DataAddress(address) >> 12;
+         _pages.Accessing = true;
+-        byte* page = vpage >> 36 == 0 ? _pages.ResolveData(vpage, write) : null;
++        byte* page = lookup >> 36 == 0 ? _pages.ResolveData(lookup, write) : null;
+         _pages.Accessing = false;
+         if (page == null) { _noPage = true; return false; }
+         if (write && IsCodeSource(page)) Unprotect(page);
+-        byte life = _lives.Ask(vpage);
++        byte life = _lives.Ask(lookup);
+         SetEntry(write, vpage, page, 0, life);
+         // The other kind of access to the page is likely to follow
+         if (write) SetEntry(false, vpage, page, 0, life);
+-        else if (_pages.ResolveData(vpage, write: true) == page && !IsCodeSource(page)) SetEntry(true, vpage, page, 0, life);
++        else if (_pages.ResolveData(lookup, write: true) == page && !IsCodeSource(page)) SetEntry(true, vpage, page, 0, life);
+         _tlbFills++;
+         return true;
+@@ -2966,5 +2972,6 @@
+                 {
+                     TlbAge a = ages[i];
+-                    if (a.Age < a.Life && list.Count < SpaceEntries) list.Add(entry[0] >> 12 << 16 | (ulong)a.Life << 8 | a.Age);
++                    // The packed history cannot store a top byte. Refill tagged entries on demand.
++                    if (entry[0] >> 48 == 0 && a.Age < a.Life && list.Count < SpaceEntries) list.Add(entry[0] >> 12 << 16 | (ulong)a.Life << 8 | a.Age);
+                 }
+                 entry[0] = ulong.MaxValue;
+@@ -3052,6 +3059,6 @@
+             long i = (long)(vpage & (ulong)(Opt.TlbEntries - 1));
+             // (they stay in the lists of filled entries, where one more index does no harm)
+-            if (*(ulong*)(_state + STlbR + i * 16) == vpage << 12) *(ulong*)(_state + STlbR + i * 16) = ulong.MaxValue;
+-            if (*(ulong*)(_state + STlbW + i * 16) == vpage << 12) *(ulong*)(_state + STlbW + i * 16) = ulong.MaxValue;
++            if (DataAddress(*(ulong*)(_state + STlbR + i * 16)) == vpage << 12) *(ulong*)(_state + STlbR + i * 16) = ulong.MaxValue;
++            if (DataAddress(*(ulong*)(_state + STlbW + i * 16)) == vpage << 12) *(ulong*)(_state + STlbW + i * 16) = ulong.MaxValue;
+             _vm?.UnmapGuest(vpage);
+             int index = (int)(vpage & (SlotCount - 1));
+--- a/CpuEngine.Il.cs
++++ b/CpuEngine.Il.cs
+@@ -571,5 +571,5 @@
+                         if (onePage && _noPage)
+                         {
+-                            FaultAddress = address;
++                            FaultAddress = DataAddress(address);
+                             FaultWrite = write;
+                             FaultExec = false;
+--- a/CpuEngine.Interpreter.cs
++++ b/CpuEngine.Interpreter.cs
+@@ -344,5 +344,5 @@
+         if (!FillTlb(ea, write))
+         {
+-            FaultAddress = ea;
++            FaultAddress = DataAddress(ea);
+             FaultWrite = write;
+             FaultExec = false;

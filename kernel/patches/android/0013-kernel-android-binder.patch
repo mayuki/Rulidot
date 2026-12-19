@@ -1,0 +1,41 @@
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+index d28e776..970c4ba 100644
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -47,3 +47,4 @@ wasm-tell-the-CPU-which-pages-hold-other-code.patch
+ wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
+ wasm-CRC-32C-by-the-kernel-s-CPU.patch
+ wasm-barriers-that-the-lowering-to-a-32-bit-memory-k.patch
++wasm-android-binder.patch
+diff --git a/kernel/patches/linux/wasm-android-binder.patch b/kernel/patches/linux/wasm-android-binder.patch
+new file mode 100644
+--- /dev/null
++++ b/kernel/patches/linux/wasm-android-binder.patch
+@@ -0,0 +1,27 @@
++From: Rulidot contributors <rulidot@localhost>
++Subject: [PATCH] wasm: build Android Binder IPC into the guest
++
++Expose separate framework and hardware contexts on devtmpfs.
++Use SELinux for callers requesting a Binder transaction security context.
++
++diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
++--- a/arch/wasm/configs/kw_defconfig
+++++ b/arch/wasm/configs/kw_defconfig
++@@ -96,6 +96,17 @@
++ # CONFIG_ETHTOOL_NETLINK is not set
++ CONFIG_DEVTMPFS=y
++ CONFIG_DEVTMPFS_MOUNT=y
+++# Android 14 app_process also opens /dev/hwbinder on exit.
+++CONFIG_ANDROID_BINDER_IPC=y
+++CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder"
+++# Only the isolated Android guest loads a policy. Start in permissive mode.
+++CONFIG_AUDIT=y
+++CONFIG_SECURITY=y
+++CONFIG_SECURITY_NETWORK=y
+++CONFIG_SECURITY_SELINUX=y
+++CONFIG_SECURITY_SELINUX_DEVELOP=y
+++CONFIG_DEFAULT_SECURITY_SELINUX=y
+++CONFIG_LSM="selinux"
++ # CONFIG_FW_LOADER is not set
++ # CONFIG_ALLOW_DEV_COREDUMP is not set
++ # loop devices on demand through /dev/loop-control (8 up front cost 760 KiB)

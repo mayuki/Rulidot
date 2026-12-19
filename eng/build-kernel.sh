@@ -8,6 +8,8 @@
 # upstream/manifest.json. Run eng/update-kernel.sh after it (kernel/unkernel.cil.dll and unkernel.smp.cil.dll) and
 # commit kernel/ and upstream/manifest.json.
 #
+#   eng/build-kernel.sh --binder [WORK]    experimental UP kernel in artifacts/android/kernel/unkernel.wasm
+#       (default WORK: artifacts/android/kernel-build). Leaves the release kernel and manifest alone.
 #   eng/build-kernel.sh [WORK]    WORK: where upstream is cloned and built (default: artifacts/kernel-build)
 #
 # The kernel has no kwemu in it. Upstream links its emulator of the guest's CPU into the kernel; this kernel is
@@ -34,9 +36,19 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 manifest="$root/upstream/manifest.json"
-work="$(realpath -m "${1:-$root/artifacts/kernel-build}")"
-src="$work/unkernel"
+binder=0
+patches=("$root"/kernel/patches/*.patch)
+default_work="$root/artifacts/kernel-build"
 out="$root/kernel/unkernel.wasm"
+if [[ ${1:-} == --binder ]]; then
+  shift
+  binder=1
+  patches+=("$root"/kernel/patches/android/*.patch)
+  default_work="$root/artifacts/android/kernel-build"
+  out="$root/artifacts/android/kernel/unkernel.wasm"
+fi
+work="$(realpath -m "${1:-$default_work}")"
+src="$work/unkernel"
 
 commit=$(sed -n '/^  "kernel": {/,/^  }/s/.*"commit": "\([0-9a-f]\{40\}\)".*/\1/p' "$manifest")
 repo="${UNKERNEL_REPO:-$(sed -n 's/.*"upstream": "\(.*\)".*/\1/p' "$manifest")}"
@@ -55,7 +67,7 @@ git -C "$src" -c advice.detachedHead=false checkout -q -f --detach "$commit"
 git -C "$src" clean -q -fd -e /vendor
 # (A patch that adds one of Linux's patches carries that patch's context lines, which git apply would call whitespace
 # errors.)
-for patch in "$root"/kernel/patches/*.patch; do
+for patch in "${patches[@]}"; do
   echo "applying ${patch#"$root"/}"
   git -C "$src" apply --whitespace=nowarn "$patch"
 done
@@ -94,7 +106,7 @@ export KBUILD_BUILD_VERSION="${KBUILD_BUILD_VERSION:-$({
   echo "unkernel $commit"
   echo "series $series"
   cat "$src"/kernel/patches/llvm/*.patch | sha256sum
-  cat "$root"/kernel/patches/*.patch | sha256sum
+  cat "${patches[@]}" | sha256sum
   clang --version | head -1
   sha256sum < "$end"
 } | sha256sum | cut -c1-12)}"
@@ -108,10 +120,15 @@ if [[ -z "${LOCALVERSION+set}" ]]; then
   LOCALVERSION="-rulidot-g$(git -C "$root" rev-parse --short=12 HEAD)"
   git -C "$root" diff --quiet HEAD -- kernel/patches kernel/cpu/kw_emu.c eng/build-kernel.sh || LOCALVERSION+="-dirty"
 fi
+if (( binder )); then LOCALVERSION+="-binder"; fi
 export LOCALVERSION
 echo "kernel release: <Linux version>$LOCALVERSION"
-(cd "$src" && export KWEMU="$work/kw_emu/up/libkw_emu.a" KWEMU_SMP="$work/kw_emu/smp/libkw_emu.a" &&
-  kernel/build.sh kernel && kernel/build.sh smp)
+(
+  cd "$src"
+  export KWEMU="$work/kw_emu/up/libkw_emu.a" KWEMU_SMP="$work/kw_emu/smp/libkw_emu.a"
+  kernel/build.sh kernel
+  if (( ! binder )); then kernel/build.sh smp; fi
+)
 git -C "$ksrc" config rulidot.series "$series"
 vmlinux="$src/vendor/build/kernel/vmlinux32.wasm"
 smp="$src/vendor/build/kernel-smp/vmlinux32.wasm"
@@ -159,8 +176,15 @@ EOF
 # already), and adds the patch that turns the UP kernel into the SMP kernel (unkernel.kernel.smp.kwpatch, which
 # Rulidot applies for several CPUs). It refuses kernels that are not the two builds of one tree. The release
 # bundle's own patch is left out: it fits only the kernel it was made from.
+smp_args=()
+if (( ! binder )); then smp_args=(--smp "$smp" --smp-patch "$work/up.kwpatch"); fi
+mkdir -p "$(dirname "$out")"
 node "$src/kernel/tools/bundle.mjs" "$vmlinux" "$parts/initrd" -o "$out" --no-gzip --cmdline "$(cat "$parts/cmdline")" \
-  --datadisk "$parts/datadisk" --smp "$smp" --smp-patch "$work/up.kwpatch"
+  --datadisk "$parts/datadisk" "${smp_args[@]}"
+if (( binder )); then
+  echo "built $out (Binder, one CPU)"
+  exit 0
+fi
 
 sha=$(sha256sum "$out" | cut -d' ' -f1)
 banner=$(LC_ALL=C grep -a -o 'Linux version [ -~]*' "$vmlinux" | head -1)

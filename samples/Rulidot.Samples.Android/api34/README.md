@@ -1,0 +1,133 @@
+# Android 14 on Rulidot
+
+On Linux x64, the Android 14 ARM64 system image can run the [Canvas demo](../AndroidDemo.java) and [Binder test](../BinderDemo.java) under its own ART and `app_process64`. The headless probes also start Zygote, system_server and Binder services. With an extra software graphics driver image, the framework test queries PackageManager, checks WindowManager and captures two Android surfaces through SurfaceFlinger. The app probes run the preinstalled SystemUI, PermissionController and Settings APKs. The guest stops after verification. The offline boot probes can reach the unlocked primary user and bring Launcher3 to the foreground. The SDK guest is short-lived and has no general application installer or interactive Android display.
+
+![Rendered Android 14 window](../../../docs/images/android14-canvas.png)
+
+## Run
+
+Use Bash, .NET 10 SDK and a trusted Android SDK image. The tested **default** image is [arm64-v8a-34_r04.zip](https://dl.google.com/android/repository/sys-img/android/arm64-v8a-34_r04.zip), build 11228894. Obtain it under the Android SDK terms. The script checks the SHA-256 of the extracted `system.img` because it uses the positions of the linear extents in this specific super partition. Other API 34 images may have different layouts.
+
+From the root of this checkout, set `ANDROID_HOME` and install the image.
+
+```bash
+sdkmanager "system-images;android-34;default;arm64-v8a"
+```
+
+Alternatively set `RULIDOT_ANDROID_IMAGE_DIR` to the absolute directory containing the extracted `system.img`. Use a dedicated directory. The guest has read-only access to all files there and in `artifacts/android/demo`. Unset any override pointing to API 23.
+
+If using the prebuilt Android 14 test bundle, extract its `artifacts/android/` directory at the repository root. Keep the pair of kernel files together. To build from source instead, install the [kernel prerequisites](../../../kernel/SOURCE.md), GNU patch, JDK 17 or 21 and Zig 0.13.0. For `--offline`, use a Linux JDK with JNI headers. Set `JNI_INCLUDE_DIR` to its `include` directory if it is outside `JAVA_HOME`. The sample targets API 23 at compile time so the same DEX works on both images.
+
+```bash
+sdkmanager "platforms;android-23" "build-tools;30.0.3"
+eng/build-kernel.sh --binder
+samples/Rulidot.Samples.Android/api34/kernel.sh
+samples/Rulidot.Samples.Android/build.sh
+```
+
+Run one command at a time. The last command opens the interactive desktop. The desktop fetches the Debian image on first use and enables guest networking. The service tests use the base initramfs with networking disabled.
+
+```bash
+demo=samples/Rulidot.Samples.Android/run.sh
+"$demo" --api34 --binder
+"$demo" --api34 --zygote
+"$demo" --api34 --system-server
+"$demo" --api34 --test
+"$demo" --api34
+```
+
+| Mode | What a pass establishes |
+| --- | --- |
+| `--binder` | Verify the kernel-supplied sender label on /dev/hwbinder. Two Java processes use the image's `servicemanager` to register and look up an echo service, check both PIDs and an integer reply, transfer a pipe FD and receive a Binder death notification. |
+| `--zygote` | The actual Zygote command socket returns `arm64-v8a` and the PID of the child started by the probe. Preloading is lazy. |
+| `--system-server` | Zygote forks system_server. The test checks its identity, acknowledged startup properties and ownership of the compatibility, activity task, power and lights services. It stops before display initialization. |
+| `--framework` | With the extra image below, the same checks extend to activity, display, package, input, window and device policy services. The test also checks for vold and storaged. The test queries installed APK paths and verifies the composed display. |
+| `--offline` | Extends the framework test past the wait for netd. Checks the owners of network, notification, audio and launcher services, queries the real ConnectivityService and finds Launcher3 among the home activities. |
+| `--apps` | Verifies the running APK services and the SystemUI window during startup, and captures a diagnostic screen. |
+| `--settings` | Launches the Android Settings app and captures its foreground activity. |
+| `--boot` | Check boot phase 1000, system_server’s boot property, unlocked user 0, live WindowManager and enabled input dispatch. |
+| `--boot-trace` | Start the emulator GNSS service and check Android boot, user unlock and the foreground home activity. |
+| `--test` | Headless Avalonia checks the reported API, title, size, day pixel, click, night pixel and clean exit. Frames are in `artifacts/android/screenshots/`. |
+| Interactive | The Android Canvas draws a landscape, text and framework icon. Click the switch to alternate between day and night. |
+
+## Capture the Android 14 display
+
+The graphics and app probes need the [Waydroid ARM64 MAINLINE vendor archive](https://sourceforge.net/projects/waydroid/files/images/vendor/waydroid_arm64/lineage-20.0-20261022-MAINLINE-waydroid_arm64-vendor.zip/download). The [Waydroid OTA list](https://ota.waydro.id/vendor/waydroid_arm64/MAINLINE.json) publishes the ZIP checksum. Extract only `vendor.img` to a dedicated directory. The guest mounts the whole directory read-only. Both image hashes are checked before launch.
+
+```bash
+archive=lineage-20.0-20261022-MAINLINE-waydroid_arm64-vendor.zip
+echo "89d5fb9a5c977adcc9fc7755483d3762c397b9c8579524f9d1df052b51c83fb3  $archive" | sha256sum -c -
+export RULIDOT_ANDROID_WAYDROID_DIR="$PWD/artifacts/android/waydroid"
+mkdir -p "$RULIDOT_ANDROID_WAYDROID_DIR"
+unzip "$archive" vendor.img -d "$RULIDOT_ANDROID_WAYDROID_DIR"
+samples/Rulidot.Samples.Android/run.sh --api34 --framework
+samples/Rulidot.Samples.Android/run.sh --api34 --offline
+samples/Rulidot.Samples.Android/run.sh --api34 --apps
+samples/Rulidot.Samples.Android/run.sh --api34 --settings
+```
+
+`--system-server` and `--framework` use 2048 MiB of guest RAM. The other graphics probes use 3072 MiB. Each test shares a fresh writable directory printed on startup, such as `artifacts/android/screenshots/settings.XXXXXX/`. Diagnostic screens show the service and package counts at capture time. They can vary with startup timing.
+
+[services.sh](services.sh) mounts the Android 13 vendor image just long enough to copy five files into guest RAM. Those supply the software Vulkan driver (SwiftShader), gralloc, the allocator and mapper. The guest overlays the matching gralloc versions in the SDK vendor manifest. Android 14 supplies ANGLE, the ranchu composer in no-op mode, SurfaceFlinger and the rest of the framework. The display is virtual. The sensor HAL has an empty plugin list because there is no emulator sensor transport.
+
+[check-services.sh](check-services.sh) uses `dumpsys --pid`, `service list` and `cmd package` from the SDK. It checks the paths of the framework, SystemUI and Launcher3 APKs. Finding a package says nothing about whether its UI can start. [SurfaceDemo.java](SurfaceDemo.java) runs in a standalone `app_process64` and posts two Canvas buffers through the private API 34 SurfaceControl and BLASTBufferQueue interfaces. The image's own `screencap` reads the composed display. The probe checks its dimensions and a pixel from each layer before exporting it. This static diagnostic image is independent of the interactive Wayland window.
+
+### Framework test
+
+`--framework` waits for the Smartspace service before querying the framework. At this point the system has installed its built-in content providers. In an observed run, the service list had 114 entries and PackageManager returned 169 packages. The SDK's `vold` and `storaged` run in the guest, but the disk layout is temporary and there is no device fstab. The probe skips first-boot dex optimization. SELinux file labeling, persistent app data, app sandboxing and Android boot completion are outside this test.
+
+Startup reached `StartNetworkManagementService` and waited for `netd`. The probe leaves networking disabled. In a separate experiment, running Android's cgroup setup as PID 1 in a temporary PID namespace produced `/dev/cgroup_info/cgroup.rc` and let `netd` enter `libnetd_updatable_init`. No `netd` Binder service appeared during that check. The kernel lacks `CONFIG_BPF_SYSCALL` and IPv6. The Android BPF loader exited with status 1 because `/proc/sys/kernel/unprivileged_bpf_disabled` was missing. Further work includes cgroup controllers, the BPF filesystem and programs, and the init-provided network sockets. The regular probe does not run that experiment.
+
+### Offline test
+
+`--offline` uses the same Binder kernel and launches the guest with `--no-net`. It is a short startup test. The following changes are local to the disposable guest.
+
+* [OfflineNetd.java](OfflineNetd.java) publishes two Binder endpoints, `netd` and `dnsresolver`. They accept listener registration, and `INetd.interfaceGetList` returns an empty list. They send no events and implement no routing, DNS lookups or policy changes. The transaction IDs and private interfaces are specific to this image.
+* [offline.sh](offline.sh) overlays two tethering JNI libraries in the guest. [offline.c](offline.c) keeps a small table of settings in system_server memory for the lifetime of the cached map descriptors. Traffic counters are zero. No kernel BPF program is loaded and no firewall policy is enforced. The host-only map test runs with `samples/Rulidot.Samples.Android/api34/tests/offline-map.sh` on Linux with a C compiler and the JDK.
+* The guest marks radios, Ethernet, facial recognition and fingerprint hardware as unavailable. The guest starts the SDK's mock thermal HAL, legacy audio HAL with the default primary driver and audioserver. The test checks that AudioFlinger and audio policy are registered. It does not play sound.
+
+The probe verifies that system_server itself requested the interface list and registered a listener. A second process queries the SDK's ConnectivityService through Binder and requires an empty network list and no active network. The probe checks Launcher3 against a MAIN/HOME query that includes both direct-boot-aware and unaware components for user 0. This includes activities that might be unavailable until unlock. The captured screen shows the two diagnostic layers. No launcher activity is started.
+
+A verified run listed 199 Binder services in total, checked the system_server PID for 21 of them, and reported 169 packages. The SDK tries to start the missing authsecret HAL via `ctl.interface_start`. The guest rejects these requests. These messages are expected in the log.
+
+### Starting SDK apps
+
+The app probes extend the temporary offline guest. They are isolated startup checks for the pinned SDK image. Use trusted code only. The guest kernel has no SELinux enforcement. It has no safe place for credentials or sensitive data. Each test exits and discards application state.
+
+* [apps.sh](apps.sh) sets the SDK's directory labels as extended attributes in tmpfs. Zygote needs them when building its per-app mount namespaces. The script creates the primary user's data mirror, external storage and vendor paths. It bind-mounts /data/data at /data/user/0 because vold needs a directory there. The app probes let guest APK UIDs open both Binder devices, including hardware Binder for the gralloc mapper.
+* The guest starts the image's example AuthSecret service, software Gatekeeper, gatekeeperd, KeyMint and keystore2. KeyMint waits for the vendor security patch property even though the SDK ships an empty value. [zygote.c](zygote.c) uses full preloading in these modes. It connects the child's standard streams to /dev/null to avoid inherited CLI pipes that fail Zygote's descriptor checks.
+* [bootlog.c](bootlog.c) receives selected guest startup messages from the Android logging socket. [check-apps.sh](check-apps.sh) cross-checks the processes and windows using /proc, Android shell commands and Binder. The test does not start ADB.
+* `--settings` requests `android.settings.SETTINGS` when the permission controller starts for user 0. The probe checks the foreground activity, window draw state, Settings process and SurfaceFlinger layer. The guest's `screencap` saves the actual display as `settings.png`. The verification process checks that the image is 720 by 1280 and has contrast. It creates no diagnostic layers in this mode. This test uses a hardware timeout multiplier of 4 and legacy window transitions to accommodate the single emulated CPU.
+* `--apps` waits for entry into phase 600. It verifies the SystemUI wallpaper and PermissionController services and the SystemUI drag target in both WindowManager and SurfaceFlinger. The drag target is normally hidden. The test also checks the PID of each APK again after capturing the two diagnostic layers in `surfaceflinger.png`. One run returned 219 Binder services and 169 packages.
+
+Both app tests deliberately leave the emulator GNSS HAL stopped. This gives the probe a short window to inspect live apps while LocationManager waits during phase 600. The Android watchdog will eventually terminate a blocked system_server. Neither mode is a long-running desktop. In a separate test, Android still had input dispatch disabled when Settings was visible and dropped the injected tap.
+
+<img src="../../../docs/images/android14-settings.png" width="360" alt="Settings activity on the Android 14 SDK image running under Rulidot">
+
+### Boot trace
+
+Use the same API 34 and Waydroid images as for `--settings`. Both boot modes run the SDK GNSS service and the real Android low memory killer daemon (lmkd). The guest opens the init-style seqpacket socket with credential passing before running lmkd. Without that socket, priority updates take about three seconds each. Like the other test daemons, lmkd runs as guest root. The service is in the lmkd SELinux domain. These tests hide the SDK's SdkSetup APK with an empty bind mount just for the package scan. Its first-run HOME activity crashes on this image when it calls WifiManager.addNetwork without a Wi-Fi service. Android can instead select the normal Launcher3 HOME activity. This does not change any SDK file. They run the Android framework in the isolated base VM with a temporary data partition, software rendering, offline network stubs and permissive SELinux. A timeout of 420 seconds bounds the Zygote probe.
+
+```bash
+samples/Rulidot.Samples.Android/run.sh --api34 --boot
+samples/Rulidot.Samples.Android/run.sh --api34 --boot-trace
+```
+
+The short test checks that the PID and UID writing `sys.boot_completed=1` belong to system_server. It also verifies phase 1000, the state of the only user (0), enabled input dispatch and the live WindowManager owner. User 0 starts without credentials in a fresh VM. No lock screen credentials are created by the test. Android initialization uses the SDK's KeyMint and Keystore2 services. The guest script never sets the boot completion flag or changes a user to the unlocked state.
+
+The longer diagnostic waits for Launcher3's QuickstepLauncher to be the foreground activity. It verifies its input focus, full-screen touchable region and compositor layer before saving `boot.png`. It gives the emulated CPU extra time with a hardware timeout multiplier of 10. It injects one tap at the default Gallery icon on this 720 by 1280 image. The test checks for an Android activity start in the Gallery package and leaves permission prompts untouched. The verified run started GalleryActivity and captured the Gallery splash screen in `gallery.png`. We did not test browsing photos.
+
+<img src="../../../docs/images/android14-home.png" width="360" alt="Android 14 Launcher3 with Gallery on the offline Rulidot guest">
+
+The image above is a screencap from an offline diagnostic run. During startup the first frame can contain only the wallpaper, even when the launcher has focus. The test is timing sensitive. Earlier runs saw Launcher3 stop responding and restart. DeviceLockController can terminate in the background. Settings can crash on a missing USB service after the full user startup. The separate `--settings` probe captures it earlier. No personal data should be used here.
+
+## How the sample boots
+
+* The [single-CPU Binder kernel](../../../kernel/patches/android/) supplies separate `/dev/binder` and `/dev/hwbinder` devices. Android 14 opens the latter even at `app_process64` shutdown. The Java RPC uses /dev/binder and the sender label test uses /dev/hwbinder.
+* The [CPU patch](tbi.patch) implements AArch64 Top Byte Ignore for user data accesses on the software CPU. The TLB keeps tagged addresses and walks untagged pages. The patch also updates fault addresses, cross-page accesses, invalidation and address-space history. It provides no MTE or tagged syscall ABI. [kernel.sh](kernel.sh) works on a copy and embeds the CPU in the experimental saved kernel assembly. The host uses a separate build with `RulidotKernelCpuBeside=false` so the regular CPU cannot replace it. Re-run that script when the Binder kernel or runtime changes.
+* [guest.sh](guest.sh) mounts the four logical partitions read-only, extracts selected APEX payloads in guest tmpfs, configures linker namespaces and runs Android's `derive_classpath`. The Zygote tests also mount the adbd APEX for its client library. No ADB daemon is started.
+* [properties.c](properties.c) builds a short-value bionic property area. The system_server probes run a single writer on the v2 property socket. It checks the peer UID and a per-UID key list, publishes serial changes and wakes readers. All properties live in guest memory. In framework mode, the writer can start the two fixed binaries `idmap2d` and `artd` on specific requests from the system and root UIDs respectively. For vold, requests from UID 0 to relabel a fixed list of user 0 directories run the SDK restorecon recursively before publishing the completed path. Other init control requests are rejected. Warnings for boot animation and unavailable services are expected. Other probes use a static property area. [zygote.c](zygote.c) supplies the inherited sockets, verifies the ABI and PID and keeps Zygote alive for the service checks.
+* In the single-use base VM, [selinux.sh](selinux.sh) verifies the pinned vendor policy and its platform mapping digest, mounts selinuxfs and loads the SDK's precompiled policy. The service-launch shell enters the init domain. The SDK executable labels and policy select the domains of Zygote, both service managers and keystore2. Zygote makes the transition to system_server. The probes check these domains in /proc. The kernel runs in permissive mode. Denials are logged, with no SELinux enforcement. Only run the trusted SDK image in this guest.
+* In `--binder`, [binder-context.c](binder-context.c) uses the otherwise idle /dev/hwbinder. It requests a sender context with BINDER_SET_CONTEXT_MGR_EXT, sends a one-way call from a separate process in the shell domain and checks the returned BR_TRANSACTION_SEC_CTX before the Java RPC test.
+* The Wayland Canvas demo shares a Debian kernel with other guest processes. It does not load an Android policy. Only this demo uses [manager.c](manager.c) for placeholder labels and legacy Binder manager registration.
+* The desktop launches the program directly, initializes Android's preinstalled font map and passes its software bitmap to the [Wayland client](../Wayland.java). The window uses the Debian relay and Avalonia compositor. It is independent of the Zygote probes.

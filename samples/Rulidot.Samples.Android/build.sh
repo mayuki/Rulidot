@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Build the guest files only. No Android system binaries are copied.
+set -euo pipefail
+cd "$(dirname "$0")"
+: "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}"
+platform="$ANDROID_HOME/platforms/android-23/android.jar"
+d8="$ANDROID_HOME/build-tools/${BUILD_TOOLS:-30.0.3}/d8"
+out=../../artifacts/android
+mkdir -p "$out/classes" "$out/demo"
+java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -source 8 -target 8 -Xlint:-options \
+    -bootclasspath "$platform" -d "$out/classes" AndroidDemo.java Wayland.java BinderDemo.java \
+    api34/SurfaceDemo.java api34/OfflineNetd.java
+"$d8" --min-api 23 --lib "$platform" --output "$out/demo" \
+    "$out/classes/AndroidDemo.class" "$out/classes/Wayland.class" "$out/classes"/BinderDemo*.class \
+    "$out/classes/SurfaceDemo.class" "$out/classes/OfflineNetd.class"
+
+# These DSOs resolve their imports against the image's bionic. Zig provides
+# arm64 Linux headers only. The standalone helpers use static musl.
+build_library() {
+    local name=${1##*/}
+    zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector -c "$1.c" -o "$out/$name.o"
+    zig cc -target aarch64-linux-musl -nostdlib -shared -Wl,--hash-style=both \
+        "$out/$name.o" -o "$out/demo/$1.so"
+}
+mkdir -p "$out/demo/api34"
+build_library bridge
+build_library api34/manager
+for name in properties zygote bootlog binder-context; do
+    zig cc -target aarch64-linux-musl -Os -static -s "api34/$name.c" -o "$out/demo/api34/$name"
+done
+# The JNI declarations come from the Linux JDK. Use a direct dependency on
+# libc.so for the APEX linker namespace. The guest resolves it to bionic.
+jdk=${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")}
+jni=${JNI_INCLUDE_DIR:-$jdk/include}
+if [[ -f "$jni/jni.h" && -f "$jni/linux/jni_md.h" ]]; then
+    zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector \
+        -fno-builtin-memcmp -fno-builtin-bcmp -I"$jni" -I"$jni/linux" \
+        -c api34/offline.c -o "$out/offline.o"
+    zig cc -target aarch64-linux-musl -shared -lc -Wl,--hash-style=both \
+        "$out/offline.o" -o "$out/demo/api34/offline.so"
+elif [[ -f "$out/demo/api34/offline.so" ]]; then
+    echo "Cannot rebuild offline.so. Set JNI_INCLUDE_DIR to the Linux JDK include directory." >&2
+    exit 1
+else
+    echo "Skipping offline.so. For --offline, set JNI_INCLUDE_DIR to the Linux JDK include directory." >&2
+fi
+
+cp guest.sh binder-test.sh "$out/demo/"
+cp api34/{guest,selinux,services,check-services,offline,apps,check-apps}.sh "$out/demo/api34/"

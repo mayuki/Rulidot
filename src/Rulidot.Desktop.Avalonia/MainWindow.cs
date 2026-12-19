@@ -174,6 +174,9 @@ internal sealed class MainWindow : Window
             switch (args[i])
             {
                 case "--distro" when i + 1 < args.Length: o = o with { Distro = args[++i] }; break;
+                case "--mount-ro" when i + 2 < args.Length:
+                    o = o with { ReadOnlyMounts = [.. o.ReadOnlyMounts, (args[++i], args[++i])] };
+                    break;
                 case "--mem" when i + 1 < args.Length && int.TryParse(args[i + 1], out int mem): o = o with { MemoryMiB = mem }; i++; break;
                 case "--cpus" when i + 1 < args.Length && int.TryParse(args[i + 1], out int cpus): o = o with { Cpus = Math.Clamp(cpus, 1, Rulidot.Host.KernelHost.MaxCpus) }; i++; break;
                 case "--data" when i + 1 < args.Length: o = o with { DataDisk = args[++i] }; break;

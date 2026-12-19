@@ -11,6 +11,7 @@ namespace Rulidot.Desktop.Avalonia;
 internal sealed record SessionOptions
 {
     public string Distro { get; init; } = "debian";
+    public IReadOnlyList<(string Directory, string GuestPath)> ReadOnlyMounts { get; init; } = [];
     public int MemoryMiB { get; init; } = 2048;
     /// <summary>
     /// The persistent data disk (installed packages survive restarts); created when missing. By default in the user's
@@ -153,6 +154,8 @@ internal sealed class GuestSession(CompositorHost host) : IAsyncDisposable
         // A kernel file without an SMP kernel has one CPU whatever was asked for
         Log?.Invoke($"[host] booting ({options.MemoryMiB} MiB, {_machine.Cpus} CPU{(_machine.Cpus == 1 ? "" : "s")}, data disk {dataDisk})");
         await _machine.StartAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var (directory, guestPath) in options.ReadOnlyMounts)
+            await _machine.MountAsync(directory, guestPath, readOnly: true, cancellationToken).ConfigureAwait(false);
         Log?.Invoke($"[host] {_machine.Banner}");
         // What runs the guest's code: the kernel's CPU engine and its instruction set
         Log?.Invoke($"[host] guest code: {_machine.GuestCodeRunner}");

@@ -34,6 +34,8 @@ What happens:
 
 Tested workloads include `foot`, GTK 3 apps, `weston` clients, and (on Windows) GPU-accelerated Chromium.
 
+The [Android prototype](../samples/Rulidot.Samples.Android/) runs a DEX program with Android 14 or 6.0 ART and displays its Canvas through this same relay and the Avalonia desktop.
+
 ## 3D Acceleration (`virglrenderer`)
 
 By default, GUI apps render in software. On **Windows**, to run OpenGL apps (including Chromium hardware compositing and rasterization via `linux-dmabuf` and Mesa's `virgl` driver) on the host GPU, fetch the optional native `virglrenderer` DLLs:
@@ -60,6 +62,7 @@ eng/fetch-virglrenderer.ps1
 | `--run "COMMAND"` | Run a command as `user` once the guest is up (repeatable; each waits for the previous to finish) |
 | `--run-root "COMMAND"` | Same as `--run`, executed as `root` |
 | `--distro NAME\|FILE` | Distro image (default: `debian`) |
+| `--mount-ro HOSTDIR GUESTPATH` | Share a host directory read-only over 9P before startup commands (Avalonia only, repeatable) |
 | `--mem MiB` | Guest memory in MiB (default: `2048`) |
 | `--cpus N` | Guest CPUs (default: `1`, max: `16`; > 1 uses the SMP kernel) |
 | `--data FILE` | Path to the persistent data disk (default: `<platform desktop dir>/debian-data.img`) |

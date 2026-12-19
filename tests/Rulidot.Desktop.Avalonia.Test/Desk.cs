@@ -20,6 +20,11 @@ internal sealed class Desk
     public const uint WlPointer = 40, WlKeyboard = 41;
 
     private static readonly HeadlessUnitTestSession s_session = HeadlessUnitTestSession.StartNew(typeof(TestApp));
+    public static Task RunAsync(Func<Task> test) => s_session.Dispatch(async () =>
+    {
+        await test();
+        return true;
+    }, TestContext.Current.CancellationToken);
 
     private uint _nextObject = 1000;
     private uint _nextHandle = 1;

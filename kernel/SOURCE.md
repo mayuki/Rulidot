@@ -175,6 +175,10 @@ when `patches/`, `cpu/kw_emu.c` or `eng/build-kernel.sh` differ from that commit
 version, which is decided when a release is made, after the kernel was built, and which a kernel outlives. So a
 build of the same sources at another commit of this repository differs from the committed file in that string. `LOCALVERSION` in the environment takes precedence (empty for `7.3.8` alone).
 
+## Experimental Binder build
+
+`eng/build-kernel.sh --binder` adds the patch under `patches/android/` to the series for a separate single-CPU kernel with Android Binder IPC (separate /dev/binder and /dev/hwbinder contexts). This configuration includes Linux audit, the security hooks and SELinux in permissive mode. The API 34 base guest can load its SDK policy to enable per-transaction Binder sender labels. No policy is embedded in the kernel. The build writes `artifacts/android/kernel/unkernel.wasm` and leaves the bundled kernel, saved assemblies and manifest alone. See the [Android sample](../samples/Rulidot.Samples.Android/README.md#run-the-binder-ipc-test) for the service and client test. The [API 34 build](../samples/Rulidot.Samples.Android/api34/kernel.sh) also builds a private copy of kernel/cpu with the AArch64 Top Byte Ignore experiment and saves it with the Binder kernel.
+
 ## Updating
 
 1. For a newer upstream (Linux, its patches, the contract): set `kernel.commit` in `upstream/manifest.json`. A

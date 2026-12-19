@@ -1,0 +1,60 @@
+// Small logdw receiver for the isolated API 34 guest. Keep only startup
+// messages. Android's logger_entry write header is packed: id, tid, sec,
+// nsec (11 bytes), followed by priority and two NUL-terminated strings.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+static int interesting(const char *tag, const char *msg)
+{
+    if (!strcmp(tag, "SystemServerTiming"))
+        return (!strncmp(msg, "OnBootPhase_", 12) && !strchr(msg + 12, '_')) ||
+               !strncmp(msg, "startHomeOnAllDisplays", 22) ||
+               !strncmp(msg, "LockSettingsThirdPartyAppsStarted", 32);
+    if (!strcmp(tag, "SystemServiceManager")) return !strcmp(msg, "Starting phase 1000");
+    if (!strcmp(tag, "SurfaceFlinger")) return !strncmp(msg, "Boot is finished", 16);
+    if (!strcmp(tag, "vold")) return !strncmp(msg, "Failed to prepare /data/", 24);
+    if (!strcmp(tag, "ActivityManager"))
+        return !strncmp(msg, "Start proc ", 11) || !strncmp(msg, "ANR in ", 7) ||
+               !strncmp(msg, "User 0 state changed", 20) ||
+               !strncmp(msg, "Unlocking user 0 progress", 25) ||
+               !strncmp(msg, "Process com.android.", 20);
+    if (!strcmp(tag, "ActivityTaskManager"))
+        return !strncmp(msg, "START ", 6) || !strncmp(msg, "Displayed ", 10);
+    if (!strcmp(tag, "WindowManager")) return !strncmp(msg, "Displayed ", 10);
+    if (!strcmp(tag, "Zygote")) return !strncmp(msg, "Forked child", 12) || strstr(msg, "preloaded ");
+    return (!strcmp(tag, "AndroidRuntime") && strstr(msg, "FATAL EXCEPTION")) ||
+           strstr(msg, "JNI FatalError") ||
+           strstr(msg, "Fatal signal") || strstr(msg, "WATCHDOG KILLING") ||
+           strstr(msg, "Successfully registered Keystore") ||
+           strstr(msg, "Failure starting system services");
+}
+
+int main(void)
+{
+    struct sockaddr_un addr = { .sun_family = AF_UNIX, .sun_path = "/dev/socket/logdw" };
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0 || bind(fd, (void *)&addr, sizeof(addr)) || chmod(addr.sun_path, 0666)) {
+        perror("logdw");
+        return 1;
+    }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    for (;;) {
+        char buf[8192];
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return 1;
+        if (n < 15 || (buf[0] != 0 && buf[0] != 3 && buf[0] != 4)) continue;
+        const char *tag = buf + 12;
+        const char *end = memchr(tag, 0, n - 12);
+        if (!end || end + 1 >= buf + n) continue;
+        const char *msg = end + 1;
+        if (!memchr(msg, 0, buf + n - msg) || !interesting(tag, msg)) continue;
+        printf("%s %.1024s\n", tag, msg);
+    }
+}

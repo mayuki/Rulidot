@@ -1,0 +1,51 @@
+# Only for the --offline probe in an isolated, networkless base guest.
+prepare_offline() {
+    # Hide unavailable network and biometric hardware. PackageManager applies unavailable-feature
+    # declarations after reading the complete set of permission XMLs.
+    mkdir /data/features
+    cp -r /vendor/etc/permissions/. /data/features/
+    {
+        echo '<permissions>'
+        for feature in wifi wifi.direct wifi.aware wifi.rtt wifi.passpoint bluetooth bluetooth_le \
+                       telephony telephony.gsm telephony.cdma ethernet lowpan fingerprint biometrics.face; do
+            echo "<unavailable-feature name=\"android.hardware.$feature\" />"
+        done
+        echo '</permissions>'
+    } >/data/features/rulidot.xml
+    mount --bind /data/features /vendor/etc/permissions
+
+    # Select the image's legacy audio HAL and default primary driver.
+    # The ranchu implementation normally expects the emulator transport.
+    cp /data/hw/android.hardware.audio.legacy@7.1-impl.ranchu.so /data/hw/android.hardware.audio@7.1-impl.ranchu.so
+
+    mkdir -p /data/misc/apexdata/com.android.tethering/netstats /data/misc/netstats /data/misc/net
+    chown -R 1000:1000 /data/misc/apexdata/com.android.tethering /data/misc/netstats /data/misc/net
+    # Android 14 loads these JNI libraries through the tethering APEX.
+    # Keep the original framework Java services and all SDK files on disk.
+    for lib in libservice-connectivity libandroid_net_connectivity_com_android_net_module_util_jni; do
+        cp /demo/api34/offline.so "/data/$lib.so"
+        chmod 755 "/data/$lib.so"
+        mount --bind "/data/$lib.so" "/apex/com.android.tethering/lib64/$lib.so"
+    done
+}
+
+start_offline() {
+    export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/apex/com.android.tethering/lib64:/apex/com.android.resolv/lib64"
+    start /vendor/bin/hw/android.hardware.thermal@2.0-service.mock
+    start env LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/apex/com.android.media/lib64" /vendor/bin/hw/android.hardware.audio.service
+    start env LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/apex/com.android.media/lib64" /system/bin/audioserver
+    net_classpath="$CLASSPATH:$SYSTEMSERVERCLASSPATH:/apex/com.android.tethering/javalib/service-connectivity.jar"
+    CLASSPATH="$net_classpath" /system/bin/app_process64 -Xnorelocate $art_options \
+        /system/bin OfflineNetd >/data/netd.log 2>&1 &
+    netd=$!
+    services="$netd $services"
+    export net_classpath netd
+    for n in $(seq 1 300); do
+        if [ -f /data/netd.ready ]; then return 0; fi
+        kill -0 "$netd" 2>/dev/null || break
+        sleep 0.1
+    done
+    cat /data/netd.log >&2
+    echo "Offline Binder registration failed" >&2
+    exit 1
+}
