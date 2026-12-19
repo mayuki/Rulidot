@@ -680,6 +680,20 @@ public sealed unsafe partial class CpuEngine
             case Kind.OrrRor32: x[op->A] = (uint)x[op->B] | Rotated((uint)x[op->C], op->Imm); break;
             case Kind.EorRor64: x[op->A] = x[op->B] ^ Rotated(x[op->C], op->Imm); break;
             case Kind.EorRor32: x[op->A] = (uint)x[op->B] ^ Rotated((uint)x[op->C], op->Imm); break;
+            case Kind.AndAsr64: x[op->A] = x[op->B] & Arithmetic(x[op->C], op->Imm); break;
+            case Kind.AndAsr32: x[op->A] = (uint)x[op->B] & Arithmetic((uint)x[op->C], op->Imm); break;
+            case Kind.OrrAsr64: x[op->A] = x[op->B] | Arithmetic(x[op->C], op->Imm); break;
+            case Kind.OrrAsr32: x[op->A] = (uint)x[op->B] | Arithmetic((uint)x[op->C], op->Imm); break;
+            case Kind.EorAsr64: x[op->A] = x[op->B] ^ Arithmetic(x[op->C], op->Imm); break;
+            case Kind.EorAsr32: x[op->A] = (uint)x[op->B] ^ Arithmetic((uint)x[op->C], op->Imm); break;
+            case Kind.AndsRor64: { ulong r = x[op->B] & Rotated(x[op->C], op->Imm); f = Nz(r); x[op->A] = r; break; }
+            case Kind.AndsRor32: { uint r = (uint)x[op->B] & Rotated((uint)x[op->C], op->Imm); f = Nz(r); x[op->A] = r; break; }
+            case Kind.TstRor64: f = Nz(x[op->B] & Rotated(x[op->C], op->Imm)); break;
+            case Kind.TstRor32: f = Nz((uint)x[op->B] & Rotated((uint)x[op->C], op->Imm)); break;
+            case Kind.AndsAsr64: { ulong r = x[op->B] & Arithmetic(x[op->C], op->Imm); f = Nz(r); x[op->A] = r; break; }
+            case Kind.AndsAsr32: { uint r = (uint)x[op->B] & Arithmetic((uint)x[op->C], op->Imm); f = Nz(r); x[op->A] = r; break; }
+            case Kind.TstAsr64: f = Nz(x[op->B] & Arithmetic(x[op->C], op->Imm)); break;
+            case Kind.TstAsr32: f = Nz((uint)x[op->B] & Arithmetic((uint)x[op->C], op->Imm)); break;
             case Kind.VecSame: ThreeSameWhole(x, (uint)op->Imm); break;
             case Kind.VecRev: Reversed(x, op->A, op->B, (ulong)op->Imm, op->C != 0); break;
             case Kind.Crypto:
@@ -1507,6 +1521,8 @@ public sealed unsafe partial class CpuEngine
             case Kind.Smulh: x[op->A] = HighOfSignedProduct(x[op->B], x[op->C]); break;
             case Kind.Asrv64: x[op->A] = (ulong)((long)x[op->B] >> (int)x[op->C]); break;
             case Kind.Asrv32: x[op->A] = (uint)((int)x[op->B] >> (int)x[op->C]); break;
+            case Kind.Rorv64: x[op->A] = BitOperations.RotateRight(x[op->B], (int)x[op->C]); break;
+            case Kind.Rorv32: x[op->A] = BitOperations.RotateRight((uint)x[op->B], (int)x[op->C]); break;
             case Kind.Udiv64: { ulong b = x[op->C]; x[op->A] = b == 0 ? 0 : x[op->B] / b; break; }
             case Kind.Udiv32: { uint b = (uint)x[op->C]; x[op->A] = b == 0 ? 0 : (uint)x[op->B] / b; break; }
             case Kind.Sdiv64: { ulong a = x[op->B], b = x[op->C]; x[op->A] = b == 0 ? 0 : b == ulong.MaxValue ? 0 - a : (ulong)((long)a / (long)b); break; }

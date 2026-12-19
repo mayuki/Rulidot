@@ -194,6 +194,64 @@ public unsafe class DecodedFormTests
     }
 
     /// <summary>
+    /// The logical instructions of a register shifted right arithmetically or turned right, with flags and without,
+    /// inverted or not, of 64 bits and of 32, and RORV: each alone, from random registers and flags, then NZCV read
+    /// into X30, in each of the three loops, leaves what its word leaves. Each word runs 32 times, the first decoded
+    /// as it runs and the others by the op kept.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void TheFormsOfShiftedAndRotatedLogicalInstructionsRunWhatTheWordsDo(bool ownJumps, bool threaded)
+    {
+        Assert.SkipUnless(CpuEngine.AloneSupported, "the guest CPU engine needs a 64-bit process");
+        const uint MrsNzcv = 0xD53B421E; // MRS X30, NZCV
+        uint[] words =
+        [
+            0x0A823420, 0x8AA5C883, 0x2A8804E6, 0xAAABFD49, // AND W0, W1, W2, ASR #13; BIC X3, X4, X5, ASR #50; ORR W6, W7, W8, ASR #1; ORN X9, X10, X11, ASR #63
+            0x4A8E7DAC, 0xCAB1020F, 0x8A948272, 0x4A811421, // EOR W12, W13, W14, ASR #31; EON X15, X16, X17, ASR #0; AND X18, X19, X20, ASR #32; EOR W1, W1, W1, ASR #5
+            0x4AC734C5, 0xCAEAC928, 0x0AED018B, 0xAAD0FDEE, // EOR W5, W6, W7, ROR #13; EON X8, X9, X10, ROR #50; BIC W11, W12, W13, ROR #0; ORR X14, X15, X16, ROR #63
+            0x6AC22432, 0xEAE58494, 0x6AC80CFF, 0xEACBF15F, // ANDS W18, W1, W2, ROR #9; BICS X20, X4, X5, ROR #33; TST W7, W8, ROR #3; TST X10, X11, ROR #60
+            0x6AF77ED5, 0x6A8E25B8, 0xEAB1FE1A, 0x6A887C3F, // BICS W21, W22, W23, ROR #31; ANDS W24, W13, W14, ASR #9; BICS X26, X16, X17, ASR #63; TST W1, W8, ASR #31
+            0xEA8B009F, 0xEA820C42, 0x6ABB0359,             // TST X4, X11, ASR #0; ANDS X2, X2, X2, ASR #3; BICS W25, W26, W27, ASR #0
+            0x1AC22C3D, 0x9AC52C80, 0x1AC32C63, 0x9AC72CE6, // ROR W29, W1, W2; ROR X0, X4, X5; ROR W3, W3, W3; ROR X6, X7, X7 (RORV)
+        ];
+        List<byte[]> Of(int decodedPages)
+        {
+            using var m = new TestMachine(new CpuEngineOptions
+            {
+                Backend = CpuBackend.None, Complete = true, SvcExits = true, DecodedPages = decodedPages, OwnJumps = ownJumps, Threaded = threaded,
+            });
+            // (each word at a place of its own, four words apart: the word, MRS, UDF)
+            for (int i = 0; i < words.Length; i++) Put(m, TestMachine.SparePage, 16 * i, words[i], MrsNzcv, Udf);
+            m.Map(At, TestMachine.SparePage, execute: true);
+            var random = new Random(31337);
+            List<byte[]> seen = [];
+            // (enough rounds that every flag of every word comes out both ways)
+            for (int round = 0; round < 32; round++)
+                for (int i = 0; i < words.Length; i++)
+                {
+                    random.NextBytes(new Span<byte>(m.Regs, 31 * 8));
+                    // (and now and then a register that is all ones, or zero, for the flags' sake)
+                    if (round % 4 == 2) m.X(random.Next(31)) = ulong.MaxValue;
+                    if (round % 4 == 3) m.X(random.Next(31)) = 0;
+                    m.Engine.Flags = CpuEngine.FlagsFromNzcv((uint)random.Next(16) << 28);
+                    m.Pc = At + 16 * (ulong)i;
+                    Assert.Equal(CpuExit.Illegal, m.Run(out long used));
+                    Assert.Equal(2, used);
+                    seen.Add([.. new Span<byte>(m.Regs, 31 * 8), .. BitConverter.GetBytes(m.Nzcv)]);
+                }
+            return seen;
+        }
+        var expected = Of(0);
+        var decoded = Of(-1);
+        Assert.Equal(expected.Count, decoded.Count);
+        for (int k = 0; k < expected.Count; k++)
+            Assert.True(expected[k].AsSpan().SequenceEqual(decoded[k]), $"{words[k % words.Length]:x8} (round {k / words.Length}) leaves another state by its decoded form than from its word");
+    }
+
+    /// <summary>
     /// The forms as methods are what an engine that makes no blocks runs by where the runtime's JIT ends them in a
     /// jump: on Linux on x64 it does (where this was seen; elsewhere the test says what the engine found).
     /// </summary>

@@ -81,6 +81,12 @@ public sealed unsafe partial class CpuEngine
         And64, Eor64, Eor32, Ands64, Ands32, Tst64, Tst32,
         // X[A] = X[B] op X[C] turned right by Imm (bits 0 to 5), inverted (bit 63) or not: the rotations of SHA-2 and its kin
         AndRor64, AndRor32, OrrRor64, OrrRor32, EorRor64, EorRor32,
+        // the same shifted right arithmetically (Imm: the count, and bit 63 inverted)
+        AndAsr64, AndAsr32, OrrAsr64, OrrAsr32, EorAsr64, EorAsr32,
+        // ANDS, BICS and TST of a register turned right or shifted right arithmetically (Imm as above): N and Z of the result, C and V clear
+        AndsRor64, AndsRor32, TstRor64, TstRor32, AndsAsr64, AndsAsr32, TstAsr64, TstAsr32,
+        // RORV: X[A] = X[B] turned right by X[C], modulo the width
+        Rorv64, Rorv32,
         // The cryptographic extensions' instructions (IlTranslator.CryptoOp: Imm is how), where the CPU runs every optional part
         Crypto,
         // Vector instructions of three registers of one kind that the host's vectors compute whole (ThreeSameWhole): Imm is the word
@@ -341,6 +347,14 @@ public sealed unsafe partial class CpuEngine
     /// <summary><see cref="Rotated(ulong, long)"/> of 32 bits.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint Rotated(uint v, long how) => BitOperations.RotateRight(v, (int)how) ^ (uint)(how >> 63);
+
+    /// <summary>The second operand of the logical instructions of a register shifted right arithmetically: by Imm (bits 0 to 5), and inverted (bit 63).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong Arithmetic(ulong v, long how) => (ulong)((long)v >> (int)how) ^ (ulong)(how >> 63);
+
+    /// <summary><see cref="Arithmetic(ulong, long)"/> of 32 bits.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Arithmetic(uint v, long how) => (uint)((int)v >> (int)how) ^ (uint)(how >> 63);
 
     /// <summary>
     /// The second operand of ADD and SUB of an extended register: its low 64 - l bits (l: bits 0 to 5 of Imm),
@@ -705,14 +719,20 @@ public sealed unsafe partial class CpuEngine
                             op->Imm = (type == 0 ? imm6 : (long)imm6 << 8) | (inverts ? long.MinValue : 0);
                             return sf ? Kind.MovOp64 : Kind.MovOp32;
                         }
-                        if (type == 3)
+                        if (type >= 2)
                         {
-                            // ROR (not of ANDS, BICS: their flags are One's)
-                            if (opc == 3 || rd == 31) return Kind.Slow;
+                            // ASR and ROR: by the count itself
+                            bool ror = type == 3;
                             op->Imm = (long)imm6 | (inverts ? long.MinValue : 0);
-                            return opc == 0 ? sf ? Kind.AndRor64 : Kind.AndRor32 : opc == 1 ? sf ? Kind.OrrRor64 : Kind.OrrRor32 : sf ? Kind.EorRor64 : Kind.EorRor32;
+                            if (opc == 3)
+                            {
+                                if (rd == 31) return ror ? sf ? Kind.TstRor64 : Kind.TstRor32 : sf ? Kind.TstAsr64 : Kind.TstAsr32;
+                                return ror ? sf ? Kind.AndsRor64 : Kind.AndsRor32 : sf ? Kind.AndsAsr64 : Kind.AndsAsr32;
+                            }
+                            if (rd == 31) return Kind.Slow;
+                            if (ror) return opc == 0 ? sf ? Kind.AndRor64 : Kind.AndRor32 : opc == 1 ? sf ? Kind.OrrRor64 : Kind.OrrRor32 : sf ? Kind.EorRor64 : Kind.EorRor32;
+                            return opc == 0 ? sf ? Kind.AndAsr64 : Kind.AndAsr32 : opc == 1 ? sf ? Kind.OrrAsr64 : Kind.OrrAsr32 : sf ? Kind.EorAsr64 : Kind.EorAsr32;
                         }
-                        if (type >= 2) return Kind.Slow; // ASR
                         op->Imm = (type == 0 ? imm6 : (long)imm6 << 8) | (inverts ? long.MinValue : 0);
                         if (opc == 3) return rd == 31 ? sf ? Kind.Tst64 : Kind.Tst32 : sf ? Kind.Ands64 : Kind.Ands32;
                         if (rd == 31) return Kind.Slow;
@@ -807,7 +827,7 @@ public sealed unsafe partial class CpuEngine
                                     _ => Kind.Slow,
                                 };
                             }
-                            // UDIV, SDIV, LSLV, LSRV, ASRV
+                            // UDIV, SDIV, LSLV, LSRV, ASRV, RORV
                             if (rm == 31) return Kind.Slow;
                             return opcode switch
                             {
@@ -816,6 +836,7 @@ public sealed unsafe partial class CpuEngine
                                 8 => sf ? Kind.Lslv64 : Kind.Lslv32,
                                 9 => sf ? Kind.Lsrv64 : Kind.Lsrv32,
                                 10 => sf ? Kind.Asrv64 : Kind.Asrv32,
+                                11 => sf ? Kind.Rorv64 : Kind.Rorv32,
                                 _ => Kind.Slow,
                             };
                         }
