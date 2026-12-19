@@ -545,7 +545,7 @@ the numbers.
 The agent is `rulidoc`, rulidot-container (the c is runc's): the low-level part of Rulidot's container runtime, in
 the guest, where `Rulidot.Containers` on the host is the high-level part. It is `Sandboxes/Agent/rulidoc.c`, run
 over kwtty as root on the base initramfs: a static AArch64 program without a C library, built by a compiler alone
-(`eng/build-rulidoc.sh`, clang with ld.lld or gcc for AArch64; 28 KiB), which the repository carries built and
+(`eng/build-rulidoc.sh`, clang with ld.lld or gcc for AArch64; 34 KiB), which the repository carries built and
 `Rulidot.Containers` embeds. It does with system
 calls what a container runtime's low-level part does (mounts, namespaces, the root, the user), in one process. The
 binary holds the hash of the source it was built from (`rulidoc version`), and `TheRepositorysRulidocIsBuiltFromItsSource`
@@ -599,6 +599,28 @@ container that is not running) stays shell, on the base's BusyBox (`agent.sh`). 
   and its root, forks into its PID namespace, and runs the command as `start` does.
 - The base's BusyBox is still copied into the container's `/dev` tmpfs (`/dev/.kw/busybox`): the host runs it in
   the container for `docker cp` into and out of a running container and for `top`.
+- **`serve`: the agent kept running.** A sandbox template's machine starts `rulidoc serve` after the agent is
+  installed (`SandboxTemplates` format 2), and the template is saved with it running: a server on vsock port 1024
+  (`Sandbox.ServePort`) that listens for the host alone (a connection whose peer is not CID 2 is closed, since
+  what the agent runs it runs as root outside the containers' namespaces) and runs what it is asked as kwtty
+  would, on kwtty's frames (`GuestProcessOptions.ServerPort`; OPEN, OPENED, DATA, STDERR, EOF, RESIZE, SIGNAL,
+  EXIT, ERROR), on pipes or on a pseudo-terminal of its own (`/dev/ptmx`, the size from OPEN and RESIZE, `TERM`, a
+  session of its own with the terminal as its controlling one, as kwtty gives it). Each connection is a process of
+  the server's, which forks the program; rulidoc's own commands (`prepare`, `start`, `exec`, `signal`) run in that
+  child without an exec, anything else is executed. What the host sends for stdin waits in the session until the
+  program takes it, so neither side waits for the other to read. A machine resumed from a template asks it for
+  everything the sandbox runs in it (`Sandbox.SpawnAsync`, `ExecuteAsync`); a booted machine has kwtty, as before,
+  and so does a sandbox whose agent refuses the connection (`ServerPort` is not asked again: ECONNREFUSED at once),
+  from then on. `RULIDOT_RESIDENT_AGENT=0` has the resumed machines go through kwtty too.
+
+  What it spares a start is the agent's two starts through kwtty in a machine whose guest code is not translated
+  yet: kwtty's session, its fork and the exec of rulidoc, for `prepare` and again for `start`. By the marks of a
+  helper's start (30 runs of each in turns, the same executable): from the agent's first answer to the root
+  prepared 7.70 ms where kwtty took 9.70, and from there to the command running 2.75 ms where it took 3.70. The
+  Native AOT executable against the one before it, 80 runs of each in turns: `run --rm alpine:3.21 true` 56.1 ms
+  (53.1 to 59.1) where it was 59.1 (56.1 to 62.2), −2.7 ms the median of the pairs' differences. `exec` of `true` in
+  a running container, whose guest code is translated by then, takes what it took through kwtty (10.3 ms and 10.4,
+  60 runs of each in turns): the program's own fork and exec are what is left of it.
 
 Before it the agent was shell on the base's BusyBox (`agent.sh` and `exec.sh`): every `mount`, `mknod`, `ln`,
 `cp` and `awk` a process, some 65 for a container's start, and every call of the agent a shell that reads the
@@ -615,18 +637,18 @@ library was chosen over the other ways to have a program in the guest because wh
 not its size: a runtime that starts with the program (Go's, .NET's, also with Native AOT) is paid at every call.
 
 - **Signals.** `docker stop` sends the image's `StopSignal` (SIGTERM by default) to the container's PID 1
-  (`rulidoc signal` over kwtty), waits the timeout, sends SIGKILL, and if the container's command still has not
+  (`rulidoc signal`, by the resident agent or over kwtty), waits the timeout, sends SIGKILL, and if the container's command still has not
   ended (`start` says when it has: above) the host powers the machine off. When the main process ends, kwtty
   reports its exit status (or signal: exit code 128+N) and the machine is stopped.
 - **Network.** The container stays in the machine's network namespace: its `eth0`, its loopback. A port published
   on the host reaches the guest's 127.0.0.1, where a server bound to 0.0.0.0 or 127.0.0.1 accepts it, and a
   container's `/proc/net/tcp` shows its own listeners (Testcontainers' internal port check reads it).
 - **Pause** freezes the container's cgroup (`cgroup.freeze`); **top** is `ps` in the namespace.
-- **Terminals** (milestone 7). A container or exec with `Tty` runs on a pseudo-terminal of kwtty (no PIPES; see
-  architecture.md, vsock and guest programs): the size from `ConsoleSize` (80x24 without one), `TERM=xterm` added
+- **Terminals** (milestone 7). A container or exec with `Tty` runs on a pseudo-terminal of the resident agent's or
+  of kwtty's (no PIPES; see architecture.md, vsock and guest programs): the size from `ConsoleSize` (80x24 without one), `TERM=xterm` added
   as Docker adds it unless the environment sets `TERM`. `init` bind-mounts the machine's `/dev/pts` into the root
   (Docker's options there too: `gid=5,mode=620,ptmxmode=666`), so the terminal kwtty opened is the container's
-  `/dev/pts/0`; a new devpts instance (the fallback) would not show it. kwtty's session leader is the agent, so
+  `/dev/pts/0`; a new devpts instance (the fallback) would not show it. The session's leader is the agent, so
   the agent runs the program in a session of its own when its stdin is a terminal (`setsid`, `TIOCSCTTY`): the
   program leads it with the terminal as its controlling one, and Ctrl-C reaches it (and not the agent, which
   would otherwise end the session).

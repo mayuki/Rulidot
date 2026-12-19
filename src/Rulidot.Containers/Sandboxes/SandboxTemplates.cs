@@ -41,7 +41,8 @@ namespace Rulidot.Containers.Sandboxes;
 internal sealed class SandboxTemplates(string directory, Action<string>? log)
 {
     // Bump when a template is made another way (what is in it at the snapshot)
-    private const int Format = 1;
+    // (2: the agent kept running in it, listening: Sandbox.ServePort)
+    private const int Format = 2;
     private const int KeptFiles = 8, KeptInMemory = 4, KeptDisks = 4;
     private const string Extension = ".kwsnap", DiskPrefix = "disk-", DiskExtension = ".kwsparse", PagesExtension = ".pages";
     // A list of written pages: "RLPG", the format, the system's page size and the count (32-bit little-endian), then
