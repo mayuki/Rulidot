@@ -2,12 +2,12 @@
   "upstream": "https://github.com/pithings/unkernel",
   "kernel": {
     "file": "kernel/unkernel.wasm",
-    "sha256": "4210b57da07263a973709b6cd5dd1ca207d154fa610d07ced75d763ae8e76c85",
+    "sha256": "e90975aebdb6fc13f56cf08d0ae2fe455def1ad8923675934d18b90f5b5bd2a5",
     "description": "vmlinux32.wasm (UP, 32-bit memory and table) built by eng/build-kernel.sh from upstream at commit with kernel/patches applied, without kwemu: kernel/cpu/kw_emu.c is linked in its place, and the kernel's CPU for guest code is kernel/cpu, which the kernel calls through the imports of the module kw_emu. With the release bundle's base.cpio, command line and data disk template and the patch to the SMP kernel of the same build in custom sections",
     "commit": "8a09fc177abc18a8b5b92dba0ddb2f1ee2a0ae2f",
     "patches": "kernel/patches",
     "cpu": "kernel/cpu",
-    "linuxBanner": "Linux version 7.3.8-rulidot-gb7bb76b94302 (unkernel@unkernel) (clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1), LLD 22.1.8 (https://github.com/llvm/llvm-project.git 2d3e87742087aad97177a6dac3f70c71c8aae14a)) #c81149d7fa45 Thu Dec 17 02:42:06 UTC 2026",
+    "linuxBanner": "Linux version 7.3.8-rulidot-g3a7e1775bdea (unkernel@unkernel) (clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1), LLD 22.1.8 (https://github.com/llvm/llvm-project.git ec0f7b8b6f4aa80a2ab244d1124946d46e2d50b8)) #92e45d25677d Sat Dec 19 02:00:00 UTC 2026",
     "kwAbiVersion": 7,
     "targetFeatures": ["mutable-globals", "nontrapping-fptoint", "bulk-memory", "sign-ext", "reference-types", "multivalue", "bulk-memory-opt", "call-indirect-overlong"]
   },
