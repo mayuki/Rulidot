@@ -446,6 +446,14 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// <summary>What the kernel's CPU engine did, as its side words it for a log.</summary>
     public IReadOnlyList<string>? GuestCpuReport => _host.GuestCpuReport;
 
+    /// <summary>
+    /// The pages of the guest's memory that this process has written so far (page numbers, in pages of
+    /// <see cref="Environment.SystemPageSize"/>, in order): for <see cref="SnapshotMemory.WrittenPages"/> of the
+    /// snapshot that the machine was restored from, which has the next machine restored from it write them ahead of
+    /// its guest. Null where the system does not tell (Linux tells).
+    /// </summary>
+    public int[]? GetWrittenMemoryPages() => _host.GetWrittenMemoryPages();
+
     /// <summary>The guest's CPUs: one unless the kernel is an SMP kernel (<see cref="LinuxMachineOptions.Cpus"/>).</summary>
     public int Cpus => _host.Cpus;
 
