@@ -1413,6 +1413,9 @@ the result of its first program, and a restore of a snapshot 80 ms. Of those:
   the first container resumed from a template records them and the next ones have them written ahead of the
   guest by a thread of their own (`SnapshotMemory.WrittenPages`; containers.md, The sandbox, The pages a resumed
   machine writes): `rulic run --rm alpine:3.21 true`, 80 runs of each in turns, 61.3 ms before and 56.5 after.
+  On macOS, where the restore copies the template rather than maps it, the list was some 270 pages of 16 KiB,
+  written before the guest is entered, and the start did not change with it (48.1 ms without, 48.9 with), so none
+  is recorded there.
 
 What is left is the guest. Its kernel is at `/init` 27 ms after it is entered, of which 5 to 10 ms are the CPU
 engine's start (below). User space then takes 70 ms to the first program's result: the base's init and its

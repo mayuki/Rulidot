@@ -19,6 +19,13 @@ namespace Rulidot.Host;
 /// there when the guest comes to them.
 /// </para>
 /// <para>
+/// On macOS the restore copies the snapshot into the memory (it maps nothing), so the guest finds the snapshot's pages
+/// there and waits only for those the snapshot does not have: a few hundred pages of 16 KiB in a container's start,
+/// which the writer has written in 0.2 ms, before the guest is entered. That gains nothing that shows, and asking the
+/// system which pages were touched (<c>mincore</c>) takes 6.5 ms for a container's 1 GiB at each step of a record, so
+/// no list is recorded there (<see cref="Written"/>; docs/containers.md, The pages a resumed machine writes).
+/// </para>
+/// <para>
 /// A page is written by an atomic OR of zero into its first word: a write, which gives the page its frame as the
 /// guest's first write would, and changes nothing that the guest writes meanwhile. It is not asked of the system for
 /// a range (<c>madvise</c> with <c>MADV_POPULATE_WRITE</c>): that holds the address space's lock while it goes, and
@@ -49,6 +56,7 @@ internal sealed unsafe class MemoryPages : IDisposable
 
     private void Write(nint memory, ulong size, int[] pages)
     {
+        long started = StartTrace.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         ulong pageSize = (ulong)Environment.SystemPageSize;
         foreach (int page in pages)
         {
@@ -57,6 +65,8 @@ internal sealed unsafe class MemoryPages : IDisposable
             if (page < 0 || offset + sizeof(int) > size) continue;
             Interlocked.Or(ref *(int*)(memory + (nint)offset), 0);
         }
+        if (StartTrace.Enabled)
+            StartTrace.Mark($"pages: {pages.Length} written ahead in {System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:F2} ms");
     }
 
     /// <summary>Waits for all of the pages to be written (for tests).</summary>
@@ -72,11 +82,13 @@ internal sealed unsafe class MemoryPages : IDisposable
     /// <summary>
     /// The pages of <paramref name="memory"/> that this process has written (page numbers, in pages of
     /// <see cref="Environment.SystemPageSize"/>, in order): a page present, of this process alone and not a page of a
-    /// file, by <c>/proc/self/pagemap</c>. A page of a snapshot that is mapped is a file's until it is written, which
-    /// makes it a copy of its own; a page that was only read is the system's one page of zeros. Null where the system
-    /// does not tell (other than Linux, or the file cannot be read).
+    /// file, by <c>/proc/self/pagemap</c>, but those that <paramref name="restored"/> tells were put there by the
+    /// restore itself (a restore that copied the snapshot, <see cref="SnapshotMemory.IsRestoredPage"/>). A page of a
+    /// snapshot that is mapped is a file's until it is written, which makes it a copy of its own; a page that was only
+    /// read is the system's one page of zeros. Null where the system does not tell (other than Linux, or the file
+    /// cannot be read).
     /// </summary>
-    public static int[]? Written(LinearMemory memory)
+    public static int[]? Written(LinearMemory memory, Predicate<int>? restored = null)
     {
         if (!OperatingSystem.IsLinux()) return null;
         // Of each page's 64-bit entry: bit 63, present; bit 61, a page of a file or shared memory; bit 56, mapped by
@@ -97,7 +109,8 @@ internal sealed unsafe class MemoryPages : IDisposable
                 for (int k = 0; k < read; k++)
                 {
                     long entry = entries[k];
-                    if (entry < 0 && (entry & (FilePage | Exclusive)) == Exclusive) written.Add((int)(from + k));
+                    if (entry < 0 && (entry & (FilePage | Exclusive)) == Exclusive && restored?.Invoke((int)(from + k)) != true)
+                        written.Add((int)(from + k));
                 }
                 if (read < n) break;
             }

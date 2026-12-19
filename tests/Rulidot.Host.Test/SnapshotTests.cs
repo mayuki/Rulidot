@@ -77,6 +77,28 @@ public class SnapshotTests
     }
 
     /// <summary>
+    /// The pages that a restore which copies the chunks puts in the memory itself, before the guest runs: those of the
+    /// chunks kept, and those of the chunks below the dirty end, which it reads through (KernelHost.GetWrittenMemoryPages
+    /// leaves them out of the guest's writes).
+    /// </summary>
+    [Fact]
+    public void ARestoreThatCopiesTellsThePagesItPutThere()
+    {
+        using var source = LinearMemory.Allocate(8);
+        source.WriteU8(2 * Chunk + 1, 1);
+        source.WriteU8(5 * Chunk + Chunk - 1, 2);
+        var copy = SnapshotMemory.Copy(source, default, 0, out _);
+        long dirtyEnd = Chunk + 100; // (into chunk 1: all of it is read through)
+        bool[] restored = [true, true, true, false, false, true, false, false];
+        for (int c = 0; c < 8; c++)
+        {
+            Assert.Equal(restored[c], copy.IsRestoredPage((long)c * Chunk, dirtyEnd));
+            Assert.Equal(restored[c], copy.IsRestoredPage((long)c * Chunk + Chunk - 1, dirtyEnd));
+        }
+        Assert.False(copy.IsRestoredPage(8L * Chunk, 0));
+    }
+
+    /// <summary>
     /// A memory of more chunks than an array holds and than one thread copies: kept in several arrays, written and
     /// read as a file has them, and put back by several threads, every chunk where it was.
     /// </summary>
