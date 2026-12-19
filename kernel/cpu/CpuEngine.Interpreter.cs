@@ -681,6 +681,7 @@ public sealed unsafe partial class CpuEngine
             case Kind.EorRor64: x[op->A] = x[op->B] ^ Rotated(x[op->C], op->Imm); break;
             case Kind.EorRor32: x[op->A] = (uint)x[op->B] ^ Rotated((uint)x[op->C], op->Imm); break;
             case Kind.VecSame: ThreeSameWhole(x, (uint)op->Imm); break;
+            case Kind.VecRev: Reversed(x, op->A, op->B, (ulong)op->Imm, op->C != 0); break;
             case Kind.Crypto:
                 if (!lap->IsaAll) { why = Why.Slow; goto back; }
                 IlTranslator.CryptoOp((byte*)x, op->A, op->B, op->C, (int)op->Imm);
@@ -1141,6 +1142,60 @@ public sealed unsafe partial class CpuEngine
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     h[0] = x[KV / 8 + 2 * op->A];
                     h[1] = x[KV / 8 + 2 * op->C];
+                    break;
+                }
+            case Kind.LdV1:
+                {
+                    long how = op->Imm;
+                    ulong ea = x[op->B], bytes = (ulong)how & 0xFF;
+                    byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
+                    if (*(ulong*)e != ((ea + bytes - 1) & ~0xFFFUL)) { why = Why.Slow; goto back; }
+                    ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
+                    int t = op->A, registers = (int)(how >> 8) & 7;
+                    if ((how & 0x10000) != 0)
+                    {
+                        for (int k = 0; k < registers; k++, h += 2)
+                        {
+                            ulong* v = x + KV / 8 + 2 * ((t + k) & 31);
+                            ulong low = h[0], high = h[1];
+                            v[0] = low;
+                            v[1] = high;
+                        }
+                    }
+                    else
+                    {
+                        for (int k = 0; k < registers; k++, h++)
+                        {
+                            ulong* v = x + KV / 8 + 2 * ((t + k) & 31);
+                            v[0] = *h;
+                            v[1] = 0;
+                        }
+                    }
+                    if ((how & 0x20000) != 0) x[op->B] = ea + (op->C == 31 ? bytes : x[op->C]);
+                    break;
+                }
+            case Kind.StV1:
+                {
+                    long how = op->Imm;
+                    ulong ea = x[op->B], bytes = (ulong)how & 0xFF;
+                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
+                    if (*(ulong*)e != ((ea + bytes - 1) & ~0xFFFUL)) { why = Why.Slow; goto back; }
+                    ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
+                    int t = op->A, registers = (int)(how >> 8) & 7;
+                    if ((how & 0x10000) != 0)
+                    {
+                        for (int k = 0; k < registers; k++, h += 2)
+                        {
+                            ulong* v = x + KV / 8 + 2 * ((t + k) & 31);
+                            h[0] = v[0];
+                            h[1] = v[1];
+                        }
+                    }
+                    else
+                    {
+                        for (int k = 0; k < registers; k++, h++) *h = x[KV / 8 + 2 * ((t + k) & 31)];
+                    }
+                    if ((how & 0x20000) != 0) x[op->B] = ea + (op->C == 31 ? bytes : x[op->C]);
                     break;
                 }
             case Kind.LdpV128:

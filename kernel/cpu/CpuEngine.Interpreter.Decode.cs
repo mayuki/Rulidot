@@ -85,6 +85,11 @@ public sealed unsafe partial class CpuEngine
         Crypto,
         // Vector instructions of three registers of one kind that the host's vectors compute whole (ThreeSameWhole): Imm is the word
         VecSame,
+        // REV16, REV32, REV64 of vectors: V[A] = V[B]'s bytes in the order Imm gives for each eight of them (C: Q, the upper eight too)
+        VecRev,
+        // LD1 and ST1 of one to four whole registers from V[A] on at X[B]: Imm's bits 0 to 7 the bytes, 8 to 10 the
+        // registers, 16 Q, 17 written back (by the bytes, or by X[C] where C is not 31)
+        LdV1, StV1,
         // Imm: the values of NZCV the condition holds for, a bit each. CSET: for which X[A] is 1. CCMP: A is the NZCV where it does not hold, C the immediate
         Csel32, Csinc64, Csinc32, CcmpReg64, CcmpReg32,
         // MADD: Imm is Ra
@@ -382,8 +387,39 @@ public sealed unsafe partial class CpuEngine
         op->Kind = (byte)kind;
     }
 
+    /// <summary>
+    /// LD1 and ST1 of one to four whole registers (the structures of vectors of one element each, in the order of
+    /// memory whatever the elements' size): without an offset, or written back by the bytes or by a register.
+    /// </summary>
+    private static Kind Ld1St1(Op* op, uint w)
+    {
+        // 0 Q 0011000 L 000000 opcode size Rn Rt; 0 Q 0011001 L 0 Rm opcode size Rn Rt
+        bool post = (w & 1 << 23) != 0;
+        if (post ? (w & 0xBFA00000) != 0x0C800000 : (w & 0xBFBF0000) != 0x0C000000) return Kind.Slow;
+        int registers = ((w >> 12) & 15) switch { 7 => 1, 10 => 2, 6 => 3, 2 => 4, _ => 0 };
+        if (registers == 0) return Kind.Slow;
+        bool q = (w & 1 << 30) != 0;
+        op->Imm = registers * (q ? 16 : 8) | registers << 8 | (q ? 1 << 16 : 0) | (post ? 1 << 17 : 0);
+        return (w & 1 << 22) != 0 ? Kind.LdV1 : Kind.StV1;
+    }
+
+    /// <summary>REV16, REV32, REV64 of containers of 1 &lt;&lt; container bytes and elements of 1 &lt;&lt; size: where each of eight bytes comes from, a byte each.</summary>
+    private static ulong RevOrder(int container, int size)
+    {
+        int c = 1 << container, el = 1 << size;
+        ulong order = 0;
+        for (int i = 0; i < 8; i++)
+        {
+            int within = i & (c - 1);
+            order |= (ulong)((i & ~(c - 1)) + c - el - within + 2 * (within & (el - 1))) << (8 * i);
+        }
+        return order;
+    }
+
     // (Every test that keeps a word from a form is one of One's, in its order: what that takes for no instruction,
-    // or leaves to Rare, is not decoded here either.)
+    // or leaves to Rare, is not decoded here either; but for some of Rare's that need nothing of the CPU's but
+    // AdvSIMD, which it always has: LD1 and ST1 of whole registers, REV of vectors, ThreeSameWhole's. The
+    // cryptographic extensions' are forms too, which give way to Rare where the CPU leaves a part out: Lap.IsaAll.)
     private static Kind KindOf(Op* op, uint w)
     {
         int rd = (int)w & 31, rn = (int)(w >> 5) & 31, rm = (int)(w >> 16) & 31;
@@ -539,8 +575,8 @@ public sealed unsafe partial class CpuEngine
                     int size = (int)(w >> 30);
                     if (cls == 0)
                     {
-                        // LDAR, STLR; the exclusives and the like are One's
-                        if (vec) return Kind.Slow;
+                        // LD1 and ST1 of whole registers; the other structures of vectors, LDAR, STLR, the exclusives and the like are One's
+                        if (vec) return Ld1St1(op, w);
                         if ((w & 0x3FFFFC00) == 0x08DFFC00 && rd != 31) return (Kind)((int)Kind.LdAr64 + 3 - size);
                         if ((w & 0x3FFFFC00) == 0x089FFC00) return (Kind)((int)Kind.StLr64 + 3 - size);
                         return Kind.Slow;
@@ -809,6 +845,16 @@ public sealed unsafe partial class CpuEngine
 
             default:
                 {
+                    if ((w & 0x9F3FEC00) == 0x0E200800)
+                    {
+                        // REV64, REV32 (U), REV16: 0 Q U 01110 size 10000 0000 o0 10 Rn Rd
+                        bool u = (w & 1 << 29) != 0, half = (w & 1 << 12) != 0;
+                        int size = (int)(w >> 22) & 3, container = half ? 1 : u ? 2 : 3;
+                        if ((half && u) || size >= container) return Kind.Slow;
+                        op->Imm = (long)RevOrder(container, size);
+                        op->C = (byte)((w >> 30) & 1);
+                        return Kind.VecRev;
+                    }
                     if ((w & 0x9F200400) == 0x0E200400 && ThreeSameWholeHas(w))
                     {
                         op->Imm = w;

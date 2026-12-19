@@ -90,6 +90,110 @@ public unsafe class DecodedFormTests
     }
 
     /// <summary>
+    /// The forms of words that Rare runs too (LD1 and ST1 of whole registers, REV of vectors, ThreeSameWhole's, the
+    /// cryptographic extensions) and of the logical instructions of a register turned right, in each of the three
+    /// loops: registers and memory are what the words leave, with one to four registers, Q or not, written back by the
+    /// bytes, by a register or not at all, SP as the base, registers whose numbers go round past 31, and accesses that
+    /// lie in two pages (which the forms leave to One). Twice: decoded as the code first runs, and by the ops kept.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void TheFormsOfVectorsAndRotationsRunWhatTheWordsDo(bool ownJumps, bool threaded)
+    {
+        Assert.SkipUnless(CpuEngine.AloneSupported, "the guest CPU engine needs a 64-bit process");
+        const ulong Load = TestMachine.DataAt, Store = TestMachine.DataAt + 0x800, Across = TestMachine.DataAt + 0x1000 - 24, Sp = TestMachine.StackTop - 64;
+        uint[] code =
+        [
+            0x4C407020, // LD1 {V0.16B}, [X1]
+            0x4CDFA821, // LD1 {V1.4S, V2.4S}, [X1], #32
+            0x4CC36C23, // LD1 {V3.2D, V4.2D, V5.2D}, [X1], X3
+            0x0CDF2026, // LD1 {V6.8B, V7.8B, V8.8B, V9.8B}, [X1], #32
+            0x4C40683E, // LD1 {V30.4S, V31.4S, V0.4S}, [X1]
+            0x0CC3702A, // LD1 {V10.8B}, [X1], X3
+            0x4C4073EB, // LD1 {V11.16B}, [SP]
+            0x4C40A08C, // LD1 {V12.16B, V13.16B}, [X4] (in two pages)
+            0x6E20080E, // REV32 V14.16B, V0.16B
+            0x4E60082F, // REV64 V15.8H, V1.8H
+            0x0E201850, // REV16 V16.8B, V2.8B
+            0x0EA00871, // REV64 V17.2S, V3.2S
+            0x6E600892, // REV32 V18.8H, V4.8H
+            0x4E2008B3, // REV64 V19.16B, V5.16B
+            0x4C9F704E, // ST1 {V14.16B}, [X2], #16
+            0x4C83A84F, // ST1 {V15.4S, V16.4S}, [X2], X3
+            0x0C9F6051, // ST1 {V17.8B, V18.8B, V19.8B}, [X2], #24
+            0x4C002C40, // ST1 {V0.2D, V1.2D, V2.2D, V3.2D}, [X2]
+            0x4C9FA08C, // ST1 {V12.16B, V13.16B}, [X4], #32 (in two pages)
+            0x4AC734C5, // EOR W5, W6, W7, ROR #13
+            0xCAEAC928, // EON X8, X9, X10, ROR #50
+            0x0ACD058B, // AND W11, W12, W13, ROR #1
+            0x8AF0FDEE, // BIC X14, X15, X16, ROR #63
+            0x2AD37E51, // ORR W17, W18, W19, ROR #31
+            0xAAF61EB4, // ORN X20, X21, X22, ROR #7
+            0x5E1642B4, // SHA256H Q20, Q21, V22.4S
+            0x5E1652F5, // SHA256H2 Q21, Q23, V22.4S
+            0x5E282B38, // SHA256SU0 V24.4S, V25.4S
+            0x5E1B6358, // SHA256SU1 V24.4S, V26.4S, V27.4S
+            0x4E284BBC, // AESE V28.16B, V29.16B
+            0x4EBA8739, // ADD V25.4S, V25.4S, V26.4S
+            0x4EBB1F7A, // MOV V26.16B, V27.16B
+            0x6E7D379B, // CMHI V27.8H, V28.8H, V29.8H
+            Udf,
+        ];
+        List<byte[]> Of(int decodedPages)
+        {
+            using var m = new TestMachine(new CpuEngineOptions
+            {
+                Backend = CpuBackend.None, Complete = true, SvcExits = true, DecodedPages = decodedPages, OwnJumps = ownJumps, Threaded = threaded,
+            });
+            Put(m, TestMachine.SparePage, 0, code);
+            m.Map(At, TestMachine.SparePage, execute: true);
+            m.Map(TestMachine.DataAt + 0x1000, TestMachine.SparePage + 1, write: true);
+            var random = new Random(20261219);
+            random.NextBytes(new Span<byte>(m.Page(TestMachine.DataPage), 4096));
+            random.NextBytes(new Span<byte>(m.Page(TestMachine.SparePage + 1), 4096));
+            random.NextBytes(new Span<byte>(m.Page(TestMachine.StackPage), 4096));
+            random.NextBytes(new Span<byte>(m.Regs, 31 * 8));
+            random.NextBytes(new Span<byte>(m.Regs + 288, 32 * 16));
+            // (the bytes in two pages: the last 24 of the one and the first 8 of the next, which are elsewhere in the host's memory)
+            byte[] loaded = new Span<byte>(m.At(Load), 256).ToArray();
+            byte[] across = [.. new Span<byte>(m.At(Across), 24), .. new Span<byte>(m.At(Across + 24), 8)];
+            List<byte[]> seen = [];
+            for (int round = 0; round < 2; round++)
+            {
+                (m.X(1), m.X(2), m.X(3), m.X(4), m.X(31)) = (Load, Store, 48, Across, Sp);
+                byte[] stack = new Span<byte>(m.At(Sp), 16).ToArray();
+                m.Pc = At;
+                Assert.Equal(CpuExit.Illegal, m.Run(out long used));
+                Assert.Equal(code.Length - 1, used);
+                Assert.Equal(At + 4 * (ulong)(code.Length - 1), m.Pc);
+                // (what each does, beside what the words do: written back, the upper half of Q = 0, the order of REV)
+                Assert.Equal((Load + 160, Store + 88, Across + 32, Sp), (m.X(1), m.X(2), m.X(4), m.X(31)));
+                Assert.Equal(stack, m.VBytes(11).ToArray());
+                Assert.Equal(0UL, m.V(10, 1));
+                Assert.Equal(0UL, m.V(16, 1));
+                if (round == 0)
+                {
+                    for (int i = 0; i < 16; i++) Assert.Equal(loaded[144 + (i & ~3) + 3 - (i & 3)], m.VBytes(14)[i]);
+                    Assert.Equal(across, (byte[])[.. m.VBytes(12), .. m.VBytes(13)]);
+                }
+                seen.Add(new Span<byte>(m.Regs, 32 * 8).ToArray());
+                seen.Add(new Span<byte>(m.Regs + 288, 32 * 16).ToArray());
+                seen.Add(new Span<byte>(m.Page(TestMachine.DataPage), 4096).ToArray());
+                seen.Add(new Span<byte>(m.Page(TestMachine.SparePage + 1), 4096).ToArray());
+                seen.Add(BitConverter.GetBytes(m.Nzcv));
+            }
+            return seen;
+        }
+        var expected = Of(0);
+        var decoded = Of(-1);
+        Assert.Equal(expected.Count, decoded.Count);
+        for (int i = 0; i < expected.Count; i++)
+            Assert.True(expected[i].AsSpan().SequenceEqual(decoded[i]), $"part {i % 5} of round {i / 5} is another by the decoded forms than from the words");
+    }
+
+    /// <summary>
     /// The forms as methods are what an engine that makes no blocks runs by where the runtime's JIT ends them in a
     /// jump: on Linux on x64 it does (where this was seen; elsewhere the test says what the engine found).
     /// </summary>

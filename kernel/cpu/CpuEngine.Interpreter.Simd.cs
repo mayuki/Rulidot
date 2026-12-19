@@ -185,6 +185,15 @@ public sealed unsafe partial class CpuEngine
         return true;
     }
 
+    /// <summary>REV16, REV32, REV64 of vectors (the loop's form): V[d] = V[n]'s bytes in the order of each eight; whole: Q, the upper eight too.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static void Reversed(ulong* x, int d, int n, ulong order, bool whole)
+    {
+        Vector128<byte> r = Vector128.Shuffle(Vector128.Load((byte*)V(x, n)), Vector128.Create(order, order + 0x0808080808080808UL).AsByte());
+        if (!whole) r = r.WithUpper(Vector64<byte>.Zero);
+        r.Store((byte*)V(x, d));
+    }
+
     /// <summary>Whether <see cref="ThreeSameWhole"/> computes the word (of the class 0 Q U 01110 size 1 Rm opcode 1 Rn Rd).</summary>
     private static bool ThreeSameWholeHas(uint w)
     {

@@ -125,6 +125,7 @@ public sealed unsafe partial class CpuEngine
         forms[(int)Kind.EorRor64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_EorRor64;
         forms[(int)Kind.EorRor32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_EorRor32;
         forms[(int)Kind.VecSame] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_VecSame;
+        forms[(int)Kind.VecRev] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_VecRev;
         forms[(int)Kind.Crypto] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Crypto;
         forms[(int)Kind.Ands64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Ands64;
         forms[(int)Kind.Ands32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Ands32;
@@ -162,6 +163,8 @@ public sealed unsafe partial class CpuEngine
         forms[(int)Kind.StV128] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StV128;
         forms[(int)Kind.LdpV64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdpV64;
         forms[(int)Kind.StpV64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StpV64;
+        forms[(int)Kind.LdV1] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdV1;
+        forms[(int)Kind.StV1] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StV1;
         forms[(int)Kind.LdpV128] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_LdpV128;
         forms[(int)Kind.StpV128] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_StpV128;
         forms[(int)Kind.Br] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Br;
@@ -347,6 +350,7 @@ public sealed unsafe partial class CpuEngine
         (Kind.EorRor64, Form_EorRor64),
         (Kind.EorRor32, Form_EorRor32),
         (Kind.VecSame, Form_VecSame),
+        (Kind.VecRev, Form_VecRev),
         (Kind.Crypto, Form_Crypto),
         (Kind.Ands64, Form_Ands64),
         (Kind.Ands32, Form_Ands32),
@@ -384,6 +388,8 @@ public sealed unsafe partial class CpuEngine
         (Kind.StV128, Form_StV128),
         (Kind.LdpV64, Form_LdpV64),
         (Kind.StpV64, Form_StpV64),
+        (Kind.LdV1, Form_LdV1),
+        (Kind.StV1, Form_StV1),
         (Kind.LdpV128, Form_LdpV128),
         (Kind.StpV128, Form_StpV128),
         (Kind.Br, Form_Br),
@@ -1285,6 +1291,19 @@ public sealed unsafe partial class CpuEngine
     {
         ulong* x = *(ulong**)(state + SRegs);
         { ThreeSameWhole(x, (uint)op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_VecRev(Op* op, byte* state, uint f, int left)
+    {
+        ulong* x = *(ulong**)(state + SRegs);
+        { Reversed(x, op->A, op->B, (ulong)op->Imm, op->C != 0); goto next;
         }
     next:
         op++;
@@ -2585,6 +2604,84 @@ public sealed unsafe partial class CpuEngine
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     h[0] = x[KV / 8 + 2 * op->A];
                     h[1] = x[KV / 8 + 2 * op->C];
+                    goto next;
+                }
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_LdV1(Op* op, byte* state, uint f, int left)
+    {
+        ulong* x = *(ulong**)(state + SRegs);
+        {
+                {
+                    long how = op->Imm;
+                    ulong ea = x[op->B], bytes = (ulong)how & 0xFF;
+                    byte* e = state + STlbR + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + bytes - 1) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
+                    ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
+                    int t = op->A, registers = (int)(how >> 8) & 7;
+                    if ((how & 0x10000) != 0)
+                    {
+                        for (int k = 0; k < registers; k++, h += 2)
+                        {
+                            ulong* v = x + KV / 8 + 2 * ((t + k) & 31);
+                            ulong low = h[0], high = h[1];
+                            v[0] = low;
+                            v[1] = high;
+                        }
+                    }
+                    else
+                    {
+                        for (int k = 0; k < registers; k++, h++)
+                        {
+                            ulong* v = x + KV / 8 + 2 * ((t + k) & 31);
+                            v[0] = *h;
+                            v[1] = 0;
+                        }
+                    }
+                    if ((how & 0x20000) != 0) x[op->B] = ea + (op->C == 31 ? bytes : x[op->C]);
+                    goto next;
+                }
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_StV1(Op* op, byte* state, uint f, int left)
+    {
+        ulong* x = *(ulong**)(state + SRegs);
+        {
+                {
+                    long how = op->Imm;
+                    ulong ea = x[op->B], bytes = (ulong)how & 0xFF;
+                    byte* e = state + STlbW + (long)(ea >> 8 & LapOf(state)->Mask);
+                    if (*(ulong*)e != ((ea + bytes - 1) & ~0xFFFUL)) { return LeftSlow(op, state, f, left); }
+                    ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
+                    int t = op->A, registers = (int)(how >> 8) & 7;
+                    if ((how & 0x10000) != 0)
+                    {
+                        for (int k = 0; k < registers; k++, h += 2)
+                        {
+                            ulong* v = x + KV / 8 + 2 * ((t + k) & 31);
+                            h[0] = v[0];
+                            h[1] = v[1];
+                        }
+                    }
+                    else
+                    {
+                        for (int k = 0; k < registers; k++, h++) *h = x[KV / 8 + 2 * ((t + k) & 31)];
+                    }
+                    if ((how & 0x20000) != 0) x[op->B] = ea + (op->C == 31 ? bytes : x[op->C]);
                     goto next;
                 }
         }

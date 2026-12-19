@@ -25,6 +25,9 @@ using Rulidot.GuestCpu;
 //                         --record FILE (when nothing differs: the run's digests, a golden file of the unit tests)
 //     --il                blocks made as CIL that the runtime's JIT compiles (CpuBackend.Il), not as x64 code;
 //                         RULIDOT_CPU_BACKEND=il says the same, also to --fuzz
+//     --interp            no blocks: the engine's interpreter runs everything (CpuBackend.None, with Complete)
+//     --complete          the engine runs everything itself (CpuEngineOptions.Complete): what has no block is
+//                         interpreted, not handed to the harness
 //     --translate-all FILE [ROUNDS]
 //                         translate every instruction of an ELF's executable segments and report the time
 //     --host arm64|x64    the instruction set of the code the engine makes (default: the process's own). Arm64 on
