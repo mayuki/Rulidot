@@ -507,10 +507,7 @@ internal unsafe sealed partial class Translator
                 // SABD, UABD: the larger less the smaller; SABA, UABA: that, added to the register
                 if (size == 3) return Fc.Unknown;
                 if (!emit) return Fc.None;
-                Ld(X0, rn);
-                Tab((u ? s_umax : s_smax)[size], X1, X0, rm);
-                Tab((u ? s_umin : s_smin)[size], X0, X0, rm);
-                TabR(s_sub[size], X0, X1, X0);
+                AbsoluteDifference(size, u, rn, rm);
                 if (opcode == 0x0F) Tab(s_add[size], X0, X0, rd);
                 StQ(rd, X0, q);
                 return Fc.None;
@@ -655,6 +652,15 @@ internal unsafe sealed partial class Translator
         return Fc.None;
     }
 
+    // max - min fits in an unsigned lane of the original width, even for signed inputs.
+    private void AbsoluteDifference(int size, bool u, int rn, int rm)
+    {
+        Ld(X0, rn);
+        Tab((u ? s_umax : s_smax)[size], X1, X0, rm);
+        Tab((u ? s_umin : s_smin)[size], X0, X0, rm);
+        TabR(s_sub[size], X0, X1, X0);
+    }
+
     /// <summary>The instructions whose result's elements are twice (or half) as wide as their operands'.</summary>
     private Fc ThreeDifferent(uint w, bool emit)
     {
@@ -690,6 +696,16 @@ internal unsafe sealed partial class Translator
                 a.VM(P66, M38, extend, X1, 0, R14, -1, Vr(rm) + half);
                 Ld(X0, rn);
                 TabR((opcode == 1 ? s_add : s_sub)[size + 1], X0, X0, X1);
+                St(rd, X0);
+                return Fc.None;
+            case 5 or 7:
+                // SABDL, UABDL: zero-extend the differences of the selected half.
+                // SABAL, UABAL add those lanes to the old destination before writing it.
+                if (!emit) return Fc.None;
+                AbsoluteDifference(size, u, rn, rm);
+                if (q) a.VI(P66, M0F, 0x73, 3, X0, X0, 8); // VPSRLDQ
+                a.V(P66, M38, extend | 0x10, X0, 0, X0); // VPMOVZX
+                if (opcode == 5) Tab(s_add[size + 1], X0, X0, rd);
                 St(rd, X0);
                 return Fc.None;
             case 4 or 6:
