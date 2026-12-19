@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Rulidot.Devices;
 
 namespace Rulidot;
@@ -11,6 +13,9 @@ internal static class KernelTcpRelay
 {
     internal const uint Port = 1017;
 
+    // The connect requests to one guest port that are waiting for their reply, one at a time (see ConnectAsync).
+    private static readonly ConditionalWeakTable<VsockHost, ConcurrentDictionary<int, SemaphoreSlim>> s_connecting = [];
+
     public static async Task<GuestSocket> ConnectAsync(VsockHost vsock, int port, TimeSpan timeout, CancellationToken cancellationToken)
     {
         if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
@@ -18,9 +23,16 @@ internal static class KernelTcpRelay
         cts.CancelAfter(timeout);
         var ct = cts.Token;
         VsockConnection? connection = null;
+        // The guest kernel connects at once, unlike a guest process started per connection. Requests that arrive
+        // together would put their SYNs into the loopback queue together, and a listener of a small backlog drops all
+        // but the first (no SYN-ACK of the first is handled before the rest arrive). Their retransmits, after the same
+        // backoff, collide again. One connect to a port at a time instead finishes its handshake before the next SYN.
+        var gate = s_connecting.GetOrCreateValue(vsock).GetOrAdd(port, _ => new SemaphoreSlim(1, 1));
+        bool entered = false;
         try
         {
-            ct.ThrowIfCancellationRequested();
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+            entered = true;
             connection = await vsock.ConnectAsync(Port, timeout, ct).ConfigureAwait(false);
             byte[] request = new byte[8];
             "RLT1"u8.CopyTo(request);
@@ -59,6 +71,10 @@ internal static class KernelTcpRelay
             if (ex is VsockException v)
                 throw new GuestProcessException(v.Code == "ECONNREFUSED" ? "EREMOTE" : v.Code, $"TCP relay: {v.Message}", v);
             throw;
+        }
+        finally
+        {
+            if (entered) gate.Release();
         }
     }
 }

@@ -24,6 +24,11 @@ public class KernelTcpRelayTests
 
         public VsockHost Host { get; }
 
+        /// <summary>The host's end of the connection that <see cref="Send"/> writes to: the last one heard from.</summary>
+        public uint HostPort { get => _hostPort; set => _hostPort = value; }
+
+        public bool Idle => !_packets.Reader.TryPeek(out _);
+
         public void Send(ushort op, params byte[] payload)
             => Host.Receive(new VsockHeader(3, 2, 1017, _hostPort, 0, VsockHeader.TypeStream, op, 0, 65536, 0).Encode(payload));
 
@@ -37,14 +42,15 @@ public class KernelTcpRelayTests
             return packet[VsockHeader.Size..];
         }
 
-        public async Task AcceptAsync()
+        public async Task<uint> AcceptAsync(uint port = 6379)
         {
             await Next(VsockHeader.OpRequest);
             Send(VsockHeader.OpResponse);
             byte[] request = await Next(VsockHeader.OpRw);
             Assert.Equal(8, request.Length);
             Assert.Equal("RLT1"u8.ToArray(), request[..4]);
-            Assert.Equal(6379u, BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(4)));
+            Assert.Equal(port, BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(4)));
+            return _hostPort;
         }
 
         public async Task ResetAsync()
@@ -84,6 +90,29 @@ public class KernelTcpRelayTests
         await socket.ReadExactlyAsync(data, Token);
         Assert.Equal(new byte[] { 7, 8, 9 }, data);
         peer.Send(VsockHeader.OpRst);
+    }
+
+    [Fact]
+    public async Task AConnectToAPortWaitsForTheReplyToTheOneBeforeIt()
+    {
+        var peer = new Peer();
+        var first = KernelTcpRelay.ConnectAsync(peer.Host, 6379, Timeout, Token);
+        uint firstPort = await peer.AcceptAsync();
+        var second = KernelTcpRelay.ConnectAsync(peer.Host, 6379, Timeout, Token);
+        var other = KernelTcpRelay.ConnectAsync(peer.Host, 6380, Timeout, Token);
+        // Another port goes ahead. Had the second request been sent, it would be the one read here.
+        await peer.AcceptAsync(6380);
+        peer.Send(VsockHeader.OpRw, 0, 0, 0, 0);
+        await using var otherSocket = await other;
+        Assert.False(second.IsCompleted);
+        Assert.True(peer.Idle);
+
+        peer.HostPort = firstPort;
+        peer.Send(VsockHeader.OpRw, 0, 0, 0, 0);
+        await using var firstSocket = await first;
+        await peer.AcceptAsync();
+        peer.Send(VsockHeader.OpRw, 0, 0, 0, 0);
+        await using var secondSocket = await second;
     }
 
     [Theory]

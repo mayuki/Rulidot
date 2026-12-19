@@ -562,6 +562,13 @@ and replies with a little-endian u32, zero on success or a positive Linux errno.
 bytes so it leaves any server greeting in the stream. It never retries a relay request through kwtty, even
 if the reply is lost. After success, the sockets carry raw data and either side can half-close its send direction.
 
+The host sends one request to a TCP port at a time and sends the next once the reply has arrived. The guest
+kernel starts a connect as soon as the request arrives, with no process start in between. When requests arrive
+together, their SYNs reach the loopback queue before the first SYN-ACK is processed. A listener with a small
+backlog (busybox `nc`: 1) then drops all but one, and the retransmits, after the same 1, 3 and 7 s, collide
+again until the relay's 10 s connect limit (kwtty's is the same). One request at a time lets each handshake
+finish before the next SYN.
+
 On the host, `PortForward` waits for input before renting a copy buffer. A zero-byte `NetworkStream` read
 waits for TCP data or shutdown. The next read distinguishes data from EOF. On the guest side the forward
 checks bytes left over from kwtty CONNECT first, then waits on the vsock receive queue without consuming
