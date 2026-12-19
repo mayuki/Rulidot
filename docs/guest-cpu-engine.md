@@ -2516,8 +2516,8 @@ same sources on the same runtime, 10.0.16). `Form_Add64` was 207 bytes where the
   form once the type is initialized, has as constants. Compiled ahead of time, a form read them from the type's
   statics behind a check that its static constructor had run, and for the call into the runtime that the check
   makes, rarely as it is taken, all but two of the 209 forms saved six registers and restored them before their
-  jump. They are in the lap now (`Lap.Forms`, `Lap.GoOn`), which `LoopThreaded` fills from those fields every
-  time it starts the forms, and a form reads them by the state as it reads the guest's registers.
+  jump. Moving them into the lap (`Lap.Forms`, `Lap.GoOn`) let each form read them by the state, like the
+  guest's registers. At that point `LoopThreaded` filled them every time it started the forms.
 - A call through a function pointer there first looks whether the pointer is a "fat" one (a method with a
   generic context), and the form kept the op on its stack across that branch, in a frame of its own. The call is
   in a method of a type named `RawCalliHelper` now, out of whose methods the compiler leaves that look (the
@@ -2543,6 +2543,203 @@ On two CPUs (the SMP kernel) the same, 0.60 to 0.80 of the time. With the JIT th
 the runs tell: the build before and after in turns, eight rounds, 0.99 to 1.02 in every workload. Guest code on
 machine code takes what it took (0.96 to 1.03): its interpreter of code that is not hot yet is `Loop`, one method,
 which the change does not touch.
+
+### Passing the lap to the forms
+
+The four arguments are now the op, the lap, NZCV and the remaining count. On x64 the addresses of the guest's
+registers and of the forms are both within a short displacement of the lap. A form that needs the state can
+subtract `SLap` from the lap's address. `Interpret` fills these fields once, including when a run comes back
+to the forms many times to decode instructions or fill the TLB. The test for tail calls at startup needs just
+the lap and a row of 65 ops. The JIT prepares forms from one table of delegates indexed by kind.
+
+A conditional branch tests the condition directly and counts once on either path. The standalone interpreter's
+`Step` already counts one stretch per call, so its in-page branches can omit updates to `Lap.More`. The first tier of
+translated blocks still counts those stretches. The first measurements below compare `9940e40` and `ce08eb5`.
+On Linux x64 (.NET 10.0.16, AMD EPYC 9V74 virtual machine), a test driver with dynamic PGO enabled and
+`DOTNET_JitDisasm='Form_* GoOn'` showed tail jumps in all 209 forms in both builds. The forms together went
+from 24,251 to 22,870 bytes, including `Form_Cbnz64` from 212 to 141 and `Form_Bcond` from 195 to 136.
+`GoOn` went from 249 to 220 bytes.
+
+The state of a managed engine uses the same zero-filled mapping as its slot history. This keeps the virtual
+address range and lets the OS supply pages on first use. With 12 idle interpreters after warm-up, the increase
+in process RSS per engine was 15.04 MiB before and 0.90 MiB after. Deferring the arena for translated words
+and the hypervisor's instruction records until their first use saved 147,584 bytes of managed allocations
+per interpreter (1,299,400 to 1,151,816 bytes on the calling thread). Running already decoded code allocated
+zero bytes in both builds.
+
+The [interpreter benchmarks](../eng/cpu-bench/README.md) on the same host, comparing `9940e40` with these
+changes, gave the following means. Both builds ran the same benchmark assembly with their respective CPU
+assemblies, in process (`--job short --inProcess --warmupCount 4 --iterationCount 8 --iterationTime 250`).
+
+| Work | Before | After |
+|---|---:|---:|
+| Create and dispose of one interpreter, process already warm | 4.75 ms | 0.272 ms |
+| Run decoded code, per guest instruction | 1.743 ns | 1.582 ns |
+| Change one instruction, revalidate its page and run it | 302 ns | 206 ns |
+
+The time per instruction varied enough between processes to warrant another comparison. Running the engines
+in the same process in random order, in three sets of 51 pairs, the median time ratios for decoded code were
+0.96, 0.96 and 0.92. Each set had pairs that went the other way. Changing an instruction gave ratios of
+0.76, 0.61 and 0.79. `CheckOps` compares 16 words at a time on this host, eight with AVX2 and four with
+128-bit vectors, updating only the words that differ.
+
+**In the guest.** Eight rounds with [ab.py](../eng/a64x/bench/os/ab.py) alternating the two CLIs, the same
+Wasm kernel and `--cpu-engine interpreter`. These are medians of one shortened pass of `shell-work.sh` per
+boot, timed inside the guest to 10 ms. All exit codes and output digests agreed.
+
+| Work | Before | After |
+|---|---:|---:|
+| Shell loop, 10,000 iterations | 730 ms | 655 ms |
+| awk, 60,000 lines | 1,325 ms | 1,285 ms |
+| sort -r, 25,000 lines | 710 ms | 700 ms |
+| md5sum, 12 MiB | 325 ms | 390 ms |
+| gzip, 90,000 lines | 930 ms | 885 ms |
+
+The md5sum slowdown also showed up in a second set of eight alternating rounds. In the same guest, the first
+12 MiB took 375 and 395 ms, subsequent passes 355 and 365 ms, then 345 and 395 ms. A longer run of 48 MiB
+took 1,310 and 1,395 ms. In those rounds sha256sum of 3 MiB took 780 and 710 ms.
+
+**Native AOT.** A separate executable with just the engine and a test driver used the CLI's x86-64-v3 and
+`OptimizationPreference=Speed` settings, without the linked kernel or its profile. By `nm -S` the 209 forms
+went from 23,869 to 22,664 bytes. The compiler also dropped all 209 delegate construction stubs. In nine
+alternating rounds on one virtual CPU, changing a word and running it took 426 and 257 ns. A loop over 32
+pages of mixed instructions took 1.54 and 1.57 ns per instruction. The same loop on one page took 1.50 and
+1.51 ns. The improvement in steady execution seen with the JIT did not carry over here.
+
+Native AOT and the test driver's JIT laid out the count check in opposite orders. Reversing the condition
+in the source gave Native AOT a fall-through to the next form. This helped a short arithmetic loop
+(1.24 to 1.12 ns per instruction) but hurt the load/store loop (1.85 to 2.13 ns) and the CBNZ loop
+(1.38 to 1.67 ns).
+
+With the JIT, six more rounds rotating all three builds on two virtual CPUs gave 1,370, 1,375 and 1,350 ms
+for md5sum of 48 MiB (original, updated, reversed). In the same order gzip took 1,005, 890 and 930 ms
+and awk took 1,375, 1,170 and 1,255 ms. The earlier md5sum slowdown varied with the run.
+The [check with the CLI's JIT settings](#the-count-check-at-the-end-of-a-form) below isolates the
+cost of the extra branch on the usual path.
+
+**Inlining a conditional branch after CMP.** In a separate instrumented shell run, 70.7 million of 995.6
+million dispatches went from one of the four common CMP forms straight to B.cond. Inlining the branch into
+those forms added 632 bytes. Over five alternating rounds the median time for gzip went from 850 to 840 ms,
+the shell loop from 650 to 680 ms and md5sum from 310 to 360 ms. The forms remain separate.
+
+### Node.js and the .NET SDK after the interpreter changes
+
+The same comparison with `9940e40`, on Debian 13 arm64 with one guest CPU and 2 GiB of RAM. Both versions
+ran the same Release CLI and Wasm kernel with their own CPU assembly, `--cpu-engine interpreter --no-net -v`
+and `RULIDOT_PROFILE=1`. Each script ran in a fresh guest. The builds ran in turns, reversing the order
+every round. Times are medians in seconds as measured inside the guest. For a group of steps, the times
+were added within each run before taking the median.
+
+| Work | Before | After | Change |
+|---|---:|---:|---:|
+| Node.js 22.12.0, [whole script](../eng/a64x/bench/node/node-bench.sh), four rounds | 62.92 | 59.61 | −5.3% |
+| Three runs of `bench.js` | 15.62 | 13.67 | −12.5% |
+| npm version and global package list | 13.67 | 12.97 | −5.1% |
+| gzip and Brotli | 20.34 | 19.29 | −5.1% |
+| Dynamic compilation and tokenization | 4.47 | 4.84 | +8.3% |
+| Workers | 1.76 | 1.84 | +4.5% |
+| .NET SDK 10.0.405, [whole script](../eng/a64x/bench/sdk-bench.sh), three rounds | 165.41 | 165.79 | +0.2% |
+| Three invocations of Roslyn | 35.53 | 37.23 | +4.8% |
+| `dotnet new` | 10.17 | 12.10 | +19.0% |
+| `dotnet restore` | 18.82 | 21.81 | +15.9% |
+| Build and non-incremental rebuild | 97.61 | 91.39 | −6.4% |
+
+Node.js finished sooner in all four pairs, by 1.6 to 7.7%. Dynamic compilation and workers took longer
+in three pairs each. All 11 output digests matched across the eight runs. For the SDK, build plus rebuild
+took less time and restore took more in all three pairs. The whole script varied by +3.3%, −7.5% and
+−2.3%, too much to establish a change in either direction. Every step exited with zero and the built
+application printed `Hello, World!` in all six runs.
+
+The host reported 100% of guest instructions interpreted in every run. Median peak process RSS fell from
+445.5 to 426 MiB for Node.js and from 621 to 605 MiB for the SDK. Total managed allocations in the host
+were within 1 MiB of each other for both workloads.
+
+For comparison, [Debian's six programs](../eng/a64x/bench/programs.sh) (`debian 1`, 1 GiB, two rounds)
+took 38.20 and 37.14 s before, 40.18 and 36.45 s after, summing the six timings in each run. The two
+pairs went in opposite directions. Perl's sort took less time and `gzip -9` took more in both pairs.
+All six output digests matched those of the same script on Debian 13 x64.
+
+### Sharing the slot history's mapping with the TLB
+
+The write TLB's chain heads, links and chain numbers, and the ages and lifetimes of both TLBs, now
+follow the slot history in its zero-filled mapping. The chain heads take 256 KiB. Each TLB index adds
+two 32-bit integers and four bytes, so the mapping grows by 1 MiB at the default 65,536 entries.
+The engine accesses these tables through bounded spans and releases them with the slot history.
+
+On the same Linux x64 host, moving these tables reduced managed allocations for creating and
+disposing of a warm interpreter from 1,151,816 bytes at `ce08eb5` to 103,048 bytes on the calling
+thread. The tables still need storage.
+On Linux the host supplies physical pages as the engine touches them.
+
+The engine sets and saves an entry's age and lifetime together, so each pair occupies two adjacent
+bytes. When moving a write entry to another chain, `Chain` keeps the spans of heads and links and a
+reference to the entry's chain number. With tiering disabled, the x64 JIT emitted 189 bytes for
+`Chain`, down from 261 with repeated lookups of the spans.
+
+To measure the TLB changes alone, we compared this layout with `ce08eb5` before merging the later
+host and hypervisor changes. Across 164 paired trials, the median change in time per fill was −2.4%
+when two sets of pages competed for the same entries and +1.3% when filling 1,024 consecutive pages
+and flushing the TLB. The same guest scripts as above gave the following medians in a separate run.
+
+| Work | Before moving the tables | With the paired fields | Change |
+|---|---:|---:|---:|
+| Node.js, four rounds | 53.586 s | 53.236 s | −0.7% |
+| .NET SDK, two rounds | 142.596 s | 138.416 s | −2.9% |
+| Debian's six programs, two rounds | 33.739 s | 33.257 s | −1.4% |
+
+Individual steps went both ways. The three runs of `bench.js` together took 0.4% longer and the
+SDK rebuild took 1.9% longer. Node.js TLB fills varied from 0.38 to 3.04 million with the new
+layout. These few runs cannot establish a consistent speedup.
+
+**All changes together.** After incorporating the host and hypervisor changes from `69f25d8`,
+we compared the resulting interpreter with that revision in 51 paired rounds of 12 calls to
+`Interpreter.MakeAndDispose` per build. Each call allocated 1,300,408 managed bytes before and
+104,056 after (−92.0%). With 12 idle interpreters, the median increase in process RSS per engine
+over four runs fell from 15.04 MiB to 0.61 MiB.
+
+### The count check at the end of a form
+
+The [CLI](../src/Rulidot.Cli/Rulidot.Cli.csproj) disables dynamic PGO. With that setting the x64 JIT
+laid out the two exits from an ordinary form in the opposite order to the test driver's. In `ce08eb5`
+the common path took a conditional jump and then an indirect jump to the next form. The generator
+now puts the exit at zero first. As a result, `Form_AddImm32` and `Form_Eor32` decrement the count,
+branch to `LeftDone` only at zero and otherwise fall through to the indirect jump. A conditional
+guest branch has already decremented the count when it reaches this check.
+
+With `DOTNET_TieredPGO=0` and `DOTNET_JitDisasm='Form_* GoOn'` on Linux x64, all 209 forms kept
+their tail jumps. The change from `jne` to `je` left the combined size of the forms unchanged at
+22,946 bytes on .NET 10.0.16 and 22,158 bytes on .NET 11.0.1.
+
+On .NET 11.0.1 we ran the base shell's `dd if=/dev/zero bs=1M count=60 | md5sum` three times in
+each of five fresh guests per build, rotating the order of five builds. All ran the same CLI and
+Wasm kernel with one guest CPU and `--cpu-engine interpreter`. The medians of the 15 timings per
+build were 1,270 ms on `1c5862b`, 1,520 ms before the fix (`1dbcfea`) and 1,350 ms with only the
+branch order fixed. Two other builds also restored the old compilation order of the forms or the
+old placement of the interrupt checks in `GoOn`. They took 1,370 and 1,390 ms respectively.
+
+Putting `Forms` first in `Lap` lets the JIT read the base at offset zero. For instance, the addition
+before the tail jump in `Form_AddImm32` on .NET 11 uses `[rsi]` in place of `[rsi+0x48]`. This saved
+212 bytes across the forms on both runtimes. The register file pointer and the address of `GoOn`
+remain within a short displacement.
+
+We repeated the 60 MiB test with four builds, rotating which ran first. Each cell is the median
+of 12 timings from four fresh guests on the same Linux x64 host.
+
+| Host runtime | `1c5862b` | Before the fix | Branch order only | Branch order and `Forms` first |
+|---|---:|---:|---:|---:|
+| .NET 10.0.16 | 1,435 ms | 1,515 ms | 1,345 ms | 1,370 ms |
+| .NET 11.0.1 | 1,290 ms | 1,535 ms | 1,420 ms | 1,295 ms |
+
+With both changes the per-boot median improved over the unfixed build in all four rounds on
+each runtime. Compared with the branch change alone, putting `Forms` first helped in all four
+rounds on .NET 11 and in two on .NET 10. The extra reduction in code size was consistent.
+
+On .NET 11 we also ran the full guest scripts twice per build, reversing the order on the second
+pass. Compared with `1c5862b`, the medians with both changes were up 1.2% for Node.js and 0.1% for
+Debian's six programs, down 0.9% for the SDK, 0.4% for the base shell's eight programs and 2.2%
+for `shell-work.sh`. The three `bench.js` runs together took 10.5% longer in the Node.js script.
+In four more rounds running only its first five steps, those same three runs took 2.0% less time.
+These small samples leave the effect on Node.js uncertain.
 
 ## The guest's clocks without a system call
 
@@ -2891,11 +3088,9 @@ a guest instruction costs in code that stays hot, and 6 the only one that takes 
 between instruction sets. Which to take first depends on what is to be faster: programs that start often
 (builds, short commands) gain by 1 and 2, programs that run long by 5.
 
-The interpreter (`--cpu-engine interpreter`) has its own list, shorter (and shorter since its forms are methods
-that jump to one another, above, which took the check of an op's kind with it): a compare and the conditional
-branch after it as one op (1.5 to 3% when it was tried in the loop of one method), the look into the TLB (1 to
-2%), and the way on after a branch into another page or a return (`GoOn`: 7% of the samples, most of them at
-the load of the op that the branch leads to). And one thing not explained: Node.js's script ended
+For the interpreter (`--cpu-engine interpreter`), two places to look next are the TLB lookup (1 to 2%) and
+the way on after a branch into another page or a return (`GoOn`, 7% of the samples, most of them at
+the load of the op that the branch leads to). One question remains open. Node.js's script ended
 its crypto step with a fault once in some sixty runs (The interpreter on a decoded form); the guest's kernel
 logs where such a fault was (`dmesg`: the library and the offset), which is what to look at if it comes again.
 
