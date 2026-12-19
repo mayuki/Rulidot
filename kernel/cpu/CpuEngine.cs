@@ -604,6 +604,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         // in four bits each, eight or sixteen, by how often that is to be (CpuEngine.BlockThere); BlockThere
         // where the page has a block (the engine's interpreter goes by it: CpuEngine.Interpreter.cs)
         public byte[]? Heat;
+        public byte[]? Arrivals; // (stretches, CpuEngine.Unchanged.cs) how often a stretch came to code of the page that has no block, by instruction
         public byte Life;           // for how many turns of its address space its slot comes back unasked (CpuEngine.Asked),
         public ushort AskedAt;      // and the turn in which it was asked for last
 
@@ -1043,7 +1044,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
         // (the guest's code as it is, in a virtual machine: then what is made here is an engine that makes no blocks)
         if (options.Hypervisor && UnchangedHost) StartUnchanged();
         bool il = options.Backend == CpuBackend.Il && !RunsUnchanged;
-        _alone = options.Backend == CpuBackend.None || RunsUnchanged;
+        // (unchanged, an engine makes blocks only for the stretches between the kernel's calls)
+        _alone = options.Backend == CpuBackend.None || (RunsUnchanged && !_stretching);
         _managed = il || _alone;
         if (_alone ? !AloneSupported : il ? !IlSupported : !Supports(options.HostArchitecture))
             throw new PlatformNotSupportedException(_alone ? "the guest CPU engine needs a 64-bit process" : il ? "blocks made as CIL need a 64-bit runtime that compiles dynamic methods" : $"the guest CPU engine can make no machine code in this process: {WhyNot(options.HostArchitecture)}");
@@ -1129,6 +1131,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         Monitor = null;
         InterruptWord = null;
         options.Peers?.Add(this);
+        if (_stretching) _apple!.Tell(WrittenTold);
     }
 
     /// <summary>
@@ -1304,6 +1307,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private void TakeAnnounced()
     {
         Volatile.Write(ref *(int*)(_state + SPoll), 0);
+        // (stores of the virtual machine's into pages of code: as stores of the engine's own, CpuEngine.Unchanged.cs)
+        if (_stretching) TakeWritten();
         bool all = Interlocked.Exchange(ref _announcedAll, false);
         while (_announced.TryDequeue(out nint page))
         {
@@ -1631,6 +1636,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             // (the engine alone: a slice ends where its budget does, or an interrupt waits)
             if (_whole && (budget <= 0 || **(uint**)(_state + SIrq) != 0)) return CpuExit.Stop;
             Block? block = LookupOrMake(pc);
+            if (block == _cold) return CpuExit.NoBlock;
             if (block is null)
             {
                 if (!_whole) return CpuExit.NoBlock;
@@ -1681,7 +1687,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
                             goto enter;
                         }
                         // (code counted till it is hot is counted where the loop starts, once)
-                        if ((_tiered ? Lookup(site.Target) : LookupOrMake(site.Target)) is { Entry: not 0 } target)
+                        if ((_tiered || _stretching ? Lookup(site.Target) : LookupOrMake(site.Target)) is { Entry: not 0 } target)
                         {
                             // (arm64: a jump that cannot be linked now, for want of a veneer, is not said to be)
                             bool linked = !Arm || LinkArm64(patchAt, SiteConds[siteAt], (byte*)target.Entry);
@@ -1703,7 +1709,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
                             host = *(nint*)(entry + 8);
                             goto enter;
                         }
-                        if ((_tiered ? Lookup(pc) : LookupOrMake(pc)) is { Entry: not 0 } target)
+                        if ((_tiered || _stretching ? Lookup(pc) : LookupOrMake(pc)) is { Entry: not 0 } target)
                         {
                             *(ulong*)entry = pc;
                             *(nint*)(entry + 8) = target.Entry;
@@ -1956,6 +1962,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
         }
         if (page.BlockAt(Key(pc)) is { } block) return block;
         if (CacheFull) return null;
+        // (in a stretch, code that has none yet is made once stretches have come to it so often: CpuEngine.Unchanged.cs)
+        if (_stretching && Cold(page, pc)) return _cold;
         return _tiered ? Heat(pc, page) : Make(pc, page, Form.Grouped);
     }
 
@@ -2015,8 +2023,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
             // again. The kernel's word is ContentsChanged, which ends "compared"; or, of a kernel that has no
             // such word (CpuEngineOptions.FlushesTellContents), any flush that named this address.
             SourcePage of = page.Of;
-            if (!of.Compared || (Opt.FlushesTellContents && (of.ComparedAt < _flushedAllAt || of.ComparedAt < _flushedAt[vpage & 0xFFFF])))
+            if (!of.Compared || of.ComparedAt < _codeTrustedAt || (Opt.FlushesTellContents && (of.ComparedAt < _flushedAllAt || of.ComparedAt < _flushedAt[vpage & 0xFFFF])))
             {
+                // (with stretches: read-only in the virtual machine before it is compared, so that no store of another
+                // CPU's comes in between unseen)
+                if (_stretching && (page.Count != 0 || of.Ops != 0)) _apple!.Watch(source);
                 Validate(of, source);
                 if ((page.Count != 0 || of.Ops != 0) && AddCodeSource(page)) Protect(source);
                 of.Compared = of.Protected;
@@ -2185,6 +2196,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     // The kernel's flushes, counted: when everything was flushed last, and each address (by the end of its page's
     // number) in a range. A page of code compared before that is compared again when its slot is filled.
     private uint _flushClock = 1, _flushedAllAt;
+    // (stretches, CpuEngine.Unchanged.cs: a page of code compared before this count is compared again, whatever it is)
+    private uint _codeTrustedAt;
     private readonly uint* _flushedAt = (uint*)NativeMemory.AllocZeroed(1 << 16, sizeof(uint)); // (the host's memory, as _ageSlot is)
 
     /// <summary>
@@ -2201,6 +2214,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             NativeMemory.Clear(_flushedAt, (1 << 16) * sizeof(uint));
             foreach (Space space in _spaces.Values) space.LeftAt = 0;
             _flushClock = _flushedAllAt = 1;
+            _codeTrustedAt = 0;
         }
         return ++_flushClock;
     }
@@ -2279,6 +2293,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
 
     private Block Make(ulong pc, PageCode page, Form form)
     {
+        // (with stretches: read-only in the virtual machine before the page is read, so that no store of another CPU's
+        // comes in between unseen)
+        if (_stretching) _apple!.Watch(page.Source);
         if (_il is null)
         {
             if (Arm) StepRegionArm64();
@@ -2680,6 +2697,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         // (the machine's page tables keep what the write TLB has let go of since: they are asked whatever it says)
         _vm?.WriteProtect(source);
+        // (the guest's code unchanged, with stretches on the engine's: the virtual machine may not write there either)
+        if (_stretching) _apple!.Watch(source);
         // (the entries on the page's chain, which are the few for pages with the same bits in their numbers)
         for (int at = WriteFirst[Bit(source)]; at != 0; at = WriteNext[at - 1])
         {
@@ -2982,8 +3001,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
             if (_flushedAt[page.Vpage & 0xFFFF] > space.LeftAt) continue;
             if (page.Map != Map || Slot(index) != 0 || _pages.ResolveExec(page.Vpage) != page.Source) continue;
             // Compared with its blocks, and no store by the engine since: or the slot stays empty, and whoever
-            // enters the page fills it as ever
-            if (page.Count != 0 && !page.Of.Compared) continue;
+            // enters the page fills it as ever. (With stretches, compared since the address space came back, which
+            // none has been)
+            if (page.Count != 0 && (!page.Of.Compared || page.Of.ComparedAt < _codeTrustedAt)) continue;
             Slot(index) = _slotWas[index] = page.Id;
             _ageSlot[index] = (byte)(turns + 1);
             _filledSlots.Add(index);
@@ -3065,7 +3085,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
             // (the guest's code as it is, in a virtual machine: what the processor has of the page's code goes. On
             // Windows on Arm the machine walks the guest's tables itself, and all it holds goes: not run yet there)
             if (_machine is not null) _machine.Clear(); else _apple!.FlushCode();
-            return;
+            // (and with stretches, what the engine has made of it)
+            if (!_stretching) return;
         }
         if (_bySource.TryGetValue((nint)page, out SourcePage? of))
         {
@@ -3098,6 +3119,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         FreeOwn();
         DisposeIl();
         Emulated?.Dispose();
+        if (_stretching) _apple?.Untell(WrittenTold);
         _apple?.Dispose();
         _machine?.Dispose();
         if (_vm is not null)

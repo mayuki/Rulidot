@@ -16,11 +16,14 @@
 //     It prints what became of the root: "kept" (from before), "made" (its layers mounted the first time), "unpack"
 //     (it is to be unpacked: there are no layers) or "no-layers" (its layers are recorded but not given). A step that
 //     fails ends it with the step's exit code (10 data, 11 volume, 12 setup, 13 mounts, 14 root) and a message.
-//   rulidoc start HOSTNAME EXEC...   the container's main process: new namespaces, its mounts, its root, then EXEC
+//   rulidoc start HOSTNAME EXEC...   the container's main process: new namespaces, its mounts, its root, then EXEC.
+//                                    It tells the host on vsock (host port 1021, a line each): "init PID" once the
+//                                    container's init runs its command (or has ended without), "ended" once the
+//                                    init has ended, then "synced" once the file systems are synced, and it ends as
+//                                    the init did
 //   rulidoc exec PID EXEC...         a process in the namespaces and root of the container whose init is PID
-//   rulidoc init-pid PID             the PID of the container's init that `start` (PID) started, once it runs the
-//                                    container's command (or has ended); fails if `start` ends without one
-//   rulidoc signal SIGNAL PID        sends a signal (a name, as kill -s takes it, or a number)
+//   rulidoc signal SIGNAL PID        sends a signal (a name, as kill -s takes it, or a number); exit code 3: PID has
+//                                    ended already
 //   rulidoc version                  the hash of the source it was built from
 //
 // EXEC is WORKDIR USER N ENV1..ENVN -- COMMAND ARGS...: USER is Docker's (NAME, UID, NAME:GROUP or UID:GID, looked up
@@ -70,6 +73,7 @@ typedef unsigned char u8;
 #define SYS_sendfile 71
 #define SYS_ppoll 73
 #define SYS_newfstatat 79
+#define SYS_sync 81
 #define SYS_fsync 82
 #define SYS_exit_group 94
 #define SYS_unshare 97
@@ -84,6 +88,7 @@ typedef unsigned char u8;
 #define SYS_umask 166
 #define SYS_getpid 172
 #define SYS_socket 198
+#define SYS_connect 203
 #define SYS_sendto 206
 #define SYS_recvfrom 207
 #define SYS_clone 220
@@ -1069,11 +1074,31 @@ static void enter_root(const char *hostname)
 		fail(125, "moving the container's root failed", 0);
 }
 
+// The host's port for what start tells it (Sandbox.AgentPort)
+#define HOST_PORT 1021
+
+// A line to the host; one that is gone is no reason to end otherwise than the container did (MSG_NOSIGNAL)
+static void tell_host(s64 host, const char *line)
+{
+	u64 n = len(line);
+	while (n)
+	{
+		s64 w = sys6(SYS_sendto, (u64)host, (u64)line, n, 0x4000, 0, 0);
+		if (w == -4) continue;
+		if (w <= 0) return;
+		line += w; n -= (u64)w;
+	}
+}
+
 static int start(char **argv)
 {
 	if (!argv[0]) fail(2, "usage: rulidoc start HOSTNAME EXEC...", 0);
-	// Where the init's PID is left for init-pid, whatever becomes of this process's mounts
-	s64 dir = open_(K, O_PATH | O_DIRECTORY, 0);
+	// The host hears when the container's command runs (docker start returns then) and that the disks were synced
+	// at the end, which spares it a process of its own for each (the child has the socket until its exec)
+	s64 host = SYS3(SYS_socket, 40, 1 | O_CLOEXEC, 0); // AF_VSOCK, SOCK_STREAM
+	struct { u16 family, reserved; u32 port, cid; u8 flags, zero[3]; } to = { 40, 0, HOST_PORT, 2, 0, { 0, 0, 0 } }; // CID 2: the host
+	s64 r = host < 0 ? host : SYS3(SYS_connect, host, &to, sizeof to);
+	if (r < 0) fail_errno(125, "cannot reach the host on vsock", 0, r);
 	if (SYS1(SYS_unshare, CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWPID) < 0) fail(125, "unshare failed", 0);
 	// The child knows when the container's command runs (its end of the pipe goes at its exec) or it has ended
 	int ready[2];
@@ -1082,7 +1107,6 @@ static int start(char **argv)
 	if (pid < 0) fail(125, "fork failed", 0);
 	if (pid == 0)
 	{
-		close_(dir);
 		close_(ready[0]);
 		enter_root(argv[0]);
 		run_in_root(argv + 1);
@@ -1091,16 +1115,16 @@ static int start(char **argv)
 	char b;
 	while (SYS3(SYS_read, ready[0], &b, 1) > 0) {}
 	close_(ready[0]);
-	if (dir >= 0)
-	{
-		STR(name, 64); add(&name, "init."); add_number(&name, (u64)SYS1(SYS_getpid, 0));
-		STR(temp, 64); add(&temp, name.p); add(&temp, ".tmp");
-		STR(text, 32); add_number(&text, (u64)pid); add(&text, "\n");
-		if (write_file_at((int)dir, temp.p, text.p, text.n, 0644) == 0) SYS5(SYS_renameat2, dir, temp.p, dir, name.p, 0);
-		close_(dir);
-	}
+	STR(init, 32); add(&init, "init "); add_number(&init, (u64)pid); add(&init, "\n");
+	tell_host(host, init.p);
 	int status = 0;
 	while (SYS4(SYS_wait4, pid, &status, 0, 0) == -4) {}
+	// Every process of the container has ended with its init (its PID namespace's), which the host takes as the
+	// container's end (a stop has nothing left to signal); what they wrote is flushed before the host takes the
+	// machine apart
+	tell_host(host, "ended\n");
+	SYS1(SYS_sync, 0);
+	tell_host(host, "synced\n");
 	end_as(status);
 }
 
@@ -1139,41 +1163,6 @@ static int exec_in(char **argv)
 	end_as(status);
 }
 
-// ---- init-pid ----
-
-static int init_pid(char **argv)
-{
-	if (!argv[0] || number(argv[0]) <= 0) fail(2, "usage: rulidoc init-pid PID", 0);
-	STR(file, 128); add(&file, K); add(&file, "/init."); add(&file, argv[0]);
-	STR(proc, 64); add(&proc, "/proc/"); add(&proc, argv[0]);
-	// Woken when the file is put there (start renames it into place); the start process looked at now and then
-	s64 notify = SYS1(SYS_inotify_init1, O_CLOEXEC);
-	if (notify >= 0) SYS3(SYS_inotify_add_watch, notify, K, 0x80); // IN_MOVED_TO
-	for (;;)
-	{
-		char text[32];
-		if (read_file(file.p, text, sizeof text) > 0)
-		{
-			SYS3(SYS_unlinkat, AT_FDCWD, file.p, 0);
-			out(1, text);
-			return 0;
-		}
-		if (!exists(proc.p))
-		{
-			// (it may have put the file there before it ended)
-			if (read_file(file.p, text, sizeof text) > 0) { SYS3(SYS_unlinkat, AT_FDCWD, file.p, 0); out(1, text); return 0; }
-			return 1;
-		}
-		struct { int fd; short events, revents; } poll = { (int)notify, 1, 0 };
-		struct { s64 sec, nsec; } wait = { 0, 50000000 };
-		if (notify >= 0)
-		{
-			if (SYS5(SYS_ppoll, &poll, 1, &wait, 0, 8) > 0) { char events[1024]; SYS3(SYS_read, notify, events, sizeof events); }
-		}
-		else SYS5(SYS_ppoll, 0, 0, &wait, 0, 8);
-	}
-}
-
 // ---- signal ----
 
 static int signal_(char **argv)
@@ -1191,6 +1180,8 @@ static int signal_(char **argv)
 	if (sig < 0 && eq(s, "POLL")) sig = 29;
 	if (sig < 0 || sig > 64) fail(1, "kill: bad signal name", argv[0]);
 	s64 r = SYS2(SYS_kill, number(argv[1]), sig);
+	// (ESRCH: it has ended, and the start that waited for it ends after it: no error, but the host is told so)
+	if (r == -3) return 3;
 	if (r < 0) fail_errno(1, "kill:", argv[1], r);
 	return 0;
 }
@@ -1198,12 +1189,11 @@ static int signal_(char **argv)
 int main(int argc, char **argv, char **envp)
 {
 	(void)envp;
-	if (argc < 2) fail(2, "usage: rulidoc prepare|start|exec|init-pid|signal|version ...", 0);
+	if (argc < 2) fail(2, "usage: rulidoc prepare|start|exec|signal|version ...", 0);
 	const char *command = argv[1];
 	if (eq(command, "prepare")) return prepare();
 	if (eq(command, "start")) return start(argv + 2);
 	if (eq(command, "exec")) return exec_in(argv + 2);
-	if (eq(command, "init-pid")) return init_pid(argv + 2);
 	if (eq(command, "signal")) return signal_(argv + 2);
 	if (eq(command, "version")) { out(1, source_id); out(1, "\n"); return 0; }
 	fail(2, "rulidoc: an unknown command", command);

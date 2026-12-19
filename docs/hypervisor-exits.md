@@ -9,8 +9,9 @@ of the host's waits while the guest runs. The efficiency mode leaves by an exit,
 microseconds.
 
 This document gathers the ways to make the efficiency mode's exits cheaper or fewer, the latency mode's own way left
-out, and says what has been done of them: a virtual processor for each thread on macOS (Lanes on macOS, below). What it
-says of a way not tried is an estimate, and says so.
+out, and says what has been done of them: on macOS, a virtual processor for each thread (Lanes on macOS, below), and the
+stretches between system calls on the engine's own code (Stretches on macOS). What it says of a way not tried is an
+estimate, and says so.
 
 ## In short
 
@@ -22,9 +23,15 @@ says of a way not tried is an estimate, and says so.
 - **Done: lanes on macOS.** In the efficiency mode a thread that runs the guest's code runs a virtual processor of its
   own, and a run is one exit with no thread woken: a system call takes 0.8 µs, code that computes runs as fast as in the
   latency mode, and the whole takes less of the host's time than any other way of running it.
-- **Next**: running stretches of the guest's code that make many system calls on the engine's own code instead of
-  entering the machine again (B5, below), which is the one way that helps on every host; answering page faults inside
-  the machine (B1); and further on, the kernel itself inside the machine (D1), which takes the exits and the hand-overs
+- **Done: stretches on macOS (B5).** From a return of the kernel's on, the guest's code runs on the engine's own machine
+  code, up to 16,384 instructions, and enters the machine only where it goes on longer: programs of many system calls
+  run nearly as fast as on the engine alone (200,000 system calls in 23.0 ms, against 172 with lanes alone, 44.4 in the
+  latency mode and 17.5 on the engine), code that computes as fast as in the machine, and the whole took less of the
+  host's time than ever (3.1 s, against 4.3 with lanes alone and 5.2 in the latency mode). On macOS the efficiency mode
+  is now faster than the latency mode where system calls come close together, and as fast within 1 to 4% elsewhere.
+- **Next**: B5 on the other hosts, where an exit costs more and it helps more (Windows on Arm first, whose machine's
+  code is the guest's as on macOS; x64 needs a second cache of the engine's code); answering page faults inside the
+  machine (B1); and further on, the kernel itself inside the machine (D1), which takes the exits and the hand-overs
   between threads away together.
 
 ## What an exit costs
@@ -33,7 +40,7 @@ Measured (guest-cpu-engine.md, `eng/whp-arm64/README.md`, and Lanes on macOS bel
 
 | Host | An exit and the run again | System calls, efficiency mode | latency mode | no machine |
 |---|---|---|---|---|
-| macOS, Apple M4 (Hypervisor.framework) | 0.62 to 0.65 µs | 5.4 µs each; 0.8 with lanes | 0.23 µs | 0.10 µs |
+| macOS, Apple M4 (Hypervisor.framework) | 0.62 to 0.65 µs | 5.4 µs each; 0.8 with lanes; 0.12 with stretches | 0.23 µs | 0.10 µs |
 | Windows x64, Ryzen 7 255 (WHP, VBS on) | 2.9 to 3.0 µs | 200,000 in 700 to 740 ms | 80 to 90 ms | 40 to 50 ms |
 | Windows on Arm, Snapdragon X Elite (WHP) | 22 to 26 µs, of which 12 setting the PC past the HVC | 200,000 in 6.3 s | 84 ms | 27 ms |
 | KVM nested in Azure's Hyper-V | 23 to 28 µs | the SDK's `dotnet build`: 20.7 s | 7.8 s | 6.2 s |
@@ -77,16 +84,16 @@ where a loop at CPL 0 reads them from the mailbox. On Windows on Arm the platfor
   nested KVM left the machine 1.4 million times, 237,000 of them for page faults.
 - **B4. The simplest system calls answered by the code at EL1** (`getpid`, `gettid`, `getuid`, `rt_sigprocmask` that
   changes nothing pending). It depends on the kernel's structures, and gains little.
-- **B5. Stretches of system calls run on the engine's own code.** After an exit the guest goes on in the engine's
-  machine code or interpreter for a while instead of entering the machine again; a stretch with no system call in it
-  enters the machine. A task's own record of how often it leaves chooses. Entering costs an exit E and the stretch's
-  time T; the engine takes k·T for it. With E = 25 µs and k = 3.5 (Windows on Arm) the engine is ahead for stretches
-  shorter than 10 µs; with E = 3 µs, 1.2 µs; with E = 0.65 µs, 0.26 µs. On an arm64 host the engine and the machine run
-  on the same `struct kw_regs`, and snapshots already go from one to the other; a flush has to reach both. On x64 the
-  machine's code (memory at `[R15 + address]`) is not the engine's (memory through the TLB): a second cache of code, or
-  the interpreter for those stretches. Prior work: VMware's translation of instructions that exit, in clusters
-  (Agesen et al., USENIX ATC 2012). It does not help where system calls come every 10 to 50 µs, but it makes the
-  efficiency mode never slower than no machine.
+- **B5. Stretches of system calls run on the engine's own code. Done on macOS**, below. After an exit the guest goes on
+  in the engine's machine code or interpreter for a while instead of entering the machine again; a stretch with no
+  system call in it enters the machine. A task's own record of how often it leaves chooses. Entering costs an exit E and
+  the stretch's time T; the engine takes k·T for it. With E = 25 µs and k = 3.5 (Windows on Arm) the engine is ahead for
+  stretches shorter than 10 µs; with E = 3 µs, 1.2 µs; with E = 0.65 µs, 0.26 µs. On an arm64 host the engine and the
+  machine run on the same `struct kw_regs`, and snapshots already go from one to the other; a flush has to reach both.
+  On x64 the machine's code (memory at `[R15 + address]`) is not the engine's (memory through the TLB): a second cache
+  of code, or the interpreter for those stretches. Prior work: VMware's translation of instructions that exit, in
+  clusters (Agesen et al., USENIX ATC 2012). It does not help where system calls come every 10 to 50 µs, but it makes
+  the efficiency mode never slower than no machine.
 - **B6. The mode chosen by an exit measured when the machine is made** (in Still to do too).
 
 ### C. Variants of the latency mode
@@ -159,17 +166,88 @@ has how it is made.
   258 and 70, and the process's CPU time was 9.6 s and 3.3 s (the latency mode's 4.0 s, `jit`'s 4.0 s).
 
 - **What is left** is the exit itself: a system call takes 0.8 µs with a lane against the latency mode's 0.23, and
-  the HVC and the run again are 0.62 to 0.65 of it. Another CPU's interrupt is seen when the slice's timer next looks
-  (every 30 µs), as before in the efficiency mode; the processor's run could be ended for it by `hv_vcpus_exit`.
+  the HVC and the run again are 0.62 to 0.65 of it (which stretches, below, take away where calls come close
+  together). Another CPU's interrupt is seen when the slice's timer next looks (every 30 µs), as before in the
+  efficiency mode; the processor's run could be ended for it by `hv_vcpus_exit`.
+
+## Stretches on macOS
+
+`CpuEngine.Unchanged.cs` and `AppleProcessor.Watch.cs`; on in the efficiency mode, `RULIDOT_CPU_HVF_STRETCH` the most
+instructions of a stretch (16,384; 0: none); guest-cpu-engine.md has how it is made.
+
+- **A stretch.** After a system call or a fault that the kernel has answered, the guest's code goes on in the engine's
+  machine code, as it does without a machine (the engine of such a CPU makes blocks again, where without stretches it
+  made none). Where it calls the kernel again within the stretch's instructions, the machine was not entered for it at
+  all; where not, the rest of the slice runs in the machine. A longer stretch makes the next returns of its address
+  space go to the machine straight, one, then three, seven and so on to 64, and a shorter one halves that again. Code
+  that has no block yet ends a stretch too, and the machine runs it, until stretches have come to it four times: most
+  of a program's start runs a few times, and a block costs some 0.4 µs an instruction to make against an exit's 0.7
+  (without that, a .NET program's run, its runtime's start and JIT, took a fifth longer with stretches than without,
+  and with it as long). The engine and the machine run on the same `struct kw_regs`, and the guest's counter counts on
+  from one to the other.
+- **What the engine made code of, the machine may not write.** A store of the engine's into a page of its code comes
+  by the engine (the write TLB never holds such a page) and has the page's code compared before it runs again; one of
+  the machine's would not. So the page is read-only in the machine's own tables (stage 2, `hv_vm_protect`), which the
+  code at EL1 knows nothing of, from before its code is read; a store there leaves the machine for the host, which makes
+  the page writable again, tells every engine of the memory as of a store of its own, and lets the guest go on with the
+  store. The other way round needs nothing new: the guest's IC IVAU on the engine's code drops the page from the host's
+  instruction cache, which is the machine's too. Where the machine writes into the engine's code in more than one of
+  eight stretches of a window of 256 (a JIT that writes beside code the engine has made), a store costs more than a
+  stretch saves, and the next 4,096 returns go to the machine straight. A CPU told of more stores than it keeps (4,096,
+  as of announcements) takes them for a store into every page of its code.
+- **Another CPU's store, and its IC IVAU in the machine.** A store on one CPU's engine into code that another CPU's
+  engine has made comes by neither: the engines see it at the IC IVAU that follows it, as without a machine. A stretch
+  may end between the two, and the machine's IC IVAU reached nobody. So with several CPUs the machine leaves for EL0's
+  cache maintenance (SCTLR_EL1.UCI clear), and the engine runs the instruction, which announces the page to the others.
+  In the machine CTR_EL0 says DIC 0 and IDC 1, as the engine's does for IC IVAU: a guest makes IC IVAU and no DC CVAU.
+- **An address space that comes back.** The machine's instruction cache goes at every change of the address space,
+  so that a page that has other code with nothing said of it (a process that has the first table and the pages of one
+  that has ended) runs what it holds now. The engine's code of the guest's pages is that cache now, and goes as it does:
+  each page of it is compared with what it was made from, by its snapshot, before it runs again. Without that a unit
+  test ran the old code 1,997 times in 1,999.
+- **What Hypervisor.framework does**, found with a program of a few lines: `hv_vm_protect` works in the host's pages
+  of 16 KiB (four of the guest's: a store into any of them leaves) and takes 0.25 to 0.36 µs; a store into a read-only
+  page leaves as a fault of permission, and with the page writable again and the run again it took 2.6 µs more than a
+  store that does not leave. A store into a read-only page that neither the host nor the guest has touched yet leaves
+  as a fault of translation instead (and a read of it does not leave): the first build of this took only the other, and
+  the kernel ended on Alpine's first program.
+- **Measured** on an Apple M4 (macOS 27.2): the base shell's programs (`programs.sh base 5`: five rounds in one boot,
+  the median), ms, one CPU; the same output from each:
+
+| | `jit` | latency | efficiency, lanes | efficiency, lanes and stretches |
+|---|---|---|---|---|
+| `dd`, 200,000 system calls | 17.5 | 44.4 | 172 | 23.0 |
+| `dd` to `dd` through a pipe | 11.5 | 23.3 | 73.5 | 14.4 |
+| Shell loop | 44.2 | 19.3 | 18.9 | 18.9 |
+| awk | 290 | 112 | 115 | 114 |
+| sort | 150 | 74.2 | 74.1 | 75.1 |
+| md5sum of 32 MiB through a pipe | 133 | 65.2 | 57.9 | 57.0 |
+| gzip | 82.9 | 34.9 | 33.7 | 32.1 |
+| 300 processes | 20.1 | 40.0 | 67.2 | 25.3 |
+| The process's CPU time (user and system), boot and all | 5.0 s | 5.2 s | 4.3 s | 3.1 s |
+
+  On four CPUs (three rounds), 200,000 system calls took 170 ms with lanes alone and 25.7 with stretches, the pipe 52.0
+  and 13.8, 300 processes 71.4 and 41.3, and the process's CPU time was 3.4 s and 2.4 s (the latency mode's 4.1 s,
+  `jit`'s 4.0 s). In none of these runs did the machine write into a page of the engine's code.
+- **The most of a stretch.** 4,096, 16,384 and 65,536 instructions came out alike but for processes: 300 of them took
+  45.0, 22.2 and 25.2 ms (a program's start, so it seems, goes longer than 4,096 instructions between calls of the
+  kernel's, and mostly not longer than 16,384). That was a build before the two that follow (code not made yet, an
+  address space that comes back), which take processes to the 25.3 ms above, and on four CPUs from 35.2 to 41.3.
+- **What is left.** Another CPU's store into code that this CPU's engine runs is seen when the engine next looks at a
+  block's start, as another CPU's IC IVAU is. A guest that keeps writing within 16 KiB of its code pays an exit for
+  each store until the stretches pause; with several CPUs every IC IVAU in the machine is an exit too (a JIT's new
+  page of code, 64 of them). Each CPU of the efficiency mode has the engine's cache of code again, memory
+  that it had not with lanes alone.
 
 ## Next, by host
 
 | Host | Next |
 |---|---|
-| macOS | B5 for programs of many system calls; B1 |
-| Windows x64 | B2 and B3; then B5; A3 measured |
+| macOS | B1; another CPU's interrupt by `hv_vcpus_exit` |
+| Windows x64 | B2 and B3; then B5, with a second cache of code; A3 measured |
 | Linux x64, KVM on hardware | an exit measured; B2 and B3 |
-| Windows on Arm, KVM nested | B5; A2; D1 in the long run |
+| Windows on Arm | B5 as on macOS; A2; D1 in the long run |
+| KVM nested | B5; D1 in the long run |
 
 ## References
 

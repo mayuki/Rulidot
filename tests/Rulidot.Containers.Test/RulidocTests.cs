@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using Rulidot.Containers.Sandboxes;
 
 namespace Rulidot.Containers.Test;
@@ -10,8 +11,8 @@ namespace Rulidot.Containers.Test;
 /// </summary>
 public class RulidocTests
 {
-    [Fact]
-    public void TheRepositorysRulidocIsBuiltFromItsSource()
+    /// <summary>The repository's rulidoc.c, as git keeps it (its line endings without carriage returns).</summary>
+    private static string Source()
     {
         string? source = null;
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null && source is null; dir = dir.Parent)
@@ -20,7 +21,13 @@ public class RulidocTests
             if (File.Exists(candidate)) source = candidate;
         }
         Assert.SkipWhen(source is null, "the repository's rulidoc.c was not found");
-        string hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(File.ReadAllText(source!).Replace("\r", ""))));
+        return File.ReadAllText(source!).Replace("\r", "");
+    }
+
+    [Fact]
+    public void TheRepositorysRulidocIsBuiltFromItsSource()
+    {
+        string hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Source())));
 
         using var stream = typeof(Sandbox).Assembly.GetManifestResourceStream("agent/rulidoc");
         Assert.NotNull(stream);
@@ -31,5 +38,14 @@ public class RulidocTests
         Assert.Equal(183, BitConverter.ToUInt16(binary, 18));
         Assert.True(binary.AsSpan().IndexOf(Encoding.ASCII.GetBytes("rulidoc-source " + hash)) >= 0,
             "src/Rulidot.Containers/Sandboxes/Agent/rulidoc is not built from rulidoc.c as it is: run eng/build-rulidoc.sh");
+    }
+
+    [Fact]
+    public void TheHostListensWhereTheMainProcessTellsIt()
+    {
+        // start's notices (the init's PID, the sync at its end) go to the port the sandbox listens on
+        var port = Regex.Match(Source(), @"^#define HOST_PORT (\d+)$", RegexOptions.Multiline);
+        Assert.True(port.Success, "rulidoc.c has no HOST_PORT");
+        Assert.Equal(Sandbox.AgentPort, uint.Parse(port.Groups[1].Value));
     }
 }

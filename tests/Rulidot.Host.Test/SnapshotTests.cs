@@ -92,7 +92,7 @@ public class SnapshotTests
             kept.Add(c);
             memory.WriteU64((ulong)c * Chunk + (ulong)(c % 7) * 4096 + 24, 0xC0DE000000000000UL | (uint)c);
         }
-        var snapshot = new KernelSnapshot { Fingerprint = "f", Memory = SnapshotMemory.Copy(memory, default, 0, out _) };
+        var snapshot = new KernelSnapshot { Fingerprint = "f", Tasks = 27, Memory = SnapshotMemory.Copy(memory, default, 0, out _) };
         Assert.Equal(kept.Count, snapshot.Memory.ChunkCount);
 
         var stream = new MemoryStream();
@@ -100,6 +100,7 @@ public class SnapshotTests
         stream.Position = 0;
         var read = KernelSnapshot.ReadFrom(stream);
         Assert.Equal(kept.Count, read.Memory.ChunkCount);
+        Assert.Equal(27, read.Tasks);
         Span<byte> word = stackalloc byte[8];
         foreach (var copy in (SnapshotMemory[])[snapshot.Memory, read.Memory])
         {
@@ -152,6 +153,7 @@ public class SnapshotTests
         file.Position = 0;
         var read = KernelSnapshot.ReadFrom(file);
         Assert.Equal("old", read.Fingerprint);
+        Assert.Equal(0, read.Tasks); // (not known: nothing is started ahead for it)
         Assert.Equal("ok"u8.ToArray(), read.Input);
         Assert.Equal(2, read.Memory.ChunkCount);
         using var target = LinearMemory.Allocate(6);

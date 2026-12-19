@@ -73,6 +73,7 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
     private uint* _interrupt; // (for the processor's thread, while a slice runs)
     private volatile string? _failure;
     private bool _entered, _disposed;
+    private readonly bool _trapsCacheMaintenance;
 
     // What waits to be done before the guest goes on: the ASIDs to flush (a bit each), the pages, and OpCode
     private ulong _flushAsids;
@@ -93,8 +94,13 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
 
     /// <param name="memory">The guest's memory: whole pages of the host's. The registers are in it.</param>
     /// <param name="spins">Whether the two sides wait for each other by spinning first (the latency mode).</param>
-    public AppleProcessor(byte* memory, ulong memoryBytes, bool spins)
+    /// <param name="trapsCacheMaintenance">
+    /// Whether EL0's cache maintenance (DC CVAU, IC IVAU and the others) is an exception, the engine's to run: where
+    /// other CPUs' engines have code of the guest's that its IC IVAU is to reach (CpuEngine.Unchanged.cs, stretches).
+    /// </param>
+    public AppleProcessor(byte* memory, ulong memoryBytes, bool spins, bool trapsCacheMaintenance = false)
     {
+        _trapsCacheMaintenance = trapsCacheMaintenance;
         if (memory == null || memoryBytes == 0) throw new InvalidOperationException("the guest's memory is not one range of the host's");
         Enter();
         _entered = true;
@@ -382,6 +388,7 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
                 continue;
             }
             if (reason == ExitCanceled) { interrupt = true; continue; }
+            if (reason == ExitException && Written(exit->Syndrome, exit->PhysicalAddress)) continue;
             if (reason != ExitException || exit->Syndrome >> 26 != 0x16)
             {
                 Fail($"an exit of reason {reason}, syndrome {exit->Syndrome:x}, address {exit->VirtualAddress:x} ({exit->PhysicalAddress:x})");
@@ -459,9 +466,10 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
         Set(CntKctl, 0);        // (the guest's counter counts its instructions: reading it is the engine's to answer)
         Set(Tpidrro0, 0);
         Set(CntvCtl, 0);
-        // The MMU, the caches; DC ZVA, CTR_EL0 and the cache maintenance of EL0 its own; no check of alignment but where
-        // the architecture always has one, WFI and WFE of EL0 trapped, no pointer authentication
-        Set(Sctlr, 0x30D0_0800 | 1 << 0 | 1 << 2 | 1 << 12 | 1 << 14 | 1 << 15 | 1 << 26);
+        // The MMU, the caches; DC ZVA, CTR_EL0 and the cache maintenance of EL0 its own (but where it is the engine's to
+        // see: UCI); no check of alignment but where the architecture always has one, WFI and WFE of EL0 trapped, no
+        // pointer authentication
+        Set(Sctlr, 0x30D0_0800 | 1 << 0 | 1 << 2 | 1 << 12 | 1 << 14 | 1 << 15 | (_trapsCacheMaintenance ? 0UL : 1 << 26));
         hv_vcpu_set_reg(processor, RegPc, High + _ownAt + (ulong)_start);
         hv_vcpu_set_reg(processor, RegCpsr, 0x3C5); // (EL1 with its own stack pointer, every interrupt masked)
         hv_vcpu_set_vtimer_mask(processor, 0);

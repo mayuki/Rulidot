@@ -503,9 +503,29 @@ container that is not running) stays shell, on the base's BusyBox (`agent.sh`). 
   as Docker does (exit code 126 and Docker's message for an unknown user, 127 for a command not in `PATH`),
   `HOME` from the user, no supplementary groups, exactly the container's environment. The command is then PID 1 of
   its namespace, as in Docker; `start` waits for it and ends as it ends (by the same signal, or with its exit code).
-- **`init-pid`**: the host's `docker start` returns once the container's command runs. `start` learns that from a
-  pipe whose end the init's exec closes, and puts the init's PID in `/run/kw-ctr`, where `init-pid` is woken by
-  inotify (it was a shell loop that looked every 5 ms).
+- **What `start` tells the host.** Before anything else it connects to the host on vsock (host port 1021,
+  `Sandbox.AgentPort`, which the sandbox listens on before it starts it) and tells it, a line each, what the host
+  would otherwise start a process of the agent's for:
+  - `init PID`: the host's `docker start` returns once the container's command runs (exec and signals go to that
+    PID). `start` learns that from a pipe whose end the init's exec closes. (It was a second call of the agent,
+    `init-pid`, which waited for a file that `start` left in `/run/kw-ctr`, woken by inotify; before that a shell
+    loop that looked every 5 ms.)
+  - `ended`: the init has ended, and with it every process of its PID namespace. The host takes that as the
+    container's end where it waits for one to stop it: there is nothing left to signal (`rulidoc signal` says so
+    with exit code 3 for an init that has just ended), and a SIGKILL that ended it does not power the machine off
+    while `start` syncs.
+  - `synced`: `start` syncs the guest's file systems after the init's end, says so, and ends as the init did.
+    The host, which syncs a container's disks before it takes its machine apart, then has nothing to do (it ran
+    BusyBox's `sync` over kwtty, a process of its own). It still does when `start` did not say so (it ended
+    otherwise), and when a machine runs no container's process (a copy out of a stopped container). A `start`
+    that has not ended 30 s after `ended` (`Sandbox.SyncTimeout`, as long as the host's own sync may take) is
+    not waited for: the container's exit is recorded as 255 with that error, and the host syncs.
+
+  Without the two processes, in the container tool's Native AOT build, before and after in turns (medians of two
+  rounds): `run --rm alpine:3.21 cat /etc/alpine-release` took 79.8 and 78.3 ms where it took 86.0 and 83.5 (31
+  runs each), and `run -d alpine:3.21 sleep 600` returned in 55.8 and 59.9 ms where it did in 64.0 and 72.0 (15
+  runs). redis:7-alpine's first PONG did not change (154.0 ms and 153.6, 31 runs): its command starts sooner, and
+  the host's first tries to reach it come sooner too, in the guest's time while it starts.
 - **Exec** (`rulidoc exec PID ...`, over a kwtty session of its own) enters the namespaces of the container's init
   and its root, forks into its PID namespace, and runs the command as `start` does.
 - The base's BusyBox is still copied into the container's `/dev` tmpfs (`/dev/.kw/busybox`): the host runs it in
@@ -526,9 +546,9 @@ library was chosen over the other ways to have a program in the guest because wh
 not its size: a runtime that starts with the program (Go's, .NET's, also with Native AOT) is paid at every call.
 
 - **Signals.** `docker stop` sends the image's `StopSignal` (SIGTERM by default) to the container's PID 1
-  (`kill -SIG PID` over kwtty), waits the timeout, sends SIGKILL, and if the main process still has not ended the
-  host powers the machine off. When the main process ends, kwtty reports its exit status (or signal: exit code
-  128+N) and the machine is stopped.
+  (`rulidoc signal` over kwtty), waits the timeout, sends SIGKILL, and if the container's command still has not
+  ended (`start` says when it has: above) the host powers the machine off. When the main process ends, kwtty
+  reports its exit status (or signal: exit code 128+N) and the machine is stopped.
 - **Network.** The container stays in the machine's network namespace: its `eth0`, its loopback. A port published
   on the host reaches the guest's 127.0.0.1, where a server bound to 0.0.0.0 or 127.0.0.1 accepts it, and a
   container's `/proc/net/tcp` shows its own listeners (Testcontainers' internal port check reads it).

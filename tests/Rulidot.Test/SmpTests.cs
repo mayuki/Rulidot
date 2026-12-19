@@ -85,8 +85,8 @@ public class SmpTests
         Assert.StartsWith("5000\n", r.StandardOutput);
 
         // Code was made for the guest's code, or none: the kernel's CPU engine's blocks (none, too, where the guest's
-        // code runs unchanged in a virtual machine: RULIDOT_HYPERVISOR on macOS and on Windows on Arm)
-        Assert.Equal(jit && !BootedMachine.RunsUnchanged(m), m.GuestCpuCounters!["blocks"] > 0);
+        // code runs unchanged in a virtual machine, RULIDOT_HYPERVISOR on macOS and on Windows on Arm, but for stretches)
+        Assert.Equal(jit && !BootedMachine.MakesNoBlocks(m.GuestCodeRunner), m.GuestCpuCounters!["blocks"] > 0);
     }
 
     [Fact]

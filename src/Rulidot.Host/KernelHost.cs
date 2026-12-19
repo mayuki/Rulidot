@@ -88,7 +88,10 @@ public sealed record KernelOptions
     /// <summary>Verbose host diagnostics.</summary>
     public Action<string>? Trace { get; init; }
     /// <summary>The stack size (reservation) of the CLR threads that run kernel tasks.</summary>
-    public int TaskStackSize { get; init; } = 16 * 1024 * 1024;
+    public int TaskStackSize { get; init; } = DefaultTaskStackSize;
+
+    /// <summary>What <see cref="TaskStackSize"/> is unless it is set.</summary>
+    internal const int DefaultTaskStackSize = 16 * 1024 * 1024;
     /// <summary>
     /// Wake a task's thread on the processor of the task that hands over to it (Linux; ignored elsewhere). The
     /// kernel runs one task at a time, each on a thread of its own, and a thread woken on another processor starts
@@ -246,6 +249,8 @@ public sealed class KernelHost : IDisposable
     // An SMP kernel (it imports wasm_cpu_start, and its memory is shared): the CPUs it is offered, the other CPUs it
     // has started, and their copies of the compiled kernel
     private readonly bool _smp;
+    // The machine's threads come from the process's that wait for work and go back there (TaskThreadPool)
+    private readonly bool _shareThreads;
     private readonly List<SecondaryCpu> _secondaries = [];
     private readonly Lock _consoleLock = new();
     private Task<CompiledModule>[] _kernelCopies = [];
@@ -274,6 +279,9 @@ public sealed class KernelHost : IDisposable
         _options = options;
         _smp = IsSmpKernel(module);
         Cpus = _smp ? Math.Clamp(options.Cpus, 1, MaxCpus) : 1;
+        _shareThreads = SharesThreads(options.Hypervisor);
+        // (a restore needs a thread for every task of the snapshot at once: they are started while the machine is made)
+        if (options.Restore is { } restore) PrepareRestore(restore, options.Hypervisor, options.TaskStackSize);
         if (options.ConsoleSize is { } cs) _consoleSize = (cs.Rows << 16) | (cs.Columns & 0xFFFF);
         _block = new BlockHost(options.Disks, () => Memory, RaiseIrq, Log);
         _vsockDevice = new VsockDevice(options.EnableVsock, () => Memory, RaiseIrq);
@@ -714,14 +722,14 @@ public sealed class KernelHost : IDisposable
         }
 
         var retFromFork = _instance.GetFunction<Action<long, long>>("ret_from_fork");
-        _tasks = new TaskSwitcher(retFromFork, OnTrap, Fatal, _options.TaskStackSize, _options.PlaceTasks, threads: _threads, stayPlaced: Cpus == 1);
+        _tasks = new TaskSwitcher(retFromFork, OnTrap, Fatal, _options.TaskStackSize, _options.PlaceTasks, threads: _threads, stayPlaced: Cpus == 1, shareThreads: _shareThreads);
         // A restored snapshot enters at kw_resume: CPU 0's idle task on a fresh stack
         string entry = restore is null ? "_start" : "kw_resume";
         var start0 = _instance.GetFunction<Action>(entry);
         Timings = new BootTimings(parse, compile, sw.Elapsed - parse - compile, precompiled);
 
         if (!_threads.TryEnter()) return _exited.Task; // stopped while it started
-        var thread = new Thread(() =>
+        void Enter()
         {
             try
             {
@@ -739,15 +747,12 @@ public sealed class KernelHost : IDisposable
             {
                 _threads.Leave();
             }
-        }, Math.Max(_options.TaskStackSize, 64 * 1024 * 1024))
-        {
-            IsBackground = true,
-            Name = $"kernel {entry}",
-        };
+        }
         HostProfile.Start();
         try
         {
-            thread.Start();
+            if (_shareThreads) TaskThreadPool.Run(Enter, CpuStackSize(_options.TaskStackSize), "kernel CPU");
+            else new Thread(Enter, CpuStackSize(_options.TaskStackSize)) { IsBackground = true, Name = $"kernel {entry}" }.Start();
             StartTrace.Mark($"kernel: {entry} entered");
         }
         catch
@@ -1075,6 +1080,8 @@ public sealed class KernelHost : IDisposable
         {
             Fingerprint = Banner ?? "",
             Cpus = Cpus,
+            // (every task is parked here, each on a thread of its CPU's switcher; the idle tasks are on the CPUs' own)
+            Tasks = (_tasks?.ParkedCount ?? 0) + Secondaries.Sum(cpu => cpu.Tasks?.ParkedCount ?? 0),
             Memory = SnapshotMemory.Copy(Memory, free, freeBits, out long freeBytes),
             FreeBytes = freeBytes,
             MonotonicNanoseconds = _wasi!.MonotonicNs(),
@@ -1320,7 +1327,7 @@ public sealed class KernelHost : IDisposable
     {
         if (!_smp || cpu < 1 || cpu >= Cpus || Result is not null) return -ENOSYS;
         if (!_threads.TryEnter()) return -ENOSYS; // the kernel has exited
-        var secondary = new SecondaryCpu(this, _wasi!, _options, cpu, idle, _threads);
+        var secondary = new SecondaryCpu(this, _wasi!, _options, cpu, idle, _threads, _shareThreads);
         lock (_secondaries) _secondaries.Add(secondary);
         // A restored kernel starts its CPUs only to resume them (__kw_resume)
         secondary.Start(_kernelCopies[cpu - 1], InitFlag(), resume: _restored);
@@ -1367,6 +1374,40 @@ public sealed class KernelHost : IDisposable
     /// file waits for a machine already: one loaded ahead before, or the one of a machine that was taken apart.
     /// </summary>
     public static Task PreloadAsync(WasmModule module, string kernelAssemblyPath) => KernelLoadContext.Preload(module, kernelAssemblyPath);
+
+    /// <summary>The stack of a thread that enters the kernel for a CPU (its idle task, and a boot's first tasks): the tasks' or 64 MiB, whichever is more.</summary>
+    internal static int CpuStackSize(int taskStackSize) => Math.Max(taskStackSize, 64 * 1024 * 1024);
+
+    /// <summary>
+    /// Whether a machine shares its threads with the process's other machines (<see cref="TaskThreadPool"/>): not
+    /// where its CPU may run the guest's code in a virtual machine, whose hypervisor ties things to a thread (a
+    /// virtual processor of its own on macOS, a placement on Windows on arm64), nor with RULIDOT_TASK_POOL=0.
+    /// </summary>
+    internal static bool SharesThreads(GuestCpuHypervisor hypervisor) => TaskThreadPool.Enabled && hypervisor switch
+    {
+        GuestCpuHypervisor.Off => true,
+        // (as the kernel's CPU reads it: KernelCpu)
+        GuestCpuHypervisor.Default => Environment.GetEnvironmentVariable("RULIDOT_HYPERVISOR") is not { Length: > 0 } setting || setting == "off",
+        _ => false,
+    };
+
+    // The tasks that a first program adds after a restore (its session's and its own), which a restore is mostly for
+    private const int FirstProgramTasks = 4;
+
+    /// <summary>
+    /// Starts ahead, on threads of their own, the threads that a restore of <paramref name="snapshot"/> will want
+    /// (<see cref="TaskThreadPool.Prepare"/>): one for each CPU, and one for each of the snapshot's tasks
+    /// (<see cref="KernelSnapshot.Tasks"/>) and a first program's. A restore starts every task afresh at once, and
+    /// started ahead their threads are there when the kernel asks for them. A host that is made to restore calls it
+    /// itself; a caller that knows sooner what it will restore (a container's template, while its disks are made)
+    /// may call it then.
+    /// </summary>
+    internal static void PrepareRestore(KernelSnapshot snapshot, GuestCpuHypervisor hypervisor, int taskStackSize)
+    {
+        if (!SharesThreads(hypervisor)) return;
+        TaskThreadPool.Prepare(snapshot.Cpus, CpuStackSize(taskStackSize), "kernel CPU");
+        if (snapshot.Tasks > 0) TaskThreadPool.Prepare(snapshot.Tasks + FirstProgramTasks, taskStackSize, "kernel task");
+    }
 
     /// <summary>How long <see cref="TearDownAsync"/> waits for the kernel's threads by default.</summary>
     public static readonly TimeSpan DefaultTearDownTimeout = TimeSpan.FromSeconds(10);
