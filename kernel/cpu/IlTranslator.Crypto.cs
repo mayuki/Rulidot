@@ -28,7 +28,7 @@ internal sealed unsafe partial class IlTranslator
     private static readonly MethodInfo s_crc = typeof(IlTranslator).GetMethod(nameof(Crc), BindingFlags.NonPublic | BindingFlags.Static)!;
 
     /// <summary>Which of the cryptographic extensions' instructions a word is, or -1.</summary>
-    private static int CryptoOf(uint w)
+    internal static int CryptoOf(uint w)
     {
         if ((w & 0xFFFFCC00) == 0x4E284800) return CoAese + (int)((w >> 12) & 3);
         if ((w & 0xFFE08C00) == 0x5E000000 && ((w >> 12) & 7) != 7) return CoSha1c + (int)((w >> 12) & 7);
@@ -56,7 +56,7 @@ internal sealed unsafe partial class IlTranslator
     };
 
     /// <summary>The helper's last argument for the word: the instruction and what else it needs of the word.</summary>
-    private static int CryptoHow(uint w, int op)
+    internal static int CryptoHow(uint w, int op)
     {
         // (Q: PMUL's width; PMULL2's upper halves)
         int q = (int)(w >> 30) & 1, extra = op is CoEor3 or CoBcax ? (int)(w >> 10) & 31 : op == CoXar ? (int)(w >> 10) & 63 : q;
@@ -84,7 +84,7 @@ internal sealed unsafe partial class IlTranslator
         return true;
     }
 
-    private static void CryptoOp(byte* regs, int d, int n, int m, int how)
+    internal static void CryptoOp(byte* regs, int d, int n, int m, int how)
     {
         int op = how & 0xFF, extra = how >> 8;
         Vector128<byte>* v = (Vector128<byte>*)(regs + RV);
@@ -136,15 +136,14 @@ internal sealed unsafe partial class IlTranslator
                 if (ArmSha256.IsSupported)
                     r = (op == CoSha256h ? ArmSha256.HashUpdate1(vd.AsUInt32(), vn.AsUInt32(), vm.AsUInt32())
                         : ArmSha256.HashUpdate2(vd.AsUInt32(), vn.AsUInt32(), vm.AsUInt32())).AsByte();
-                else r = op == CoSha256h ? Sha256Hash(vd.AsUInt32(), vn.AsUInt32(), vm.AsUInt32(), true).AsByte() : Sha256Hash(vn.AsUInt32(), vd.AsUInt32(), vm.AsUInt32(), false).AsByte();
+                else r = Sha256Soft(op == CoSha256h, vd.AsUInt32(), vn.AsUInt32(), vm.AsUInt32()).AsByte();
                 break;
             case CoSha256su0:
                 if (ArmSha256.IsSupported) r = ArmSha256.ScheduleUpdate0(vd.AsUInt32(), vn.AsUInt32()).AsByte();
                 else
                 {
                     Vector128<uint> a = vd.AsUInt32();
-                    uint[] t = [a[1], a[2], a[3], vn.AsUInt32()[0]];
-                    r = Vector128.Create(S0(t[0]) + a[0], S0(t[1]) + a[1], S0(t[2]) + a[2], S0(t[3]) + a[3]).AsByte();
+                    r = Vector128.Create(S0(a[1]) + a[0], S0(a[2]) + a[1], S0(a[3]) + a[2], S0(vn.AsUInt32()[0]) + a[3]).AsByte();
                     static uint S0(uint x) => BitOperations.RotateRight(x, 7) ^ BitOperations.RotateRight(x, 18) ^ (x >> 3);
                 }
                 break;
@@ -265,6 +264,51 @@ internal sealed unsafe partial class IlTranslator
             (y, x3, x2, x1, x0) = (x3, x2, x1, x0, y);
         }
         return Vector128.Create(x0, x1, x2, x3);
+    }
+
+    /// <summary>
+    /// SHA256H and SHA256H2 in software. Code has them in pairs on the same words: SHA256H Qd=abcd, Qn=efgh, Vm=wk,
+    /// then SHA256H2 Qd=efgh, Qn=the abcd of before, Vm=wk; both are the same four rounds, of which one gives abcd and
+    /// the other efgh. So the second half of the first one's rounds is kept, and is the second's where its words are those.
+    /// </summary>
+    private static Vector128<uint> Sha256Soft(bool part1, Vector128<uint> vd, Vector128<uint> vn, Vector128<uint> wk)
+    {
+        ref Sha256Kept kept = ref t_sha256;
+        if (part1)
+        {
+            Sha256Rounds(vd, vn, wk, out Vector128<uint> x, out Vector128<uint> y);
+            kept = new Sha256Kept { Abcd = vd, Efgh = vn, Wk = wk, Y = y };
+            return x;
+        }
+        if (vn == kept.Abcd && vd == kept.Efgh && wk == kept.Wk) return kept.Y;
+        Sha256Rounds(vn, vd, wk, out _, out Vector128<uint> y2);
+        return y2;
+    }
+
+    private struct Sha256Kept
+    {
+        public Vector128<uint> Abcd, Efgh, Wk, Y;
+    }
+
+    [ThreadStatic] private static Sha256Kept t_sha256;
+
+    /// <summary>The four rounds of SHA256H and SHA256H2 (X: abcd, Y: efgh) on locals: both halves of the result.</summary>
+    private static void Sha256Rounds(Vector128<uint> xIn, Vector128<uint> yIn, Vector128<uint> wk, out Vector128<uint> xOut, out Vector128<uint> yOut)
+    {
+        uint x0 = xIn.GetElement(0), x1 = xIn.GetElement(1), x2 = xIn.GetElement(2), x3 = xIn.GetElement(3);
+        uint y0 = yIn.GetElement(0), y1 = yIn.GetElement(1), y2 = yIn.GetElement(2), y3 = yIn.GetElement(3);
+        for (int e = 0; e < 4; e++)
+        {
+            uint chs = ((y1 ^ y2) & y0) ^ y2;
+            uint maj = (x0 & x1) | ((x0 | x1) & x2);
+            uint t = y3 + (BitOperations.RotateRight(y0, 6) ^ BitOperations.RotateRight(y0, 11) ^ BitOperations.RotateRight(y0, 25)) + chs + wk.GetElement(e);
+            uint nx3 = t + x3;
+            uint ny3 = t + (BitOperations.RotateRight(x0, 2) ^ BitOperations.RotateRight(x0, 13) ^ BitOperations.RotateRight(x0, 22)) + maj;
+            // (Y:X turned left by 32 bits)
+            (y3, y2, y1, y0, x3, x2, x1, x0) = (y2, y1, y0, nx3, x2, x1, x0, ny3);
+        }
+        xOut = Vector128.Create(x0, x1, x2, x3);
+        yOut = Vector128.Create(y0, y1, y2, y3);
     }
 
     /// <summary>SHA256H (part1: X is abcd, the result) and SHA256H2 (X is efgh... the result Y): four rounds, after A64's pseudocode.</summary>

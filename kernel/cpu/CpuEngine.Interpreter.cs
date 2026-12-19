@@ -437,6 +437,7 @@ public sealed unsafe partial class CpuEngine
         lap.HeatBits = (byte)_heatBits;
         lap.Alone = _alone;
         lap.Shared = Opt.Peers is not null;
+        lap.IsaAll = _isaOff == 0;
         lap.More = 0;
         lap.Jump = false;
         lap.Target = 0;
@@ -550,6 +551,7 @@ public sealed unsafe partial class CpuEngine
         public bool Alone;      // the engine makes no blocks
         public bool Jump;       // the instruction at At has run, from its word, and branched to Target
         public bool Shared;     // the CPU is one of several: what is atomic among them is One's
+        public bool IsaAll;     // the CPU runs every optional part of the instruction set (Kind.Crypto)
     }
 
     /// <summary>
@@ -672,6 +674,17 @@ public sealed unsafe partial class CpuEngine
             case Kind.Orr32: x[op->A] = (uint)(x[op->B] | Operand((uint)x[op->C], op->Imm)); break;
             case Kind.Eor64: x[op->A] = x[op->B] ^ Operand(x[op->C], op->Imm); break;
             case Kind.Eor32: x[op->A] = (uint)(x[op->B] ^ Operand((uint)x[op->C], op->Imm)); break;
+            case Kind.AndRor64: x[op->A] = x[op->B] & Rotated(x[op->C], op->Imm); break;
+            case Kind.AndRor32: x[op->A] = (uint)x[op->B] & Rotated((uint)x[op->C], op->Imm); break;
+            case Kind.OrrRor64: x[op->A] = x[op->B] | Rotated(x[op->C], op->Imm); break;
+            case Kind.OrrRor32: x[op->A] = (uint)x[op->B] | Rotated((uint)x[op->C], op->Imm); break;
+            case Kind.EorRor64: x[op->A] = x[op->B] ^ Rotated(x[op->C], op->Imm); break;
+            case Kind.EorRor32: x[op->A] = (uint)x[op->B] ^ Rotated((uint)x[op->C], op->Imm); break;
+            case Kind.VecSame: ThreeSameWhole(x, (uint)op->Imm); break;
+            case Kind.Crypto:
+                if (!lap->IsaAll) { why = Why.Slow; goto back; }
+                IlTranslator.CryptoOp((byte*)x, op->A, op->B, op->C, (int)op->Imm);
+                break;
             case Kind.Ands64: { ulong r = x[op->B] & Operand(x[op->C], op->Imm); f = Nz(r); x[op->A] = r; break; }
             case Kind.Ands32: { uint r = (uint)(x[op->B] & Operand((uint)x[op->C], op->Imm)); f = Nz(r); x[op->A] = r; break; }
             case Kind.Tst64: f = Nz(x[op->B] & Operand(x[op->C], op->Imm)); break;

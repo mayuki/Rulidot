@@ -118,6 +118,14 @@ public sealed unsafe partial class CpuEngine
         forms[(int)Kind.And64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_And64;
         forms[(int)Kind.Eor64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Eor64;
         forms[(int)Kind.Eor32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Eor32;
+        forms[(int)Kind.AndRor64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AndRor64;
+        forms[(int)Kind.AndRor32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_AndRor32;
+        forms[(int)Kind.OrrRor64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_OrrRor64;
+        forms[(int)Kind.OrrRor32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_OrrRor32;
+        forms[(int)Kind.EorRor64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_EorRor64;
+        forms[(int)Kind.EorRor32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_EorRor32;
+        forms[(int)Kind.VecSame] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_VecSame;
+        forms[(int)Kind.Crypto] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Crypto;
         forms[(int)Kind.Ands64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Ands64;
         forms[(int)Kind.Ands32] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Ands32;
         forms[(int)Kind.Tst64] = (nint)(delegate*<Op*, byte*, uint, int, Why>)&Form_Tst64;
@@ -332,6 +340,14 @@ public sealed unsafe partial class CpuEngine
         (Kind.And64, Form_And64),
         (Kind.Eor64, Form_Eor64),
         (Kind.Eor32, Form_Eor32),
+        (Kind.AndRor64, Form_AndRor64),
+        (Kind.AndRor32, Form_AndRor32),
+        (Kind.OrrRor64, Form_OrrRor64),
+        (Kind.OrrRor32, Form_OrrRor32),
+        (Kind.EorRor64, Form_EorRor64),
+        (Kind.EorRor32, Form_EorRor32),
+        (Kind.VecSame, Form_VecSame),
+        (Kind.Crypto, Form_Crypto),
         (Kind.Ands64, Form_Ands64),
         (Kind.Ands32, Form_Ands32),
         (Kind.Tst64, Form_Tst64),
@@ -1178,6 +1194,113 @@ public sealed unsafe partial class CpuEngine
     {
         ulong* x = *(ulong**)(state + SRegs);
         { x[op->A] = (uint)(x[op->B] ^ Operand((uint)x[op->C], op->Imm)); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_AndRor64(Op* op, byte* state, uint f, int left)
+    {
+        ulong* x = *(ulong**)(state + SRegs);
+        { x[op->A] = x[op->B] & Rotated(x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_AndRor32(Op* op, byte* state, uint f, int left)
+    {
+        ulong* x = *(ulong**)(state + SRegs);
+        { x[op->A] = (uint)x[op->B] & Rotated((uint)x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_OrrRor64(Op* op, byte* state, uint f, int left)
+    {
+        ulong* x = *(ulong**)(state + SRegs);
+        { x[op->A] = x[op->B] | Rotated(x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_OrrRor32(Op* op, byte* state, uint f, int left)
+    {
+        ulong* x = *(ulong**)(state + SRegs);
+        { x[op->A] = (uint)x[op->B] | Rotated((uint)x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_EorRor64(Op* op, byte* state, uint f, int left)
+    {
+        ulong* x = *(ulong**)(state + SRegs);
+        { x[op->A] = x[op->B] ^ Rotated(x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_EorRor32(Op* op, byte* state, uint f, int left)
+    {
+        ulong* x = *(ulong**)(state + SRegs);
+        { x[op->A] = (uint)x[op->B] ^ Rotated((uint)x[op->C], op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_VecSame(Op* op, byte* state, uint f, int left)
+    {
+        ulong* x = *(ulong**)(state + SRegs);
+        { ThreeSameWhole(x, (uint)op->Imm); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, state, f, left);
+        return NextForm(op, state, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_Crypto(Op* op, byte* state, uint f, int left)
+    {
+        ulong* x = *(ulong**)(state + SRegs);
+        {
+                if (!LapOf(state)->IsaAll) { return LeftSlow(op, state, f, left); }
+                IlTranslator.CryptoOp((byte*)x, op->A, op->B, op->C, (int)op->Imm);
+                goto next;
         }
     next:
         op++;

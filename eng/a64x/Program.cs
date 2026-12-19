@@ -33,6 +33,7 @@ using Rulidot.GuestCpu;
 unsafe
 {
     bool il = Environment.GetEnvironmentVariable("RULIDOT_CPU_BACKEND") == "il";
+    bool interp = false, complete = false;
     bool fixedOffset = false, lockstep = false, alwaysSave = false, abiFlags = false, callRet = true, lazyFlags = false, fpsr = false, shared = false;
     long fuzz = 0;
     int seed = 1;
@@ -48,6 +49,8 @@ unsafe
         {
             case "--fixed-offset": fixedOffset = true; break;
             case "--il": il = true; break;
+            case "--interp": interp = true; break;
+            case "--complete": complete = true; break;
             case "--max-block": maxBlock = int.Parse(args[++ai]); break;
             case "--abi-flags": abiFlags = true; break;
             case "--always-save": alwaysSave = true; break;
@@ -92,7 +95,8 @@ unsafe
         FixedOffset = fixedOffset, FixedOffsetBase = (nint)memory.Base, NoChain = lockstep, AlwaysSaveFlags = alwaysSave, AbiFlags = abiFlags,
         CallRet = callRet, SvcExits = true, MaxBlock = maxBlock, HostArchitecture = host,
         Mapped = autoMap ? AutoMap(elf) : mapped ?? (host == Architecture.X64 ? [31, 0, 1, 8, 9, 19, 20, 2, 10] : null),
-        Backend = il ? CpuBackend.Il : CpuBackend.Native,
+        Backend = interp ? CpuBackend.None : il ? CpuBackend.Il : CpuBackend.Native,
+        Complete = interp || complete,
     }, memory);
     e.Emulated?.Map(memory.Base, (nuint)MemSize);
     ulong* x = (ulong*)NativeMemory.AlignedAlloc(800, 16); // struct kw_regs
