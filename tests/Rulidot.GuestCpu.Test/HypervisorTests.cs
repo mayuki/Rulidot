@@ -342,6 +342,65 @@ public unsafe class HypervisorTests
         }
     }
 
+    /// <summary>
+    /// The same virtual addresses, different pages. Two of them compete for one software TLB entry:
+    /// both should still be in the machine after a switch. The kernel need not report changes while away.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReturningToAnAddressSpaceKeepsItsOwnPagesAndLinks(bool spin)
+    {
+        SkipUnlessSupported();
+        using var m = new TestMachine(InVm(spin));
+        AssertInVm(m.Engine);
+        const ulong other = Data + (1UL << 28);
+        for (int i = 0; i < 4; i++) *(ulong*)m.Page(TestMachine.SparePage + i) = (ulong)(100 + i);
+        void Switch(int space, int page)
+        {
+            m.Map(Data, TestMachine.SparePage + page, write: true);
+            m.Map(other, TestMachine.SparePage + page + 1, write: true);
+            m.Engine.SwitchSpace((ulong)space);
+        }
+
+        void Check(int page)
+        {
+            m.X(1) = Data;
+            m.RunToEnd(Programs.Load);
+            Assert.Equal((ulong)(100 + page), m.X(2));
+            m.X(1) = other;
+            m.RunToEnd(Programs.Load);
+            Assert.Equal((ulong)(101 + page), m.X(2));
+            m.RunToEnd(Programs.CallFar);
+            Assert.Equal(1011UL, m.X(0));
+        }
+
+        Switch(1, 0);
+        Check(0);
+        m.RunToEnd(Programs.CallFar); // take the linked call once, to link its return path too
+        Switch(2, 2);
+        Check(2);
+        var before = m.Engine.Statistics;
+        for (int i = 0; i < 8; i++)
+        {
+            Switch(1, 0);
+            Check(0);
+            Switch(2, 2);
+            Check(2);
+        }
+        Assert.Equal(before.TlbFills, m.Engine.Statistics.TlbFills);
+        Assert.Equal(before.LinkExits, m.Engine.Statistics.LinkExits);
+        Switch(1, 1);
+        Check(1);
+        m.Engine.SwitchSpace(2);
+        m.Unmap(Data);
+        m.Engine.SwitchSpace(1);
+        m.X(1) = Data;
+        m.Pc = Code + Programs.Load;
+        Assert.Equal(CpuExit.Fault, m.Run(out _));
+        Assert.Equal(Data, m.Engine.FaultAddress);
+    }
+
     /// <summary>Machines one after another in a process, each with its own memory: nothing of one is left for the next.</summary>
     [Theory]
     [InlineData(false)]

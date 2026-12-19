@@ -10,8 +10,9 @@ microseconds.
 
 This document gathers the ways to make the efficiency mode's exits cheaper or fewer, the latency mode's own way left
 out, and says what has been done of them: on macOS, a virtual processor for each thread (Lanes on macOS, below), and the
-stretches between system calls on the engine's own code (Stretches on macOS). What it says of a way not tried is an
-estimate, and says so.
+stretches between system calls on the engine's own code (Stretches on macOS). On x64 the machine keeps page tables
+for each address space and looks up more jumps itself (B2 and B3, below). Their effect on KVM and WHP is still to
+be measured.
 
 ## In short
 
@@ -79,9 +80,14 @@ where a loop at CPL 0 reads them from the mailbox. On Windows on Arm the platfor
   itself and leaves only for the guest's own faults. The same could be done by macOS's code at EL1 and by a handler at
   CPL 0 on x64, where it also has to know which pages hold code that the engine translated (those are kept
   write-protected).
-- **B2. Page tables for each address space** on x64 (a change of the address space a change of CR3), and **B3. linked
-  and indirect jumps looked up inside the machine**: both in guest-cpu-engine.md's Still to do. The SDK's build on
-  nested KVM left the machine 1.4 million times, 237,000 of them for page faults.
+- **B2. Page tables for each address space on x64. Implemented, unmeasured.** A change of CR3 brings back the
+  mappings that still agree with the guest's tables, including pages mapped ahead of a fault and pages displaced
+  from the engine's TLB. The host checks them on return because the kernel may change an inactive space silently.
+- **B3. Linked and indirect jumps looked up inside the machine on x64. Implemented, unmeasured.** A linked jump
+  checks a second slot for its page before it leaves. An indirect jump that misses the inline cache looks up a
+  translated block by pc and page id. Both leave for the host if the mapping or code needs checking.
+  See [guest-cpu-engine.md](guest-cpu-engine.md) for the checks and memory costs. Before B2 and B3 the SDK's
+  build on nested KVM left the machine 1.4 million times, 237,000 of them for page faults.
 - **B4. The simplest system calls answered by the code at EL1** (`getpid`, `gettid`, `getuid`, `rt_sigprocmask` that
   changes nothing pending). It depends on the kernel's structures, and gains little.
 - **B5. Stretches of system calls run on the engine's own code. Done on macOS**, below. After an exit the guest goes on
@@ -244,10 +250,10 @@ instructions of a stretch (16,384; 0: none); guest-cpu-engine.md has how it is m
 | Host | Next |
 |---|---|
 | macOS | B1; another CPU's interrupt by `hv_vcpus_exit` |
-| Windows x64 | B2 and B3; then B5, with a second cache of code; A3 measured |
-| Linux x64, KVM on hardware | an exit measured; B2 and B3 |
+| Windows x64 | measure B2 and B3; then B5, with a second cache of code; A3 measured |
+| Linux x64, KVM on hardware | measure an exit and the effect of B2 and B3 |
 | Windows on Arm | B5 as on macOS; A2; D1 in the long run |
-| KVM nested | B5; D1 in the long run |
+| KVM nested | measure B2 and B3 on the SDK build; B5; D1 in the long run |
 
 ## References
 

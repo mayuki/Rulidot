@@ -36,11 +36,11 @@ internal abstract unsafe partial class Hypervisor
     protected ulong _failureRip;
     public long Parks, SpunFaults, Calls;
 
-    // The mailbox: its state word, what a call returned, its arguments, a word that has the machine flush its TLB
+    // The mailbox: its state word, what a call returned, its arguments, the CR3 to load (zero to keep it)
     // before the call; a page fault's address, error code, RIP (and the RIP to go on at) and RFLAGS, and a word that
     // has the handler flush the TLB before it goes on; whether the machine's thread sleeps; whether the host does;
     // an exception that the machine could not take: which, its error code, RIP and CR2
-    protected const int BoxState = 0x00, BoxRax = 0x08, BoxArgs = 0x10, BoxFunction = 0x30, BoxRsp = 0x38, BoxFlush = 0x40,
+    protected const int BoxState = 0x00, BoxRax = 0x08, BoxArgs = 0x10, BoxFunction = 0x30, BoxRsp = 0x38, BoxRoot = 0x40,
         BoxFaultAddress = 0x48, BoxFaultError = 0x50, BoxFaultRip = 0x58, BoxFaultFlags = 0x60, BoxParked = 0x68, BoxFaultFlush = 0x70,
         BoxHostSleeps = 0x78, BoxFailVector = 0x80, BoxFailError = 0x88, BoxFailRip = 0x90, BoxFailCr2 = 0x98;
     protected const int StateIdle = 0, StateGo = 1, StateRunning = 2, StateDone = 3, StateFault = 4, StateResume = 5, StateRedirect = 6, StateFailed = 8;
@@ -146,7 +146,8 @@ internal abstract unsafe partial class Hypervisor
         args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3;
         *(ulong*)(_box + BoxFunction) = function;
         *(ulong*)(_box + BoxRsp) = rsp;
-        if (_flushPending) { *(int*)(_box + BoxFlush) = 1; _flushPending = false; Flushes++; }
+        *(ulong*)(_box + BoxRoot) = _flushPending ? _root : 0;
+        if (_flushPending) { _flushPending = false; Flushes++; }
         Calls++;
         Volatile.Write(ref *(int*)(_box + BoxState), StateGo);
         Interlocked.MemoryBarrier();
@@ -338,7 +339,7 @@ internal abstract unsafe partial class Hypervisor
     // (PAUSE gives the core to its other logical processor while the loop waits: with several CPUs the threads
     // that wait share cores with those that compute, and without it the computing ones lost a third)
     //   go:       mov dword [rbx], RUNNING
-    //             cmp dword [rbx+0x40], 0; je call; mov dword [rbx+0x40], 0; mov rax, cr3; mov cr3, rax
+    //             mov rax, [rbx+0x40]; test rax, rax; je call; mov cr3, rax
     //   call:     mov rsp, [rbx+0x38]; mov rcx, [rbx+0x10]; mov rdx, [rbx+0x18]; mov r8, [rbx+0x20]; mov r9, [rbx+0x28]
     //             (System V: mov rdi, [rbx+0x10]; mov rsi, [rbx+0x18]; mov rdx, [rbx+0x20]; mov rcx, [rbx+0x28])
     //             call [rbx+0x30]               (generated code keeps RBX, as both conventions have it)
@@ -352,16 +353,16 @@ internal abstract unsafe partial class Hypervisor
         0xE6, PortPark,
         0xEB, 0xEA,
         0xC7, 0x03, StateRunning, 0, 0, 0,
-        0x83, 0x7B, BoxFlush, 0x00, 0x74, 0x0D, 0xC7, 0x43, BoxFlush, 0, 0, 0, 0, 0x0F, 0x20, 0xD8, 0x0F, 0x22, 0xD8,
+        0x48, 0x8B, 0x43, BoxRoot, 0x48, 0x85, 0xC0, 0x74, 0x03, 0x0F, 0x22, 0xD8,
         0x48, 0x8B, 0x63, BoxRsp, 0x48, 0x8B, 0x4B, BoxArgs, 0x48, 0x8B, 0x53, BoxArgs + 8, 0x4C, 0x8B, 0x43, BoxArgs + 16, 0x4C, 0x8B, 0x4B, BoxArgs + 24,
         0xFF, 0x53, BoxFunction,
         0x48, 0x89, 0x43, BoxRax, 0xB8, StateDone, 0, 0, 0, 0x87, 0x03,
         0x83, 0x7B, BoxHostSleeps, 0x00, 0x74, 0x02, 0xE6, PortWake,
-        0xEB, 0xA5,
+        0xEB, 0xAC,
     ];
 
     // Where the loop loads the four arguments (after mov rsp), and the same loads in the System V convention, of the same length
-    private const int LoopArguments = 51;
+    private const int LoopArguments = 44;
     private static ReadOnlySpan<byte> SysVArguments =>
         [0x48, 0x8B, 0x7B, BoxArgs, 0x48, 0x8B, 0x73, BoxArgs + 8, 0x48, 0x8B, 0x53, BoxArgs + 16, 0x48, 0x8B, 0x4B, BoxArgs + 24];
 

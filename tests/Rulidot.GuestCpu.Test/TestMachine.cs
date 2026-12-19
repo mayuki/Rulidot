@@ -38,13 +38,13 @@ internal sealed unsafe class TestMachine : IGuestPages, IDisposable
         X(31) = StackTop - 2 * 4096;
     }
 
-    public TestMachine(CpuEngineOptions? options = null)
+    public TestMachine(CpuEngineOptions? options = null, Hypervisor? machine = null)
     {
         _memory = s_tables ? (byte*)VirtualAlloc(0, (nuint)s_bytes, 0x3000, 0x04) : (byte*)NativeMemory.AlignedAlloc((nuint)MemoryBytes, HostPage);
         _map = [];
         if (!s_tables) new Span<byte>(_memory, (int)MemoryBytes).Clear();
         Regs = _memory + Pages * 4096;
-        Engine = new CpuEngine(options ?? new CpuEngineOptions(), this);
+        Engine = new CpuEngine(options ?? new CpuEngineOptions(), this, machine);
         Engine.Flags = CpuEngine.FlagsFromNzcv(0);
         // The programs where their offsets say, data, and a stack
         foreach (var (at, words) in Programs.Runs) words.CopyTo(new Span<uint>(_memory + CodePage * 4096 + at, words.Length));

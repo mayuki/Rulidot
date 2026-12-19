@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Mayuki Sawatari
 using System.Runtime.InteropServices;
+using static Rulidot.GuestCpu.Asm;
 
 namespace Rulidot.GuestCpu;
 
@@ -85,13 +86,78 @@ public sealed unsafe partial class CpuEngine
         // (the call's arguments' room above the return address, and the stack a multiple of 16 before the call)
         _vmStackTop = ((ulong)_vmStack + VmStackBytes - 64) & ~15UL;
         // (this engine's own memory leaves the machine with it, where other CPUs' engines go on in the machine)
-        vm.Private(_vmStack, VmStackBytes); vm.Private(_state, StateSize); vm.Private(_code, (nuint)_codeBytes);
+        vm.Private(_vmStack, VmStackBytes); vm.Private(_state, StateBytes); vm.Private(_code, (nuint)_codeBytes);
         vm.MapOwn(_vmStack, VmStackBytes, write: true, execute: false);
-        vm.MapOwn(_state, StateSize, write: true, execute: false);
+        vm.MapOwn(_state, StateBytes, write: true, execute: false);
         // The whole cache, committed or not: it is committed as it fills, and what is committed is there
         vm.MapOwn(_code, (nuint)_codeBytes, write: false, execute: true);
         // Guest calls push no further down than this
         *(nuint*)(_state + SSpFloor) = (nuint)_vmStack + (64 << 10);
+    }
+
+    // A second slot for a page displaced by another 4 GiB away, or old enough that the engine
+    // would drop it on a switch. Both slots are checked against the guest's mappings on return.
+    // Behind them a cache of translated blocks, indexed by page id as well as pc: two targets
+    // that want the same jump cache entry need not displace one another here too.
+    internal const int SVmSlots = StateSize;
+    private const int SVmBlocks = SVmSlots + SlotCount * 4, VmBlockBytes = 16;
+    private const uint VmHash = 0x9E3779B9;
+    internal bool VmJumps => InVm && !Opt.NoChain;
+    private nuint StateBytes => (nuint)(VmJumps ? SVmBlocks + JcSize * VmBlockBytes : StateSize);
+
+    private ref uint VmSlot(int index) => ref *(uint*)(_state + SVmSlots + index * 4);
+
+    private void CacheVmBlock(Block block)
+    {
+        uint id = block.Page.Id;
+        uint index = ((id * VmHash ^ (uint)block.Pc) >> 2) & (JcSize - 1);
+        byte* entry = _state + SVmBlocks + index * VmBlockBytes;
+        *(ulong*)entry = block.Pc;
+        *(uint*)(entry + 8) = id;
+        *(uint*)(entry + 12) = (uint)((byte*)block.Entry - _code);
+    }
+
+    /// <summary>
+    /// A miss of the inline jump cache. Try the block of each valid page in turn. RAX stays the full
+    /// guest pc on a miss. An invalidated block has the usual jump out at its entry, and FlushCode
+    /// clears the cache before any entry address is reused.
+    /// </summary>
+    private void EmitVmIndirect(int slots)
+    {
+        var a = A;
+        a.MovRR(true, RCX, RAX);
+        a.Shift(SHR, true, RCX, 12);
+        a.AluI(AND, false, RCX, SlotCount - 1);
+        a.MovRMIdx32(RCX, R13, RCX, 2, slots);
+        a.Test(false, RCX, RCX);
+        byte* empty = a.Jcc8(CcE);
+        a.MovRI(RDX, VmHash);
+        a.Imul(false, RDX, RCX);
+        a.Alu(XOR, false, RDX, RAX);
+        a.AluI(AND, false, RDX, (JcSize - 1) * 4);
+        a.AluRMIdx(CMP, true, RAX, R13, RDX, 2, SVmBlocks);
+        byte* otherPc = a.Jcc8(CcNE);
+        a.AluRMIdx(CMP, false, RCX, R13, RDX, 2, SVmBlocks + 8);
+        byte* otherPage = a.Jcc8(CcNE);
+        a.MovRMIdx32(RDX, R13, RDX, 2, SVmBlocks + 12);
+        if (slots == SSlots)
+        {
+            // Fill the inline cache too, so a repeated jump takes the short path next time.
+            a.MovMR(false, R13, SScratch, RCX);
+            a.LeaScaled(false, RCX, RAX, 3, 0);
+            a.AluI(AND, false, RCX, (JcSize - 1) * JcEntry);
+            a.LeaIdx(true, RCX, R13, RCX, 0, SJc);
+            a.MovMR(true, RCX, 0, RAX);
+            a.MovRM(false, RAX, R13, SScratch);
+            a.MovMR(false, RCX, 16, RAX);
+        }
+        a.MovRI(RAX, (ulong)_code);
+        a.Alu(ADD, true, RDX, RAX);
+        if (slots == SSlots) a.MovMR(true, RCX, 8, RDX);
+        a.JmpReg(RDX);
+        a.Here8(empty);
+        a.Here8(otherPc);
+        a.Here8(otherPage);
     }
 
     /// <summary>The translator's note of a guest instruction whose code starts here (blocks in a virtual machine).</summary>

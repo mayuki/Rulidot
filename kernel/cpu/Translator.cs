@@ -496,7 +496,21 @@ internal unsafe sealed partial class Translator : ITranslator
         }
         foreach (var (at, fail, guard, target, linked) in _links)
         {
-            if (fail != 0) Patch32((byte*)fail, a.P);
+            if (fail != 0)
+            {
+                Patch32((byte*)fail, a.P);
+                if (_e.VmJumps)
+                {
+                    // Compare the other slot with the very id the host patches. Rejoin at the original
+                    // CALL or JMP so that a call pushes its usual return address. Zero is not a link.
+                    a.MovRip32(RAX, (byte*)guard);
+                    a.Test(false, RAX, RAX);
+                    byte* unlinked = a.Jcc8(CcE);
+                    a.AluRM(CMP, false, RAX, R13, CpuEngine.SVmSlots + (int)((target >> 12) & (CpuEngine.SlotCount - 1)) * 4);
+                    a.JccTo(CcE, (byte*)at - 1);
+                    a.Here8(unlinked);
+                }
+            }
             if (!linked) Patch32((byte*)at, a.P);
             a.MovRI(RAX, (ulong)_e.AddSite(at, guard, target));
             a.JmpTo(_m.ExitLinkCommon);

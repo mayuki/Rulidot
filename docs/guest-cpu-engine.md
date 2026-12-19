@@ -3300,10 +3300,8 @@ reading it to its caller.
   0xFFFF_8000_0000_0000 plus its address, so that the guest's 48 bits fill both halves of 4-level paging's
   canonical addresses (the platform offers a partition no 5-level paging on the machine at hand, which would leave
   room for both).
-- The machine's page tables are filled as the TLB is: a page that the engine gives a TLB entry is mapped in the
-  machine too (the pages brought back at a change of address space as well), and the flushes, the changes of
-  address space and the pages that code is made from (never mapped writable) take mappings away. A page fault in
-  the machine is a miss of the TLB: the page is looked up as a miss would look it up, and the instruction runs
+- The machine's page tables are filled as the TLB is. A page that the engine gives a TLB entry is mapped in the
+  machine too. A page fault in the machine is a miss of the TLB. The page is looked up and the instruction runs
   again. A fault costs microseconds where a fill costs a fraction of one, so the 15 pages after it are mapped with
   it, and the page of a guest fault that the kernel has answered is mapped before the guest runs again. A page that
   the guest may not access so is the guest's fault: the translator notes, for each guest instruction's code, its
@@ -3317,6 +3315,29 @@ reading it to its caller.
   the first part (a register loaded, a half stored: one x64 access after another), which the engine outside a
   machine never does; AArch64 leaves what such an instruction loads and stores UNKNOWN after its fault, and the
   kernel runs it again whole.
+- **Page tables for each address space (B2).** Each CPU keeps up to `CpuEngineOptions.Spaces` roots (16 by
+  default, 0 to clear on every switch). They share the engine's mappings. A guest mapping that shares part of
+  the path takes a private copy of just those tables. The least recently used root can be given to another
+  address space. Even then its mappings of the engine's pages stay in place, since a virtual processor can
+  still be running the mailbox loop on that root. WHP with exits sets CR3 with the registers of the next call.
+  The mailbox loop loads CR3 from the box on KVM and on WHP without exits. Each KVM lane does so on its own
+  next call after a switch.
+  - The kernel can change an inactive space without telling the CPU, and reuse its key. On return the host
+    checks each retained mapping against the guest's page tables without setting access or dirty bits. It
+    drops mappings whose backing page changed or whose access is no longer allowed. The rest stay in place,
+    including pages mapped ahead of faults. The interpreter fills its software TLB on demand. A full flush
+    drops guest mappings from every root. Code made from a page write-protects its aliases in every root.
+  - This trades memory and a walk per retained mapping for fewer faults. The report counts roots, returns
+    and the mappings retained across them. A root's tables and the records of its mappings take space until
+    a flush or eviction. Under pressure the table pool can reclaim inactive spaces' guest tables.
+- **Jumps looked up in the machine (B3).** Where blocks chain, a second set of page slots holds pages displaced
+  by a collision or past the age at which the engine normally drops them. Both sets are subject to the same
+  checks on return, register map changes, stores into code and flushes. A linked jump whose guard fails can
+  take its original jump or call if the second slot holds its page id. A miss of the inline jump cache tries
+  a table of 262,144 translated blocks, checking the full pc and the id from either slot. A hit with the first
+  slot fills the inline cache. An invalidated block's entry still jumps out, and a code cache flush empties
+  the table. The slots and table take 4 MiB each per CPU. Where these checks fail the host handles the jump
+  as before. The measurements below predate B2 and B3.
 - Two ways back from the machine. *Exits* (`efficiency`): generated code runs at CPL 3; a way out of it returns to a
   trampoline whose `out` is an exit, and a page fault is an exception exit. *No exits* (`latency`): the virtual
   processor stays in the machine, at CPL 0, on a thread of its own. A loop there waits for a call in a page that
@@ -3530,19 +3551,15 @@ what the machine costs and brings on a host's own KVM is not measured yet.
 - Measure an exit once, when the machine is made: with exits, say in the log where it is dear (nested) that the
   machine is slower than none; without, spin as long as an exit and a wakeup cost before the host sleeps.
 - Measure what a call costs handed between the two threads, as the host's time with page faults is.
-- The machine's page tables for each address space, as the engine's TLB has its entries, and a change of the
-  address space a change of CR3: no emptying, no bringing back, and none of the page faults after it.
-- Fewer ways out with a machine: a linked jump into another page leaves again whenever its page's slot is empty
-  after a change of the address space, and an indirect jump that the jump cache misses; both could be looked up
-  in the machine.
+- Measure B2 and B3 on WHP and KVM, including switch time, page faults, exits for links and indirect
+  branches, and the memory taken by the additional tables.
 - The measurements again, several runs each, and on a hardware's KVM, which has not been at hand; WHP has not
   run since these changes.
 
 **What it is not.** A sandbox: a guest address of 2^47 plus one of the engine's pages is that page, without
 a fault, and the engine's state and stack are writable there; without exits the code runs at CPL 0. A bound on
 the guest's addresses (two instructions an access) and the engine's state out of the machine's reach would close
-that. The machine's page tables are of one address space at a time, emptied at every change of the address space
-(what the engine brings back is mapped again). Without exits each CPU takes two of the host's threads while it
+that. Without exits each CPU takes two of the host's threads while it
 runs, the machine's and the kernel's, which wait for each other by spinning.
 
 ## The guest's code unchanged on macOS
