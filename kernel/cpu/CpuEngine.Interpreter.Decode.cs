@@ -189,7 +189,7 @@ public sealed unsafe partial class CpuEngine
         }
         if (_fromWords) return _slowOps;
         // (with stretches: read-only in the virtual machine before the page is read, CpuEngine.Make)
-        if (_stretching) _apple!.Watch(page.Source);
+        if (_stretching) WatchInMachine(page.Source);
         SourcePage of = page.Of;
         if (of.Ops == 0)
         {

@@ -360,7 +360,7 @@ public unsafe class UnchangedTests
 
     private static TestMachine StretchingMachine(long most, params uint[] words)
     {
-        Assert.SkipUnless(AppleHypervisor.IsHost && CpuEngine.IsSupported, "stretches are macOS's, where the engine makes machine code");
+        Assert.SkipUnless(CpuEngine.UnchangedHost && CpuEngine.IsSupported, "stretches are macOS's and Windows on Arm's, where the engine makes machine code");
         TestMachine m = EfficiencyMachine(most, words);
         Assert.True(m.Engine.Stretching);
         return m;
@@ -381,22 +381,48 @@ public unsafe class UnchangedTests
         }
     }
 
+    /// <summary>Two CPUs of a machine in the efficiency mode, with stretches also where a machine of several has none by default (Windows on Arm).</summary>
+    private static (TestMachine A, TestMachine B) TwoStretchingCpus(CpuEnginePeers peers, params uint[] words)
+    {
+        int was = CpuEngine.StretchCpusMost;
+        CpuEngine.StretchCpusMost = int.MaxValue;
+        try
+        {
+            TestMachine a = NewMachine(Options(efficiency: true, peers: peers), words);
+            try
+            {
+                return (a, new TestMachine(a, Options(efficiency: true, peers: peers)) { Budget = a.Budget });
+            }
+            catch
+            {
+                a.Dispose();
+                throw;
+            }
+        }
+        finally
+        {
+            CpuEngine.StretchCpusMost = was;
+        }
+    }
+
     [Fact]
     public void WhatComesAfterASystemCallRunsOnTheEnginesCode()
     {
         using var m = StretchingMachine(4096, 0x91000400, Svc, 0x17FFFFFE); // ADD X0, X0, #1; SVC; B .-8
         // (the first run is the machine's: no call of the kernel's came before it; and the first stretches that come to
-        // code with no block yet leave it to the machine, four times for each of the two)
+        // code with no block yet leave it to the machine, four times for each of the two on macOS; on Windows on Arm,
+        // where an exit costs more than a block, none)
+        int cold = Arm64Machine.IsHost ? 0 : 8;
         Assert.Equal(CpuExit.Syscall, m.Run(out _));
-        long entries = m.Engine.Apple!.Entries;
+        long entries = m.Engine.MachineEntries;
         for (int i = 1; i < 10; i++) Assert.Equal(CpuExit.Syscall, m.Run(out _));
-        Assert.Equal(entries + 8, m.Engine.Apple.Entries);
-        Assert.Equal(8, m.Engine.StretchCounts.Cold);
+        Assert.Equal(entries + cold, m.Engine.MachineEntries);
+        Assert.Equal(cold, m.Engine.StretchCounts.Cold);
         long stretches = m.Engine.StretchCounts.Run;
         for (int i = 10; i < 1000; i++) Assert.Equal(CpuExit.Syscall, m.Run(out _));
         Assert.Equal(1000UL, m.X(0));
         Assert.Equal(stretches + 990, m.Engine.StretchCounts.Run);
-        Assert.Equal(entries + 8, m.Engine.Apple.Entries);
+        Assert.Equal(entries + cold, m.Engine.MachineEntries);
     }
 
     [Fact]
@@ -406,7 +432,7 @@ public unsafe class UnchangedTests
         using var m = StretchingMachine(1000, 0xAA0403E3, 0xF1000463, 0x54FFFFE1, 0x91000400, Svc, 0x17FFFFFB);
         m.X(4) = 100;
         for (int i = 0; i < 100; i++) Assert.Equal(CpuExit.Syscall, m.Run(out _));
-        long before = m.Engine.StretchCounts.Long, entries = m.Engine.Apple!.Entries;
+        long before = m.Engine.StretchCounts.Long, entries = m.Engine.MachineEntries;
         m.X(4) = 10_000;
         for (int i = 0; i < 100; i++) Assert.Equal(CpuExit.Syscall, m.Run(out _));
         Assert.Equal(200UL, m.X(0));
@@ -414,7 +440,7 @@ public unsafe class UnchangedTests
         // (each that is tried is long, and after each the next ones go to the machine straight, more of them each time)
         long tried = m.Engine.StretchCounts.Long - before;
         Assert.InRange(tried, 2, 20);
-        Assert.Equal(100, m.Engine.Apple.Entries - entries);
+        Assert.Equal(100, m.Engine.MachineEntries - entries);
     }
 
     [Fact]
@@ -442,7 +468,7 @@ public unsafe class UnchangedTests
         }
         // (from the time the engine has made code of the page on, the machine wrote into it: after its first four
         // stretches there, which the machine ran; and maybe more, of the same page of the host's)
-        Assert.True(m.Engine.Apple!.WatchHits >= 94, $"{m.Engine.Apple.WatchHits} stores into watched pages");
+        Assert.True(m.Engine.MachineWatchHits >= 94, $"{m.Engine.MachineWatchHits} stores into watched pages");
         Assert.True(m.Engine.StretchCounts.Written >= 94, $"{m.Engine.StretchCounts.Written} pages of code written");
     }
 
@@ -522,9 +548,10 @@ public unsafe class UnchangedTests
         // CPU's engine has code of the page, which it must compare before it runs it again.
         // At: STR W0, [X1]; DC CVAU, X1; DSB ISH; IC IVAU, X1; DSB ISH; ISB; SVC; At + 28: BR X1, to that code and an SVC
         var peers = new CpuEnginePeers();
-        using var a = NewMachine(Options(efficiency: true, peers: peers), 0xB9000020, 0xD50B7B21, 0xD5033B9F, 0xD50B7521, 0xD5033B9F, 0xD5033FDF, Svc, 0xD61F0020);
-        using var b = new TestMachine(a, Options(efficiency: true, peers: peers)) { Budget = a.Budget };
-        Assert.SkipUnless(a.Engine.Stretching && b.Engine.Stretching, "stretches are macOS's, and RULIDOT_CPU_HVF_STRETCH=0 has none");
+        var (a, b) = TwoStretchingCpus(peers, 0xB9000020, 0xD50B7B21, 0xD5033B9F, 0xD50B7521, 0xD5033B9F, 0xD5033FDF, Svc, 0xD61F0020);
+        using var _a = a;
+        using var _b = b;
+        Assert.SkipUnless(a.Engine.Stretching && b.Engine.Stretching, "stretches are macOS's and Windows on Arm's, and RULIDOT_CPU_HVF_STRETCH=0 or RULIDOT_CPU_WHP_STRETCH=0 has none");
         a.Map(0x60_0000, TestMachine.SparePage + 1, write: true, execute: true);
         ((uint*)a.Page(TestMachine.SparePage + 1))[0] = 0xD2800002; // MOVZ X2, #0
         ((uint*)a.Page(TestMachine.SparePage + 1))[1] = Svc;
@@ -549,6 +576,42 @@ public unsafe class UnchangedTests
         b.Pc = At + 28;
         Assert.Equal(CpuExit.Syscall, b.Run(out _));
         Assert.Equal(99UL, b.X(2));
+    }
+
+    [Fact]
+    public void OnWindowsOnArmAMachineOfSeveralCpusHasNoStretchesByDefault()
+    {
+        // (each IC IVAU of a guest's JIT would be an exit of 25 µs there: RULIDOT_CPU_WHP_STRETCH_CPUS)
+        Assert.SkipUnless(Arm64Machine.IsHost && CpuEngine.StretchCpusMost == 1 && CpuEngine.StretchMost > 0, "on Windows on Arm, as RULIDOT_CPU_WHP_STRETCH_CPUS and RULIDOT_CPU_WHP_STRETCH leave it");
+        var peers = new CpuEnginePeers();
+        // (Windows gives a process's memory to one virtual machine at a time: the machine of one CPU after these)
+        using (var a = NewMachine(Options(efficiency: true, peers: peers), Svc))
+        using (var b = new TestMachine(a, Options(efficiency: true, peers: peers)) { Budget = a.Budget })
+        {
+            Assert.False(a.Engine.Stretching);
+            Assert.False(b.Engine.Stretching);
+        }
+        using var one = NewMachine(Options(efficiency: true), Svc);
+        Assert.True(one.Engine.Stretching);
+    }
+
+    [Fact]
+    public void WithSeveralCpusTheMachinesCacheTypeIsTheEngines()
+    {
+        // A guest that reads CTR_EL0 in the machine is to make the IC IVAU that the other engines see, as on the
+        // engine's code: where the host's says DIC (Windows on Arm's), the read is the engine's to answer.
+        // MRS X0, CTR_EL0; SVC
+        var peers = new CpuEnginePeers();
+        var (a, b) = TwoStretchingCpus(peers, 0xD53B0020, Svc);
+        using var _a = a;
+        using var _b = b;
+        Assert.SkipUnless(a.Engine.Stretching, "stretches are macOS's and Windows on Arm's, and RULIDOT_CPU_HVF_STRETCH=0 or RULIDOT_CPU_WHP_STRETCH=0 has none");
+        Assert.SkipUnless(Arm64Machine.IsHost, "on macOS the machine's CTR_EL0 is the host's, which says no DIC");
+        long entries = a.Engine.MachineEntries;
+        Assert.Equal(CpuExit.Syscall, a.Run(out _));
+        Assert.True(a.Engine.MachineEntries > entries);
+        Assert.Equal(0UL, a.X(0) >> 28 & 3); // (neither IDC nor DIC: the engine's)
+        Assert.Equal(1UL, a.X(0) >> 31);
     }
 
     // ---- lanes: in the efficiency mode a thread's own processor ----

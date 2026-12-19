@@ -1131,7 +1131,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         Monitor = null;
         InterruptWord = null;
         options.Peers?.Add(this);
-        if (_stretching) _apple!.Tell(WrittenTold);
+        if (_stretching) { if (_machine is not null) _machine.Tell(WrittenTold); else _apple!.Tell(WrittenTold); }
     }
 
     /// <summary>
@@ -1567,7 +1567,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         long before = _runBudget = budget;
         CpuExit exit;
-        if (_machine is not null) exit = RunInMachine(regs, ref budget);
+        if (_machine is not null) exit = _stretching ? RunUnchanged(regs, ref budget) : RunInMachine(regs, ref budget);
         else if (_apple is not null) exit = RunUnchanged(regs, ref budget);
         else if (_alone) exit = RunAlone(regs, ref budget);
         else if (_il is not null) exit = RunBlocksIl(regs, ref budget);
@@ -2027,7 +2027,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             {
                 // (with stretches: read-only in the virtual machine before it is compared, so that no store of another
                 // CPU's comes in between unseen)
-                if (_stretching && (page.Count != 0 || of.Ops != 0)) _apple!.Watch(source);
+                if (_stretching && (page.Count != 0 || of.Ops != 0)) WatchInMachine(source);
                 Validate(of, source);
                 if ((page.Count != 0 || of.Ops != 0) && AddCodeSource(page)) Protect(source);
                 of.Compared = of.Protected;
@@ -2295,7 +2295,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         // (with stretches: read-only in the virtual machine before the page is read, so that no store of another CPU's
         // comes in between unseen)
-        if (_stretching) _apple!.Watch(page.Source);
+        if (_stretching) WatchInMachine(page.Source);
         if (_il is null)
         {
             if (Arm) StepRegionArm64();
@@ -2699,7 +2699,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         // (the machine's page tables keep what the write TLB has let go of since: they are asked whatever it says)
         _vm?.WriteProtect(source);
         // (the guest's code unchanged, with stretches on the engine's: the virtual machine may not write there either)
-        if (_stretching) _apple!.Watch(source);
+        if (_stretching) WatchInMachine(source);
         // (the entries on the page's chain, which are the few for pages with the same bits in their numbers)
         for (int at = WriteFirst[Bit(source)]; at != 0; at = WriteNext[at - 1])
         {
@@ -3127,7 +3127,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         FreeOwn();
         DisposeIl();
         Emulated?.Dispose();
-        if (_stretching) _apple?.Untell(WrittenTold);
+        if (_stretching) { _apple?.Untell(WrittenTold); _machine?.Untell(WrittenTold); }
         _apple?.Dispose();
         _machine?.Dispose();
         if (_vm is not null)

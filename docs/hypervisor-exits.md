@@ -10,8 +10,8 @@ microseconds.
 
 This document gathers the ways to make the efficiency mode's exits cheaper or fewer, the latency mode's own way left
 out, and says what has been done of them: on macOS, a virtual processor for each thread (Lanes on macOS, below), and the
-stretches between system calls on the engine's own code (Stretches on macOS). What it says of a way not tried is an
-estimate, and says so.
+stretches between system calls on the engine's own code (Stretches on macOS), which Windows on Arm has too (Stretches on
+Windows on Arm). What it says of a way not tried is an estimate, and says so.
 
 ## In short
 
@@ -29,10 +29,17 @@ estimate, and says so.
   latency mode and 17.5 on the engine), code that computes as fast as in the machine, and the whole took less of the
   host's time than ever (3.1 s, against 4.3 with lanes alone and 5.2 in the latency mode). On macOS the efficiency mode
   is now faster than the latency mode where system calls come close together, and as fast within 1 to 4% elsewhere.
-- **Next**: B5 on the other hosts, where an exit costs more and it helps more (Windows on Arm first, whose machine's
-  code is the guest's as on macOS; x64 needs a second cache of the engine's code); answering page faults inside the
-  machine (B1); and further on, the kernel itself inside the machine (D1), which takes the exits and the hand-overs
-  between threads away together.
+- **Done: stretches on Windows on Arm (B5), on machines of one CPU.** The same, with stage 2 of the Windows Hypervisor
+  Platform in place of Hypervisor.framework's: where an exit was 30 µs of a system call, the efficiency mode had been
+  of no use there (200,000 system calls in 6.4 s, 300 processes in 0.73 s, and six times the CPU time of the latency
+  mode). With stretches the system calls take 32 ms (the latency mode 59, the engine alone 28), the processes 70 ms, and
+  the whole as much of the host's CPU time as the latency mode (7.5 to 7.9 s against 7.75), with no second core
+  waiting. Code that computes between calls of a pipe runs on the engine where the latency mode has it in the machine,
+  and takes up to three times as long. With several CPUs a guest's JIT makes an exit of each IC IVAU, and stretches
+  are not on by default.
+- **Next**: B5 on the other hosts (x64 needs a second cache of the engine's code), and on Windows on Arm with several
+  CPUs without an exit for the IC IVAU; answering page faults inside the machine (B1); and further on, the kernel itself
+  inside the machine (D1), which takes the exits and the hand-overs between threads away together.
 
 ## What an exit costs
 
@@ -84,11 +91,12 @@ where a loop at CPL 0 reads them from the mailbox. On Windows on Arm the platfor
   nested KVM left the machine 1.4 million times, 237,000 of them for page faults.
 - **B4. The simplest system calls answered by the code at EL1** (`getpid`, `gettid`, `getuid`, `rt_sigprocmask` that
   changes nothing pending). It depends on the kernel's structures, and gains little.
-- **B5. Stretches of system calls run on the engine's own code. Done on macOS**, below. After an exit the guest goes on
-  in the engine's machine code or interpreter for a while instead of entering the machine again; a stretch with no
-  system call in it enters the machine. A task's own record of how often it leaves chooses. Entering costs an exit E and
-  the stretch's time T; the engine takes k·T for it. With E = 25 µs and k = 3.5 (Windows on Arm) the engine is ahead for
-  stretches shorter than 10 µs; with E = 3 µs, 1.2 µs; with E = 0.65 µs, 0.26 µs. On an arm64 host the engine and the
+- **B5. Stretches of system calls run on the engine's own code. Done on macOS, and on Windows on Arm for machines of one
+  CPU**, below. After an exit the guest goes on in the engine's machine code or interpreter for a while instead of
+  entering the machine again; a stretch with no system call in it enters the machine. A task's own record of how often
+  it leaves chooses. Entering costs an exit E and the stretch's time T; the engine takes k·T for it. With E = 25 µs
+  and k = 3.5 (Windows on Arm) the engine is ahead for stretches shorter than 10 µs; with E = 3 µs, 1.2 µs; with
+  E = 0.65 µs, 0.26 µs. On an arm64 host the engine and the
   machine run on the same `struct kw_regs`, and snapshots already go from one to the other; a flush has to reach both.
   On x64 the machine's code (memory at `[R15 + address]`) is not the engine's (memory through the TLB): a second cache
   of code, or the interpreter for those stretches. Prior work: VMware's translation of instructions that exit, in
@@ -239,6 +247,62 @@ instructions of a stretch (16,384; 0: none); guest-cpu-engine.md has how it is m
   page of code, 64 of them). Each CPU of the efficiency mode has the engine's cache of code again, memory
   that it had not with lanes alone.
 
+## Stretches on Windows on Arm
+
+`CpuEngine.Unchanged.cs` as on macOS, `Arm64Machine.Watch.cs` and `WhpProcessor.Protect`; on in the efficiency mode on
+machines of one CPU, `RULIDOT_CPU_WHP_STRETCH` the most instructions of a stretch (16,384; 0: none) and
+`RULIDOT_CPU_WHP_STRETCH_CPUS` the most CPUs of a machine that has them (1).
+
+- **The same stretches**, from the same code: after a return of the kernel's the guest's code goes on on the engine's
+  machine code, and where it goes on longer than a stretch, in the machine. The engine's state of an address space
+  (how many returns go to the machine straight) is kept by its key, since the machine's tables are of one address space
+  at a time; at a change of the address space the machine's tables are made again, a page of code mapped again comes to
+  the instruction cache as it is now, and the engine's code is compared with its snapshot before it runs again, as on
+  macOS. Code that has no block yet is made at once: an exit is 25 µs here, longer than most blocks take to make.
+- **What the engine made code of, the machine may not write**, in stage 2 as on macOS: the tables of stage 1 are the
+  shim's, of each processor alone, and nothing reaches another processor's TLB at once. The platform has no call that
+  changes the rights of a mapping: the page is taken out of the partition and mapped again, readable and executable
+  (WHvUnmapGpaRange and WHvMapGpaRange of one page, 13 to 17 and 10 to 12 µs, eng/whp-arm64), and given to the
+  hypervisor at once (populate), once for each page of code. A store there exits as an access of a page that the
+  partition does not have (0x80000000); the host maps the page writable again, tells every engine of the memory as of
+  a store of its own, and runs the processor again, which makes the store again. A processor that touches the page
+  while another maps it again exits the same way, and runs again once the lock says the page is there. Stage 2's pages
+  are the host's, of 4 KiB here.
+- **Several CPUs.** As on macOS the machine leaves EL0's cache maintenance to the engine, so that an IC IVAU reaches
+  the other engines; and its reads of CTR_EL0 too, since this host's says DIC (and IDC), and a guest that read it in the
+  machine would make no IC IVAU at all. Each is an exit of 25 µs: a .NET program's JIT made 34,000 of them on two CPUs
+  and took 1.2 to 2.1 s a run with stretches, against 0.67 to 0.83 without and 0.33 to 0.49 in the latency mode. So a
+  machine of several CPUs has no stretches unless `RULIDOT_CPU_WHP_STRETCH_CPUS` says so.
+- **Measured** on a Snapdragon X Elite (Windows 11 on Arm, on the mains, HighQoS asked for the process): the base
+  shell's programs (`programs.sh base 5`), the median of five rounds in one boot, ms, one CPU; the same output from each:
+
+| | `jit` | latency | efficiency | efficiency and stretches |
+|---|---|---|---|---|
+| `dd`, 200,000 system calls | 27.7 | 59.2 | 6,383 | 31.7 |
+| `dd` to `dd` through a pipe | 34.1 | 35.9 | 2,544 | 36.8 |
+| Shell loop | 83.7 | 43.0 | 70.4 | 42.9 |
+| awk | 608 | 184 | 526 | 542 |
+| sort | 292 | 102 | 316 | 250 |
+| md5sum of 32 MiB through a pipe | 458 | 90.6 | 211 | 162 |
+| gzip | 153 | 45.7 | 95.5 | 65.7 |
+| 300 processes | 60.7 | 39.5 | 732 | 70.1 |
+| The process's CPU time (user and system), boot and all | 9.0 s | 7.75 s | 49.7 s | 7.9 s |
+
+  A second run with stretches: 45.2, 35.5, 40.5, 498, 235, 155, 69.4 and 75.1 ms, 7.5 s. The machine made 138 pages
+  read-only and wrote into none of them. On four CPUs with stretches (`RULIDOT_CPU_WHP_STRETCH_CPUS=4`, three rounds)
+  200,000 system calls took 31.1 ms against 57.1 in the latency mode, the pipe 17.0 against 53.9, processes 75.6
+  against 95.0, awk 225 against 115, and the process's CPU time was 5.5 s against 7.1 (`jit` 7.0).
+- **The most of a stretch.** 1,024, 4,096, 16,384 and 65,536 instructions came out alike but for processes (280, 201,
+  75 and 76 ms) and the CPU time (9.3, 8.4, 7.5 and 7.5 s). Neither moves awk, sort and md5sum: with no stretches at all
+  the efficiency mode takes as long for them, so it is the mode's, not the stretches'.
+- **A .NET program** (`artifacts/guest`'s, its runtime's start, JIT and checks, Debian), seven runs in one boot, one
+  CPU: from the second run on 0.57 to 0.84 s with stretches and 0.65 to 0.84 without; the first 1.4 s against 0.9.
+  Its runtime has the engine make code of some 4,100 pages, each made read-only in stage 2, and its JIT writes beside
+  code 1,230 times.
+- **What is left.** The IC IVAU with several CPUs: the shim could run it itself and tell the other engines without an
+  exit, and DC CVAU needs nothing. A guest that writes beside its code pays two calls of the platform's and an exit for
+  each store, some 50 µs, until the stretches pause. Code between the calls of a pipe that computes runs on the engine.
+
 ## Next, by host
 
 | Host | Next |
@@ -246,7 +310,7 @@ instructions of a stretch (16,384; 0: none); guest-cpu-engine.md has how it is m
 | macOS | B1; another CPU's interrupt by `hv_vcpus_exit` |
 | Windows x64 | B2 and B3; then B5, with a second cache of code; A3 measured |
 | Linux x64, KVM on hardware | an exit measured; B2 and B3 |
-| Windows on Arm | B5 as on macOS; A2; D1 in the long run |
+| Windows on Arm | B5 with several CPUs, the IC IVAU told by the shim without an exit; A2; D1 in the long run |
 | KVM nested | B5; D1 in the long run |
 
 ## References
