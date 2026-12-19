@@ -129,10 +129,12 @@ public class KernelTcpRelayTests
         await peer.ResetAsync();
     }
 
-    [Fact]
-    public async Task ForwardedStreamsCanHalfCloseUnderBackpressure()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ForwardedStreamsCanHalfCloseUnderBackpressure(int cpus)
     {
-        await using var machine = BootedMachine.CreateOrSkip(o => o with { EnableKernelTcpRelay = true });
+        await using var machine = BootedMachine.CreateOrSkip(o => o with { Cpus = cpus, EnableKernelTcpRelay = true });
         Assert.SkipUnless(machine.KernelTcpRelayEnabled, "This kernel predates the vsock TCP relay");
         await machine.StartAsync(Token);
         // A listening BusyBox nc starts cat for each connection. There is no network device.
