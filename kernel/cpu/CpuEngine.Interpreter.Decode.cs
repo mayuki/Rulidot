@@ -284,20 +284,26 @@ public sealed unsafe partial class CpuEngine
     }
 
     /// <summary>Compares a page's ops with what the page holds: an op of another word than is there is no op.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void CheckOps(SourcePage of, byte* source)
     {
         Op* ops = (Op*)of.Ops;
         uint* words = (uint*)source, had = WordsOf(ops);
-        // Four words at a time, and an op is looked at only where its word is another: a page that code is stored
+        // One vector at a time, and an op is looked at only where its word is another: a page that code is stored
         // into beside its code (a runtime's, with its cells among its stubs) is checked at every start in it, and
         // op by op that was 24 KiB read for one or two words that had changed. Where a word is no op's, the
         // page's is taken for it, so that it differs only this once.
-        for (int i = 0; i < 1024; i += 4)
+        int lanes = Vector512.IsHardwareAccelerated ? 16 : Vector256.IsHardwareAccelerated ? 8 : 4;
+        for (nint i = 0; i < 1024; i += lanes)
         {
-            uint differ = Vector128.Equals(Vector128.Load(had + i), Vector128.Load(words + i)).ExtractMostSignificantBits() ^ 0xF;
+            uint differ = Vector512.IsHardwareAccelerated
+                ? (uint)Vector512.Equals(Vector512.Load(had + i), Vector512.Load(words + i)).ExtractMostSignificantBits() ^ 0xFFFF
+                : Vector256.IsHardwareAccelerated
+                    ? Vector256.Equals(Vector256.Load(had + i), Vector256.Load(words + i)).ExtractMostSignificantBits() ^ 0xFF
+                    : Vector128.Equals(Vector128.Load(had + i), Vector128.Load(words + i)).ExtractMostSignificantBits() ^ 0xF;
             for (; differ != 0; differ &= differ - 1)
             {
-                int at = i + BitOperations.TrailingZeroCount(differ);
+                nint at = i + BitOperations.TrailingZeroCount(differ);
                 if (ops[at].Kind != 0) ops[at] = default;
                 had[at] = words[at];
             }

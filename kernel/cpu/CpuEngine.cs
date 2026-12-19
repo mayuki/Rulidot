@@ -908,7 +908,13 @@ public sealed unsafe partial class CpuEngine : IDisposable
     // id, which is the slot's own while it is filled. Address space whose words are touched where a slot is used,
     // a few pages of it (an array of the pages was 8 MiB of every CPU's heap, all of it in use once FlushCode had
     // cleared it). The pages by their ids, from _firstPageId on: FlushCode lets those before go.
+    // The slot history shares its zeroed mapping with the TLB bookkeeping. After the slots come a head
+    // per write chain, a next link and a chain number per entry, then age and life for reads and writes.
+    private const int WriteChains = 1 << 16;
+    private nuint HistoryBytes => (nuint)((SlotCount + WriteChains + 2 * Opt.TlbEntries) * sizeof(int) + 2 * sizeof(TlbAge) * Opt.TlbEntries);
     private readonly uint* _slotWas;
+    private readonly int* _writeFirst, _writeNext, _writeOn;
+    private readonly TlbAge* _tlbAges;
     private PageCode[] _byId = new PageCode[256];
     private int _byIdCount;
     private uint _firstPageId = 1;
@@ -923,7 +929,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     // (One array that doubled as it grew was copied whenever it did, 64 MiB of it at the end of a compiler run and as
     // much again in all the arrays before, and the large object heap kept the holes they left.)
     private const int ArenaChunkBits = 14; // (a chunk is 64 KiB: not of the large object heap)
-    private readonly List<uint[]> _arena = [new uint[1 << ArenaChunkBits]];
+    private readonly List<uint[]> _arena = [];
     private int _arenaUsed; // (in the last chunk)
     private uint _nextPageId = 1;
     private long _translatedBlocks, _translatedInsns, _translateTicks, _nativeExits, _linkExits, _indirectMisses, _tlbFills, _handBacks, _invalidated, _refills, _cacheFlushes, _flushes;
@@ -1047,16 +1053,18 @@ public sealed unsafe partial class CpuEngine : IDisposable
         // (blocks made as CIL, or none: no code of either instruction set)
         Arm = !_managed && options.HostArchitecture == Architecture.Arm64;
         if (options.TlbEntries is < 16 or > TlbSize || (options.TlbEntries & (options.TlbEntries - 1)) != 0) throw new ArgumentException("the TLB's entries: a power of two from 16 to 65536");
-        _ageRead = new byte[Opt.TlbEntries]; _ageWrite = new byte[Opt.TlbEntries];
-        _lifeRead = new byte[Opt.TlbEntries]; _lifeWrite = new byte[Opt.TlbEntries];
-        _writeNext = new int[Opt.TlbEntries]; _writeOn = new int[Opt.TlbEntries];
-        _slotWas = (uint*)MapMemory(SlotCount * 4, exec: false, commit: true, large: false);
+        _slotWas = (uint*)MapMemory(HistoryBytes, exec: false, commit: true, large: false);
+        _writeFirst = (int*)(_slotWas + SlotCount);
+        _writeNext = _writeFirst + WriteChains;
+        _writeOn = _writeNext + Opt.TlbEntries;
+        _tlbAges = (TlbAge*)(_writeOn + Opt.TlbEntries);
         if (_managed)
         {
             // Blocks made as CIL: no machine code of the engine's own, so no cache for it and no ways in and out,
             // nothing of x64 or arm64 (CpuEngine.Il.cs). The one register map is a name for the pages' code.
-            _state = (byte*)NativeMemory.AlignedAlloc(StateSize, 4096);
-            NativeMemory.Clear(_state, StateSize);
+            // As for _slotWas, map zeroed pages on demand. Clearing the entire state touched 14 MiB per CPU,
+            // including an 8 MiB jump cache that the interpreter never uses (apart from EmptyAtZero).
+            _state = (byte*)MapMemory(StateSize, exec: false, commit: true, large: false);
             Map = _lives.Map = new RegisterMap { Id = 0 };
             Array.Fill(Map.Host, -1);
             _maps.Add(Map);
@@ -2517,7 +2525,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         if (words.IsEmpty) return 0;
         // (what is added lies in one chunk; more words than a chunk has, which no block comes near, are a chunk of their own)
-        if (_arenaUsed + words.Length > _arena[^1].Length)
+        if (_arena.Count == 0 || _arenaUsed + words.Length > _arena[^1].Length)
         {
             _arena.Add(new uint[Math.Max(1 << ArenaChunkBits, words.Length)]);
             _arenaUsed = 0;
@@ -2569,7 +2577,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         _lives.Made.Clear();
         foreach (Space space in _spaces.Values) space.Lives.Made.Clear();
         Sites.Clear(); SiteConds.Clear(); PlainSites.Clear();
-        _arena.RemoveRange(1, _arena.Count - 1);
+        if (_arena.Count > 1) _arena.RemoveRange(1, _arena.Count - 1);
         _arenaUsed = 0;
         // (the pages go, and a slot's page of before is none: the ids go on from where they are)
         Array.Clear(_byId, 0, _byIdCount);
@@ -2606,16 +2614,15 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// </summary>
     private void SetEntry(bool write, ulong vpage, byte* page, byte age, byte life)
     {
-        long i = (long)(vpage & (ulong)(Opt.TlbEntries - 1));
+        int i = (int)(vpage & (ulong)(Opt.TlbEntries - 1));
         ulong* entry = (ulong*)(_state + (write ? STlbW : STlbR) + i * 16);
         // (an empty entry, listed for the flushes: all ones, or zero anywhere but in the first, where zero is the
         // page at the address 0, filled; EmptyAtZero)
-        if (entry[0] == ulong.MaxValue || entry[0] == 0 && i != 0) (write ? _filledWrite : _filledRead).Add((int)i);
+        if (entry[0] == ulong.MaxValue || entry[0] == 0 && i != 0) (write ? _filledWrite : _filledRead).Add(i);
         entry[0] = vpage << 12;
         entry[1] = (ulong)page - (vpage << 12);
-        (write ? _ageWrite : _ageRead)[i] = age;
-        (write ? _lifeWrite : _lifeRead)[i] = life;
-        if (write) Chain((int)i, Bit(page));
+        (write ? WriteAges : ReadAges)[i] = new TlbAge { Age = age, Life = life };
+        if (write) Chain(i, Bit(page));
         Emulated?.Touch(page);
         if (_vm is not null) VmMap(vpage, page, write);
     }
@@ -2629,25 +2636,27 @@ public sealed unsafe partial class CpuEngine : IDisposable
     // Protect compares). An entry is put on its page's chain when it is filled and stays there, also after it is
     // flushed by itself, until its place is filled for a page of another chain or the write TLB is emptied; so
     // every entry that holds a page is on that page's chain. Each is an entry's index plus one, 0 for none.
-    private readonly int[] _writeFirst = new int[1 << 16]; // by the page's bits: the chain's first entry
-    private readonly int[] _writeNext;                     // by entry: the one after it on its chain
-    private readonly int[] _writeOn;                       // by entry: the chain it is on, as the page's bits plus one
+    private Span<int> WriteFirst => new(_writeFirst, WriteChains);    // by the page's bits: the chain's first entry
+    private Span<int> WriteNext => new(_writeNext, Opt.TlbEntries);   // by entry: the one after it on its chain
+    private Span<int> WriteOn => new(_writeOn, Opt.TlbEntries);       // by entry: the chain it is on, as the page's bits plus one
 
     private void Chain(int index, int bit)
     {
-        int on = _writeOn[index] - 1;
+        ref int chain = ref WriteOn[index];
+        int on = chain - 1;
         if (on == bit) return;
+        Span<int> first = WriteFirst, next = WriteNext;
         if (on >= 0)
         {
             // (off the chain of the page that the place held before: found from the chain's start, which is a few
             // entries at most)
-            ref int link = ref _writeFirst[on];
-            while (link != index + 1) link = ref _writeNext[link - 1];
-            link = _writeNext[index];
+            ref int link = ref first[on];
+            while (link != index + 1) link = ref next[link - 1];
+            link = next[index];
         }
-        _writeNext[index] = _writeFirst[bit];
-        _writeFirst[bit] = index + 1;
-        _writeOn[index] = bit + 1;
+        next[index] = first[bit];
+        first[bit] = index + 1;
+        chain = bit + 1;
     }
 
     /// <summary>The write TLB is being emptied (its filled entries are still listed): no entry is on a chain.</summary>
@@ -2658,20 +2667,20 @@ public sealed unsafe partial class CpuEngine : IDisposable
             // (every entry on a chain is listed: it was filled since the TLB was last empty)
             foreach (int i in _filledWrite)
             {
-                int on = _writeOn[i];
+                int on = WriteOn[i];
                 if (on == 0) continue;
-                _writeFirst[on - 1] = 0;
-                _writeOn[i] = 0;
+                WriteFirst[on - 1] = 0;
+                WriteOn[i] = 0;
             }
         }
         else
         {
-            Array.Clear(_writeFirst);
-            Array.Clear(_writeOn);
+            WriteFirst.Clear();
+            WriteOn.Clear();
         }
     }
 
-    private static int Bit(byte* page) => (int)((nuint)page >> 12) & 0xFFFF;
+    private static int Bit(byte* page) => (int)((nuint)page >> 12) & (WriteChains - 1);
 
     private bool IsCodeSource(byte* page) => (_codeHas[Bit(page) >> 6] & 1UL << (Bit(page) & 63)) != 0 && _codeSources.Contains((nint)page);
 
@@ -2692,7 +2701,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         // (the guest's code unchanged, with stretches on the engine's: the virtual machine may not write there either)
         if (_stretching) _apple!.Watch(source);
         // (the entries on the page's chain, which are the few for pages with the same bits in their numbers)
-        for (int at = _writeFirst[Bit(source)]; at != 0; at = _writeNext[at - 1])
+        for (int at = WriteFirst[Bit(source)]; at != 0; at = WriteNext[at - 1])
         {
             ulong* entry = (ulong*)(_state + STlbW + (long)(at - 1) * 16);
             if (entry[0] != ulong.MaxValue && entry[0] + entry[1] == (ulong)source) entry[0] = ulong.MaxValue;
@@ -2826,7 +2835,13 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private readonly Dictionary<ulong, Space> _spaces = [];
     private readonly Stack<Space> _spareSpaces = [];
     private ulong _space = ulong.MaxValue;
-    private readonly byte[] _ageRead, _ageWrite, _lifeRead, _lifeWrite;
+    // Age and lifetime are set and saved together for each TLB entry.
+    private struct TlbAge
+    {
+        public byte Age, Life;
+    }
+    private Span<TlbAge> ReadAges => new(_tlbAges, Opt.TlbEntries);
+    private Span<TlbAge> WriteAges => new(_tlbAges + Opt.TlbEntries, Opt.TlbEntries);
     // (the host's memory, zero until it is written to: a megabyte that is no large object, of which a boot touches little)
     private readonly byte* _ageSlot = (byte*)NativeMemory.AllocZeroed(SlotCount);
     private long _switches, _broughtBack, _spaceClock, _switchTicks;
@@ -2922,9 +2937,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
             space.LeftAt = _flushClock;
             _spaces[_space] = space;
         }
-        Take(STlbR, _filledRead, _ageRead, _lifeRead, space?.Read);
+        Take(STlbR, _filledRead, ReadAges, space?.Read);
         Unchain();
-        Take(STlbW, _filledWrite, _ageWrite, _lifeWrite, space?.Write);
+        Take(STlbW, _filledWrite, WriteAges, space?.Write);
         foreach (int index in _filledSlots)
         {
             uint id = Slot(index);
@@ -2938,13 +2953,17 @@ public sealed unsafe partial class CpuEngine : IDisposable
         // What the pages of this address space have shown of themselves goes with it
         if (space is not null) (space.Lives, _lives) = (_lives, space.Lives);
 
-        void Take(int tlb, List<int> filled, byte[] age, byte[] life, List<ulong>? list)
+        void Take(int tlb, List<int> filled, Span<TlbAge> ages, List<ulong>? list)
         {
             foreach (int i in filled)
             {
                 ulong* entry = (ulong*)(_state + tlb + (long)i * 16);
                 if (entry[0] == ulong.MaxValue) continue; // (flushed since, or listed twice)
-                if (list is not null && age[i] < life[i] && list.Count < SpaceEntries) list.Add(entry[0] >> 12 << 16 | (ulong)life[i] << 8 | age[i]);
+                if (list is not null)
+                {
+                    TlbAge a = ages[i];
+                    if (a.Age < a.Life && list.Count < SpaceEntries) list.Add(entry[0] >> 12 << 16 | (ulong)a.Life << 8 | a.Age);
+                }
                 entry[0] = ulong.MaxValue;
             }
             filled.Clear();
@@ -2976,8 +2995,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
         {
             ulong vpage = entry >> 16;
             byte age = (byte)((byte)entry + 1), life = (byte)(entry >> 8);
-            long i = (long)(vpage & (ulong)(Opt.TlbEntries - 1));
-            if (*(ulong*)(_state + STlbR + i * 16) == vpage << 12) { _ageRead[i] = age; _lifeRead[i] = life; _broughtBack++; continue; }
+            int i = (int)(vpage & (ulong)(Opt.TlbEntries - 1));
+            if (*(ulong*)(_state + STlbR + i * 16) == vpage << 12) { ReadAges[i] = new TlbAge { Age = age, Life = life }; _broughtBack++; continue; }
             byte* page = _pages.ResolveData(vpage, write: false);
             if (page != null) { SetEntry(false, vpage, page, age, life); _broughtBack++; }
         }
@@ -3116,9 +3135,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
             _vm.Dispose();
             UnmapMemory((nint)_vmStack, VmStackBytes);
         }
-        UnmapMemory((nint)_slotWas, SlotCount * 4);
-        if (_managed) { NativeMemory.AlignedFree(_state); return; }
+        UnmapMemory((nint)_slotWas, HistoryBytes);
         UnmapMemory((nint)_state, StateSize);
+        if (_managed) return;
         UnmapMemory((nint)_code, (nuint)_codeBytes);
         if (_toWritable != 0) UnmapMemory((nint)_code + _toWritable, (nuint)_codeBytes);
     }

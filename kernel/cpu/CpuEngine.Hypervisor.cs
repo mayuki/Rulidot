@@ -22,9 +22,9 @@ public sealed unsafe partial class CpuEngine
     // What the translator noted of each guest instruction of the blocks in the hot part of the cache, in the order of
     // their code: where its code starts, its pc, and (Info) the instructions of its stretch to give back to the budget
     // from it on, whether NZCV is in the host's flags alone there, and the register map of its block
-    private nint[] _recHost = new nint[1 << 12]; // (they grow: a new engine has no large objects)
-    private ulong[] _recPc = new ulong[1 << 12];
-    private int[] _recInfo = new int[1 << 12];
+    private nint[] _recHost = [];
+    private ulong[] _recPc = [];
+    private int[] _recInfo = [];
     private int _recCount;
     private const int RecFlags = 1 << 15, RecMapShift = 16;
 
@@ -99,9 +99,11 @@ public sealed unsafe partial class CpuEngine
     {
         if (_recCount == _recHost.Length)
         {
-            Array.Resize(ref _recHost, _recCount * 2);
-            Array.Resize(ref _recPc, _recCount * 2);
-            Array.Resize(ref _recInfo, _recCount * 2);
+            // An interpreter has no such records. Allocate the first 80 KiB with the first instruction.
+            int size = _recCount == 0 ? 1 << 12 : _recCount * 2;
+            Array.Resize(ref _recHost, size);
+            Array.Resize(ref _recPc, size);
+            Array.Resize(ref _recInfo, size);
         }
         if (_recCount != 0 && (nint)host < _recHost[_recCount - 1]) throw new InvalidOperationException("blocks' code out of order");
         _recHost[_recCount] = (nint)host;
