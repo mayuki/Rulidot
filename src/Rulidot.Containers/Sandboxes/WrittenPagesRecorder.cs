@@ -29,8 +29,11 @@ internal sealed class WrittenPagesRecorder(LinuxMachine machine, SandboxTemplate
     /// <summary>How long after the command's start its end is waited for, to take the pages of its start.</summary>
     public static readonly TimeSpan CommandTime = TimeSpan.FromSeconds(1);
 
-    /// <summary>The pages that the command's start may add, at most (16 MiB of pages of 4 KiB).</summary>
-    public const int MostOfTheCommand = 4096;
+    /// <summary>
+    /// The pages that the command's start may add, at most: 16 MiB of the system's pages (4,096 of 4 KiB, 1,024 of
+    /// 16 KiB).
+    /// </summary>
+    public static readonly int MostOfTheCommand = (16 << 20) / Environment.SystemPageSize;
 
     // The steps up to the command's start: what a list is not kept without
     private const int StepsToTheCommand = 3;
@@ -56,6 +59,7 @@ internal sealed class WrittenPagesRecorder(LinuxMachine machine, SandboxTemplate
                 return;
             }
             var added = written.Where(page => !_seen.Contains(page)).ToList();
+            StartTrace.Mark($"sandbox: written pages, step {_steps + 1}: {added.Count} more");
             if (added.Count > most) return;
             _seen.UnionWith(added);
             _pages.AddRange(added);

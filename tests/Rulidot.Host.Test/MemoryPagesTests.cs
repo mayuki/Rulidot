@@ -49,6 +49,36 @@ public class MemoryPagesTests
         Assert.Equal((1u, 2u, 0u, 0u), (memory.ReadU32(3 * Page), memory.ReadU32(7 * Page + 100), memory.ReadU32(1 * Page), memory.ReadU32(5 * Page)));
     }
 
+    /// <summary>
+    /// A restore that copies the snapshot into the memory (Linux where it does not map it) puts pages there itself
+    /// before the guest runs: the snapshot's chunks, which it writes, and those below the dirty end, which it reads
+    /// through. None of them is a write of the guest's. What the guest writes afterwards counts where it gave a page
+    /// its frame: in a chunk that the restore left alone, and, where the snapshot is mapped, in the snapshot's chunks
+    /// too (copied as the guest writes them).
+    /// </summary>
+    [Fact]
+    public void ThePagesThatARestorePutThereAreNotTheGuests()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() && LinearMemory.IsGuardSupported, "only Linux tells which pages a process has written (of a guarded memory: pages of its own)");
+        const long Chunk = SnapshotMemory.ChunkSize;
+        // (1 MiB: smaller than a large page, which a write could have the system give the whole of)
+        using var source = NewMemory(16);
+        source.WriteU64(2 * Chunk + 8, 1);
+        source.WriteU64(5 * Chunk + 8, 2);
+        var snapshot = SnapshotMemory.Copy(source, default, 0, out _);
+        using var memory = NewMemory(16);
+        bool mapped = snapshot.RestoreInto(memory, dirtyEnd: Chunk);
+        Predicate<int>? restored = mapped ? null : page => snapshot.IsRestoredPage(page * (long)Page, Chunk);
+        Assert.Empty(MemoryPages.Written(memory, restored)!);
+
+        memory.WriteU64(3 * Chunk + 8, 3);
+        memory.WriteU64(5 * Chunk + 16, 4);
+        int pageOf3 = (int)(3 * Chunk / (long)Page), pageOf5 = (int)(5 * Chunk / (long)Page);
+        int[] expected = mapped ? [pageOf3, pageOf5] : [pageOf3];
+        Assert.Equal(expected, MemoryPages.Written(memory, restored)!);
+        Assert.Equal((1UL, 2UL, 3UL, 4UL), (memory.ReadU64(2 * Chunk + 8), memory.ReadU64(5 * Chunk + 8), memory.ReadU64(3 * Chunk + 8), memory.ReadU64(5 * Chunk + 16)));
+    }
+
     [Fact]
     public void AWriterThatIsDisposedStops()
     {

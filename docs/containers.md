@@ -314,9 +314,10 @@ guest's threads spent after the resume. And it writes the same pages every time,
 from one snapshot does the same things (three records of three starts differed in one page of 2,188). So the
 first container resumed from a template records them (`WrittenPagesRecorder`, by `LinuxMachine.GetWrittenMemoryPages`:
 `/proc/self/pagemap`'s pages present, of the process alone and of no file) once its agent answers, once its root
-is prepared, once its command runs, and once the command has ended if it does within a second (at most 4,096
-pages of that last step: of a command that runs on or writes more, only what came before it is kept); the store
-keeps them beside the template, `templates/KEY.pages`, each step's new pages after the ones before, by address.
+is prepared, once its command runs, and once the command has ended if it does within a second (at most 16 MiB of
+that last step, 4,096 pages of 4 KiB: of a command that runs on or writes more, only what came before it is kept);
+the store keeps them beside the template, `templates/KEY.pages`, each step's new pages after the ones before, by
+address.
 A machine resumed from the template afterwards has them written by a thread of their own from its restore on
 (`SnapshotMemory.WrittenPages`, `MemoryPages` in Rulidot.Host), ahead of the guest, which finds them there. A page
 is written by an atomic OR of zero into its first word: the fault is the writer's, and nothing the guest writes
@@ -325,8 +326,9 @@ the address space's lock while it goes, and whatever changes the address space m
 threads the restore starts for the template's tasks, the CPU engine's tables), and the guest with them: with it
 the first 4.5 ms of the guest took 1.5 to 2 ms longer, and the start gained 2.9 ms where the atomic writes gain
 4.6. Written before the guest is let run, the pages took 4 ms more of the start than they saved afterwards.
-Only Linux tells which pages a process has written, so only there is a list recorded; the writing itself is any
-system's. The Native AOT executable of this change against the one before it, 80 runs of each in turns:
+Only Linux has a list recorded (macOS could tell which pages were touched, but gains nothing by it: below); the
+writing itself is any system's. The Native AOT executable of this change against the one before it, 80 runs of each
+in turns:
 
 | | Before | The pages written ahead |
 |---|---|---|
@@ -334,6 +336,27 @@ system's. The Native AOT executable of this change against the one before it, 80
 | the same, the difference of each pair of runs (median) | | −5.0 ms |
 | from kwtty's answer to the root prepared (30 runs, marks of the helper) | 9.70 ms | 8.45 ms |
 | from the root prepared to the command's start (the same) | 4.90 ms | 3.25 ms |
+
+On macOS no list is recorded. The system can tell which pages a process has touched (`mincore`'s pages present or
+compressed), and a list recorded that way was tried, but there is next to nothing to gain by it there. The restore
+copies the template into the guest's memory rather than maps it, so the guest finds the template's pages in place
+and waits only for those the template does not have, which the system gives a frame of zeros at their first touch,
+a read as well as a write (macOS maps no page of zeros for a read); the pages that the restore put there itself (the
+template's chunks, and those below the kernel image's end, which it reads through) are no writes of the guest's
+(`SnapshotMemory.IsRestoredPage`, which leaves them out wherever a restore copied the template). What is left is a
+few hundred pages of 16 KiB: the first container resumed from a template on an Apple M4 (macOS 27.2) recorded 266,
+which the writer had written in 0.2 ms, before the guest was entered. That is all a start could gain, and it is less
+than the starts vary by. And recording costs more there than on Linux: `mincore` takes about the memory's size
+wherever its pages have tables, 6.5 ms for the 1 GiB of a container's guest, at each step of the first container
+resumed from a template (27 ms of its start for `true`, whose end comes before the third step is done). A Native AOT
+executable that recorded the list on macOS against the one before this change, which recorded none, in turns:
+
+| macOS, Apple M4 | No list | The list recorded with `mincore` |
+|---|---|---|
+| `run --rm alpine:3.21 true`, process start to exit (80 runs) | 48.1 ms (44.9 to 54.5) | 48.9 ms (44.5 to 53.6) |
+| the same, the difference of each pair of runs (median) | | +0.6 ms |
+| from kwtty's answer to the root prepared (30 runs, marks of the helper) | 14.30 ms | 14.60 ms |
+| from the root prepared to the command's start (the same) | 1.20 ms | 1.10 ms |
 
 **The helper without a garbage collection in a start.** What a container's start allocates in its helper process
 (the kernel's instance and its CPU's engine, the snapshot's records, the protocol's buffers: 8 MiB in the Native AOT
