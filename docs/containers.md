@@ -1259,8 +1259,9 @@ What Testcontainers for .NET 4.17 (and `main`, 4.18) requires, from its sources 
 (`Docker.DotNet.Enhanced`):
 
 - **Finding the daemon.** `DOCKER_HOST` (or `docker.host` in `~/.testcontainers.properties`): `unix://PATH`,
-  `npipe://./pipe/NAME` and `tcp://HOST:PORT` all work. Docker contexts are consulted only after
-  `/var/run/docker.sock`, and never on Windows, so `DOCKER_HOST` is the reliable way.
+  `npipe://./pipe/NAME` and `tcp://HOST:PORT` all work; `npipe:////./pipe/NAME`, the form `docker` takes, works from
+  `Docker.DotNet.Enhanced` 4.5 (Testcontainers 4.17 has 4.3.3: "The endpoint is not a npipe URI"). Docker contexts
+  are consulted only after `/var/run/docker.sock`, and never on Windows, so `DOCKER_HOST` is the reliable way.
 - **API.** Version 1.44 pinned (every path is `/v1.44/...`); only `_ping` must answer for discovery; `/version`'s
   `Os` must be present (it is searched for "Windows"). The endpoints are the ones above: image inspect and pull with
   `X-Registry-Auth` always sent, create with `PortBindings` `HostPort: ""` for random ports and `Mounts` (never
@@ -1327,7 +1328,10 @@ How it works:
   a named pipe on Windows), sets `DOCKER_HOST` in the process (and clears `DOCKER_TLS`, `DOCKER_TLS_VERIFY` and
   `DOCKER_CERT_PATH`, which were the replaced host's), and checks that Testcontainers took it
   (`TestcontainersSettings.OS.DockerEndpointAuthConfig`): if Testcontainers was used before, or `tc.host` or TLS in
-  `~/.testcontainers.properties` came first, it says so and puts the environment back. Once per process.
+  `~/.testcontainers.properties` came first, it says so and puts the environment back. Once per process. A named
+  pipe is two forms: Testcontainers is given `npipe://./pipe/NAME` while it reads the environment
+  (`Docker.DotNet.Enhanced` before 4.5, Testcontainers 4.17's, takes no other), and `DOCKER_HOST` is then
+  `npipe:////./pipe/NAME`, the only form `docker` takes, for the processes the tests start.
 - **Containers run in the test process** (sandboxes in process), and Testcontainers' Ryuk is served by the Engine API
   itself, as with the daemon. Testcontainers labels what it creates with its session
   (`org.testcontainers.resource-reaper-session`); with no Ryuk to outlive the process, the package removes the
@@ -1379,7 +1383,9 @@ Limits:
   Testcontainers is used.
 - **Every test project starts its own engine** (a fraction of a second, and the kernel's precompilation once per machine,
   17 s); test projects run at the same time share the store, so an image is pulled once.
-- **Only Linux x64 has been run**; Windows (the named pipe) and macOS have not.
+- **Only Linux x64 has been run from the package.** On Windows x64, `tests/Rulidot.Testcontainers.Test` passes over
+  the named pipe, and a `docker` (29.10) that a test starts reaches the engine through `DOCKER_HOST`; macOS has not
+  been run.
 
 ## Public API (sketch)
 
