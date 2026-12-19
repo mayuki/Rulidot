@@ -293,7 +293,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
     };
 
     // (the efficiency mode on macOS and on Windows on Arm: the stretches between the kernel's calls on the engine's own code, CpuEngine.Unchanged.cs)
-    private string Stretches => _options.Backend == CpuBackend.Native && CpuEngine.StretchMost > 0 && _options.HypervisorProcessors <= CpuEngine.StretchCpusMost ? $", and stretches of up to {CpuEngine.StretchMost:N0} instructions on the engine's code" : "";
+    private string Stretches => CpuEngine.StretchMost > 0 && CpuEngine.CanStretch(_options) ? $", and stretches of up to {CpuEngine.StretchMost:N0} instructions on the engine's code" : "";
 
     /// <summary>How the engine and the virtual machine hand work to each other (the constructor's hypervisorMode).</summary>
     private string HypervisorMode => RunsUnchanged && AppleHypervisor.IsHost ? (_options.HypervisorEfficiency ? (AppleProcessor.LanesOn ? "efficiency: with exits, a virtual processor for each thread" : "efficiency: each side sleeps while the other works") + Stretches : "latency: without exits")

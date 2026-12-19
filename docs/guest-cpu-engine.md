@@ -3932,7 +3932,7 @@ another: an exit is 25 µs, not 0.6. It takes Windows 11 24H2 with the platform'
 **How it is made.**
 
 - One guest CPU is one virtual processor, and the CPUs of a machine share a partition (`WhpProcessor`, above).
-  `kernel/cpu/Arm64Shim.asm` is what runs at EL1, four KiB of code (`eng/gen-arm64-shim.ps1` assembles it into
+  `kernel/cpu/Arm64Shim.asm` is what runs at EL1, about 4.5 KiB of code (`eng/gen-arm64-shim.ps1` assembles it into
   `Arm64Shim.g.cs`, which is checked in). It starts the guest's code from a `struct kw_regs` and stops it at a system
   call, at a page fault that is the kernel's to answer, and at the end of a slice. `Arm64Machine.cs` is the host's
   side. The shim is at TTBR1's addresses, with all of guest-physical memory; the guest has TTBR0's, all 48 bits of them.
@@ -4014,14 +4014,16 @@ guest CPU, and WSL kept to one (`taskset`). Where there is a checksum it was the
 - **Chromium 156** (`eng/a64x/bench/browser`, the six pages one after another) takes 14 to 16 s on one
   CPU, 10 s on two and 8 to 10 s on four. Days before, the mirror had taken 47 to 60 s on one and 31 to 32 s on four, and
   the machine code 95 to 120 s on one.
-- **The efficiency mode has stretches on the engine's code** on machines of one CPU, as on macOS
+- **Efficiency mode runs stretches on the engine's code** with one or more CPUs, as on macOS
   ([hypervisor-exits.md](hypervisor-exits.md), Stretches on Windows on Arm). Without them an exit and the run again are
   30 µs of a system call: 200,000 take 6.4 s, the pipe 2.5 s, 300 processes 0.73 s, and the CPU time of the base shell's
   programs is six times the latency mode's (49.7 s against 7.75). With them, after a return of the kernel's the guest's
   code goes on on the engine's machine code up to 16,384 instructions, and what the engine made code of is read-only in
   stage 2: the system calls take 32 ms, the processes 70, and the whole as much CPU time as the latency mode (7.5 to
   7.9 s), with no second core waiting; what computes between the calls of a pipe runs on the engine and takes up to
-  three times the latency mode's time (awk 542 ms against 184), as without stretches.
+  three times the latency mode's time (awk 542 ms against 184), as without stretches. With several CPUs the shim
+  returns the engine's CTR_EL0. On processors with IDC and DIC it checks DC CVAU against the kernel's tables and
+  broadcasts IC IVAU through a shared page. The engines poll it between blocks and recheck code on next use.
 - **Windows slows what it may.** With Windows' own choice of the quality of service a process took up to twice as long
   in one session and not in another, and WSL 2 did not. So the latency mode's threads ask for their full clock
   (SetThreadInformation, ThreadPowerThrottling; `RULIDOT_CPU_WHP_QOS=0`: they do not), which leaves alone what an
@@ -4032,9 +4034,9 @@ guest CPU, and WSL kept to one (`taskset`). Where there is a checksum it was the
 **Checked.** The unit tests that every host with such a machine shares (`UnchangedTests`), and `KernelContractTests`, which
 calls the kernel's contract on both, the machine code and the machine in either mode: each kind of fault and permission,
 flushes, address spaces, more tables than there is room for, what is no instruction, single steps, slices and
-interrupts, new code. The tests under the kernel, each in a process of its own, with `RULIDOT_HYPERVISOR=auto`;
-`UnchangedCodeTests` on one CPU and on four in both modes, and with stretches on four (`RULIDOT_CPU_WHP_STRETCH_CPUS`);
-the guest's .NET programs (CoreCLR's checks, Kestrel) with stretches. Memory that free page reporting gave back was written and
+interrupts, new code. With `RULIDOT_HYPERVISOR=auto`, `UnchangedCodeTests` ran on one CPU and on four in both modes,
+including stretches on four by default in efficiency mode. The guest's .NET programs (CoreCLR's checks, Kestrel)
+also ran with stretches. Memory that free page reporting gave back was written and
 read again, 300 MiB three times. One difference from the engine: a load-exclusive that is not aligned but within 16
 bytes is allowed, as the host's CPU has it.
 
@@ -4062,8 +4064,8 @@ bytes is allowed, as the host's CPU has it.
 The finer knobs are in the environment, all `RULIDOT_CPU_WHP_...`: `SPIN_US` (how long the kernel's thread looks for an
 answer before it sleeps, 1,000), `PARK_US` (how long the processor waits for a call in the machine, 500), `TICK_US` (100;
 1,000 in the efficiency mode), `SLICE_PS` (the time of an instruction of a slice, in picoseconds: 1,000; 10,000), `QOS`,
-`CORES`, `STRETCH` (the most instructions of a stretch in the efficiency mode, 16,384; 0: none) and `STRETCH_CPUS` (the
-most CPUs of a machine that has stretches, 1).
+`CORES`, `STRETCH` (up to 16,384 instructions per stretch by default, 0 to disable) and `STRETCH_CPUS` (an optional
+upper limit on the CPU count for stretches, 1 to restrict them to single-CPU machines).
 
 ## What is not known
 

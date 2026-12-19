@@ -92,12 +92,11 @@ public sealed unsafe partial class CpuEngine
         if (Opt.Peers is { } peers && !peers.AllUnchanged(out _vmRefused)) return;
         var memory = _pages.Memory;
         _stretchMost = StretchMost;
-        bool stretches = Opt.HypervisorEfficiency && _stretchMost > 0 && Opt.Backend == CpuBackend.Native && Supports(Opt.HostArchitecture)
-            && (Opt.Peers is null || Opt.HypervisorProcessors <= StretchCpusMost);
+        bool stretches = _stretchMost > 0 && CanStretch(Opt);
         try
         {
             // (with several CPUs and stretches, the IC IVAU of the guest's code in the machine is to reach the other
-            // engines, as one on the engine's code does: the machine leaves for it)
+            // engines, as one on the engine's code does)
             if (Arm64Machine.IsHost) MakeUnchangedWindows(trapsCacheMaintenance: stretches && Opt.Peers is not null);
             else _apple = new AppleProcessor((byte*)memory.Address, memory.Bytes, spins: !Opt.HypervisorEfficiency, trapsCacheMaintenance: stretches && Opt.Peers is not null);
         }
@@ -140,13 +139,13 @@ public sealed unsafe partial class CpuEngine
     internal static long StretchMost = long.TryParse(Environment.GetEnvironmentVariable(StretchKnob), out long most) ? most : 16384;
     /// <summary>The environment variable of the most instructions of a stretch, by the host.</summary>
     internal static string StretchKnob => Arm64Machine.IsHost ? "RULIDOT_CPU_WHP_STRETCH" : "RULIDOT_CPU_HVF_STRETCH";
-    // The most CPUs of a machine whose CPUs have stretches. With several, the machine leaves the guest's cache
-    // maintenance to the engine, so that its IC IVAU reaches the other CPUs' engines: an exit for each. On macOS that is
-    // 0.7 µs, and a .NET program on two CPUs took as long with stretches as without. On Windows on Arm it is 25 µs,
-    // and the same program's JIT made 34,000 of them and took twice as long: there machines of one CPU have stretches
-    // (RULIDOT_CPU_WHP_STRETCH_CPUS: more). (tests set it, for the engines they make next)
-    internal static int StretchCpusMost = !Arm64Machine.IsHost ? int.MaxValue
-        : int.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_WHP_STRETCH_CPUS"), out int cpus) ? cpus : 1;
+    // On Windows on Arm, an optional limit on the size of an SMP machine that uses stretches.
+    internal static int StretchCpusMost = Arm64Machine.IsHost && int.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_WHP_STRETCH_CPUS"), out int cpus)
+        ? cpus : int.MaxValue;
+    internal static bool CanStretch(CpuEngineOptions options) =>
+        options.HypervisorEfficiency && options.Backend == CpuBackend.Native && Supports(options.HostArchitecture)
+        && (options.Peers is null || options.HypervisorProcessors <= StretchCpusMost);
+
     private const int StretchSkipMost = 64;
     // (stretches are counted by windows: where the machine wrote into the engine's code in more than one of eight of a
     // window's, a store costs more than a stretch saves, and the next returns go to the machine straight)

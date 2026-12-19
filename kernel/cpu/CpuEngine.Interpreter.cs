@@ -177,6 +177,7 @@ public sealed unsafe partial class CpuEngine
     /// </summary>
     private bool Step(ulong* x, ref long budget, long count, out CpuExit exit, bool heat = false)
     {
+        TakeShimAnnouncement();
         exit = CpuExit.Stop;
         ulong pc = x[32];
         if ((pc & 3) != 0)

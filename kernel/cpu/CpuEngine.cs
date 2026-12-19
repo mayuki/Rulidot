@@ -1077,6 +1077,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             // there is one to call by System V's convention and generated code makes calls at all)
             _counterCall = !Arm && _vm is null && CallRet && !Opt.WindowsAbi && s_counterHelper != 0;
             _state = (byte*)MapMemory(StateSize, exec: false, commit: true, own: _vm is not null);
+            if (PollShim) *(int**)(_state + A64CachePoll) = _cachePoll;
             _codeBytes = options.CodeCacheBytes;
             _code = OperatingSystem.IsMacOS() ? MapCodeMacOS((nuint)_codeBytes, out _toWritable) : (byte*)MapMemory((nuint)_codeBytes, exec: true, commit: !OperatingSystem.IsWindows(), own: _vm is not null);
             A64.ToWritable = _toWritable;
@@ -1628,6 +1629,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     {
         ulong* x = (ulong*)regs;
         ref ulong pc = ref x[32];
+        TakeShimAnnouncement();
         if (*(int*)(_state + SPoll) != 0) TakeAnnounced();
         if (_mapWanted is not null) ChangeMap();
         if ((OperatingSystem.IsWindows() && _vm is null) || OperatingSystem.IsMacOS()) *(nuint*)(_state + SSpFloor) = StackFloor();
@@ -1821,6 +1823,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
                     return CpuExit.Syscall;
                 case ExitBudget:
                     // (Or another CPU has something for this one: then on, unless the block still finds a reason to stop)
+                    if (TakeShimAnnouncement()) continue;
                     if (*(int*)(_state + SPoll) != 0)
                     {
                         TakeAnnounced();

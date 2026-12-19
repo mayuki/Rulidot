@@ -49,8 +49,8 @@ internal sealed unsafe partial class Arm64Machine : IDisposable
     // The box (Arm64Shim.asm, B_*), as offsets in it
     private const int State = 0x000, HostSleeps = 0x080, Regs = 0x100, Ttbr0 = 0x108, FlushPages = 0x118, Slice = 0x120, Tick = 0x128, IrqWord = 0x130,
         KernelTable = 0x138, KernelPhys = 0x140, KernelLimit = 0x148, KernelDescriptor = 0x150, LastTable = 0x160, PopulatedMap = 0x168, Park = 0x170,
-        Esr = 0x180, Far = 0x188, NextTable = 0x228, GicD = 0x230, GicR = 0x238, Spi = 0x240, Frequency = 0x248, Fills = 0x250, Around = 0x258,
-        TablesMade = 0x260, TicksSeen = 0x268, Bad = 0x280, Scratch = 0x300, FlushList = 0x400;
+        Esr = 0x180, Far = 0x188, Sync = 0x220, NextTable = 0x228, GicD = 0x230, GicR = 0x238, Spi = 0x240, Frequency = 0x248, Fills = 0x250, Around = 0x258,
+        TablesMade = 0x260, TicksSeen = 0x268, CacheWords = 0x270, CacheEnd = 0x278, Bad = 0x280, Scratch = 0x300, FlushList = 0x400;
     private const int FlushMost = 384;                              // operands that fit behind FlushList
     private const long Go = 1, Done = 2;                            // the state's low byte; above it what to flush, or why and after how many ticks
     private const ulong CallPark = 1, CallWake = 2;                 // (H_*; 3: an exception at EL1)
@@ -71,8 +71,7 @@ internal sealed unsafe partial class Arm64Machine : IDisposable
 
     // SCTLR_EL1: the MMU and the caches on (M, C, I); EL0 may use DC ZVA, CTR_EL0 and cache maintenance (DZE, UCT, UCI);
     // WFI and WFE at EL0 are taken (they are nothing here); the bits that read as one, EIS and EOS among them. (Without
-    // UCI and UCT, EL0's cache maintenance and its reads of CTR_EL0 are exceptions, which the shim leaves to the engine:
-    // Reason.Other)
+    // UCI and UCT the shim handles EL0's cache maintenance and reads of CTR_EL0, or hands them to the engine.)
     private const ulong SctlrValue = 0x3050_0800UL | 1 | 1 << 2 | 1 << 3 | 1 << 12 | 1 << 14 | 1 << 15 | 1 << 23 | 1 << 26;
     private const ulong SctlrUci = 1 << 26, SctlrUct = 1 << 15;
     // TCR_EL1: 48 bits of addresses in either half, 4 KiB pages, walks of inner shareable write-back memory, ASIDs of 16
@@ -88,7 +87,6 @@ internal sealed unsafe partial class Arm64Machine : IDisposable
 
     private readonly WhpProcessor _cpu;
     private readonly bool _stays;                                   // the latency mode
-    private readonly bool _trapsCacheMaintenance;                   // EL0's cache maintenance is the engine's (no UCI)
     private readonly byte* _own, _box, _pool, _memory;
     private readonly nuint _ownBytes;
     private readonly ulong _ownGpa, _poolGpa, _memoryGpa, _memoryBytes;
@@ -114,6 +112,12 @@ internal sealed unsafe partial class Arm64Machine : IDisposable
 
     /// <summary>How often the guest's code was run in the machine (<see cref="Run"/>).</summary>
     public long Entries => _entries;
+
+    /// <summary>Set by any processor's shim at IC IVAU. Null unless several CPUs share stretches.</summary>
+    public int* CachePoll { get; }
+
+    /// <summary>Whether this processor can handle DC CVAU and IC IVAU in the shim (both IDC and DIC).</summary>
+    public bool CacheInShim => CachePoll != null && Word(Sync) == 0;
 
     /// <summary>
     /// How much time an instruction of a slice is here, in picoseconds (RULIDOT_CPU_WHP_SLICE_PS): the kernel's slice of
@@ -169,13 +173,10 @@ internal sealed unsafe partial class Arm64Machine : IDisposable
     /// <param name="efficiency">The processor runs on the kernel's thread, and every call is an exit.</param>
     /// <param name="memory">The kernel's memory, all of which is the machine's.</param>
     /// <param name="trapsCacheMaintenance">
-    /// Whether EL0's cache maintenance (DC CVAU, IC IVAU and the others) and its reads of CTR_EL0 are exceptions, the
-    /// engine's to run: where other CPUs' engines have code of the guest's that its IC IVAU is to reach
-    /// (CpuEngine.Unchanged.cs, stretches).
+    /// Whether the shim takes EL0's cache maintenance and reads of CTR_EL0 so that IC IVAU reaches all engines.
     /// </param>
     public Arm64Machine(object[]? share, int processors, bool efficiency, byte* memory, ulong bytes, bool trapsCacheMaintenance = false)
     {
-        _trapsCacheMaintenance = trapsCacheMaintenance;
         if (s_whyNot is not null) throw new InvalidOperationException(s_whyNot);
         if (memory == null || bytes == 0) throw new InvalidOperationException("the guest's memory is not one range of the host's");
         if (processors > 16) throw new InvalidOperationException($"a virtual machine of {processors} processors: 16 at most");
@@ -198,6 +199,13 @@ internal sealed unsafe partial class Arm64Machine : IDisposable
             _cpu.Private(_own);
             _poolGpa = _ownGpa + poolAt;
             _memoryGpa = _cpu.GpaOf(memory);
+            if (trapsCacheMaintenance)
+            {
+                byte* words = _cpu.CacheNotifications();
+                CachePoll = (int*)words + _cpu.Index;
+                Word(CacheWords) = Physical + _cpu.GpaOf(words);
+                Word(CacheEnd) = Word(CacheWords) + (ulong)processors * sizeof(int);
+            }
             Populate(_ownGpa, poolAt);
             GiveTables(PoolStep);
             Start(processors);
@@ -255,7 +263,7 @@ internal sealed unsafe partial class Arm64Machine : IDisposable
         if (_cpu.Get(RegActivity) != 0) _cpu.Set(RegActivity, 0);
         // (and CTR_EL0 is the engine's then: this host's says DIC, and a guest that read it here would make no IC IVAU at
         // all, which is what is to reach the other engines)
-        _cpu.Set(RegSctlr, _trapsCacheMaintenance ? SctlrValue & ~(SctlrUci | SctlrUct) : SctlrValue);
+        _cpu.Set(RegSctlr, CachePoll != null ? SctlrValue & ~(SctlrUci | SctlrUct) : SctlrValue);
         _cpu.Set(RegTcr, TcrValue);
         _cpu.Set(RegMair, 0x04FF);
         _cpu.Set(RegTtbr0, Word(Ttbr0));

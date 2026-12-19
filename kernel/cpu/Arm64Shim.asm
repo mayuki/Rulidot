@@ -59,6 +59,9 @@ B_FILLS         EQU 0x250   ; faults answered here,
 B_AROUND        EQU 0x258   ; pages mapped beside those that faulted,
 B_TABLES        EQU 0x260   ; tables made,
 B_TICKS         EQU 0x268   ; and interrupts of the timer that EL0 went on after
+; With stretches on several CPUs, one word per engine in a page of the partition's
+B_CACHE_WORDS   EQU 0x270   ; first word, or zero without the traps for cache maintenance
+B_CACHE_END     EQU 0x278   ; just past the last
 ; An exception at EL1, which is a failure: its vector, ESR, ELR, FAR and SPSR
 B_BAD           EQU 0x280
 B_SCRATCH       EQU 0x300   ; (SP_EL1) EL0's registers while a fault is answered
@@ -358,6 +361,8 @@ el0_not_svc
         mov     x3, #PTE_V :OR: PTE_X :OR: PTE_U :OR: PTE_A
         cmp     x1, #0x20
         b.eq    el0_abort
+        cmp     x1, #0x18               ; trapped MRS, MSR or system instruction
+        b.eq    el0_system
 el0_other
         mov     x2, #R_OTHER
 
@@ -711,6 +716,125 @@ new_table_clear
         dmb     ishst
         orr     x12, x12, #3
         ret
+
+; ---------------------------------------------------------------------------------------------------------------
+; With stretches on several CPUs, UCT and UCI are clear. Give EL0 the engine's CTR_EL0 and tell every engine of
+; IC IVAU here, without an exit for each cache line. Leave other instructions and machines that need explicit
+; hardware cache maintenance to the engine as before.
+el0_system
+        mrs     x3, TPIDR_EL1
+        ldr     x2, [x3, #B_CACHE_WORDS]
+        cbz     x2, el0_other
+        ; ISS without Rt: Op0 : Op2 : Op1 : CRn : 00000 : CRm : Direction
+        ubfx    x1, x0, #0, #22
+        bic     x1, x1, #0x3E0
+        movz    x3, #0xC001
+        movk    x3, #0x32, lsl #16
+        cmp     x1, x3                  ; MRS Xt, CTR_EL0
+        b.eq    cache_register
+        mrs     x3, TPIDR_EL1
+        ldr     x3, [x3, #B_SYNC]
+        cbnz    x3, el0_other
+        movz    x3, #0xDC0A
+        movk    x3, #0x12, lsl #16
+        cmp     x1, x3                  ; IC IVAU, Xt
+        b.eq    cache_announce
+        add     x3, x3, #12
+        cmp     x1, x3                  ; DC CVAU, Xt
+        b.ne    el0_other
+
+; Read or write Rt through the scratch area. X0-X3 are there already, and the last slot stands for XZR.
+cache_register
+        stp     x4, x5, [sp, #32]
+        stp     x6, x7, [sp, #48]
+        stp     x8, x9, [sp, #64]
+        stp     x10, x11, [sp, #80]
+        stp     x12, x13, [sp, #96]
+        stp     x14, x15, [sp, #112]
+        stp     x16, x17, [sp, #128]
+        stp     x18, x19, [sp, #144]
+        stp     x20, x21, [sp, #160]
+        stp     x22, x23, [sp, #176]
+        stp     x24, x25, [sp, #192]
+        stp     x26, x27, [sp, #208]
+        stp     x28, x29, [sp, #224]
+        stp     x30, xzr, [sp, #240]
+        ubfx    x1, x0, #5, #5
+        tbz     x0, #0, cache_clean
+        movz    w2, #0xC004
+        movk    w2, #0x8444, lsl #16    ; as in CpuEngine.RareSystem, neither DIC nor IDC
+        str     x2, [sp, x1, lsl #3]
+        ldp     x4, x5, [sp, #32]
+        ldp     x6, x7, [sp, #48]
+        ldp     x8, x9, [sp, #64]
+        ldp     x10, x11, [sp, #80]
+        ldp     x12, x13, [sp, #96]
+        ldp     x14, x15, [sp, #112]
+        ldp     x16, x17, [sp, #128]
+        ldp     x18, x19, [sp, #144]
+        ldp     x20, x21, [sp, #160]
+        ldp     x22, x23, [sp, #176]
+        ldp     x24, x25, [sp, #192]
+        ldp     x26, x27, [sp, #208]
+        ldp     x28, x29, [sp, #224]
+        ldr     x30, [sp, #240]
+        b       cache_done
+
+cache_clean
+        ; IDC: nothing to clean, but EL0 must be allowed to read the address. A JIT may clean through an alias
+        ; that has never faulted into the machine's tables. Check the kernel's entries, without mapping anything.
+        ; The engine handles a missing permission or accessed bit with the registers and pc as they were.
+        ldr     x1, [sp, x1, lsl #3]
+        lsr     x2, x1, #48
+        cbnz    x2, el0_other
+        mrs     x2, TPIDR_EL1
+        ldr     x3, [x2, #B_KTABLE]
+        ldr     x4, [x2, #B_KLIMIT]
+        ldr     x2, [x2, #B_KPHYS]
+        mov     x5, #39
+clean_level
+        lsr     x6, x1, x5
+        and     x6, x6, #511
+        ldr     x6, [x3, x6, lsl #3]
+        ubfx    x3, x6, #10, #44
+        lsl     x3, x3, #12
+        cmp     x3, x4
+        b.hs    clean_miss
+        cmp     x5, #12
+        b.eq    clean_leaf
+        and     x6, x6, #0xF
+        cmp     x6, #PTE_V
+        b.ne    clean_miss
+        add     x3, x2, x3
+        sub     x5, x5, #9
+        b       clean_level
+clean_leaf
+        mov     x3, #PTE_V :OR: PTE_R :OR: PTE_U :OR: PTE_A
+        bics    xzr, x3, x6
+        b.ne    clean_miss
+        ldp     x4, x5, [sp, #32]
+        ldr     x6, [sp, #48]
+        b       cache_done
+clean_miss
+        ldp     x4, x5, [sp, #32]
+        ldr     x6, [sp, #48]
+        b       el0_other
+
+cache_announce
+        ; DIC: only the engines cache code. Publish all preceding writes even when the word was already set.
+        mrs     x3, TPIDR_EL1
+        ldr     x3, [x3, #B_CACHE_END]
+        mov     w1, #1
+cache_next
+        stlr    w1, [x2]
+        add     x2, x2, #4
+        cmp     x2, x3
+        b.lo    cache_next
+cache_done
+        mrs     x1, ELR_EL1
+        add     x1, x1, #4
+        msr     ELR_EL1, x1
+        b       irq_back
 
         EXPORT  shim_end
 shim_end
