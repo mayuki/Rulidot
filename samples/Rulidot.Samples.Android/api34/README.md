@@ -168,7 +168,8 @@ the port list after unlocking. The live session alone also finishes the two emul
 setup settings of the initial user after Android reports boot completion and unlock.
 The SDK setup APK would normally do this. WindowManager ignores Home until that
 step. The guest starts without a lock screen and uses a 30-minute screen timeout.
-Press F2 to wake it after inactivity. Window animations are disabled to reduce
+Press F2 to wake it after inactivity. While asleep the display client ignores
+ordinary keys and text so they cannot delay the wake command. Window animations are disabled to reduce
 the work on the software CPU. These defaults are applied on first setup.
 
 ### Saving user data

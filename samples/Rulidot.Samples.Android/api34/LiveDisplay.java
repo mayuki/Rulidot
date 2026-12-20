@@ -40,6 +40,8 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
     private final Class<?> inputManager = Class.forName("android.hardware.input.InputManagerGlobal");
     private final Object manager = inputManager.getMethod("getInstance").invoke(null);
     private final Method inject = inputManager.getMethod("injectInputEvent", InputEvent.class, int.class);
+    private final Method interactive = Class.forName("android.os.IPowerManager").getMethod("isInteractive");
+    private final Object power;
     private long down;
     private ByteBuffer frame;
     private boolean ready = true;
@@ -68,6 +70,10 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
 
     private LiveDisplay(int keyboardUid) throws Exception {
         this.keyboardUid = keyboardUid;
+        IBinder binder = (IBinder) Class.forName("android.os.ServiceManager")
+                .getMethod("getService", String.class).invoke(null, "power");
+        power = Class.forName("android.os.IPowerManager$Stub").getMethod("asInterface", IBinder.class)
+                .invoke(null, binder);
     }
 
     // Only send text after verifying the peer is the keyboard installed by
@@ -175,14 +181,21 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
         }
     }
 
-    private void send(InputEvent event) throws Exception {
-        if (!Boolean.TRUE.equals(inject.invoke(manager, event, event instanceof KeyEvent ? 2 : 0)))
-            throw new IllegalStateException("Input rejected");
+    private boolean send(InputEvent event) throws Exception {
+        // A sleeping display may reject ordinary keys. Leave the mirror
+        // and its credit loop running so the next wake key can reach it.
+        boolean wait = event instanceof KeyEvent && ((KeyEvent) event).getKeyCode() != KeyEvent.KEYCODE_WAKEUP;
+        return Boolean.TRUE.equals(inject.invoke(manager, event, wait ? 2 : 0));
     }
 
     private void input(String line) throws Exception {
         String[] args = line.split(" ");
         long now = SystemClock.uptimeMillis();
+        // Synchronous key injection can block for the entire input timeout
+        // while asleep, including any wake command queued behind it.
+        if ((args[0].equals("KEY") || args[0].equals("TEXT")) &&
+                !line.equals("KEY " + KeyEvent.KEYCODE_WAKEUP) && !Boolean.TRUE.equals(interactive.invoke(power)))
+            return;
         if (args[0].equals("TEXT")) {
             text(args[1]);
             return; // Never echo typed text to logs.
@@ -207,8 +220,13 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
                 System.out.println("Android input " + line);
                 return;
             }
+            boolean accepted = true;
             for (int action : new int[] { KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP }) {
-                send(new KeyEvent(now, now, action, code, 0, meta, -1, 0, 0, InputDevice.SOURCE_KEYBOARD));
+                accepted &= send(new KeyEvent(now, now, action, code, 0, meta, -1, 0, 0, InputDevice.SOURCE_KEYBOARD));
+            }
+            if (!accepted) {
+                System.out.println("Android key rejected");
+                return;
             }
         } else {
             int action = Integer.parseInt(args[0]);
@@ -219,7 +237,7 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
             if (action == MotionEvent.ACTION_DOWN) down = now;
             MotionEvent event = MotionEvent.obtain(down, now, action, x, y, 0);
             event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-            try { send(event); } finally { event.recycle(); }
+            try { if (!send(event)) return; } finally { event.recycle(); }
         }
         if (!line.startsWith("2 ")) System.out.println("Android input " + line);
     }
