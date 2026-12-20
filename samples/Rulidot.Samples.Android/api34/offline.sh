@@ -39,6 +39,9 @@ start_offline() {
     export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/apex/com.android.tethering/lib64:/apex/com.android.resolv/lib64"
     start /vendor/bin/hw/android.hardware.thermal@2.0-service.mock
     start env LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/apex/com.android.media/lib64" /vendor/bin/hw/android.hardware.audio.service
+    # Audio policy opens media.metrics repeatedly during startup. With no
+    # service each Binder lookup blocks for five seconds, even offline.
+    start env LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/apex/com.android.media/lib64" /system/bin/mediametrics
     start env LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/apex/com.android.media/lib64" /system/bin/audioserver
     net_classpath="$CLASSPATH:$SYSTEMSERVERCLASSPATH:/apex/com.android.tethering/javalib/service-connectivity.jar"
     CLASSPATH="$net_classpath" /system/bin/app_process64 -Xnorelocate $art_options \

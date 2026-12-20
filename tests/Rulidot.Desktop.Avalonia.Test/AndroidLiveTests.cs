@@ -35,7 +35,17 @@ public class AndroidLiveTests
             var clock = Stopwatch.StartNew();
             var window = new AndroidWindow();
             var events = new ConcurrentQueue<string>();
-            window.Log += events.Enqueue;
+            window.Log += line =>
+            {
+                events.Enqueue(line);
+                if (line is "Android 14 SELinux policy loaded (permissive)" or
+                    "Android 14 (API 34) servicemanager ready" or "Waiting for platform_compat" or
+                    "Waiting for Android boot completion" or "Waiting for Android user 0 to unlock" or
+                    "Android reported sys.boot_completed=1, user 0 unlocked" or "Waiting for Launcher3" or
+                    "Installing Counter into user 0" or "Rulidot display connected" ||
+                    line.StartsWith("Android input ", StringComparison.Ordinal))
+                    Console.WriteLine($"Live event at {clock.Elapsed.TotalSeconds:F3}s: {line}");
+            };
             window.Show();
 
             Point At(int x, int y) =>
@@ -74,12 +84,22 @@ public class AndroidLiveTests
                 window.MouseDown(p, button);
                 window.MouseUp(p, button);
             }
+            async Task SwipeUp()
+            {
+                window.MouseDown(At(360, 1080), MouseButton.Left);
+                for (int i = 1; i <= 12; i++)
+                {
+                    await Task.Delay(40, timeout.Token);
+                    window.MouseMove(At(360, 1080 - i * 70));
+                }
+                window.MouseUp(At(360, 240), MouseButton.Left);
+            }
             void Capture(string name)
             {
                 using var frame = window.CaptureRenderedFrame();
                 Assert.NotNull(frame);
                 frame.Save(Path.Combine(dir, name + ".png"), new PngBitmapEncoderOptions());
-                Console.WriteLine($"Live display {name} at {clock.Elapsed.TotalSeconds:F1}s, frame {window.Frames}");
+                Console.WriteLine($"Live display {name} at {clock.Elapsed.TotalSeconds:F3}s, frame {window.Frames}");
             }
             async Task Wait(string name, Func<bool> condition, int seconds)
             {
@@ -137,21 +157,24 @@ public class AndroidLiveTests
                     s.Contains("com.android.gallery3d/.app.GalleryActivity") && s.Contains("result code=0"));
                 // Allow the animation to finish accepting input after returning home.
                 await Task.Delay(1500, timeout.Token);
-                var start = At(360, 1080);
-                window.MouseDown(start, MouseButton.Left);
-                for (int i = 1; i <= 12; i++)
-                {
-                    await Task.Delay(40, timeout.Token);
-                    window.MouseMove(At(360, 1080 - i * 70));
-                }
-                window.MouseUp(At(360, 240), MouseButton.Left);
+                await SwipeUp();
                 await Wait("drawer", () => FindSettings() != null, 120);
                 Assert.Contains("Android input 0 360 1080", events);
                 Assert.Contains("Android input 1 360 240", events);
-                // The Settings app used to terminate on the missing USB
-                // service when launched after the user had unlocked.
                 await Task.Delay(1200, timeout.Token);
                 Desk.Pump();
+                // On a fresh boot Launcher3 can return to the workspace
+                // after showing the drawer. Never tap a stale icon position.
+                if (Launcher())
+                {
+                    Capture("workspace-returned");
+                    await SwipeUp();
+                    await Wait("drawer-reopened", () => FindSettings() != null, 120);
+                    await Task.Delay(1200, timeout.Token);
+                    Desk.Pump();
+                }
+                // The Settings app used to terminate on the missing USB
+                // service when launched after the user had unlocked.
                 var settings = FindSettings();
                 Assert.NotNull(settings);
                 int beforeSettings = events.Count;

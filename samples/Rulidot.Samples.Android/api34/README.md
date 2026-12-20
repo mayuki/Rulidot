@@ -16,6 +16,27 @@ sdkmanager "system-images;android-34;default;arm64-v8a"
 
 Alternatively set `RULIDOT_ANDROID_IMAGE_DIR` to the absolute directory containing the extracted `system.img`. Use a dedicated directory. The guest has read-only access to all files there and in `artifacts/android/demo`. Unset any override pointing to API 23.
 
+For a checkout with the prebuilt guest, the following layout also works without
+environment variables. Extract only the two images to these directories. See
+[graphics files](#capture-the-android-14-display) for the exact vendor archive.
+Explicit image directory settings take precedence over these paths. The SDK
+under `ANDROID_HOME` is the fallback for the system image.
+
+```text
+artifacts/android/arm64-v8a/system.img
+artifacts/android/waydroid/vendor.img
+artifacts/android/demo/
+```
+
+After unpacking an older guest bundle, refresh its shell scripts from this
+checkout to pick up changes to the boot sequence. This step needs no toolchain.
+
+```bash
+samples/Rulidot.Samples.Android/build.sh --scripts
+samples/Rulidot.Samples.Android/run.sh --api34 --live-test --counter
+samples/Rulidot.Samples.Android/run.sh --api34 --live-test
+```
+
 The [Android kernel](../../../kernel/android/) and its matching saved CPU are in the checkout.
 No Linux build is needed. Leave `RULIDOT_KERNEL` unset to use this verified pair. You only need
 the guest files in `artifacts/android/demo`. Extract them from the matching test bundle or build
@@ -30,8 +51,9 @@ samples/Rulidot.Samples.Android/build.sh
 
 Only for changes to Linux itself, install the [kernel prerequisites](../../../kernel/SOURCE.md) and run
 `eng/build-kernel.sh --binder`. To refresh the saved assembly after changing the kernel,
-CPU or Rulidot.Runtime, install GNU patch and run the commands below. The script uses a
-local kernel in `artifacts/android/kernel/` if present. Otherwise it copies the checked-in Wasm.
+CPU or Rulidot.Runtime, use GNU patch or macOS patch and run the commands below.
+The script takes the .NET 10 runtime for the saved assembly even if a newer runtime is installed.
+It uses a local kernel in `artifacts/android/kernel/` if present. Otherwise it copies the checked-in Wasm.
 
 ```bash
 samples/Rulidot.Samples.Android/api34/kernel.sh
@@ -77,6 +99,20 @@ samples/Rulidot.Samples.Android/run.sh --api34 --live
 samples/Rulidot.Samples.Android/run.sh --api34 --live-test
 ```
 
+On Apple silicon, `run.sh --api34` uses the signed .NET apphost and defaults to
+`RULIDOT_HYPERVISOR=auto` with the bundled kernel. Check the `Guest CPU` line for
+`Hypervisor.framework`. Use `RULIDOT_HYPERVISOR=required` to fail if unavailable,
+or `off` for software execution. When overriding `RULIDOT_KERNEL`, enable the
+hypervisor only if that kernel's CPU supports tagged addresses on this host.
+The guest still uses software rendering at 720 × 1280.
+
+For timing, compare `Live event` and `Live display` lines from fresh runs of the
+same test. They use one host stopwatch, starting before the window opens and
+excluding host builds and image verification. The test samples the rendered
+window every 100 ms. The interval between returning home and detecting the
+drawer includes a 1.5 s pause and the drag itself. The Back check follows a
+five-second pause in Settings.
+
 The desktop boots the SDK in a fresh 3072 MiB VM with networking off, an empty data partition
 and permissive SELinux. Do not use personal data or credentials. It may take several minutes
 for the first frame on a software CPU. Startup times out after eight minutes. Closing the
@@ -91,7 +127,9 @@ needed in the guest.
 * The headless test drives the same window using Avalonia mouse and key events.
   It looks for the launcher's icons, clicks Gallery, checks for its splash screen and
   the activity start event, presses Home and requires a new HOME activity event.
-  A drag then opens the app drawer. The test clicks Settings, checks its foreground
+  A drag then opens the app drawer. If Launcher3 returns to the workspace after
+  showing the drawer, the test records `workspace-returned` and swipes once more.
+  The test clicks Settings, checks its foreground
   UI and sends Back with the right mouse button. It never responds to permission dialogs.
   Rendered windows are saved under
   `artifacts/android/screenshots/live-test.XXXXXX/`.
@@ -122,6 +160,8 @@ dependencies. Its [manifest](counter/AndroidManifest.xml) targets API 34 and req
 no permissions. It uses a software Canvas. Rotated paths showed rendering artifacts
 with the SDK graphics stack in this guest. Use the same SDK tools as for the DEX build, plus `keytool` and `zip`.
 The build uses a fresh throwaway signing key in a temporary directory.
+On Apple silicon the Counter build also works with JDK 21, the API 23 platform
+and `BUILD_TOOLS=35.0.1` for native macOS tools.
 
 ```bash
 sample=samples/Rulidot.Samples.Android
@@ -203,7 +243,7 @@ Startup reached `StartNetworkManagementService` and waited for `netd`. The probe
 
 * [OfflineNetd.java](OfflineNetd.java) publishes two Binder endpoints, `netd` and `dnsresolver`. They accept listener registration, and `INetd.interfaceGetList` returns an empty list. They send no events and implement no routing, DNS lookups or policy changes. The transaction IDs and private interfaces are specific to this image.
 * [offline.sh](offline.sh) overlays two tethering JNI libraries in the guest. [offline.c](offline.c) keeps a small table of settings in system_server memory for the lifetime of the cached map descriptors. Traffic counters are zero. No kernel BPF program is loaded and no firewall policy is enforced. The host-only map test runs with `samples/Rulidot.Samples.Android/api34/tests/offline-map.sh` on Linux with a C compiler and the JDK.
-* The guest marks radios, Ethernet, facial recognition and fingerprint hardware as unavailable. The guest starts the SDK's mock thermal HAL, legacy audio HAL with the default primary driver and audioserver. The test checks that AudioFlinger and audio policy are registered. It does not play sound.
+* The guest marks radios, Ethernet, facial recognition and fingerprint hardware as unavailable. The guest starts the SDK's mock thermal HAL, legacy audio HAL with the default primary driver, mediametrics and audioserver. Starting mediametrics before audioserver avoids repeated five-second Binder timeouts while audio policy starts. The test checks that media.metrics, AudioFlinger and audio policy are registered. It does not play sound.
 
 The probe verifies that system_server itself requested the interface list and registered a listener. A second process queries the SDK's ConnectivityService through Binder and requires an empty network list and no active network. The probe checks Launcher3 against a MAIN/HOME query that includes both direct-boot-aware and unaware components for user 0. This includes activities that might be unavailable until unlock. The captured screen shows the two diagnostic layers. No launcher activity is started.
 
@@ -243,7 +283,7 @@ The image above is a screencap from an offline diagnostic run. During startup th
 ## How the sample boots
 
 * The [single-CPU Binder kernel](../../../kernel/patches/android/) supplies separate `/dev/binder` and `/dev/hwbinder` devices. Android 14 opens the latter even at `app_process64` shutdown. The Java RPC uses /dev/binder and the sender label test uses /dev/hwbinder.
-* The [CPU patch](tbi.patch) implements AArch64 Top Byte Ignore for user data accesses on the software CPU. The TLB keeps tagged addresses and walks untagged pages. The patch also updates fault addresses, cross-page accesses, invalidation and address-space history. It provides no MTE or tagged syscall ABI. [kernel.sh](kernel.sh) works on a copy and embeds the CPU in the experimental saved kernel assembly. The host uses a separate build with `RulidotKernelCpuBeside=false` so the regular CPU cannot replace it. Re-run that script when the Binder kernel or runtime changes.
+* The [CPU patch](tbi.patch) implements AArch64 Top Byte Ignore for user data accesses. The software CPU keeps tagged addresses in its TLB and walks untagged pages. The patch also updates fault addresses, cross-page accesses, invalidation and address-space history. On Apple silicon it sets TBI0 and TBID0 for user data and removes the tag from data fault addresses before looking up shadow mappings or reporting a Linux fault. It provides no MTE or tagged syscall ABI. [kernel.sh](kernel.sh) works on a copy and embeds the CPU in the experimental saved kernel assembly. The host uses a separate build with `RulidotKernelCpuBeside=false` so the regular CPU cannot replace it. Re-run that script when the Binder kernel or runtime changes.
 * [guest.sh](guest.sh) mounts the four logical partitions read-only, extracts selected APEX payloads in guest tmpfs, configures linker namespaces and runs Android's `derive_classpath`. The Zygote tests also mount the adbd APEX for its client library. No ADB daemon is started.
 * [properties.c](properties.c) builds a short-value bionic property area. The system_server probes run a single writer on the v2 property socket. It checks the peer UID and a per-UID key list, publishes serial changes and wakes readers. All properties live in guest memory. In framework mode, the writer can start the two fixed binaries `idmap2d` and `artd` on specific requests from the system and root UIDs respectively. For vold, requests from UID 0 to relabel a fixed list of user 0 directories run the SDK restorecon recursively before publishing the completed path. Other init control requests are rejected. Warnings for boot animation and unavailable services are expected. Other probes use a static property area. [zygote.c](zygote.c) supplies the inherited sockets, verifies the ABI and PID and keeps Zygote alive for the service checks.
 * In the single-use base VM, [selinux.sh](selinux.sh) verifies the pinned vendor policy and its platform mapping digest, mounts selinuxfs and loads the SDK's precompiled policy. The service-launch shell enters the init domain. The SDK executable labels and policy select the domains of Zygote, both service managers and keystore2. Zygote makes the transition to system_server. The probes check these domains in /proc. The kernel runs in permissive mode. Denials are logged, with no SELinux enforcement. Only run the trusted SDK image in this guest.

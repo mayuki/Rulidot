@@ -48,6 +48,12 @@ prepare_apps() {
 start_apps_support() {
     cp /demo/api34/bootlog /data/
     chmod 755 /data/bootlog
+    # Android sends logs without blocking. A boot burst can fill Linux's
+    # default queue of ten datagrams before bootlog gets another timeslice.
+    # The socket takes its limit at creation in this disposable guest.
+    queue=/proc/sys/net/unix/max_dgram_qlen
+    previous=$(cat "$queue")
+    echo 256 >"$queue"
     /data/bootlog >/data/boot-events &
     logger=$!
     services="$logger $services"
@@ -55,6 +61,7 @@ start_apps_support() {
         kill -0 "$logger"
         sleep 0.05
     done
+    echo "$previous" >"$queue"
     # Let the bounded app test inspect the live APKs at phase 600.
     # Starting GNSS lets LocationManager proceed to the home intent.
     if [ -n "$trace" ]; then

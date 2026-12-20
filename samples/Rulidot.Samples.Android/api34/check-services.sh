@@ -106,6 +106,7 @@ if [ -n "$framework" ]; then
     if [ -n "$offline" ]; then
         grep -Fq "media.audio_flinger: [android.media.IAudioFlingerService]" /data/services
         grep -Fq "media.audio_policy: [android.media.IAudioPolicyService]" /data/services
+        grep -Fq "media.metrics: [android.media.IMediaMetricsService]" /data/services
     fi
     count=$(grep -c '^[0-9]' /data/services)
     /system/bin/app_process64 -Xnorelocate $art_options /system/bin SurfaceDemo "$count" "$packages" "$offline" "$apps"
