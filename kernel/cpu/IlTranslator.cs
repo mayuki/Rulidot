@@ -140,6 +140,20 @@ internal sealed unsafe partial class IlTranslator
     }
 
     public long IlBytes, JitTicks, EmitTicks;
+    // The instructions of the methods made, whose CIL is IlBytes: what the next one's generator is made for
+    private long _ilInstructions;
+
+    /// <summary>
+    /// What the last method made costs the host, about, until it is collected: its bytes of CIL twice (its
+    /// generator's until it is compiled, then the resolver's copy) and the JIT's code, some four times as much, with
+    /// the runtime's for a method of its own and the managed objects around it (as measured, 3 KiB + 5 bytes a byte
+    /// of CIL once its generator was let go of).
+    /// </summary>
+    public long LastCost { get; private set; }
+
+    // The generator a dynamic method keeps for as long as it lives: let go of once the method is compiled (the
+    // resolver has its own copy of the CIL by then); null where the runtime has no such field
+    private static readonly FieldInfo? s_generatorField = typeof(DynamicMethod).GetField("_ilGenerator", BindingFlags.NonPublic | BindingFlags.Instance);
 
     /// <summary>Where NZCV is now: stored (four bits in the engine's state), a value in a local, or the operands of what set it.</summary>
     private enum FK : byte { Stored, Value, Sub, Add, Logic }
@@ -606,6 +620,8 @@ internal sealed unsafe partial class IlTranslator
         long took = Stopwatch.GetTimestamp() - t;
         Interlocked.Add(ref JitTicks, took);
         s_jitLog?.Enqueue((dm.GetILGenerator().ILOffset, took, dm.Module != typeof(IlTranslator).Module));
+        // (the generator: its stream, labels and fixups were two thirds of the managed heap the methods held)
+        s_generatorField?.SetValue(dm, null);
         return entry;
     }
 
@@ -671,7 +687,11 @@ internal sealed unsafe partial class IlTranslator
         _regionWrites = _region && s_writeBack ? RegionWrites() : 0;
         Module module = counter != 0 && UnoptimizedFirst ? s_unoptimized.Value : typeof(IlTranslator).Module;
         var dm = new DynamicMethod($"b_{pc:x}", typeof(int), s_sig, module, skipVisibility: true);
-        il = dm.GetILGenerator(256 + instructions * 64);
+        // (a generator made for as much CIL as the methods made so far have for so many instructions, and a quarter
+        // more: made for 256 bytes and 64 an instruction, the generators were much of the 2.7 GB of byte[] that a stress
+        // test's methods held)
+        long perInstruction = _ilInstructions > 1024 ? IlBytes * 5 / 4 / _ilInstructions : 64;
+        il = dm.GetILGenerator((int)Math.Min(128 + instructions * perInstruction, 1 << 20));
         Array.Clear(_x); Array.Clear(_st);
         _fa = _fb = _fr = _fv = null; _t0 = _t1 = _t2 = _ea = _h = _te = _ti = _h2 = _ea2 = _depth = _left = null;
         _sha256Kept = null;
@@ -742,6 +762,8 @@ internal sealed unsafe partial class IlTranslator
             _region = false;
         }
         IlBytes += il.ILOffset;
+        _ilInstructions += instructions;
+        LastCost = 3072 + 6L * il.ILOffset;
         EmitTicks += Stopwatch.GetTimestamp() - t0;
         RegionBodies += _bodies.Count;
 

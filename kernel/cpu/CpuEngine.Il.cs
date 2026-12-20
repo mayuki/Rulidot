@@ -42,9 +42,12 @@ public sealed unsafe partial class CpuEngine
     private int _cellChunk, _cellsUsed;
     private const int CellsPerChunk = 4096, CellBytes = 16;
     // Blocks unlinked: nothing refers to their code any more, but their methods are kept until the cache is emptied
+    // (and counted in what the engine holds, IlHeld, till then)
     private readonly List<object> _graveyard = [];
-    private long _ilBlocks;
-    private const long IlBlocksMost = 1 << 18;
+    // What the engine's methods cost the host, about (IlTranslator.LastCost), the graveyard's too; and whether
+    // another engine has asked it to empty its cache, the methods of all of them being as much as they may be
+    private long _ilHeld;
+    private volatile bool _ilFlushAsked;
     private ulong _lastMissPc = ulong.MaxValue, _lastMissAddress;
     // (diagnostics: RULIDOT_CPU_TIMES=1 times the blocks' code apart from the engine's own work between them)
     private static readonly bool s_times = Environment.GetEnvironmentVariable("RULIDOT_CPU_TIMES") == "1";
@@ -188,6 +191,7 @@ public sealed unsafe partial class CpuEngine
         region.Pc = b.Pc;
         region.Form = b.Form;
         _ilPromoted++;
+        IlHolds(_il.LastCost);
         CompileLater(region);
     }
 
@@ -371,6 +375,124 @@ public sealed unsafe partial class CpuEngine
         return b;
     }
 
+    // ---- what the methods of every engine of the process may cost the host ----
+    //
+    // A method is the CIL's bytes and its generator's while it waits for the JIT, the runtime's for the method and
+    // the JIT's code: some KiB each, which the managed heap and the runtime's own memory hold until the method is
+    // collected. A stress test's 16 minutes held 420,000 of them (and their blocks) for 3.9 GB of the managed heap
+    // and as much again of the runtime's, against a limit of 2^18 blocks for each CPU: what is limited now is bytes,
+    // for all the CPUs together, what they unlinked included, and what they let go of until the collector has had it.
+
+    /// <summary>
+    /// How much the methods of every engine may cost the host together, about: an eighth of the memory the
+    /// runtime may use, 256 MiB to 4 GiB (<c>RULIDOT_CPU_IL_CACHE_MB</c>: so many MiB).
+    /// </summary>
+    internal static long IlCacheBytes { get; set; } = DefaultIlCacheBytes();
+
+    private static long DefaultIlCacheBytes()
+    {
+        if (long.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_IL_CACHE_MB"), out long mb) && mb > 0) return mb << 20;
+        long total = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        return Math.Clamp(total / 8, 256L << 20, 4L << 30);
+    }
+
+    // What the engines have let go of that the collector has not had yet; the engines with blocks made as CIL (not
+    // kept alive by this: one that is collected without being disposed of goes from the list, its methods with it)
+    private static long s_ilReleasing;
+    private static readonly List<WeakReference<CpuEngine>> s_ilEngines = [];
+    private static int s_ilCollecting;
+
+    /// <summary>What the methods of every engine cost the host, about, with what is let go of and not collected yet.</summary>
+    internal static long IlHeldAll => IlEngines(null, 0) + Volatile.Read(ref s_ilReleasing);
+
+    /// <summary>What the engines have let go of that the collector has not had yet.</summary>
+    internal static long IlReleasing => Volatile.Read(ref s_ilReleasing);
+
+    /// <summary>What this engine's methods cost the host, about.</summary>
+    internal long IlHeld => Volatile.Read(ref _ilHeld);
+
+    /// <summary>
+    /// What the methods of the engines with blocks made as CIL cost together, and how many engines there are; those
+    /// that hold share or more but asker, asked to empty their caches (where asker is not null).
+    /// </summary>
+    private static long IlEngines(CpuEngine? asker, long share) => IlEngines(asker, share, out _);
+
+    private static long IlEngines(CpuEngine? asker, long share, out int count)
+    {
+        long held = 0;
+        count = 0;
+        lock (s_ilEngines)
+            for (int i = s_ilEngines.Count - 1; i >= 0; i--)
+            {
+                if (!s_ilEngines[i].TryGetTarget(out CpuEngine? e)) { s_ilEngines.RemoveAt(i); continue; }
+                long h = e.IlHeld;
+                held += h;
+                count++;
+                if (asker is not null && e != asker && h >= share) e._ilFlushAsked = true;
+            }
+        return held;
+    }
+
+    /// <summary>
+    /// Whether the engine empties its cache before it makes another block: where the methods of all the engines
+    /// are as much as they may be and its own are its share of that, or another engine has asked it to, being
+    /// one of those whose are (an engine that makes no blocks meanwhile, one in WFI, holds its own till then).
+    /// </summary>
+    private bool IlFull
+    {
+        get
+        {
+            if (_ilFlushAsked) return true;
+            long most = IlCacheBytes;
+            if (IlEngines(null, 0, out int count) + Volatile.Read(ref s_ilReleasing) < most) return false;
+            long share = most / Math.Max(1, count);
+            IlEngines(this, share);
+            return _ilHeld >= share;
+        }
+    }
+
+    /// <summary>A method made: what it costs the host, counted.</summary>
+    private void IlHolds(long bytes) => Volatile.Write(ref _ilHeld, _ilHeld + bytes);
+
+    /// <summary>
+    /// The engine's methods let go of: counted until the collector has had them, since the runtime frees a method's
+    /// code only when its resolver has been finalized and then a scout of its, which takes collections of its own;
+    /// those asked for here, where it is a sixteenth of the limit or more (less is the collector's own business: an
+    /// engine disposed of, or whose CPU's parts changed, early on).
+    /// </summary>
+    private void IlLetGo()
+    {
+        long held = _ilHeld;
+        if (held == 0) return;
+        if (held < IlCacheBytes / 16) { Volatile.Write(ref _ilHeld, 0); return; }
+        Interlocked.Add(ref s_ilReleasing, held);
+        Volatile.Write(ref _ilHeld, 0);
+        if (Interlocked.Exchange(ref s_ilCollecting, 1) == 0)
+            new Thread(Collect) { IsBackground = true, Name = "CIL blocks let go of" }.Start();
+
+        static void Collect()
+        {
+            while (true)
+            {
+                long releasing = Volatile.Read(ref s_ilReleasing);
+                for (int i = 0; i < 3; i++)
+                {
+                    GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: false);
+                    GC.WaitForPendingFinalizers();
+                }
+                Interlocked.Add(ref s_ilReleasing, -releasing);
+                Volatile.Write(ref s_ilCollecting, 0);
+                // (let go of meanwhile, with no thread to collect it: this one again)
+                if (Volatile.Read(ref s_ilReleasing) == 0 || Interlocked.Exchange(ref s_ilCollecting, 1) != 0) return;
+            }
+        }
+    }
+
+    private void StartIl()
+    {
+        lock (s_ilEngines) s_ilEngines.Add(new WeakReference<CpuEngine>(this));
+    }
+
     /// <summary>A block made as CIL goes: every cell that leads to it is emptied, and its entry of the jump cache.</summary>
     private void UnlinkIl(Block b)
     {
@@ -388,12 +510,18 @@ public sealed unsafe partial class CpuEngine
         foreach (nint chunk in _cellChunks) NativeMemory.Clear((void*)chunk, CellsPerChunk * CellBytes);
         _cellChunk = _cellsUsed = 0;
         _graveyard.Clear();
-        _ilBlocks = 0;
+        _ilFlushAsked = false;
+        IlLetGo();
         _ilGeneration++; // (what is compiled meanwhile is of code that is gone)
     }
 
     private void DisposeIl()
     {
+        if (_il is not null)
+        {
+            lock (s_ilEngines) s_ilEngines.RemoveAll(w => !w.TryGetTarget(out CpuEngine? e) || e == this);
+            IlLetGo();
+        }
         foreach (nint chunk in _cellChunks) NativeMemory.Free((void*)chunk);
         _cellChunks.Clear();
     }

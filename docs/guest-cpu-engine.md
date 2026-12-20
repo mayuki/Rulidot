@@ -1448,6 +1448,17 @@ checks of code, the run loop and its ways out are the engine's own; what a block
   is paid per region. A block that jumps to its own start is the smallest region; made the first time, with no
   interpreter before it, a block has no other, since a region of code not known to be hot is all the code it
   leads to, at the JIT's price.
+- **What the methods may cost the host.** A method is some KiB of the host's that the managed heap and the
+  runtime hold until it is collected: its CIL (the generator's while it waits for the JIT, which is let go of once
+  it is compiled, and the resolver's copy), the runtime's for a method of its own and the JIT's code. The limit is
+  bytes, about (`IlTranslator.LastCost`: 3 KiB and six bytes a byte of CIL), for every engine of the process
+  together: an eighth of the memory the runtime may use, 256 MiB to 4 GiB (`RULIDOT_CPU_IL_CACHE_MB`). Where all of
+  them reach it an engine empties its cache before it makes another block if it holds its share (the limit by the
+  number of engines), and asks the others that hold theirs to; what it unlinked counts till then, and what it let
+  go of till three collections have had it (the runtime frees a method's code once its resolver and then a scout
+  of its have been finalized), on a thread of their own. It was 2^18 blocks for each CPU: in a stress test's 14
+  minutes 420,000 methods held 3.9 GB of the managed heap, 2.7 GB of it the generators' bytes, and more than as
+  much again of the runtime's, for a guest that used 1.5 GB.
 - **Regions as a second tier.** A block made when it is hot (below) is a method of its own, without a region but
   its loop to itself, that counts its entries; entered 8,192 times (`RULIDOT_CPU_IL_PROMOTE`) it leaves to ask
   for its region, which the JIT compiles in the background and which then takes the place of its code: the cells
@@ -1898,6 +1909,7 @@ Diagnostics: `IL_REGION=n` (regions of n instructions at most, made the first ti
 halves looked up apart (`IL_SPLIT=2`: on a way of their own, as before), and registers stored as written (stored
 on every way out instead); `IL_GROUPS=1` makes
 groups of accesses (`IL_GROUP_LEAST=n`, of n accesses at least, three by default);
+`RULIDOT_CPU_IL_CACHE_MB=n` the MiB the methods of every engine may cost the host together;
 `RULIDOT_CPU_IL_THREADS` the JIT's threads for blocks compiled in the background (by default all the cores but
 one, one to four), `IL_JIT_ORDER=fifo` their queue in the order asked for, `RULIDOT_CPU_IL_PROMOTE=n` the entries after which a block gets its region (0: regions with
 every block, as before), `RULIDOT_CPU_IL_UNOPT=1` blocks compiled without the JIT's optimizations until then,
