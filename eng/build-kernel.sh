@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the repository's kernel, kernel/unkernel.wasm, from source: upstream unkernel at the commit pinned in
 # upstream/manifest.json (kernel.commit) with kernel/patches/*.patch applied, built by upstream's own
-# kernel/build.sh (the UP kernel and the SMP kernel, lowered to a 32-bit memory and table), and bundled by
+# kernel/build.sh (the UP kernel and the SMP kernel: wasm64 modules, of a memory64 and a table64, which this
+# script optimizes as upstream's lowering to a 32-bit memory does, without the lowering), and bundled by
 # upstream's own bundler with the base initramfs, the command line and the data disk template of the pinned
 # upstream release (release.bundle, fetched by eng/fetch-unkernel.sh) and the patch that turns the UP kernel into
 # the SMP one, which several CPUs run. It then records the file's SHA-256 and the kernel's banner in
@@ -73,8 +74,9 @@ if [[ -e "$ksrc/.git" ]] && git -C "$ksrc" rev-parse -q --verify kw-arm64-user >
   git -C "$ksrc" branch -q -M kw-arm64-user kw-arm64-user-old
 fi
 
-# The toolchain and the kernel tree when they are missing, then the UP kernel (vmlinux and vmlinux32.wasm) and the
-# SMP kernel of the same tree. No base initramfs is built here, so upstream's script makes no bundle.
+# The toolchain and the kernel tree when they are missing, then the UP kernel (vmlinux, and the vmlinux32.wasm that
+# upstream lowers it to, which is not used) and the SMP kernel of the same tree. No base initramfs is built here, so
+# upstream's script makes no bundle.
 # The kernel's end of its CPU in kwemu's place: a library for each kernel (the kernel's link names its
 # libraries twice, which an object by itself does not bear), the SMP kernel's with the features its shared
 # memory asks of every object. The headers are upstream's (the contract, include/kw_emu.h)
@@ -113,8 +115,20 @@ echo "kernel release: <Linux version>$LOCALVERSION"
 (cd "$src" && export KWEMU="$work/kw_emu/up/libkw_emu.a" KWEMU_SMP="$work/kw_emu/smp/libkw_emu.a" &&
   kernel/build.sh kernel && kernel/build.sh smp)
 git -C "$ksrc" config rulidot.series "$series"
-vmlinux="$src/vendor/build/kernel/vmlinux32.wasm"
-smp="$src/vendor/build/kernel-smp/vmlinux32.wasm"
+
+# The kernels as upstream builds them, wasm64 modules whose memory is a memory64 (and whose table is a table64): only
+# a memory64 can be larger than 4 GiB. Upstream lowers each to a 32-bit memory and table for the engines without
+# memory64 (vmlinux32.wasm: wasm-opt --memory64-lowering --table64-lowering -O2); Rulidot's host runs a memory64 of
+# any size, its guarded memory masking an address where the lowered kernel wraps it to 32 bits (docs/architecture.md,
+# Guarded memory). The same wasm-opt optimizes them as the lowering does, the name section kept, without lowering
+# them (the pinned Binaryen that upstream's lowering fetched, or WASM_OPT)
+wasm_opt="${WASM_OPT:-$src/vendor/toolchain/binaryen/bin/wasm-opt}"
+[[ -x "$wasm_opt" ]] || { echo "no wasm-opt at $wasm_opt (upstream's kernel/build.sh binaryen fetches it; or set WASM_OPT)" >&2; exit 1; }
+mkdir -p "$work/memory64"
+vmlinux="$work/memory64/vmlinux.wasm"
+smp="$work/memory64/vmlinux-smp.wasm"
+"$wasm_opt" "$src/vendor/build/kernel/vmlinux" -g -O2 -o "$vmlinux"
+"$wasm_opt" "$src/vendor/build/kernel-smp/vmlinux" -g -O2 -o "$smp"
 
 # The pinned release's bundle, for the parts of it that go with the distro images of that release
 bundle="$work/upstream-unkernel.wasm"
@@ -160,7 +174,7 @@ EOF
 # Rulidot applies for several CPUs). It refuses kernels that are not the two builds of one tree. The release
 # bundle's own patch is left out: it fits only the kernel it was made from.
 node "$src/kernel/tools/bundle.mjs" "$vmlinux" "$parts/initrd" -o "$out" --no-gzip --cmdline "$(cat "$parts/cmdline")" \
-  --datadisk "$parts/datadisk" --smp "$smp" --smp-patch "$work/up.kwpatch"
+  --datadisk "$parts/datadisk" --smp "$smp" --smp-patch "$work/memory64/up.kwpatch"
 
 sha=$(sha256sum "$out" | cut -d' ' -f1)
 banner=$(LC_ALL=C grep -a -o 'Linux version [ -~]*' "$vmlinux" | head -1)
