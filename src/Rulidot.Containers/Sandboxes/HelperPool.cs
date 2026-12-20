@@ -26,7 +26,7 @@ internal sealed class HelperPool(SandboxHelperCommand command, string store, Con
     private int _launching;
     private bool _disposed;
     // A helper started for the container that is about to be started (Prelaunch), until that container takes it
-    private Task<PooledHelper>? _prelaunched;
+    private (PooledHelper Helper, Task Ready)? _prelaunched;
 
     /// <summary>The helpers ready for a container now.</summary>
     public int Ready
@@ -51,7 +51,8 @@ internal sealed class HelperPool(SandboxHelperCommand command, string store, Con
         lock (_lock)
         {
             if (_disposed || _prelaunched is not null || _ready.Count > 0) return;
-            _prelaunched = PooledHelper.LaunchAsync(command, store, options, warmUp: false, options.PrecompileProgress, CancellationToken.None);
+            var helper = PooledHelper.Start(command, store, options, warmUp: false);
+            _prelaunched = (helper, helper.WaitUntilReadyAsync(options.PrecompileProgress, CancellationToken.None));
         }
     }
 
@@ -90,7 +91,9 @@ internal sealed class HelperPool(SandboxHelperCommand command, string store, Con
         while (true)
         {
             PooledHelper? helper = null;
-            Task<PooledHelper>? prelaunched = null;
+            (PooledHelper Helper, Task Ready)? prelaunched = null;
+            // (cancelled first, a ready helper is not taken out of the pool for nothing)
+            cancellationToken.ThrowIfCancellationRequested();
             lock (_lock)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
@@ -101,11 +104,21 @@ internal sealed class HelperPool(SandboxHelperCommand command, string store, Con
                 }
                 else (prelaunched, _prelaunched) = (_prelaunched, null);
             }
-            if (prelaunched is not null)
+            if (prelaunched is { } started)
             {
                 // The one started for this container: it is under way, which is sooner than another would be
-                try { helper = await prelaunched.WaitAsync(cancellationToken); }
+                try
+                {
+                    await started.Ready.WaitAsync(cancellationToken);
+                    helper = started.Helper;
+                }
                 catch (ContainerException) { }
+                catch (OperationCanceledException)
+                {
+                    // (no container for it now: ended at once, not left to load the kernel for nobody)
+                    started.Helper.Kill();
+                    throw;
+                }
             }
             bool wasReady = helper is not null;
             // The one to take its place is started after the container's start (Replace), not to slow it down
@@ -173,7 +186,7 @@ internal sealed class HelperPool(SandboxHelperCommand command, string store, Con
     public ValueTask DisposeAsync()
     {
         PooledHelper[] helpers;
-        Task<PooledHelper>? prelaunched;
+        (PooledHelper Helper, Task Ready)? prelaunched;
         lock (_lock)
         {
             _disposed = true;
@@ -183,8 +196,9 @@ internal sealed class HelperPool(SandboxHelperCommand command, string store, Con
             (prelaunched, _prelaunched) = (_prelaunched, null);
         }
         foreach (var helper in helpers) helper.End();
-        // (one that no container took: ended once it is there to be told)
-        prelaunched?.ContinueWith(started => started.Result.End(), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+        // One that no container took (the command ended first: Ctrl+C while the image was pulled, say): ended now,
+        // whether it is ready or still starting
+        prelaunched?.Helper.Kill();
         return ValueTask.CompletedTask;
     }
 
@@ -225,6 +239,14 @@ internal sealed class HelperPool(SandboxHelperCommand command, string store, Con
         public static async Task<PooledHelper> LaunchAsync(SandboxHelperCommand command, string store, ContainerEngineOptions options,
             bool warmUp, Action<KernelPrecompileProgress>? progress, CancellationToken cancellationToken)
         {
+            var helper = Start(command, store, options, warmUp);
+            await helper.WaitUntilReadyAsync(progress, cancellationToken);
+            return helper;
+        }
+
+        /// <summary>Starts its process (<see cref="WaitUntilReadyAsync"/> waits for it to be ready).</summary>
+        public static PooledHelper Start(SandboxHelperCommand command, string store, ContainerEngineOptions options, bool warmUp)
+        {
             var start = new ProcessStartInfo(command.FileName)
             {
                 UseShellExecute = false,
@@ -247,7 +269,13 @@ internal sealed class HelperPool(SandboxHelperCommand command, string store, Con
             ContainerSandboxHelper.AddHypervisorArguments(start.ArgumentList, options);
             if (!warmUp) start.ArgumentList.Add("--no-warm-up");
             var process = Process.Start(start) ?? throw new ContainerException($"the sandbox helper {command.FileName} did not start");
-            var helper = new PooledHelper(process, store);
+            return new PooledHelper(process, store);
+        }
+
+        /// <summary>Waits for its <c>ready</c>; a helper that fails, or is not waited for (cancelled), is killed.</summary>
+        public async Task WaitUntilReadyAsync(Action<KernelPrecompileProgress>? progress, CancellationToken cancellationToken)
+        {
+            var process = _process;
             try
             {
                 var deadline = Stopwatch.StartNew();
@@ -281,14 +309,20 @@ internal sealed class HelperPool(SandboxHelperCommand command, string store, Con
                 }
                 // What it writes to standard error from now on is not read (nor kept)
                 process.StandardError.Dispose();
-                return helper;
             }
             catch
             {
-                try { process.Kill(); } catch (InvalidOperationException) { }
-                process.Dispose();
+                Kill();
                 throw;
             }
+        }
+
+        /// <summary>Ends it at once (one that has no container: starting, or ready).</summary>
+        public void Kill()
+        {
+            if (Interlocked.Exchange(ref _ended, 1) != 0) return;
+            try { _process.Kill(); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            _process.Dispose();
         }
 
         public async Task<string> BindAsync(string id, CancellationToken cancellationToken)

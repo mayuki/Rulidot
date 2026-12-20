@@ -839,13 +839,21 @@ measurements above show that a process keeps about 85 MiB for every machine it h
   `--store DIR --id ID`; it takes `containers/ID/helper.lock`, listens on a Unix socket (`run/ID12.sock` in the
   store, or under the temporary directory when that path is too long; Windows has `AF_UNIX` too), prints `ready`,
   and runs the container in its own engine, recording its own PID as the owner and the socket in the container's
-  state. Requests are a JSON line each (`start`, `attach`, `kill`, `stop`, `exec`), answered with JSON lines
+  state. Requests are a JSON line each (`start`, `attach`, `kill`, `stop`, `exec`, `abandon`), answered with JSON lines
   (precompile progress, then the result); `attach` and `exec` then carry Docker's 8-byte-header frames both ways,
   with an exit frame at the end. The starting engine attaches before it asks for the start, so no output is
   missed. Any engine on the store finds the socket in the state, so `stop`, `kill`, `exec`, `attach` and `rm -f`
   work from any process. The helper ignores SIGINT, SIGHUP and SIGQUIT (the terminal's, not its own), stops the
   container on SIGTERM, ends 60 s after starting if nobody asks for the start, and ends with its container (once
-  it has answered the stop or kill that ended it, up to 5 s).
+  it has answered the stop or kill that ended it, up to 5 s). A start that its client gives up (Ctrl+C in
+  `rulic run --rm -it` while the machine boots, or the client's process killed) leaves no helper behind: the client
+  sends nothing after the `start` request, so the end of its side of the connection cancels the start in the
+  helper, and a container that had started meanwhile is killed (and removed with `--rm`); a cancelled client
+  half-closes it and waits, a while, for the helper's answer, so that `--rm` removes the container once the helper
+  has let it go. Cancelled before it asked for the start, the client tells the helper (`abandon`), and a helper kept
+  ready that was given a container (`bind`) stops waiting for its start when its pool's process goes (the end of its
+  standard input); a helper started for the command (`PrelaunchSandboxHelper`) that no container took is killed
+  when the command ends.
 - **Tear-down and reuse (milestone 6).** `LinuxMachine.DisposeAsync` takes the machine apart once no thread runs
   its kernel: it clears the static fields of the kernel's generated code (which reached the machine and everything
   it holds), frees the guest's memory and hands the loaded kernel to the next machine of the process

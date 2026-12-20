@@ -18,7 +18,7 @@ namespace Rulidot.Containers.Sandboxes;
 // byte at a time.
 internal sealed class HelperRequest : IJsonValue<HelperRequest>
 {
-    /// <summary>start, attach, kill, stop, exec, connect, udp, resize (the main process's terminal).</summary>
+    /// <summary>start, attach, kill, stop, exec, connect, udp, resize (the main process's terminal), abandon (no start will come).</summary>
     public string Op { get; set; } = "";
 
     /// <summary>The guest's port (connect, udp).</summary>
