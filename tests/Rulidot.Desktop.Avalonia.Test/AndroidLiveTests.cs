@@ -29,6 +29,21 @@ public class AndroidLiveTests
     }
 
     [Fact]
+    public void AdbUsesOnePublicKeyAndALocalPort()
+    {
+        var key = Convert.ToBase64String(new byte[524]);
+        Assert.Equal(key + " rulidot\n", System.Text.Encoding.ASCII.GetString(
+            AndroidSession.AdbPublicKey(key + " private-comment\n" + key + " another\n")));
+        Assert.Throws<InvalidDataException>(() => AndroidSession.AdbPublicKey("invalid"));
+        Assert.Throws<InvalidDataException>(() => AndroidSession.AdbPublicKey(key + "\n" + key));
+        Assert.Equal(5555, AndroidSession.AdbPort(null));
+        Assert.Equal(0, AndroidSession.AdbPort("0"));
+        Assert.Equal(65535, AndroidSession.AdbPort("65535"));
+        foreach (var invalid in new[] { "0.0.0.0:5555", "-1", "65536" })
+            Assert.Throws<ArgumentException>(() => AndroidSession.AdbPort(invalid));
+    }
+
+    [Fact]
     public void WindowsUsesAngleWithSoftwareFallback()
     {
         Assert.Equal(new[] { Win32RenderingMode.AngleEgl, Win32RenderingMode.Software },
@@ -94,6 +109,7 @@ public class AndroidLiveTests
         bool snapshot = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_SNAPSHOT") == "1";
         var first = await RunSession(dir, persistent, snapshot);
         if (persistent && (snapshot || Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1" ||
+            Environment.GetEnvironmentVariable("RULIDOT_ANDROID_ADB_TEST") == "1" ||
             Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DROP_TEST") == "1"))
             await RunSession(dir, persistent, snapshot, first);
     }
@@ -267,6 +283,49 @@ public class AndroidLiveTests
             {
                 const string defaultNetwork = "ConnectivityService default network=";
                 bool layers = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_GPU") == "1";
+                if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_ADB_TEST") == "1")
+                {
+                    await Wait("adb-ready", () => window.AdbEndpoint != null, 480);
+                    var address = window.AdbEndpoint!;
+                    Assert.StartsWith("127.0.0.1:", address);
+                    var demo = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DEMO_DIR")!;
+                    var apk = Path.Combine(demo, "api34", "counter.apk");
+                    var copy = Path.Combine(dir, "adb-roundtrip.apk");
+                    const string remote = "/sdcard/rulidot-transfer.apk";
+                    bool Number(uint button) => Pixel(170, 1030) == button && Pixel(30, 740) == 0x10202a;
+                    Task<string> Device(params string[] args) => Adb(timeout.Token, ["-s", address, .. args]);
+                    try
+                    {
+                        await Adb(timeout.Token, "connect", address);
+                        Assert.Equal("device", await Device("get-state"));
+                        Console.WriteLine($"ADB connected at {clock.Elapsed.TotalSeconds:F3}s");
+                        Assert.Equal("2000", await Device("shell", "id", "-u"));
+                        Assert.Equal("34", await Device("shell", "getprop", "ro.build.version.sdk"));
+                        Assert.Equal("1", await Device("shell", "getprop", "ro.adb.secure"));
+                        string marker = Guid.NewGuid().ToString("N");
+                        await Device("shell", "log", "-t", "RulidotAdbTest", marker);
+                        Assert.Contains(marker, await Device("logcat", "-d", "-s", "RulidotAdbTest"));
+                        if (!restoring)
+                        {
+                            await Device("push", apk, remote);
+                            Assert.Contains("Success", await Device("install", "-r", apk));
+                        }
+                        await Device("pull", remote, copy);
+                        Assert.Equal(File.ReadAllBytes(apk), File.ReadAllBytes(copy));
+                        Assert.StartsWith("package:", await Device("shell", "pm", "path", "org.rulidot.counter"));
+                        if (!resume)
+                            Assert.Contains("Status: ok", await Device("shell", "am", "start", "-W", "-n",
+                                "org.rulidot.counter/.CounterActivity"));
+                        if (!restoring)
+                        {
+                            await Wait("adb-installed", () => Number(0x7de8c3), 45);
+                            await Device("shell", "input", "tap", "360", "1030");
+                        }
+                        await Wait("adb-increment", () => Number(0xffbc84), 45);
+                    }
+                    finally { await Adb(timeout.Token, "disconnect", address); }
+                    return;
+                }
                 bool browser = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CHROMIUM") == "1";
                 if (browser || Environment.GetEnvironmentVariable("RULIDOT_ANDROID_WEBVIEW") == "1")
                 {
@@ -663,5 +722,29 @@ public class AndroidLiveTests
             Assert.Equal(boot.Single(s => s.StartsWith(attach)), events.Single(s => s.StartsWith(attach)));
         }
         return events;
+    }
+
+    private static async Task<string> Adb(CancellationToken token, params string[] args)
+    {
+        var info = new ProcessStartInfo(Environment.GetEnvironmentVariable("RULIDOT_ADB")!)
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        foreach (string arg in args) info.ArgumentList.Add(arg);
+        using var process = Process.Start(info)!;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(45));
+        var output = process.StandardOutput.ReadToEndAsync(limit.Token);
+        var error = process.StandardError.ReadToEndAsync(limit.Token);
+        try { await process.WaitForExitAsync(limit.Token); }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited) process.Kill();
+            throw;
+        }
+        var result = (await output).Trim();
+        var diagnostic = await error;
+        Assert.True(process.ExitCode == 0, $"adb {string.Join(' ', args)} failed: {result} {diagnostic}");
+        return result;
     }
 }

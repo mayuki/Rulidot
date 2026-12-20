@@ -194,6 +194,14 @@ fi
 # tests use a static area and still check the manager via an actual RPC.
 {
     cat /system/build.prop
+    if [ "$trace" = --live ] && [ -f /dev/shm/android.adb ]; then
+        # Only the VM transport, no guest TCP or USB debugging. Keep key
+        # authentication and the SDK's normal drop to the shell UID.
+        echo ro.adb.secure=1
+        echo service.adb.listen_addrs=vsock:5555
+        echo ro.logd.kernel=false
+        echo ro.logd.auditd=false
+    fi
     echo ro.product.cpu.abilist=arm64-v8a
     echo ro.product.cpu.abilist64=arm64-v8a
     if [ "$probe" = --system-server ]; then

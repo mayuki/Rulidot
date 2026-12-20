@@ -19,6 +19,11 @@ To add Unicode input and clipboard shortcuts to an older guest bundle, run
 After Android starts, [drop a standalone APK](api34/README.md#drop-an-apk) onto the
 window. Swipe up on Home to find the app. Use `--live --persist` to keep it across boots.
 
+To use [Android Debug Bridge](api34/README.md#android-debug-bridge), install SDK
+Platform-Tools and refresh older guests with `samples/Rulidot.Samples.Android/build.sh --adb`.
+Run `samples/Rulidot.Samples.Android/run.sh --api34 --live --adb`, then use the
+`adb connect` command printed when the display starts. This also works offline.
+
 To install and run the [Counter sample](api34/README.md#install-a-test-apk) in the
 guest, build it once with `samples/Rulidot.Samples.Android/build.sh --counter` and
 append `--counter` to the live command.

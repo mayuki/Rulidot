@@ -4,19 +4,20 @@ using System.Net.Sockets;
 namespace Rulidot;
 
 /// <summary>
-/// Forwards TCP connections from a host port to a port on the guest's 127.0.0.1 (<see cref="LinuxMachine.ForwardPort"/>),
-/// through the guest's kwtty server over vsock. Half-closes pass through in both directions.
+/// Forwards TCP connections via the guest's kwtty TCP proxy (<see cref="LinuxMachine.ForwardPort"/>)
+/// or directly to a vsock service (<see cref="LinuxMachine.ForwardVsock"/>).
+/// Half-closes pass through in both directions.
 /// </summary>
 public sealed class PortForward : IDisposable
 {
-    private readonly LinuxMachine _machine;
+    private readonly Func<CancellationToken, Task<GuestSocket>> _connect;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly Action<string>? _log;
 
-    internal PortForward(LinuxMachine machine, IPEndPoint endpoint, int guestPort, Action<string>? log)
+    internal PortForward(IPEndPoint endpoint, int guestPort, Func<CancellationToken, Task<GuestSocket>> connect, Action<string>? log)
     {
-        _machine = machine;
+        _connect = connect;
         GuestPort = guestPort;
         _log = log;
         _listener = new TcpListener(endpoint);
@@ -49,41 +50,41 @@ public sealed class PortForward : IDisposable
     {
         using (client)
         {
-            client.NoDelay = true;
+            NetworkStream stream;
             GuestSocket guest;
             try
             {
-                guest = await _machine.ConnectGuestAsync(GuestPort, cancellationToken: _cts.Token).ConfigureAwait(false);
+                client.NoDelay = true;
+                stream = client.GetStream();
+                guest = await _connect(_cts.Token).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                _log?.Invoke($"[host] forward to guest port {GuestPort}: {ex.Message}");
+                if (!_cts.IsCancellationRequested)
+                    _log?.Invoke($"[host] forward to guest port {GuestPort}: {ex.Message}");
                 return;
             }
             await using (guest.ConfigureAwait(false))
+            using (var connection = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token))
             {
-                var socket = client.Client;
-                var toGuest = CopyAsync(client.GetStream(), guest, guest.ShutdownSend);
-                var toHost = CopyAsync(guest, client.GetStream(), () => socket.Shutdown(SocketShutdown.Send));
-                try
+                async Task CopyAsync(Stream from, Stream to, Action shutdown)
                 {
-                    await Task.WhenAll(toGuest, toHost).ConfigureAwait(false);
+                    try
+                    {
+                        await from.CopyToAsync(to, 64 * 1024, connection.Token).ConfigureAwait(false);
+                        shutdown();
+                    }
+                    catch (Exception)
+                    {
+                        // A reset must also wake the other direction's pending
+                        // read. A clean half-close leaves that direction open.
+                        connection.Cancel();
+                    }
                 }
-                catch (Exception)
-                {
-                    // One side reset: dropping both ends resets the other
-                }
+                await Task.WhenAll(CopyAsync(stream, guest, guest.ShutdownSend),
+                    CopyAsync(guest, stream, () => client.Client.Shutdown(SocketShutdown.Send))).ConfigureAwait(false);
             }
         }
-    }
-
-    private async Task CopyAsync(Stream from, Stream to, Action shutdown)
-    {
-        var buffer = new byte[64 * 1024];
-        int n;
-        while ((n = await from.ReadAsync(buffer, _cts.Token).ConfigureAwait(false)) > 0)
-            await to.WriteAsync(buffer.AsMemory(0, n), _cts.Token).ConfigureAwait(false);
-        shutdown();
     }
 
     /// <summary>Stops listening and drops the forwarded connections.</summary>

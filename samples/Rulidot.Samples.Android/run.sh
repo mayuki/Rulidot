@@ -13,6 +13,8 @@ if [[ ${1:-} == --api34 ]]; then
     api=34
     unset RULIDOT_ANDROID_COUNTER RULIDOT_ANDROID_NETWORK RULIDOT_ANDROID_HTTPS RULIDOT_ANDROID_WEBVIEW RULIDOT_ANDROID_CHROMIUM
     unset RULIDOT_ANDROID_DATA RULIDOT_ANDROID_DROP_TEST RULIDOT_ANDROID_SNAPSHOT RULIDOT_ANDROID_GPU
+    adb_key=${RULIDOT_ANDROID_ADB_KEY:-}
+    unset RULIDOT_ANDROID_ADB_KEY RULIDOT_ANDROID_ADB_TEST
     persist=
     guest=/demo/api34/guest.sh
     if [[ -z ${RULIDOT_ANDROID_IMAGE_DIR:-} && -f "$out/arm64-v8a/system.img" ]]; then
@@ -29,6 +31,12 @@ if [[ ${1:-} == --api34 ]]; then
     fi
     required=("$RULIDOT_KERNEL" "${RULIDOT_KERNEL%.wasm}.cil.dll" "$out/demo/api34"/{properties,guest.sh})
     if [[ ${1:-} == --live || ${1:-} == --live-test ]]; then
+        adb=
+        args=()
+        for arg in "$@"; do
+            if [[ $arg == --adb ]]; then adb=1; else args+=("$arg"); fi
+        done
+        set -- "${args[@]}"
         if [[ ${!#} == --snapshot ]]; then
             export RULIDOT_ANDROID_SNAPSHOT=1
             required+=("$out/demo/api34/live.sh")
@@ -73,9 +81,35 @@ if [[ ${1:-} == --api34 ]]; then
                 fi
             fi
         elif [[ $# != 1 ]]; then
-            echo "Usage: $0 --api34 $1 [--counter|--network|--https|--webview|--chromium] [--gpu] [--persist] [--snapshot]" >&2
+            echo "Usage: $0 --api34 $1 [--counter|--network|--https|--webview|--chromium] [--adb] [--gpu] [--persist] [--snapshot]" >&2
             if [[ $1 == --live-test ]]; then echo "       $0 --api34 --live-test --drop-apk (--persist|--snapshot)" >&2; fi
             exit 2
+        fi
+        if [[ -n $adb ]]; then
+            required+=("$out/demo/api34"/{adb.sh,adb-init})
+            if [[ -z ${RULIDOT_ADB:-} ]]; then
+                for tool in "${ANDROID_HOME:-$out/sdk}/platform-tools/adb" "$out/sdk/platform-tools/adb" adb; do
+                    if command -v "$tool" >/dev/null 2>&1; then export RULIDOT_ADB="$tool"; break; fi
+                done
+            fi
+            if [[ -z $adb_key ]]; then
+                adb_key="${ANDROID_USER_HOME:-$HOME/.android}/adbkey.pub"
+                # Let the SDK provision its normal host key on first use.
+                if [[ ! -f $adb_key && -n ${RULIDOT_ADB:-} ]]; then "$RULIDOT_ADB" start-server; fi
+            fi
+            if [[ ! -r $adb_key ]]; then
+                echo "Missing $adb_key. Install SDK Platform-Tools and start adb, or set RULIDOT_ANDROID_ADB_KEY to adbkey.pub." >&2
+                exit 1
+            fi
+            export RULIDOT_ANDROID_ADB_KEY="$adb_key"
+            if [[ $1 == --live-test ]]; then
+                export RULIDOT_ANDROID_ADB_PORT="${RULIDOT_ANDROID_ADB_PORT:-0}"
+                if [[ $# == 1 ]]; then
+                    : "${RULIDOT_ADB:?Install SDK Platform-Tools to run the ADB test}"
+                    export RULIDOT_ANDROID_ADB_TEST=1
+                    required+=("$out/demo/api34/counter.apk")
+                fi
+            fi
         fi
     fi
     if [[ -z ${1:-} || ${1:-} == --test ]]; then

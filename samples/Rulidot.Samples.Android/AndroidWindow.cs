@@ -49,6 +49,7 @@ internal sealed class AndroidWindow : Window
 
     internal AndroidScreen ScreenImage { get; } = new() { Focusable = true };
     internal int Frames { get; private set; }
+    internal string? AdbEndpoint => _session.AdbEndpoint;
     internal Task Completion { get; private set; } = Task.CompletedTask;
     internal Exception? Failure { get; private set; }
     internal event Action<string>? Log;
@@ -321,6 +322,7 @@ internal sealed class AndroidWindow : Window
             _loading.IsVisible = false;
             _navigation.IsEnabled = true;
             _label.Text = _session.NetworkEnabled ? "IPv4" : "Offline";
+            if (AdbEndpoint != null) Title += $" · ADB {AdbEndpoint}";
             ScreenImage.Focus();
             if (ScreenImage.Benchmark != null) RunBenchmark();
         }

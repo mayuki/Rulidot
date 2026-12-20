@@ -85,6 +85,8 @@ demo=samples/Rulidot.Samples.Android/run.sh
 | `--boot` | Check boot phase 1000, system_server’s boot property, unlocked user 0, live WindowManager and enabled input dispatch. |
 | `--boot-trace` | Start the emulator GNSS service and check Android boot, user unlock and the foreground home activity. |
 | `--live` | Open an Avalonia window on the Android display. |
+| `--live --adb` | Enable authenticated ADB on host loopback. |
+| `--live-test --adb --snapshot` | Install and control Counter with ADB, suspend, reconnect and check its state and a transferred file. |
 | `--live --gpu` | Use experimental host composition for compatible Android display layers. |
 | `--live --persist` | Boot Launcher3 with a saved user data disk. Append `--persist` last to use this disk with any live app. |
 | `--live --snapshot` | Resume the last suspended VM or boot with the saved user disk. Save memory on normal window close. |
@@ -172,6 +174,63 @@ Press F2 to wake it after inactivity. While asleep the display client ignores
 ordinary keys and text so they cannot delay the wake command. Window animations are disabled to reduce
 the work on the software CPU. These defaults are applied on first setup.
 
+### Android Debug Bridge
+
+Install [SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)
+and put `adb` on your PATH. For an older guest bundle run `build.sh --adb` once
+with Zig on your PATH. A full guest build already includes these helpers.
+
+```bash
+sample=samples/Rulidot.Samples.Android
+"$sample/build.sh" --adb
+"$sample/run.sh" --api34 --live --adb
+```
+
+Wait for the terminal to print `Android ADB: adb connect ...`. The window title
+also shows the endpoint. From another terminal in this checkout, try the following
+with the [Counter APK](#install-a-test-apk) built locally.
+
+```bash
+device=127.0.0.1:5555
+adb connect "$device"
+adb devices -l
+adb -s "$device" shell id
+adb -s "$device" install -r artifacts/android/demo/api34/counter.apk
+adb -s "$device" shell am start -W -n org.rulidot.counter/.CounterActivity
+adb -s "$device" shell input tap 360 1030
+adb -s "$device" logcat -d -s ActivityTaskManager
+adb -s "$device" push README.md /sdcard/readme.txt
+adb -s "$device" pull /sdcard/readme.txt artifacts/android/readme-copy.txt
+adb disconnect "$device"
+```
+
+* The host binds only to IPv4 loopback. Set `RULIDOT_ANDROID_ADB_PORT` to a
+  different port if 5555 is busy, or to `0` to pick a free one. The host forwards
+  connections over vsock to the SDK's `adbd`. Neither guest Ethernet nor USB
+  is required. Combine with `--live --network --adb` for Internet access.
+* On first use the launcher can run `adb start-server` to provision the normal
+  SDK key. It looks for the client under `ANDROID_HOME`, in
+  `artifacts/android/sdk/platform-tools`, then on PATH. Set `RULIDOT_ADB` to
+  override the executable. The launcher preauthorizes one public key from
+  `$ANDROID_USER_HOME/adbkey.pub` (default `~/.android/adbkey.pub`).
+  Set `RULIDOT_ANDROID_ADB_KEY` to select another public key used by your ADB
+  server. The private key stays on the host. Android runs the shell as UID 2000.
+  Only use trusted apps and test data in this permissive SELinux guest.
+* [adb-init.c](adb-init.c) supplies the Android init sockets for `adbd` and
+  `logd`. The boot checks read startup events from `logd` while `adb logcat`
+  can access the Android log buffers. For transfers use `/data/local/tmp`
+  or `/sdcard`. The latter maps to a shell-only directory under `/data/local`
+  in ADB mode. It provides no shared media storage for APKs.
+* Use `--persist` to keep packages and files. To [resume](#suspend-and-resume)
+  with `--snapshot`, keep the same `--adb` setting. The daemon restarts on
+  resume, so reconnect using the printed endpoint. The host port and public
+  key may change.
+
+Run `"$sample/run.sh" --api34 --live-test --adb --snapshot` to exercise the SDK
+client on a separate test disk. Replace `--snapshot` with `--persist` to check
+a cold reboot. Both tests verify the shell UID, a log message, a file round
+trip, installation, launch and a tap by checking the rendered Counter UI.
+
 ### Saving user data
 
 Append `--persist` to a live command to share one local Android user across
@@ -225,7 +284,7 @@ sample=samples/Rulidot.Samples.Android
 
 There is one suspended session per user disk. A successful start consumes it.
 Force quitting or closing before the first frame can leave only the disk.
-Use the same kernel, images, network mode and `--gpu` setting when resuming. If validation fails,
+Use the same kernel, images, network mode, `--adb` and `--gpu` settings when resuming. If validation fails,
 retry with the original options. To discard suspended memory and cold boot with
 the same app data, run once with `--persist` alone. Do this before changing guest
 files or switching modes. The next `--snapshot` run starts a new session.
@@ -627,6 +686,7 @@ For guest-only changes, update only the affected files, then reuse that host.
 ```bash
 sample=samples/Rulidot.Samples.Android
 "$sample/build.sh" --scripts  # shell files only, no SDK or compiler
+"$sample/build.sh" --adb      # scripts, ADB and logging helpers, needs Zig
 "$sample/build.sh" --dex      # shared DEX only, needs JDK and Android SDK tools
 "$sample/build.sh" --gpu      # layer library, scripts and shared DEX
 "$sample/build.sh" --keyboard # scripts, shared DEX and keyboard APK
@@ -718,7 +778,7 @@ The image above is a screencap from an offline diagnostic run. During startup th
 
 * The [single-CPU Binder kernel](../../../kernel/patches/android/) supplies separate `/dev/binder` and `/dev/hwbinder` devices. Android 14 opens the latter even at `app_process64` shutdown. The Java RPC uses /dev/binder and the sender label test uses /dev/hwbinder.
 * The [CPU patch](tbi.patch) implements AArch64 Top Byte Ignore for user data accesses. The software CPU keeps tagged addresses in its TLB and walks untagged pages. The patch also updates fault addresses, cross-page accesses, invalidation and address-space history. On Apple silicon it sets TBI0 and TBID0 for user data and removes the tag from data fault addresses before looking up shadow mappings or reporting a Linux fault. It provides no MTE or tagged syscall ABI. [kernel.sh](kernel.sh) works on a copy and embeds the CPU in the experimental saved kernel assembly. The host uses a separate build with `RulidotKernelCpuBeside=false` so the regular CPU cannot replace it. Re-run that script when the Binder kernel or runtime changes.
-* [guest.sh](guest.sh) mounts the four logical partitions read-only, extracts selected APEX payloads in guest tmpfs, configures linker namespaces and runs Android's `derive_classpath`. The Zygote tests also mount the adbd APEX for its client library. No ADB daemon is started.
+* [guest.sh](guest.sh) mounts the four logical partitions read-only, extracts selected APEX payloads in guest tmpfs, configures linker namespaces and runs Android's `derive_classpath`. The Zygote tests also mount the adbd APEX for its client library. Only live sessions with [`--adb`](#android-debug-bridge) start the daemon.
 * [properties.c](properties.c) builds a short-value bionic property area. The system_server probes run a single writer on the v2 property socket. It checks the peer UID and a per-UID key list, publishes serial changes and wakes readers. All properties live in guest memory. In framework mode, the writer can start the two fixed binaries `idmap2d` and `artd` on specific requests from the system and root UIDs respectively. For vold, requests from UID 0 to relabel a fixed list of user 0 directories run the SDK restorecon recursively before publishing the completed path. Other init control requests are rejected. Warnings for boot animation and unavailable services are expected. Other probes use a static property area. [zygote.c](zygote.c) supplies the inherited sockets, verifies the ABI and PID and keeps Zygote alive for the service checks.
 * In the single-use base VM, [selinux.sh](selinux.sh) verifies the pinned vendor policy and its platform mapping digest, mounts selinuxfs and loads the SDK's precompiled policy. The service-launch shell enters the init domain. The SDK executable labels and policy select the domains of Zygote, both service managers and keystore2. Zygote makes the transition to system_server. The probes check these domains in /proc. The kernel runs in permissive mode. Denials are logged, with no SELinux enforcement. Only run the trusted SDK image in this guest.
 * In `--binder`, [binder-context.c](binder-context.c) uses the otherwise idle /dev/hwbinder. It requests a sender context with BINDER_SET_CONTEXT_MGR_EXT, sends a one-way call from a separate process in the shell domain and checks the returned BR_TRANSACTION_SEC_CTX before the Java RPC test.

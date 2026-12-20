@@ -47,7 +47,12 @@ events=$!
 trap 'kill "$events" ${watcher:-} 2>/dev/null || true' EXIT
 echo "Android user data mounted"
 echo "Attaching Android display to system_server PID=$server"
+if [ -f /dev/shm/android.adb ]; then
+    . /demo/api34/adb.sh
+    start_adb
+fi
 /system/bin/app_process64 -Xnorelocate $art_options /system/bin LiveDisplay "$keyboard_uid"
+if [ -n "${adbd:-}" ]; then stop_adb; fi
 # Release lmkd's PSI trigger so the kernel can park its tasks.
 kill "$lmkd"
 while kill -0 "$lmkd" 2>/dev/null; do sleep 0.05; done

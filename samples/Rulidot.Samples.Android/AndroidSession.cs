@@ -14,6 +14,7 @@ internal sealed class AndroidSession
     public const int Width = 720, Height = 1280;
     private readonly bool _layers = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_GPU") == "1";
     private int FrameBytes => _layers ? AndroidFrame.LayerBytes : AndroidFrame.Bytes;
+    internal string? AdbEndpoint { get; private set; }
     private readonly Channel<string> _commands = Channel.CreateBounded<string>(128);
     private readonly Channel<(string Path, TaskCompletionSource Done)> _installs =
         Channel.CreateBounded<(string, TaskCompletionSource)>(1);
@@ -133,6 +134,22 @@ internal sealed class AndroidSession
 
     private string SnapshotPath => _data + ".snap";
 
+    // Authorize one standard SDK public key. Never forward the comment,
+    // other authorized keys, a private key, or a host directory.
+    internal static byte[] AdbPublicKey(string text)
+    {
+        var key = text.Trim().Split([' ', '\t'], 2)[0];
+        Span<byte> decoded = stackalloc byte[524];
+        if (key.Length != 700 || !Convert.TryFromBase64String(key, decoded, out int length) ||
+            length != decoded.Length || Convert.ToBase64String(decoded) != key)
+            throw new InvalidDataException("Expected an Android SDK adbkey.pub file.");
+        return Encoding.ASCII.GetBytes(key + " rulidot\n");
+    }
+
+    internal static int AdbPort(string? value) => string.IsNullOrEmpty(value) ? 5555 :
+        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int port) && port is >= 0 and <= 65535
+            ? port : throw new ArgumentException("RULIDOT_ANDROID_ADB_PORT must be between 0 and 65535.");
+
     public async Task RunAsync(Func<AndroidFrame, Task> present, CancellationToken stop)
     {
         if (SnapshotEnabled && !Persistent) throw new InvalidOperationException("Snapshots require a user data disk.");
@@ -154,6 +171,8 @@ internal sealed class AndroidSession
         var sdk = DirectoryFrom("RULIDOT_ANDROID_IMAGE_DIR");
         var vendor = DirectoryFrom("RULIDOT_ANDROID_WAYDROID_DIR");
         var demo = DirectoryFrom("RULIDOT_ANDROID_DEMO_DIR");
+        var keyPath = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_ADB_KEY");
+        var adbKey = string.IsNullOrEmpty(keyPath) ? null : AdbPublicKey(await File.ReadAllTextAsync(keyPath, stop));
         using var session = CancellationTokenSource.CreateLinkedTokenSource(stop);
         session.CancelAfter(TimeSpan.FromMinutes(8));
         var token = session.Token;
@@ -164,8 +183,11 @@ internal sealed class AndroidSession
             saved = await KernelSnapshot.LoadAsync(SnapshotPath, token);
             if ((saved.Devices.Network != null) != NetworkEnabled)
                 throw new IOException("Use the same network mode as the saved session.");
-            if (saved.Devices.Shm?.Exports is not [var display] || display.Size != (ulong)FrameBytes)
+            if (saved.Devices.Shm?.Exports is not [var display, ..] exports || display.Size != (ulong)FrameBytes)
                 throw new IOException("Use the same --gpu setting as the saved session.");
+            if (exports.Count != (adbKey == null ? 1 : 2) ||
+                (adbKey != null && exports[1].Size != (ulong)adbKey.Length))
+                throw new IOException("Use the same --adb setting as the saved session.");
         }
         using var network = NetworkEnabled ? new NetStack(new NetStackOptions { Log = Report }) : null;
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions
@@ -182,6 +204,10 @@ internal sealed class AndroidSession
             Network = network,
             Log = Report
         });
+        // Reserve the host port before consuming a saved session. The
+        // guest daemon starts only once Android has finished booting.
+        using var adb = adbKey == null ? null :
+            machine.ForwardVsock(AdbPort(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_ADB_PORT")), 5555);
         await machine.StartAsync(token);
         // Both resume and an explicit cold boot can advance the disk generation.
         // Consume the old checkpoint only after validation. Mapped pages keep
@@ -197,11 +223,17 @@ internal sealed class AndroidSession
             await machine.MountAsync(demo, "/demo", readOnly: true, cancellationToken: token);
             await machine.MountAsync(vendor, "/vendor-sdk", readOnly: true, cancellationToken: token);
         }
-        // Pin one private file for the lifetime of the machine. No host
-        // directory is writable, and the Android SDK disk is read-only.
+        // Pin private guest files. No host directory is writable, and
+        // the Android SDK disk is read-only.
         var shm = machine.Shm ?? throw new InvalidOperationException("Missing kwshm device");
         var frame = saved == null ? await shm.CreateAsync("android.rgba", FrameBytes, cancellationToken: token)
-            : shm.Find(saved.Devices.Shm!.Exports.Single().Id) ?? throw new IOException("Missing restored Android framebuffer.");
+            : shm.Find(saved.Devices.Shm!.Exports[0].Id) ?? throw new IOException("Missing restored Android framebuffer.");
+        if (adbKey != null)
+        {
+            var keys = saved == null ? await shm.CreateAsync("android.adb", adbKey.Length, cancellationToken: token)
+                : shm.Find(saved.Devices.Shm!.Exports[1].Id) ?? throw new IOException("Missing restored ADB public key file.");
+            keys.Write(0, adbKey);
+        }
         List<string> args = [SnapshotEnabled ? "/demo/api34/live.sh" : "/demo/api34/guest.sh", saved == null ? "--live" : "--resume"];
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1") args.Add("--counter");
         if (NetworkEnabled && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CHROMIUM") == "1")
@@ -224,6 +256,11 @@ internal sealed class AndroidSession
             while (await reader.ReadLineAsync(token) is { } line)
             {
                 if (line == "Android user data mounted") mounted = true;
+                if (display && adb != null && line == "Android ADB ready")
+                {
+                    AdbEndpoint = adb.LocalEndPoint.ToString();
+                    Report($"Android ADB: adb connect {AdbEndpoint}");
+                }
                 const string selection = "RULIDOT_SELECTION ";
                 if (line.StartsWith(selection, StringComparison.Ordinal))
                 {
@@ -246,6 +283,8 @@ internal sealed class AndroidSession
                     }
                     if (firstFrame)
                     {
+                        if (adb != null && AdbEndpoint == null)
+                            throw new IOException("Android ADB did not start. Run build.sh --adb.");
                         if (Persistent && !mounted)
                             throw new IOException("Android user data was not mounted. Run build.sh --scripts.");
                         session.CancelAfter(Timeout.InfiniteTimeSpan);
@@ -291,6 +330,7 @@ internal sealed class AndroidSession
         }
         finally
         {
+            adb?.Dispose();
             session.Cancel();
             _commands.Writer.TryComplete();
             _installs.Writer.TryComplete();

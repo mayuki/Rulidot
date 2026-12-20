@@ -25,10 +25,14 @@ build_layers() {
 copy_scripts() {
     mkdir -p "$out/demo/api34"
     cp guest.sh binder-test.sh "$out/demo/"
-    cp api34/{guest,live,selinux,services,check-services,offline,apps,check-apps}.sh "$out/demo/api34/"
+    cp api34/{guest,live,adb,selinux,services,check-services,offline,apps,check-apps}.sh "$out/demo/api34/"
 }
 case "${1:-}" in
     --scripts) copy_scripts; exit 0 ;;
+    --adb)
+        copy_scripts
+        build_helpers adb-init properties bootlog
+        exit 0 ;;
     --gpu)
         copy_scripts
         build_layers
@@ -49,7 +53,7 @@ case "${1:-}" in
         bash api34/chromium.sh "$1"
         exec bash api34/build-apk.sh webview ;;
     ""|--dex) ;;
-    *) echo "Usage: $0 [--scripts|--dex|--gpu|--keyboard|--counter|--https|--webview|--chromium]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--scripts|--dex|--adb|--gpu|--keyboard|--counter|--https|--webview|--chromium]" >&2; exit 2 ;;
 esac
 
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}"
@@ -71,7 +75,7 @@ build_library bridge
 build_library api34/manager
 build_library api34/ipv4
 build_layers
-build_helpers properties zygote bootlog dnsproxy binder-context
+build_helpers properties zygote bootlog adb-init dnsproxy binder-context
 # The JNI declarations come from the Linux JDK. Use a direct dependency on
 # libc.so for the APEX linker namespace. The guest resolves it to bionic.
 jdk=${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")}

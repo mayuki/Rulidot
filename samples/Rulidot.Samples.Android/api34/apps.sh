@@ -44,6 +44,15 @@ prepare_apps() {
     mkdir -p /mnt/user/0/emulated/0 /mnt/user/0/self
     ln -s /storage/emulated/0 /mnt/user/0/self/primary
     ln -s /storage/self/primary /sdcard
+    if [ -f /dev/shm/android.adb ]; then
+        # No emulated-storage FUSE service in this guest. Give the shell a
+        # private transfer directory without opening up user 0's media tree.
+        mkdir -p /storage/emulated /storage/self /data/local/adb-storage
+        chown 2000:2000 /data/local/adb-storage
+        chmod 0700 /data/local/adb-storage
+        ln -s /data/local/adb-storage /storage/emulated/0
+        ln -s /storage/emulated/0 /storage/self/primary
+    fi
     export EXTERNAL_STORAGE=/sdcard
     # SystemUI and Launcher3 also need hwbinder for the gralloc mapper.
     # Use trusted APKs only in this test guest.
@@ -59,7 +68,26 @@ start_apps_support() {
     queue=/proc/sys/net/unix/max_dgram_qlen
     previous=$(cat "$queue")
     echo 256 >"$queue"
-    /data/bootlog >/run/android/boot-events &
+    if [ "$trace" = --live ] && [ -f /dev/shm/android.adb ]; then
+        mkdir -m 700 /run/android/adb
+        cp /demo/api34/adb-init /run/android/adb/
+        chmod 755 /run/android/adb/adb-init
+        mkdir -p /data/misc/logd /data/misc/adb
+        chown 1036:1036 /data/misc/logd
+        # Authorize only this launch's public key, never old user-disk keys.
+        mount -t tmpfs -o size=1m,mode=0755 tmpfs /data/misc/adb
+        start /run/android/adb/adb-init logd
+        logd=$!
+        for n in $(seq 1 100); do
+            [ "$(/system/bin/getprop logd.ready)" = true ] && break
+            kill -0 "$logd"
+            sleep 0.05
+        done
+        test "$(/system/bin/getprop logd.ready)" = true
+        /data/bootlog --reader >/run/android/boot-events &
+    else
+        /data/bootlog >/run/android/boot-events &
+    fi
     logger=$!
     services="$logger $services"
     while [ ! -S /dev/socket/logdw ]; do

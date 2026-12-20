@@ -969,7 +969,19 @@ public sealed class LinuxMachine : IAsyncDisposable
     public PortForward ForwardPort(int hostPort, int guestPort, System.Net.IPAddress? bindAddress = null)
     {
         RequireVsock();
-        return new PortForward(this, new System.Net.IPEndPoint(bindAddress ?? System.Net.IPAddress.Loopback, hostPort), guestPort, _options.Log);
+        return new PortForward(new System.Net.IPEndPoint(bindAddress ?? System.Net.IPAddress.Loopback, hostPort),
+            guestPort, ct => ConnectGuestAsync(guestPort, cancellationToken: ct), _options.Log);
+    }
+
+    /// <summary>Forward a host loopback TCP port to a raw AF_VSOCK listener in the guest.
+    /// A host port of zero selects a free port. No guest TCP/IP stack is involved.</summary>
+    public PortForward ForwardVsock(int hostPort, int guestPort)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(guestPort);
+        var vsock = RequireVsock();
+        return new PortForward(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, hostPort), guestPort,
+            async ct => new GuestSocket(await vsock.ConnectAsync((uint)guestPort, cancellationToken: ct).ConfigureAwait(false), []),
+            _options.Log);
     }
 
     /// <summary>

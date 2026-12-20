@@ -122,6 +122,7 @@ static int field(int fd, char *dst, size_t capacity)
 
 static int permitted(uid_t uid, const char *key)
 {
+    if (uid == 1036) return !strcmp(key, "logd.ready");
     static const char *const root[] = {
         "servicemanager.ready", "hwservicemanager.ready", "debug.rulidot.test",
         "vold.has_adoptable", "vold.has_quota", "vold.has_reserved", "vold.has_compress",

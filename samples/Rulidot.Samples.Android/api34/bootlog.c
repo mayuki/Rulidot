@@ -3,6 +3,7 @@
 // nsec (11 bytes), followed by priority and two NUL-terminated strings.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -48,11 +49,22 @@ static int interesting(const char *tag, const char *msg)
            strstr(msg, "Failure starting system services");
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    // With adbd enabled the SDK's logd owns logdw. Subscribe to the
+    // same three text buffers via logdr, including already queued events.
+    int reader = argc == 2 && !strcmp(argv[1], "--reader");
     struct sockaddr_un addr = { .sun_family = AF_UNIX, .sun_path = "/dev/socket/logdw" };
-    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (fd < 0 || bind(fd, (void *)&addr, sizeof(addr)) || chmod(addr.sun_path, 0666)) {
+    int fd = socket(AF_UNIX, (reader ? SOCK_SEQPACKET : SOCK_DGRAM) | SOCK_CLOEXEC, 0);
+    if (reader) {
+        const char command[] = "stream lids=0,3,4";
+        strcpy(addr.sun_path, "/dev/socket/logdr");
+        if (fd < 0 || connect(fd, (void *)&addr, sizeof(addr)) ||
+            write(fd, command, sizeof(command) - 1) != sizeof(command) - 1) {
+            perror("logdr");
+            return 1;
+        }
+    } else if (fd < 0 || bind(fd, (void *)&addr, sizeof(addr)) || chmod(addr.sun_path, 0666)) {
         perror("logdw");
         return 1;
     }
@@ -61,10 +73,18 @@ int main(void)
         char buf[8192];
         ssize_t n = read(fd, buf, sizeof(buf));
         if (n < 0 && errno == EINTR) continue;
-        if (n < 0) return 1;
-        if (n < 15 || (buf[0] != 0 && buf[0] != 3 && buf[0] != 4)) continue;
-        const char *tag = buf + 12;
-        const char *end = memchr(tag, 0, n - 12);
+        if (n < 0 || (reader && n == 0)) return 1;
+        if (n < 15) continue;
+        uint16_t header = 11;
+        if (reader) {
+            // logger_entry v4 carries its own little-endian hdr_size.
+            if (n < 28) continue;
+            memcpy(&header, buf + 2, sizeof(header));
+            if (header < 28) continue;
+        } else if (buf[0] != 0 && buf[0] != 3 && buf[0] != 4) continue;
+        if (n < header + 4) continue;
+        const char *tag = buf + header + 1;
+        const char *end = memchr(tag, 0, buf + n - tag);
         if (!end || end + 1 >= buf + n) continue;
         const char *msg = end + 1;
         if (!memchr(msg, 0, buf + n - msg) || !interesting(tag, msg)) continue;

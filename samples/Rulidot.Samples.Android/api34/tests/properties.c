@@ -7,6 +7,10 @@
 
 int main(void)
 {
+    assert(permitted(1036, "logd.ready"));
+    assert(!permitted(1036, "ro.adb.secure"));
+    assert(!permitted(2000, "logd.ready"));
+    assert(!permitted(2000, "service.adb.root"));
     const char *keys[] = { "sys.boot_completed", "sys.user.0.ce_available", "debug.tracing.screen_state",
                            "persist.sys.device_provisioned", "ro.organization_owned", "sys.fuse.transcode_enabled",
                            "debug.tracing.battery_stats.audio" };
