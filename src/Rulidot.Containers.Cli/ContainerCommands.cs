@@ -482,7 +482,10 @@ internal static class ContainerCommands
             catch (Exception) { }
             throw;
         }
-        Interrupts.Handler = SignalProxy(container);
+        var proxy = SignalProxy(container);
+        Interrupts.Handler = proxy;
+        // A Ctrl+C after the start was answered and before the proxy was there: the container's, as those after it
+        if (cancellationToken.IsCancellationRequested) proxy(PosixSignal.SIGINT);
         using var terminal = container.Info.Tty
             ? TerminalAttachment.Start(stdin ? container.StandardInput : null, size => container.ResizeAsync(size.Columns, size.Rows), detachKeys)
             : null;

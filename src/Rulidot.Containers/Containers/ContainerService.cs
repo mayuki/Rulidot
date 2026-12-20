@@ -544,17 +544,27 @@ public sealed partial class ContainerService
         if (info.Status == ContainerStatus.Running) throw new ContainerConflictException($"container {info.Name} is already running");
         if (info.Status == ContainerStatus.Restarting) throw new ContainerConflictException($"container {info.Name} is restarting (its restart policy starts it)");
         StartTrace.Mark("container: asking for a helper");
-        string socket = _helperPool is { } pool
-            ? await pool.BindAsync(id, cancellationToken)
-            : await HelperClient.LaunchAsync(helper, _store, id, _options, cancellationToken);
-        StartTrace.Mark("container: helper ready");
-        // Attached before the start, so that no output is missed
-        ContainerAttachment? attachment = output is not null || info.OpenStdin
-            ? await HelperClient.AttachAsync(socket, info.OpenStdin, output, cancellationToken, terminal: info.Tty)
-            : null;
+        ContainerAttachment? attachment = null;
         try
         {
-            await HelperClient.RequestAsync(socket, new HelperRequest { Op = "start" }, _options.PrecompileProgress, cancellationToken);
+            string socket = _helperPool is { } pool
+                ? await pool.BindAsync(id, cancellationToken)
+                : await HelperClient.LaunchAsync(helper, _store, id, _options, cancellationToken);
+            StartTrace.Mark("container: helper ready");
+            // Attached before the start, so that no output is missed
+            try
+            {
+                if (output is not null || info.OpenStdin)
+                    attachment = await HelperClient.AttachAsync(socket, info.OpenStdin, output, cancellationToken, terminal: info.Tty);
+            }
+            catch
+            {
+                // (cancelled, say): the helper does not wait for a start that will not come
+                await HelperClient.AbandonAsync(socket);
+                throw;
+            }
+            // Cancelled, the helper undoes the start before this returns (HelperClient.StartAsync)
+            await HelperClient.StartAsync(socket, _options.PrecompileProgress, cancellationToken);
             StartTrace.Mark("container: helper started it");
         }
         catch
@@ -667,7 +677,7 @@ public sealed partial class ContainerService
                     Health = health,
                 };
                 return health;
-            }, cancellationToken);
+            }, CancellationToken.None);    // (the main process has started: recorded, whatever happens to the caller)
             if (record.Config.HealthCheck is { IsEnabled: true } check)
             {
                 running.Health = new HealthMonitor(check, record.Config.Shell, previousHealth, startedAt,
