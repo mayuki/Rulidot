@@ -208,25 +208,10 @@ public class AndroidLiveTests
                         bool Table(int y) => Pixel(38, y) >> 16 is >= 215 and <= 235 &&
                             Pixel(682, y) >> 16 is >= 215 and <= 235 && Pixel(30, y) == 0xffffff;
 
-                        // On repeated visits Chromium sometimes leaves IANA's
-                        // navigation pending. Save the frame and reload once.
-                        // The same page-specific checks must still pass.
-                        Task WaitForPage(string name, Func<bool> rendered)
-                        {
-                            var started = clock.Elapsed;
-                            bool reloaded = false;
-                            return Wait(name, () =>
-                            {
-                                if (rendered()) return true;
-                                if (!reloaded && (clock.Elapsed - started).TotalSeconds >= 10)
-                                {
-                                    Capture(name + "-before-reload");
-                                    Press(PhysicalKey.R, RawInputModifiers.Meta);
-                                    reloaded = true;
-                                }
-                                return false;
-                            }, 35);
-                        }
+                        // A fling can carry the bottom of the table above the
+                        // centre. In either position the top half must change.
+                        bool ScrolledTable() => Table(350) || Table(530);
+                        bool ExampleDomains() => !ScrolledTable() && !Table(740) && !Table(1140) && LinkSettled();
 
                         await Wait("chromium-start", () => events.Any(s => s.StartsWith("Chromium APK PID="))
                             && (NotificationPrompt() || LinkSettled()), 480);
@@ -270,31 +255,33 @@ public class AndroidLiveTests
                         Capture("pasted");
                         Press(PhysicalKey.Enter);
                         // The table border can appear before the text and links.
-                        await WaitForPage("navigated", () => Table(1140) && !Table(530) && LinkY() > 0);
+                        // A forced reload used to hide stale buffers on navigation.
+                        // Require both round trips to paint without intervention.
+                        await Wait("navigated", () => Table(1140) && !ScrolledTable() && LinkY() > 0, 35);
                         await Task.Delay(450, timeout.Token);
                         window.MouseWheel(At(350, 650), new Vector(0, -6));
                         await Wait("wheel", () => Table(740), 15);
                         Press(PhysicalKey.Escape);
                         linkY = -1;
-                        await WaitForPage("keyboard-back", () => !Table(530) && !Table(740) && !Table(1140)
-                            && events.Contains("Android input KEY 4") && LinkSettled());
+                        await Wait("keyboard-back", () => events.Contains("Android input KEY 4") && ExampleDomains(), 35);
 
                         // Give the browser a distinct down and up timestamp.
                         var point = At(200, linkY + 2);
                         window.MouseDown(point, MouseButton.Left);
                         await Task.Delay(130, timeout.Token);
                         window.MouseUp(point, MouseButton.Left);
-                        await WaitForPage("chromium-linked", () => Table(1140) && !Table(530));
+                        await Wait("chromium-linked", () => Table(1140) && !ScrolledTable() && LinkY() > 0, 35);
                         Assert.Contains($"Android input 1 200 {linkY + 2}", events);
                         await Task.Delay(400, timeout.Token);
                         await SwipeUp();
                         await Task.Delay(1000, timeout.Token);
-                        await Wait("chromium-scroll", () => Table(530), 15);
+                        await Wait("chromium-scroll", ScrolledTable, 15);
                         int beforeReturn = events.Count;
                         Click(360, 240, MouseButton.Right);
                         linkY = -1;
-                        await WaitForPage("chromium-back", () => !Table(530) && !Table(1140)
-                            && events.Skip(beforeReturn).Contains("Android input KEY 4") && LinkSettled());
+                        await Wait("chromium-back", () => events.Skip(beforeReturn).Contains("Android input KEY 4")
+                            && ExampleDomains(), 35);
+                        Assert.DoesNotContain(events, s => s.Contains("Failed to create android native fence sync object"));
                         return;
                     }
 

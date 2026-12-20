@@ -13,6 +13,8 @@
 static int interesting(const char *tag, const char *msg)
 {
     if (!strcmp(tag, "RulidotHttps") || !strcmp(tag, "RulidotWebView")) return 1;
+    if (!strcmp(tag, "chromium") && strstr(msg, "Failed to create android native fence sync object"))
+        return 1;
     // Keep the process identity line for native crashes during APK startup.
     if (!strcmp(tag, "DEBUG"))
         return strstr(msg, ">>> org.rulidot.") || strstr(msg, ">>> org.chromium.chrome <<<");

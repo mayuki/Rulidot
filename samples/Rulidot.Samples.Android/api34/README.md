@@ -335,14 +335,23 @@ to draw SVGs, skips the first-run wizard and raises the temporary `/data` limit 
 2 GiB for installation. The VM still has 3 GiB of RAM. Closing the window discards
 the profile. Both browser tests depend on the live site and its layout.
 
+In this guest, `ro.hardware.egl=angle` selects ANGLE over SwiftShader. Chromium
+tries to use Android native fences to signal when a buffer is ready, but
+`eglCreateSyncKHR` fails. The browser can then show the previous page or mix
+tiles from different scroll positions. [The launch script](check-apps.sh)
+sets `--disable-android-native-fence-sync-for-testing` for the standalone browser.
+This selects Chromium's [fallback for software GL](https://chromium.googlesource.com/chromium/src/+/137.0.7151.68/ui/gl/gl_switches.cc)
+and keeps it off the [SurfaceControl path that requires working fences](https://chromium.googlesource.com/chromium/src/+/HEAD/gpu/config/gpu_finch_features.cc#743).
+The host's Metal presentation and the WebView APK are unchanged. For an
+existing browser bundle, run `"$sample/build.sh" --scripts` and restart the
+VM. The full `--chromium` build also refreshes the diagnostic log filter.
+
 The Chromium test types Latin and Japanese text into the address bar and
 checks the edited selection using Avalonia Headless's in-memory clipboard.
 It pastes the IANA URL, presses Enter, scrolls with the wheel and returns
 with Escape. It also checks touch navigation, dragging and Android Back.
-On repeated visits, the address sometimes changes while the previous page
-remains on screen. If a navigation has not produced the expected page after
-10 seconds, the test saves a `*-before-reload.png` frame, sends Cmd+R once
-and still requires the target page. The live desktop leaves reloading to the user.
+Both trips must show the expected page without reloading. The test also
+fails if the guest reports a Chromium native fence creation error.
 Address bar suggestions can send the test text to the configured search engine.
 
 The [snapshot](https://www.chromium.org/getting-involved/download-chromium/) is for development.

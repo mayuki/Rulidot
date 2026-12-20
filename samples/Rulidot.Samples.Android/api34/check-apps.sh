@@ -269,9 +269,12 @@ start_apk() {
     if [ "$1" = ChromePublic ]; then
         package=org.chromium.chrome
         component=$package/.browser.ChromeTabbedActivity
-        # The guest has a fresh profile every time. Use CPU rasterization
-        # for SVGs on the emulator graphics stack and keep renderer isolation.
+        # ANGLE on SwiftShader advertises Android native fences but fails to
+        # create them. Use Chromium's software GL fallback so SurfaceControl
+        # never presents a buffer before its drawing commands have finished.
+        # Keep CPU rasterization for SVGs and preserve renderer isolation.
         echo '_ --no-first-run --disable-fre --disable-background-networking --disable-sync' \
+            '--disable-android-native-fence-sync-for-testing' \
             '--disable-gpu-rasterization --disable-features=SkiaGraphite' >/data/local/tmp/chrome-command-line
         chmod 644 /data/local/tmp/chrome-command-line
         /system/bin/cmd activity start-activity --user 0 -p "$package" -a android.intent.action.VIEW \
