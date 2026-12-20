@@ -465,17 +465,27 @@ runs is read there, and a run can add to both (`--rulidot -v ... -e ...`) unless
   mounts or passes any of it, and before a missing directory of it is made. The run's own options (the
   environment's, `--rulidot`'s) are the runner's doing and are not asked about, and one of them on the same target
   or for the same variable takes the bundle's place. On a terminal (its standard input and error both one) the run
-  lists each with what it is now (`/home/u (.., from the directory it is run in, going up out of it) on /data, read
-  and written`; the variables by name, never their values) and asks: `y` this time, `a` always for this bundle,
-  anything else no (exit code 125, nothing mounted or made). Without a terminal it refuses, saying how to allow it:
+  lists each, short enough to be read at a glance (people skim a prompt, and a long one is misread), the host
+  path as it is now and the variables by name, never their values, and asks: `y` this time, `a` always for this
+  bundle, anything else no (exit code 125, nothing mounted or made):
+
+  ```text
+  tool wants access to:
+    /home/u -> /data (read-write)
+    /home/u/project/out -> /out (read-write, will be created)
+    env AWS_* (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY)
+  Allow? [y]es, [a]lways, [N]o:
+  ```
+
+  Without a terminal it refuses, saying how to allow it:
   `--rulidot --allow-host-access` or `RULIDOT_BUNDLE_OPTIONS=--allow-host-access` (which a bundle's own options
   cannot carry: there they are ignored), `RULIDOT_BUNDLE_ALLOW_HOST_ACCESS=1` (any bundle, also one made with
   `--runtime-options none`), or `a` once on a terminal. "Always" is a file in the user's own directory
   (`.allowed/DIGEST.json` under `~/.local/share/rulidot/bundles/`), named by the digest of the bundle's manifest,
   never in the bundle's data directory, which may be beside the bundle and go with it; a bundle made again, or
   another of the same name, is asked anew, and deleting the file asks again (`--info` names it). `rulic bundle`
-  lists what the bundle will take where it runs (host paths are resolved there, at each run) and says that a run
-  asks for it.
+  lists what the bundle will take, as written (`host access (asked before it runs):`, then `.. -> /data
+  (read-write)`, `env AWS_*`).
 - **Bind mounts are 9P**, with its limits (containers.md: every file shows as uid 1000, `chown` is ignored, no hard
   links), and a database's data belongs in a volume, which is a disk.
 - **Volumes and `VOLUME`.** An image's `VOLUME` paths get nothing by themselves: with `--rm` Docker's anonymous

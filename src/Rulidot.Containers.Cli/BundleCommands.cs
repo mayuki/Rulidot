@@ -138,20 +138,18 @@ internal static class BundleCommands
         var notes = new List<string>();
         foreach (string volume in config.Volumes?.Keys ?? [])
             if (!settings.Spec.Mounts.Any(m => m.Target.TrimEnd('/') == volume.TrimEnd('/')))
-                notes.Add($"{volume}, a volume of the image, is thrown away at each exit: -v NAME:{volume} keeps it");
+                notes.Add($"{volume} is not kept between runs (-v NAME:{volume} keeps it)");
         if (manifest.Options.Select((word, i) => (word, i)).Any(w => w.word == "--env" && w.i + 1 < manifest.Options.Count && manifest.Options[w.i + 1].Contains('=')))
-            notes.Add("the values of -e NAME=VALUE are in the file, for whoever has it to read");
-        if (manifest.Options.Contains("*")) notes.Add("-e '*' gives the container all of the host's environment variables but a few");
-        notes.Add("the image's programs are under their own licenses: who is given the bundle is given them, as with the image");
+            notes.Add("-e values are stored in the file as plain text");
+        if (manifest.Options.Contains("*")) notes.Add("-e '*' passes almost all of the host's variables");
+        notes.Add("the image's software keeps its own licenses");
         foreach (string note in notes) Console.WriteLine($"  note: {note}");
 
         // What it takes of the host where it runs, which a run asks for before it mounts or passes any of it
         if (settings.HostAccess.Count > 0)
         {
-            Console.WriteLine("  it takes of the computer it runs on (host paths are resolved there, at each run, and their directories made where missing):");
+            Console.WriteLine("  host access (asked before it runs):");
             foreach (var access in settings.HostAccess) Console.WriteLine($"    {access.Describe(atRun: false)}");
-            Console.WriteLine($"  a run asks for this before it mounts or passes any of it, the first time for this bundle "
-                + $"(or {BundleSettings.Reserved} --allow-host-access, {BundleConsent.Variable}=1)");
         }
     }
 }

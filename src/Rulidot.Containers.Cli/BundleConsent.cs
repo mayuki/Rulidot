@@ -15,24 +15,24 @@ namespace Rulidot.Containers.Cli;
 /// <param name="Variables">For variables: the host's that it passes now, by name.</param>
 internal sealed record BundleHostAccess(string Written, ContainerMount? Mount, IReadOnlyList<string> Variables)
 {
-    /// <summary>A line of what it takes: of a run (the host path it mounts now), or as the bundle is made (what that will be where it runs).</summary>
+    /// <summary>
+    /// A short line of what it takes, read at a glance: <c>/home/u -> /data (read-write)</c>, <c>env AWS_* (AWS_REGION)</c>.
+    /// At a run, the host path it mounts now and the variables there are now; as the bundle is made, as written.
+    /// </summary>
     public string Describe(bool atRun)
     {
         if (Mount is not { } mount)
         {
-            string names = Written.AsSpan().IndexOfAny('*', '?') >= 0 ? $"the host's variables {Written}" : $"the host's variable {Written}";
-            return atRun ? $"{names} ({(Variables.Count == 0 ? "none now" : "now " + string.Join(", ", Variables))}), passed to it" : $"{names} where it runs, passed to it";
+            if (!atRun) return $"env {Written}";
+            bool pattern = Written.AsSpan().IndexOfAny('*', '?') >= 0;
+            return Variables.Count == 0 ? $"env {Written} ({(pattern ? "none set" : "not set")})"
+                : pattern ? $"env {Written} ({string.Join(", ", Variables)})"
+                : $"env {Written}";
         }
-        string access = mount.ReadOnly ? "read-only" : "read and written";
-        string source = SourceOf(Written);
-        string from = Written.Contains("relative-to=exe", StringComparison.Ordinal) ? "beside the program"
-            : Written.Contains("relative-to=home", StringComparison.Ordinal) || source.StartsWith('~') ? "in the home directory of whoever runs it"
-            : Path.IsPathFullyQualified(source) || source.StartsWith('/') || source.StartsWith('\\') ? "a path of the machine it was made on"
-            : source.Split('/', '\\').Contains("..") ? "from the directory it is run in, going up out of it"
-            : "from the directory it is run in";
-        if (!atRun) return $"{source} ({from}) on {mount.Target}, {access}";
-        string made = Directory.Exists(mount.Source) || File.Exists(mount.Source) ? "" : "; made, as it is not there";
-        return $"{mount.Source} ({source}, {from}{made}) on {mount.Target}, {access}";
+        string mode = mount.ReadOnly ? "read-only" : "read-write";
+        if (!atRun) return $"{SourceOf(Written)} -> {mount.Target} ({mode})";
+        bool missing = !Directory.Exists(mount.Source) && !File.Exists(mount.Source);
+        return $"{mount.Source} -> {mount.Target} ({mode}{(missing ? ", will be created" : "")})";
     }
 
     // The host path of a -v (SOURCE:TARGET[:OPTIONS], C:\dir:TARGET) or a --mount (source=...)
@@ -75,17 +75,16 @@ internal static class BundleConsent
 
         string name = bundle.Manifest.Name;
         var text = new StringBuilder();
-        text.AppendLine(CultureInfo.InvariantCulture, $"{name} asks for this computer's files or environment:");
+        text.AppendLine(CultureInfo.InvariantCulture, $"{name} wants access to:");
         foreach (var access in asked) text.AppendLine(CultureInfo.InvariantCulture, $"  {access.Describe(atRun: true)}");
         if (input is null)
         {
-            text.AppendLine(CultureInfo.InvariantCulture, $"{name}: not allowed, as it is not run on a terminal to ask: nothing was mounted. "
-                + $"Allow it with {BundleSettings.Reserved} --allow-host-access, {Variable}=1, or by answering \"always\" once on a terminal");
+            text.AppendLine(CultureInfo.InvariantCulture, $"{name}: not allowed (no terminal to ask). Allow with {BundleSettings.Reserved} --allow-host-access or {Variable}=1");
             output.Write(text.ToString());
             output.Flush();
             return false;
         }
-        text.Append("Allow it? [y] this time, [a] always for this bundle, [N] no: ");
+        text.Append("Allow? [y]es, [a]lways, [N]o: ");
         output.Write(text.ToString());
         output.Flush();
         switch (input.ReadLine()?.Trim().ToLowerInvariant())
@@ -96,7 +95,7 @@ internal static class BundleConsent
                 Remember(bundle, asked, record);
                 return true;
             default:
-                output.WriteLine($"{name}: not allowed: nothing was mounted");
+                output.WriteLine($"{name}: not allowed");
                 return false;
         }
     }

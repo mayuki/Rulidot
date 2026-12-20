@@ -49,7 +49,7 @@ internal sealed class BundleRunFlags
     };
     public readonly Option<bool> AllowHostAccess = new("--allow-host-access")
     {
-        Description = "Let it mount the host's files and pass the host's variables that the bundle itself asks for, without asking (a run's own: a bundle cannot give it itself)",
+        Description = "Allow the bundle's host access (its host paths and variables) without asking",
     };
     public readonly Option<bool> Info = new("--info") { Description = "Tell what the bundle is and what it runs" };
     public readonly Option<bool> Help = new("--help") { Description = "Show this" };
@@ -579,9 +579,9 @@ internal static class BundleProgram
         Line("Data", settings.DataDirectory ?? bundle.GetDataDirectory());
         if (settings.HostAccess.Count > 0)
         {
-            Line("Host access", BundleConsent.RememberedAt(bundle) is { } at
-                ? $"allowed always on {at.ToString("u", CultureInfo.InvariantCulture)} ({BundleConsent.RecordPath(bundle)}: delete it to be asked again)"
-                : $"asked at its first run unless allowed ({BundleSettings.Reserved} --allow-host-access, {BundleConsent.Variable}=1)");
+            Line("Host access", BundleConsent.RememberedAt(bundle) is not null
+                ? $"allowed always (to be asked again, delete {BundleConsent.RecordPath(bundle)})"
+                : "asked before it runs");
             foreach (var access in settings.HostAccess) text.AppendLine(CultureInfo.InvariantCulture, $"{"",-17} {access.Describe(atRun: true)}");
         }
         Line("Templates", settings.Templates

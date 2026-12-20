@@ -292,17 +292,25 @@ public sealed class BundleSettingsTests
     public void WhatTheBundleTakesOfTheHostIsItsOwnBindsAndVariables()
     {
         var manifest = Manifest(BundleRuntimeOptions.All, null, "-v", "..:/data", "-v", "./foo:/foo", "-v", "kept:/kept", "--tmpfs", "/t",
-            "--mount", "type=bind,source=conf,target=/conf,readonly,relative-to=exe", "-e", "AWS_*", "-e", "TOKEN", "-e", "A=1");
+            "--mount", "type=bind,source=conf,target=/conf,readonly,relative-to=exe", "-e", "RULIDOT_UNSET_TEST_*", "-e", "RULIDOT_UNSET_TEST", "-e", "A=1");
         var settings = BundleSettings.Resolve(manifest, [], Environment(), createMissing: false);
-        Assert.Equal(["..:/data", "./foo:/foo", "type=bind,source=conf,target=/conf,readonly,relative-to=exe", "AWS_*", "TOKEN"], settings.HostAccess.Select(a => a.Written));
+        Assert.Equal(["..:/data", "./foo:/foo", "type=bind,source=conf,target=/conf,readonly,relative-to=exe", "RULIDOT_UNSET_TEST_*", "RULIDOT_UNSET_TEST"],
+            settings.HostAccess.Select(a => a.Written));
         Assert.Equal(Path.GetFullPath(".."), settings.HostAccess[0].Mount!.Source);
         // (nothing was made: ./foo is to be made only once it is allowed)
         Assert.False(Directory.Exists("foo"));
-        Assert.Contains("going up out of it", settings.HostAccess[0].Describe(atRun: true));
-        Assert.Contains("made, as it is not there", settings.HostAccess[1].Describe(atRun: true));
-        Assert.Contains("beside the program", settings.HostAccess[2].Describe(atRun: true));
-        Assert.EndsWith("read-only", settings.HostAccess[2].Describe(atRun: true));
-        Assert.Equal(".. (from the directory it is run in, going up out of it) on /data, read and written", settings.HostAccess[0].Describe(atRun: false));
+        // At a run: the host path now, at a glance; as the bundle is made: as written
+        Assert.Equal($"{Path.GetFullPath("..")} -> /data (read-write)", settings.HostAccess[0].Describe(atRun: true));
+        Assert.Equal($"{Path.GetFullPath("foo")} -> /foo (read-write, will be created)", settings.HostAccess[1].Describe(atRun: true));
+        Assert.EndsWith("-> /conf (read-only, will be created)", settings.HostAccess[2].Describe(atRun: true));
+        Assert.Equal("env RULIDOT_UNSET_TEST_* (none set)", settings.HostAccess[3].Describe(atRun: true));
+        Assert.Equal("env RULIDOT_UNSET_TEST (not set)", settings.HostAccess[4].Describe(atRun: true));
+        Assert.Equal(".. -> /data (read-write)", settings.HostAccess[0].Describe(atRun: false));
+        Assert.Equal("conf -> /conf (read-only)", settings.HostAccess[2].Describe(atRun: false));
+        Assert.Equal("env RULIDOT_UNSET_TEST_*", settings.HostAccess[3].Describe(atRun: false));
+        // The variables there are, by name only
+        Assert.Equal("env HOME", new BundleHostAccess("HOME", null, ["HOME"]).Describe(atRun: true));
+        Assert.Equal("env AWS_* (AWS_REGION, AWS_PROFILE)", new BundleHostAccess("AWS_*", null, ["AWS_REGION", "AWS_PROFILE"]).Describe(atRun: true));
         Assert.False(settings.AllowHostAccess);
     }
 
@@ -629,10 +637,11 @@ public sealed class BundleConsentTests : IDisposable
     {
         var bundle = Make("tool", "-v", "..:/data");
         Assert.False(Check(bundle, Settings(bundle), answer: null, out string told));
-        Assert.Contains("tool asks for this computer's files", told);
-        Assert.Contains("on /data, read and written", told);
-        Assert.Contains("--rulidot --allow-host-access", told);
-        Assert.Contains("RULIDOT_BUNDLE_ALLOW_HOST_ACCESS=1", told);
+        Assert.Equal([
+            "tool wants access to:",
+            $"  {Path.GetFullPath("..")} -> /data (read-write)",
+            "tool: not allowed (no terminal to ask). Allow with --rulidot --allow-host-access or RULIDOT_BUNDLE_ALLOW_HOST_ACCESS=1"],
+            told.TrimEnd().Split(System.Environment.NewLine));
         Assert.False(File.Exists(BundleConsent.RecordPath(bundle, Users)));
         // Allowed by the run, without asking
         Assert.True(Check(bundle, Settings(bundle, "--rulidot", "--allow-host-access"), answer: null, out _));
@@ -644,8 +653,8 @@ public sealed class BundleConsentTests : IDisposable
     {
         var bundle = Make("tool", "-v", "..:/data", "-e", "TOKEN");
         Assert.False(Check(bundle, Settings(bundle), answer: "", out string told));
-        Assert.Contains("Allow it?", told);
-        Assert.Contains("not allowed: nothing was mounted", told);
+        Assert.Contains("Allow? [y]es, [a]lways, [N]o: ", told);
+        Assert.EndsWith("tool: not allowed" + System.Environment.NewLine, told);
         Assert.False(Check(bundle, Settings(bundle), answer: "n", out _));
 
         Assert.True(Check(bundle, Settings(bundle), answer: "y", out _));
