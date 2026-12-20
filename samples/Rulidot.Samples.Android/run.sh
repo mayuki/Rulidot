@@ -12,6 +12,8 @@ if [[ ${1:-} == --api34 ]]; then
     shift
     api=34
     unset RULIDOT_ANDROID_COUNTER RULIDOT_ANDROID_NETWORK RULIDOT_ANDROID_HTTPS RULIDOT_ANDROID_WEBVIEW RULIDOT_ANDROID_CHROMIUM
+    unset RULIDOT_ANDROID_DATA
+    persist=
     guest=/demo/api34/guest.sh
     if [[ -z ${RULIDOT_ANDROID_IMAGE_DIR:-} && -f "$out/arm64-v8a/system.img" ]]; then
         export RULIDOT_ANDROID_IMAGE_DIR="$out/arm64-v8a"
@@ -27,6 +29,13 @@ if [[ ${1:-} == --api34 ]]; then
     fi
     required=("$RULIDOT_KERNEL" "${RULIDOT_KERNEL%.wasm}.cil.dll" "$out/demo/api34"/{properties,guest.sh})
     if [[ ${1:-} == --live || ${1:-} == --live-test ]]; then
+        if [[ ${!#} == --persist ]]; then
+            persist=1
+            set -- "${@:1:$#-1}"
+            if [[ $1 == --live ]]; then
+                export RULIDOT_ANDROID_DATA="$out/userdata/android14.img"
+            fi
+        fi
         if [[ $# == 2 && $2 == --counter ]]; then
             export RULIDOT_ANDROID_COUNTER=1
             required+=("$out/demo/api34/counter.apk")
@@ -50,7 +59,7 @@ if [[ ${1:-} == --api34 ]]; then
                 fi
             fi
         elif [[ $# != 1 ]]; then
-            echo "Usage: $0 --api34 $1 [--counter|--network|--https|--webview|--chromium]" >&2
+            echo "Usage: $0 --api34 $1 [--counter|--network|--https|--webview|--chromium] [--persist]" >&2
             exit 2
         fi
     fi
@@ -149,6 +158,8 @@ case "${1:-}" in
             echo "SurfaceFlinger capture directory: $frames"
             if [[ $1 == --live-test ]]; then
                 export RULIDOT_ANDROID_LIVE_TEST="$frames"
+                # Never run automated input against the interactive profile.
+                if [[ -n $persist ]]; then export RULIDOT_ANDROID_DATA="$frames/android14.img"; fi
                 launch tests/Rulidot.Desktop.Avalonia.Test -class Rulidot.Desktop.Avalonia.Test.AndroidLiveTests
             fi
             mounts+=(--mount "$vendor:/vendor-sdk:ro" --mount "$frames:/frames")

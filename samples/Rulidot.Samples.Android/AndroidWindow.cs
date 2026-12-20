@@ -46,7 +46,7 @@ internal sealed class AndroidWindow : Window
             Environment.GetEnvironmentVariable("RULIDOT_ANDROID_BENCHMARK") == "1" &&
             Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1")
             ScreenImage.Benchmark = new();
-        Title = "Android 14 · Rulidot";
+        Title = _session.Persistent ? "Android 14 · Rulidot · Persistent" : "Android 14 · Rulidot";
         Width = 360;
         Height = 736;
         MinWidth = 290;
@@ -148,9 +148,11 @@ internal sealed class AndroidWindow : Window
             e.Cancel = true;
             if (_closing) return;
             _closing = true;
+            _navigation.IsEnabled = false;
+            if (_session.Persistent) _label.Text = "Saving";
             _stop.Cancel();
             await Completion;
-            Close();
+            if (Failure == null) Close();
         };
         Closed += (_, _) =>
         {

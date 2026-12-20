@@ -2,10 +2,10 @@
 start_properties() {
     mode=--serve
     if [ -n "$framework" ]; then mode=--framework; fi
-    /data/properties "$mode" </dev/null >/data/property.log &
+    /data/properties "$mode" </dev/null >/run/android/property.log &
     props=$!
     # bind creates the socket before listen accepts clients.
-    until grep -Fxq "Property service listening" /data/property.log 2>/dev/null; do
+    until grep -Fxq "Property service listening" /run/android/property.log 2>/dev/null; do
         kill -0 "$props"
         sleep 0.05
     done
@@ -26,12 +26,12 @@ start_properties() {
 prepare_graphics() {
     # The emulator's GPU transport isn't available. Overlay only the software
     # drivers and gralloc declaration inside the temporary mount namespace.
-    mkdir -p /software /data/hw
+    mkdir -p /software /run/android/hw
     mount -t ext4 -o ro,loop,noload /vendor-sdk/vendor.img /software
-    cp /vendor/lib64/hw/* /data/hw/
+    cp /vendor/lib64/hw/* /run/android/hw/
     for driver in vulkan.pastel gralloc.default android.hardware.graphics.allocator@2.0-impl \
                   android.hardware.graphics.mapper@2.0-impl-2.1; do
-        cp "/software/lib64/hw/$driver.so" /data/hw/
+        cp "/software/lib64/hw/$driver.so" /run/android/hw/
     done
     cp /software/bin/hw/android.hardware.graphics.allocator@2.0-service /data/allocator
     chmod +x /data/allocator
@@ -40,7 +40,7 @@ prepare_graphics() {
     sed -e 's/>3\.0</>2.0</g' -e '/graphics.mapper/,/IMapper/s/>2\.0</>2.1</' \
         "$manifest" >/data/gralloc.xml
     mount --bind /data/gralloc.xml "$manifest"
-    mount --bind /data/hw /vendor/lib64/hw
+    mount --bind /run/android/hw /vendor/lib64/hw
 }
 
 graphics_properties() {
@@ -88,7 +88,10 @@ start_services() {
     chgrp 1000 /dev/binder /dev/hwbinder
     chmod 660 /dev/binder /dev/hwbinder
     chown 1000:1000 /data/misc
-    chown -R 1000:1000 /data/system /data/system_ce /data/system_de /data/user_de \
+    # Never overwrite ownership of restored app and user files.
+    chown 1000:1000 /data/system /data/system_ce /data/system_de /data/user_de \
+        /data/system/users /data/system/users/0 /data/system_ce/0 /data/system_de/0 /data/user_de/0 \
+        /data/misc/profiles/cur /data/misc/profiles/cur/0 /data/misc/profiles/ref /data/misc_ce/0 /data/misc_de/0 \
         /data/resource-cache /data/misc_de /data/misc_ce /data/misc/profiles /data/app /data/misc/user
     if [ -n "$apps" ]; then
         prepare_apps

@@ -14,7 +14,9 @@ public final class CounterActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        counter = new Counter(this, state == null ? 0 : state.getInt("count"));
+        counter = new Counter(this, state == null
+                ? getSharedPreferences("counter", MODE_PRIVATE).getInt("count", 0)
+                : state.getInt("count"));
         getWindow().setStatusBarColor(0xff10202a);
         setContentView(counter);
     }
@@ -44,8 +46,14 @@ public final class CounterActivity extends Activity {
             invalidate();
         }
 
-        @Override public void onClick(View v) { count++; update(); }
-        @Override public boolean onLongClick(View v) { count = 0; update(); return true; }
+        private void setCount(int value) {
+            count = value;
+            getContext().getSharedPreferences("counter", MODE_PRIVATE).edit().putInt("count", count).apply();
+            update();
+        }
+
+        @Override public void onClick(View v) { setCount(count + 1); }
+        @Override public boolean onLongClick(View v) { setCount(0); return true; }
 
         private void label(Canvas c, String text, int y, int size, int color) {
             paint.setColor(color);

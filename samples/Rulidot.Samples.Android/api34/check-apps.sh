@@ -22,7 +22,7 @@ check_apps() {
     fi
     # Phase 600 follows the initial permissions callback from the APK.
     echo "Waiting for Android boot phase 600"
-    until grep -qx 'SystemServerTiming OnBootPhase_600' /data/boot-events; do
+    until grep -qx 'SystemServerTiming OnBootPhase_600' /run/android/boot-events; do
         kill -0 "$server"
         kill -0 "$zygote"
         sleep 0.25
@@ -45,7 +45,7 @@ check_apps() {
     "$dumpsys" SurfaceFlinger --list >/data/layers
     grep -F 'ShellDropTarget#' /data/layers
     echo "WindowManager and SurfaceFlinger OK: SystemUI UID=$ui_uid"
-    cat /data/boot-events
+    cat /run/android/boot-events
 }
 
 # This is a separate test from the two Canvas layers. Start Settings during
@@ -89,7 +89,7 @@ check_settings() {
     test "$("$dumpsys" --pid window)" = "$server"
     test "$("$getprop" sys.system_server.crash_java)" != 1
     cp /data/settings.png /frames/settings.png
-    cat /data/boot-events
+    cat /run/android/boot-events
 }
 
 # The boot property can precede a user-storage failure. Check the writer,
@@ -102,7 +102,7 @@ check_boot() {
         kill -0 "$zygote"
         sleep 0.5
     done
-    grep -Fx "Property set: pid=$server uid=1000 sys.boot_completed=1" /data/property.log
+    grep -Fx "Property set: pid=$server uid=1000 sys.boot_completed=1" /run/android/property.log
     echo "Waiting for Android user 0 to unlock"
     until "$dumpsys" user >/data/user-state &&
             grep -Fq 'State: RUNNING_UNLOCKED' /data/user-state; do
@@ -115,7 +115,7 @@ check_boot() {
     test "$("$getprop" sys.system_server.crash_java)" != 1
     echo "Android reported sys.boot_completed=1, user 0 unlocked"
     kill -0 "$lmkd"
-    grep -Fqx 'SystemServiceManager Starting phase 1000' /data/boot-events
+    grep -Fqx 'SystemServiceManager Starting phase 1000' /run/android/boot-events
     "$dumpsys" input >/data/input-state
     grep -F 'DispatchEnabled: true' /data/input-state
     test "$("$dumpsys" --pid usb)" = "$server"
@@ -124,25 +124,27 @@ check_boot() {
         # SdkSetup normally finishes the initial setup of this empty emulator.
         # Without that step WindowManager ignores HOME and Recents. The boot
         # flag and user unlock above must come from Android before this runs.
-        /system/bin/cmd settings put global device_provisioned 1
-        /system/bin/cmd settings put secure user_setup_complete 1
+        if [ -z "$persist" ] || [ "$(/system/bin/cmd settings get secure user_setup_complete)" != 1 ]; then
+            # No power button, and software composition on one emulated CPU.
+            # Apply the display defaults once so user changes survive reboot.
+            /system/bin/cmd settings put system screen_off_timeout 1800000
+            for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+                /system/bin/cmd settings put global "$scale" 0
+            done
+            /system/bin/cmd settings put global device_provisioned 1
+            /system/bin/cmd settings put secure user_setup_complete 1
+        else
+            echo "Reusing Android settings for user 0"
+        fi
         test "$(/system/bin/cmd settings get global device_provisioned)" = 1
         test "$(/system/bin/cmd settings get secure user_setup_complete)" = 1
-        # Keep the virtual screen on during a long first boot. No power
-        # button is attached to this guest.
-        /system/bin/cmd settings put system screen_off_timeout 1800000
         test "$(/system/bin/cmd lock_settings get-disabled)" = true
         /system/bin/cmd input keyevent KEYCODE_WAKEUP
         echo "Android emulator setup complete"
-        # The virtual display uses software composition on one emulated
-        # CPU. Avoid drawing a transition for every window change.
-        for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
-            /system/bin/cmd settings put global "$scale" 0
-        done
     fi
     if [ "$trace" = --boot ]; then
-        cat /data/boot-events
-        if grep -q 'FATAL EXCEPTION IN SYSTEM PROCESS' /data/boot-events; then return 1; fi
+        cat /run/android/boot-events
+        if grep -q 'FATAL EXCEPTION IN SYSTEM PROCESS' /run/android/boot-events; then return 1; fi
         echo "Android 14 boot and user 0 checks passed"
         return
     fi
@@ -169,24 +171,28 @@ check_boot() {
         # attached to the host's stdin for touch events and frame credits.
         test -f /dev/shm/android.rgba
         # Keep boot messages separate from frame and clipboard replies.
-        tail -n +1 -f /data/boot-events >&2 &
+        tail -n +1 -f /run/android/boot-events >&2 &
         watcher=$!
         # Older prebuilt demos still work without the optional host IME.
         keyboard_uid=0
         if [ -f /demo/api34/keyboard.apk ]; then
             install_apk keyboard Keyboard
             ime=org.rulidot.keyboard/.HostKeyboard
-            # Package discovery by InputMethodManager is asynchronous.
-            for n in $(seq 1 50); do
-                /system/bin/cmd input_method ime list -a -s --user 0 | grep -Fxq "$ime" && break
-                sleep 0.1
-            done
-            /system/bin/cmd input_method ime enable --user 0 "$ime"
-            /system/bin/cmd input_method ime set --user 0 "$ime"
-            test "$(/system/bin/cmd settings get secure default_input_method)" = "$ime"
-            keyboard_uid=$(/system/bin/cmd package list packages -U org.rulidot.keyboard |
-                sed -n 's/^package:org[.]rulidot[.]keyboard uid://p')
-            test "$keyboard_uid" -ge 10000 && test "$keyboard_uid" -lt 20000 || return 1
+            if [ -z "$installed" ]; then
+                # Package discovery by InputMethodManager is asynchronous.
+                for n in $(seq 1 50); do
+                    /system/bin/cmd input_method ime list -a -s --user 0 | grep -Fxq "$ime" && break
+                    sleep 0.1
+                done
+                /system/bin/cmd input_method ime enable --user 0 "$ime"
+                /system/bin/cmd input_method ime set --user 0 "$ime"
+                test "$(/system/bin/cmd settings get secure default_input_method)" = "$ime"
+            fi
+            if [ "$(/system/bin/cmd settings get secure default_input_method)" = "$ime" ]; then
+                keyboard_uid=$(/system/bin/cmd package list packages -U org.rulidot.keyboard |
+                    sed -n 's/^package:org[.]rulidot[.]keyboard uid://p')
+                test "$keyboard_uid" -ge 10000 && test "$keyboard_uid" -lt 20000 || return 1
+            fi
         fi
         if [ -n "$network" ]; then start_ethernet; fi
         if [ -n "$counter" ]; then start_apk counter Counter; fi
@@ -194,12 +200,12 @@ check_boot() {
         if [ -n "$webview" ]; then
             # StorageManagerService only publishes this after codec discovery
             # returns. A responsive launcher alone does not detect a stuck HAL.
-            grep -Fx "Property set: pid=$server uid=1000 sys.fuse.transcode_enabled=false" /data/property.log
+            grep -Fx "Property set: pid=$server uid=1000 sys.fuse.transcode_enabled=false" /run/android/property.log
             test "$("$dumpsys" --pid media.player)" -gt 1
             test "$("$dumpsys" --pid media.extractor)" -gt 1
-            "$dumpsys" webviewupdate >/data/provider-info
-            cat /data/provider-info
-            grep -Fq 'Current WebView package (name, version): (com.android.webview, 162.0.8228.0)' /data/provider-info
+            "$dumpsys" webviewupdate >/run/android/provider-info
+            cat /run/android/provider-info
+            grep -Fq 'Current WebView package (name, version): (com.android.webview, 162.0.8228.0)' /run/android/provider-info
             if [ -n "$chromium" ]; then
                 start_apk ChromePublic Chromium
             else
@@ -214,8 +220,8 @@ check_boot() {
     /system/bin/screencap -p >/data/boot.png
     cp /data/boot.png /frames/boot.png
     test "$("$dumpsys" --pid window)" = "$server"
-    cat /data/boot-events
-    if grep -q 'FATAL EXCEPTION IN SYSTEM PROCESS' /data/boot-events; then return 1; fi
+    cat /run/android/boot-events
+    if grep -q 'FATAL EXCEPTION IN SYSTEM PROCESS' /run/android/boot-events; then return 1; fi
     echo "Launcher3 foreground and focus verified, display captured"
     check_tap
 }
@@ -227,8 +233,8 @@ check_tap() {
     /system/bin/cmd input tap 220 945
     for attempt in $(seq 1 45); do
         kill -0 "$server"
-        if grep -F 'ActivityTaskManager START u0' /data/boot-events | grep -Fq 'com.android.gallery3d/'; then
-            grep -F 'ActivityTaskManager START u0' /data/boot-events | grep -F 'com.android.gallery3d/'
+        if grep -F 'ActivityTaskManager START u0' /run/android/boot-events | grep -Fq 'com.android.gallery3d/'; then
+            grep -F 'ActivityTaskManager START u0' /run/android/boot-events | grep -F 'com.android.gallery3d/'
             sleep 8
             /system/bin/screencap -p >/data/gallery.png
             cp /data/gallery.png /frames/gallery.png
@@ -251,22 +257,32 @@ start_ethernet() {
         /system/bin EthernetAgent "$gateway" "$dns" </dev/null &
     ethernet=$!
     for n in $(seq 1 200); do
-        if [ -f /data/ethernet.ready ]; then cat /data/netd.log; return 0; fi
+        if [ -f /data/ethernet.ready ]; then cat /run/android/netd.log; return 0; fi
         kill -0 "$ethernet" 2>/dev/null || break
         sleep 0.1
     done
-    cat /data/netd.log >&2
+    cat /run/android/netd.log >&2
     "$dumpsys" connectivity | head -60 >&2
     echo "Ethernet registration failed" >&2
     return 1
 }
 
-# Install into the disposable guest after user unlock.
+# Reuse identical APKs and let Android check the signer on upgrades.
 install_apk() {
-    echo "Installing $2 into user 0"
     apk="/demo/api34/$1.apk"
+    installed=
+    if [ -n "$persist" ]; then
+        name=org.rulidot.$1
+        if [ "$1" = ChromePublic ]; then name=org.chromium.chrome; fi
+        installed=$(/system/bin/cmd package path --user 0 "$name" | sed -n '1s/^package://p')
+        if [ -n "$installed" ] && cmp -s "$apk" "$installed"; then
+            echo "Reusing $2 for user 0"
+            return
+        fi
+    fi
+    echo "Installing $2 into user 0"
     /system/bin/restorecon /data/app
-    /system/bin/cmd package install --user 0 -S "$(wc -c <"$apk")" <"$apk"
+    /system/bin/cmd package install -r --user 0 -S "$(wc -c <"$apk")" <"$apk"
 }
 
 start_apk() {
@@ -292,10 +308,10 @@ start_apk() {
     /system/bin/cmd package path "$package" | grep -F 'package:/data/app/'
     until "$dumpsys" activity activities >/data/activities &&
         grep -F 'topResumedActivity=' /data/activities | grep -Fq "$component" &&
-        grep -F 'ActivityTaskManager Displayed ' /data/boot-events | grep -Fq "$component"; do
+        grep -F 'ActivityTaskManager Displayed ' /run/android/boot-events | grep -Fq "$component"; do
         kill -0 "$server"
-        if grep -Fq "Process: $package," /data/boot-events || grep -Fq ">>> $package <<<" /data/boot-events; then
-            tail -40 /data/boot-events >&2
+        if grep -Fq "Process: $package," /run/android/boot-events || grep -Fq ">>> $package <<<" /run/android/boot-events; then
+            tail -40 /run/android/boot-events >&2
             return 1
         fi
         sleep 1

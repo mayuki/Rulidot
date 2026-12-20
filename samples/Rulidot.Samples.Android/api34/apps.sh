@@ -1,17 +1,17 @@
 # Prepare Android app storage for both offline and live guests.
 prepare_apps() {
-    # /data is a new tmpfs. The primary user's CE tree lives at /data/data.
+    # The primary user's CE tree lives at /data/data.
     mkdir -p /data/user /data/misc/gatekeeper /data/misc/keystore /data/misc/vold/user_keys
     if [ -n "$webview" ]; then
         # Android's WebViewLoader creates the shared library RELRO as AID_SHARED_RELRO.
-        mkdir -m 771 /data/misc/shared_relro
+        mkdir -p -m 771 /data/misc/shared_relro
         chown 1037:1037 /data/misc/shared_relro
     fi
     # vold creates the per-user directories here during the first unlock.
     mkdir -p /data/vendor_ce /data/vendor_de
     chmod 771 /data/vendor_ce /data/vendor_de
     # Android 14 vold expects a real directory and rejects symlinks.
-    mkdir /data/user/0
+    mkdir -p /data/user/0
     mount --bind /data/data /data/user/0
     chown 1000:1000 /data/user /data/data
 
@@ -46,7 +46,7 @@ prepare_apps() {
     ln -s /storage/self/primary /sdcard
     export EXTERNAL_STORAGE=/sdcard
     # SystemUI and Launcher3 also need hwbinder for the gralloc mapper.
-    # Use trusted APKs only in this disposable guest.
+    # Use trusted APKs only in this test guest.
     chmod 666 /dev/binder /dev/hwbinder
 }
 
@@ -55,11 +55,11 @@ start_apps_support() {
     chmod 755 /data/bootlog
     # Android sends logs without blocking. A boot burst can fill Linux's
     # default queue of ten datagrams before bootlog gets another timeslice.
-    # The socket takes its limit at creation in this disposable guest.
+    # The socket takes its limit at creation.
     queue=/proc/sys/net/unix/max_dgram_qlen
     previous=$(cat "$queue")
     echo 256 >"$queue"
-    /data/bootlog >/data/boot-events &
+    /data/bootlog >/run/android/boot-events &
     logger=$!
     services="$logger $services"
     while [ ! -S /dev/socket/logdw ]; do
@@ -73,8 +73,8 @@ start_apps_support() {
         # SDK setup assumes a Wi-Fi service, which the offline guest lacks.
         # Exclude this one emulator package from the temporary scan so the
         # regular HOME resolution can select Launcher3 after user unlock.
-        mkdir /data/no-sdksetup
-        mount --bind /data/no-sdksetup /system_ext/priv-app/SdkSetup
+        mkdir /run/android/no-sdksetup
+        mount --bind /run/android/no-sdksetup /system_ext/priv-app/SdkSetup
         start /data/zygote --lmkd
         export lmkd=$!
         start /vendor/bin/hw/android.hardware.gnss-service.ranchu

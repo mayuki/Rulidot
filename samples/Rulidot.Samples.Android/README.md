@@ -30,8 +30,10 @@ command. To open the same page in the [standalone Chromium browser](api34/README
 use `--chromium` for both commands. Both modes enable IPv4 and use a pinned Chromium
 development snapshot. The first build downloads about 450 MB.
 
-Use only trusted test images. The guest runs with permissive SELinux and partial hardware
-services. Its data is discarded when the window closes.
+Append [`--persist`](api34/README.md#saving-user-data) last to keep installed apps,
+their data and Android settings across live sessions. The default session discards
+data when the window closes. Use only trusted test images and test data. The guest
+runs with permissive SELinux and partial hardware services.
 
 ## Canvas demo
 

@@ -26,10 +26,18 @@ public class AndroidLiveTests
     }
 
     [Fact]
-    public Task AndroidReceivesMouseAndKeys()
+    public async Task AndroidReceivesMouseAndKeys()
     {
         var dir = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_LIVE_TEST");
         Assert.SkipUnless(!string.IsNullOrEmpty(dir), "Run samples/Rulidot.Samples.Android/run.sh --api34 --live-test");
+        bool persistent = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DATA"));
+        await RunSession(dir, persistent, restoring: false);
+        if (persistent && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1")
+            await RunSession(dir, persistent, restoring: true);
+    }
+
+    private static Task RunSession(string dir, bool persistent, bool restoring)
+    {
         return Desk.RunAsync(async () =>
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -366,12 +374,25 @@ public class AndroidLiveTests
                     // Require both the app UID check in the guest and a
                     // change to the rendered button after an Avalonia click.
                     bool Ready() => Pixel(170, 1030) == 0x7de8c3 && Pixel(30, 740) == 0x10202a;
-                    await Wait("counter", Ready, 480);
+                    bool Incremented() => Pixel(170, 1030) == 0xffbc84 && Pixel(30, 740) == 0x10202a;
+                    if (restoring)
+                    {
+                        // A second VM must display the saved value before any input.
+                        await Wait("restored", () => Incremented() || Ready(), 480);
+                        Assert.True(Incremented(), "Counter lost its saved value. Rebuild the APK with build.sh --counter.");
+                        Assert.Contains("Reusing Android settings for user 0", events);
+                        Assert.Contains("Reusing Counter for user 0", events);
+                    }
+                    else
+                    {
+                        await Wait("counter", Ready, 480);
+                        Click(360, 1030);
+                        await Wait("increment", Incremented, 60);
+                        Assert.Contains("Android input 0 360 1030", events);
+                        Assert.Contains("Android input 1 360 1030", events);
+                    }
                     Assert.Contains(events, s => s.StartsWith("Counter APK PID="));
-                    Click(360, 1030);
-                    await Wait("increment", () => Pixel(170, 1030) == 0xffbc84, 60);
-                    Assert.Contains("Android input 0 360 1030", events);
-                    Assert.Contains("Android input 1 360 1030", events);
+                    if (persistent && !restoring) return;
                     var button = At(360, 1030);
                     window.MouseDown(button, MouseButton.Left);
                     await Wait("reset", Ready, 60);
@@ -445,6 +466,12 @@ public class AndroidLiveTests
                 await window.Completion.WaitAsync(TimeSpan.FromSeconds(30));
                 Desk.Pump();
                 Assert.False(window.IsVisible);
+                if (persistent && window.Frames > 0)
+                {
+                    Assert.Null(window.Failure);
+                    Assert.Contains("Android user data synced", events);
+                    Assert.DoesNotContain(events, s => s.StartsWith("PackageManager Failed to migrate "));
+                }
             }
         });
     }

@@ -3,8 +3,8 @@
 prepare_offline() {
     # Hide unavailable network and biometric hardware. PackageManager applies unavailable-feature
     # declarations after reading the complete set of permission XMLs.
-    mkdir /data/features
-    cp -r /vendor/etc/permissions/. /data/features/
+    mkdir /run/android/features
+    cp -r /vendor/etc/permissions/. /run/android/features/
     {
         echo '<permissions>'
         if [ -n "$trace" ]; then
@@ -18,12 +18,12 @@ prepare_offline() {
             echo "<unavailable-feature name=\"android.hardware.$feature\" />"
         done
         echo '</permissions>'
-    } >/data/features/rulidot.xml
-    mount --bind /data/features /vendor/etc/permissions
+    } >/run/android/features/rulidot.xml
+    mount --bind /run/android/features /vendor/etc/permissions
 
     # Select the image's legacy audio HAL and default primary driver.
     # The ranchu implementation normally expects the emulator transport.
-    cp /data/hw/android.hardware.audio.legacy@7.1-impl.ranchu.so /data/hw/android.hardware.audio@7.1-impl.ranchu.so
+    cp /run/android/hw/android.hardware.audio.legacy@7.1-impl.ranchu.so /run/android/hw/android.hardware.audio@7.1-impl.ranchu.so
 
     if [ -n "$webview" ]; then
         # MediaCodecList waits indefinitely for every declared Codec2 store.
@@ -64,7 +64,7 @@ start_offline() {
     fi
     net_classpath="$CLASSPATH:$SYSTEMSERVERCLASSPATH:/apex/com.android.tethering/javalib/service-connectivity.jar"
     CLASSPATH="$net_classpath" /system/bin/app_process64 -Xnorelocate $art_options \
-        /system/bin OfflineNetd >/data/netd.log 2>&1 &
+        /system/bin OfflineNetd >/run/android/netd.log 2>&1 &
     netd=$!
     services="$netd $services"
     export net_classpath netd
@@ -73,7 +73,7 @@ start_offline() {
         kill -0 "$netd" 2>/dev/null || break
         sleep 0.1
     done
-    cat /data/netd.log >&2
+    cat /run/android/netd.log >&2
     echo "Offline Binder registration failed" >&2
     exit 1
 }

@@ -23,7 +23,7 @@ status=/proc/$server/status
 grep -Eq '^Name:[[:space:]]+system_server$' "$status"
 grep -Eq "^PPid:[[:space:]]+$zygote$" "$status"
 grep -Eq '^Uid:[[:space:]]+1000[[:space:]]+1000[[:space:]]' "$status"
-grep -Fxq "Property set: pid=$server uid=1000 sys.system_server.start_count=1" /data/property.log
+grep -Fxq "Property set: pid=$server uid=1000 sys.system_server.start_count=1" /run/android/property.log
 test "$("$getprop" sys.system_server.start_count)" = 1
 test "$("$getprop" sys.system_server.start_elapsed)" -gt 0
 test "$("$getprop" sys.system_server.start_uptime)" -gt 0
@@ -56,9 +56,9 @@ if [ -n "$framework" ]; then
         owned="$owned audio hardware_properties launcherapps clipboard"
         test "$("$dumpsys" --pid netd)" = "$netd"
         test "$("$dumpsys" --pid dnsresolver)" = "$netd"
-        cat /data/netd.log
+        cat /run/android/netd.log
         for call in registerUnsolicitedEventListener interfaceGetList; do
-            grep -Fxq "Offline android.net.INetd pid=$server uid=1000 $call" /data/netd.log
+            grep -Fxq "Offline android.net.INetd pid=$server uid=1000 $call" /run/android/netd.log
         done
         # Verify the public result through the SDK's own Binder proxies.
         CLASSPATH="$net_classpath" /system/bin/app_process64 -Xnorelocate $art_options \

@@ -26,13 +26,33 @@ if [ "${1:-}" = --live ]; then
     esac
 fi
 export counter https webview chromium network
-if [ -n "$chromium" ]; then
-    # Android needs space for the browser APK and installer staging alongside
-    # the provider and APEX files. This raises the limit without reserving RAM.
+persist=
+if [ "${1:-}" = --live ]; then
+    for arg in "$@"; do
+        if [ "$arg" = --persist ]; then persist=1; fi
+    done
+fi
+export persist
+if [ -n "$persist" ]; then
+    # The base init mounts the kwdata disk. Never silently substitute tmpfs.
+    grep -q '^/dev/wdb /data ext4 rw,' /proc/mounts || {
+        echo "Android user data disk unavailable" >&2
+        exit 1
+    }
+    # Keep the entire Android tree on one filesystem. installd renames
+    # packages between /data/data and /data/user_de during migration.
+    chown 1000:1000 /data
+    chmod 771 /data
+    rm -f /data/netd.ready /data/ethernet.ready
+    echo "Android user data mounted"
+elif [ -n "$chromium" ]; then
     mount -t tmpfs -o size=2g tmpfs /data
 else
     mount -t tmpfs tmpfs /data
 fi
+# APEX payloads, vendor overlays, WebView and startup logs are per boot.
+mkdir -p /run/android
+mount -t tmpfs tmpfs /run/android
 mkdir -p /data/dalvik-cache/arm64 /data/local/tmp /data/misc/zoneinfo /data/system \
     /data/misc/apexdata/com.android.art /storage
 cp /demo/classes.dex /demo/api34/properties /data/
@@ -94,13 +114,13 @@ partition 860880896 /system_ext
 partition 1010827264 /product
 partition 1317011456 /vendor
 
-# Keep the provider and its matching code in the disposable guest only.
+# Keep the provider in memory for this boot.
 if [ -n "$webview" ]; then
     test -f /product/app/webview/webview.apk
-    mkdir -m 755 /data/provider
-    cp /demo/api34/SystemWebView.apk /data/provider/webview.apk
-    chmod 644 /data/provider/webview.apk
-    mount --bind /data/provider /product/app/webview
+    mkdir -m 755 /run/android/provider
+    cp /demo/api34/SystemWebView.apk /run/android/provider/webview.apk
+    chmod 644 /run/android/provider/webview.apk
+    mount --bind /run/android/provider /product/app/webview
     echo "Mounted Chromium SystemWebView in guest tmpfs"
 fi
 
@@ -122,13 +142,13 @@ for module in $modules; do
     name=com.android.$module
     file=/system/apex/$name.apex
     if [ ! -f "$file" ]; then
-        "$bb" unzip -p "/system/apex/$name.capex" original_apex >/data/inner.apex
-        file=/data/inner.apex
+        "$bb" unzip -p "/system/apex/$name.capex" original_apex >/run/android/inner.apex
+        file=/run/android/inner.apex
     fi
-    "$bb" unzip -p "$file" apex_payload.img >/data/payload
+    "$bb" unzip -p "$file" apex_payload.img >/run/android/payload
     mkdir -p "/apex/$name"
-    "$bb" mount -t ext4 -o loop,ro,noload /data/payload "/apex/$name"
-    rm -f /data/inner.apex /data/payload
+    "$bb" mount -t ext4 -o loop,ro,noload /run/android/payload "/apex/$name"
+    rm -f /run/android/inner.apex /run/android/payload
 done
 
 export ANDROID_ROOT=/system ANDROID_DATA=/data ANDROID_ASSETS=/system/app ANDROID_STORAGE=/storage
@@ -291,7 +311,7 @@ elif [ -n "$probe" ]; then
                 fi
             fi
             if ! /data/zygote --apps; then
-                tail -40 /data/boot-events >&2
+                tail -40 /run/android/boot-events >&2
                 exit 1
             fi
             exit 0
@@ -299,7 +319,7 @@ elif [ -n "$probe" ]; then
         limit=240
         if [ -n "$trace" ]; then limit=420; fi
         if ! "$bb" timeout "$limit" /data/zygote --apps; then
-            cat /data/boot-events >&2
+            cat /run/android/boot-events >&2
             dmesg | grep -E 'binder: .*failed' | tail -18 >&2
             exit 1
         fi

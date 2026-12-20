@@ -85,6 +85,8 @@ demo=samples/Rulidot.Samples.Android/run.sh
 | `--boot` | Check boot phase 1000, system_server’s boot property, unlocked user 0, live WindowManager and enabled input dispatch. |
 | `--boot-trace` | Start the emulator GNSS service and check Android boot, user unlock and the foreground home activity. |
 | `--live` | Open an Avalonia window on the Android display. |
+| `--live --persist` | Boot Launcher3 with a saved user data disk. Append `--persist` last to use this disk with any live app. |
+| `--live-test --counter --persist` | Start two VMs on an isolated test disk and check that Counter remembers the first click. |
 | `--live-test` | Check Launcher3, Gallery, Home, the app drawer, Settings, Back and keyboard input in Avalonia Headless. |
 | `--live --network` | Start Launcher3 with the VM's Ethernet link as Android's default IPv4 network. |
 | `--live --https` | Install a signed APK, query ConnectivityManager and fetch a public page over HTTPS. |
@@ -123,11 +125,11 @@ window every 100 ms. The interval between returning home and detecting the
 drawer includes a 1.5 s pause before the drag and 1.2 s for Launcher3 to settle
 after each swipe. The Back check follows a five-second pause in Settings.
 
-The desktop boots the SDK in a fresh 3072 MiB VM with networking off by default, an empty data partition
-and permissive SELinux. Do not use personal data or credentials. It may take several minutes
-for the first frame on a software CPU. Startup times out after eight minutes. Closing the
-window stops the VM and discards the session. No Debian image or external display server is
-needed in the guest.
+The desktop boots the SDK in a fresh 3072 MiB VM with permissive SELinux.
+By default networking is off and user data is temporary. Do not use personal data
+or credentials. It may take several minutes for the first frame on a software CPU.
+Startup times out after eight minutes. No Debian image or external display server
+is needed in the guest.
 
 * Click to tap and hold the left mouse button to drag. The guest accepts a single touch.
   The window preserves the 720 × 1280 aspect ratio when resized. Clicks on the margins are ignored.
@@ -162,7 +164,38 @@ setup settings of the initial user after Android reports boot completion and unl
 The SDK setup APK would normally do this. WindowManager ignores Home until that
 step. The guest starts without a lock screen and uses a 30-minute screen timeout.
 Press F2 to wake it after inactivity. Window animations are disabled to reduce
-the work on the software CPU. These settings are lost at shutdown.
+the work on the software CPU. These defaults are applied on first setup.
+
+### Saving user data
+
+Append `--persist` to a live command to share one local Android user across
+boots. Close the window between commands. The window title includes *Persistent*.
+
+```bash
+sample=samples/Rulidot.Samples.Android
+"$sample/run.sh" --api34 --live --counter --persist
+"$sample/run.sh" --api34 --live --persist
+"$sample/run.sh" --api34 --live --chromium --persist
+```
+
+The first launch creates `artifacts/android/userdata/android14.img`, a sparse
+4 GiB ext4 disk for `/data`. Installed packages, app files, browser profiles and
+Android settings stay on this disk. The SDK and vendor images stay read-only.
+Every launch boots a new VM. Use the corresponding network or browser mode
+each time you need its services. Omitting `--persist` leaves the saved disk alone.
+
+Close the window normally and wait for `Android user data synced` before copying
+or moving the image. A lock prevents a second live session from sharing it.
+To start over, move the image to a backup location while the VM is stopped.
+The disk has no additional encryption. Avoid setting a screen lock, as startup
+requires user 0 to unlock automatically. A forced exit can lose recent changes.
+
+Refresh older guest scripts with `"$sample/build.sh" --scripts`. Build the
+[Counter APK](#install-a-test-apk) from this checkout for the persistence test.
+`"$sample/run.sh" --api34 --live-test --counter --persist` taps once, closes the
+window, boots again, checks the restored value before sending any input and
+then holds to reset. Each `--live-test --persist` invocation keeps its own
+disk with the screenshots, separate from the interactive user.
 
 ### Keyboard and clipboard
 
@@ -190,8 +223,8 @@ The bridge skips fields marked as passwords. Paste reads plain text from
 the desktop clipboard. Each transfer is limited to 16,384 UTF-16 code units.
 The desktop and guest clipboards do not synchronize in the background.
 
-The live session installs [HostKeyboard](keyboard/HostKeyboard.java) for the
-temporary user after unlock. This input method has no network permission or
+The live session installs [HostKeyboard](keyboard/HostKeyboard.java) for
+user 0 after unlock. This input method has no network permission or
 on-screen keyboard. It accepts commands from the guest's root display process
 over a local socket. The display checks the installed keyboard UID before
 sending text. With an older bundle that lacks this APK, basic keys still work.
@@ -332,8 +365,8 @@ In `--chromium` mode the Android package installer adds the standalone browser f
 user 0. Its first tab opens [Example Domains](https://www.iana.org/help/example-domains).
 Select **No thanks** if Chromium offers notifications. The guest uses CPU rasterization
 to draw SVGs, skips the first-run wizard and raises the temporary `/data` limit to
-2 GiB for installation. The VM still has 3 GiB of RAM. Closing the window discards
-the profile. Both browser tests depend on the live site and its layout.
+2 GiB for installation. The VM still has 3 GiB of RAM. Use `--chromium --persist`
+to keep the profile on the 4 GiB disk. Both browser tests depend on the live site and its layout.
 
 In this guest, `ro.hardware.egl=angle` selects ANGLE over SwiftShader. Chromium
 tries to use Android native fences to signal when a buffer is ready, but
@@ -420,7 +453,11 @@ accelerated path rendered an incomplete SVG logo on the tested image.
 dependencies. Its [manifest](counter/AndroidManifest.xml) targets API 34 and requests
 no permissions. It uses a software Canvas. Rotated paths showed rendering artifacts
 with the SDK graphics stack in this guest. Use the same SDK tools as for the DEX build, plus `keytool` and `zip`.
-The build uses a fresh throwaway signing key in a temporary directory.
+The demo build keeps a separate local debug key for each app in
+`artifacts/android/signing/`, outside the mounted demo folder. Keep these keys
+to update saved installations. Rebuilding with a different key causes Android
+to reject the upgrade. The launcher never uninstalls an app to bypass this check.
+Use the keys for testing only.
 On Apple silicon the Counter build also works with JDK 21, the API 23 platform
 and `BUILD_TOOLS=35.0.1` for native macOS tools.
 
@@ -430,7 +467,8 @@ sample=samples/Rulidot.Samples.Android
 "$sample/run.sh" --api34 --live --counter
 ```
 
-Tap to increment the counter. Press and hold to reset it. Home returns to Launcher3.
+Tap to increment the counter. Press and hold to reset it. Counter stores the
+value in Android SharedPreferences. Home returns to Launcher3.
 Run `"$sample/run.sh" --api34 --live-test --counter` for the headless test.
 The normal live mode skips Counter installation, even if its APK has already been built.
 
@@ -444,7 +482,8 @@ vendor properties. The ART APEX contains only the 64-bit compiler. Look for
 `ArtService Dexopt result` and `status=PERFORMED` in the log for a fresh install.
 The host checks the button
 color on the actual rendered display before and after a click and a long press.
-The APK and app data disappear from the guest when the window closes.
+With `--persist`, the guest reuses identical APKs and requests an in-place
+update for changed APKs. Without it the APK and app data disappear on close.
 Use the provided demo only. The guest is unsuitable for untrusted code.
 
 ### Short development cycle

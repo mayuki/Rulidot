@@ -5,13 +5,15 @@ using Rulidot.Networking;
 
 namespace Rulidot.Samples.Android;
 
-/// <summary>One disposable guest. Networking is opt-in. Only control messages cross the command pipes.</summary>
+/// <summary>One guest. Networking and persistent storage are opt-in.</summary>
 internal sealed class AndroidSession
 {
     public const int Width = 720, Height = 1280;
     private readonly Channel<string> _commands = Channel.CreateBounded<string>(128);
 
     public bool NetworkEnabled { get; } = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_NETWORK") == "1";
+    private readonly string? _data = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DATA");
+    public bool Persistent => !string.IsNullOrEmpty(_data);
     public event Action<string>? Log;
     public event Action<string>? Selection;
     public bool HasText { get; private set; }
@@ -37,6 +39,22 @@ internal sealed class AndroidSession
         Log?.Invoke(line);
     }
 
+    private FileStream LockData()
+    {
+        var directory = Path.GetDirectoryName(Path.GetFullPath(_data!))!;
+        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(directory);
+        else Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            // Hold the lock across image creation, guest sync and disk disposal.
+            return new FileStream(_data + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException e)
+        {
+            throw new IOException($"Cannot lock Android user data. Is another VM using {_data}?", e);
+        }
+    }
+
     public async Task RunAsync(Func<ShmExport, Task> present, CancellationToken stop)
     {
         var sdk = DirectoryFrom("RULIDOT_ANDROID_IMAGE_DIR");
@@ -45,12 +63,15 @@ internal sealed class AndroidSession
         using var session = CancellationTokenSource.CreateLinkedTokenSource(stop);
         session.CancelAfter(TimeSpan.FromMinutes(8));
         var token = session.Token;
+        using var dataLock = Persistent ? LockData() : null;
+        if (Persistent) Report($"Android user data: {_data}");
         using var network = NetworkEnabled ? new NetStack(new NetStackOptions { Log = Report }) : null;
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions
         {
             MemoryMiB = 3072,
             CommandLine = "console=hvc0 rdinit=/init kw.root=base",
             DistroImage = Path.Combine(sdk, "system.img"),
+            DataDiskPath = Persistent ? _data : null,
             EnableShm = true,
             Network = network,
             Log = Report
@@ -72,14 +93,17 @@ internal sealed class AndroidSession
         else if (NetworkEnabled)
             args.Add(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_HTTPS") == "1" ? "--https" : "--network");
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_TIMING") == "stock") args.Add("--stock-timing");
+        if (Persistent) args.Add("--persist");
         await using var process = await machine.SpawnAsync("sh", args, cancellationToken: token);
 
         async Task ReadAsync(Stream pipe, bool display)
         {
             bool firstFrame = true;
+            bool mounted = false;
             using var reader = new StreamReader(pipe);
             while (await reader.ReadLineAsync(token) is { } line)
             {
+                if (line == "Android user data mounted") mounted = true;
                 const string selection = "RULIDOT_SELECTION ";
                 if (line.StartsWith(selection, StringComparison.Ordinal))
                 {
@@ -95,6 +119,8 @@ internal sealed class AndroidSession
                 {
                     if (firstFrame)
                     {
+                        if (Persistent && !mounted)
+                            throw new IOException("Android user data was not mounted. Run build.sh --scripts.");
                         session.CancelAfter(Timeout.InfiniteTimeSpan);
                         firstFrame = false;
                     }
@@ -140,6 +166,27 @@ internal sealed class AndroidSession
             _commands.Writer.TryComplete();
             try { await Task.WhenAll(output, errors, input); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            finally
+            {
+                if (Persistent) await SyncDataAsync(machine);
+            }
+        }
+    }
+
+    private async Task SyncDataAsync(LinuxMachine machine)
+    {
+        // Window cancellation stops the display pipes. Flush through
+        // a separate guest connection before stopping the kernel.
+        using var flush = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            var result = await machine.ExecuteAsync("/bin/busybox", ["sync"], cancellationToken: flush.Token);
+            if (result.ExitCode != 0) throw new IOException($"Android sync failed: {result.StandardError}");
+            Report("Android user data synced");
+        }
+        catch (OperationCanceledException ex)
+        {
+            throw new IOException("Timed out syncing Android user data.", ex);
         }
     }
 }
