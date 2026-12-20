@@ -2,8 +2,8 @@
 # Build an Android demo with a throwaway debug key.
 set -euo pipefail
 case "${1:-}" in
-    counter|https) app=$1 ;;
-    *) echo "Usage: $0 counter|https" >&2; exit 2 ;;
+    counter|https|webview) app=$1 ;;
+    *) echo "Usage: $0 counter|https|webview" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/$app"
 : "${ANDROID_HOME:?Set ANDROID_HOME to the SDK directory}"

@@ -121,6 +121,79 @@ public class AndroidLiveTests
             try
             {
                 const string defaultNetwork = "ConnectivityService default network=";
+                if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_WEBVIEW") == "1")
+                {
+                    const string home = "https://www.iana.org/help/example-domains";
+                    const string reserved = "https://www.iana.org/domains/reserved";
+                    bool ReadyPage(int from, string url, string title, bool back)
+                    {
+                        var failure = events.FirstOrDefault(s => s.StartsWith("RulidotWebView Failed "));
+                        Assert.True(failure == null, failure);
+                        var apk = events.FirstOrDefault(s => s.StartsWith("WebView APK PID="));
+                        if (apk == null) return false;
+                        var identity = apk["WebView APK ".Length..apk.IndexOf(" parent=", StringComparison.Ordinal)];
+                        return events.Skip(from).Contains($"RulidotWebView Ready {url} title={title} " +
+                            $"back={(back ? "true" : "false")} {identity}");
+                    }
+
+                    // Find the first blue link in Further Reading on the rendered
+                    // page. Its vertical position depends on text wrapping.
+                    unsafe int LinkY()
+                    {
+                        using var frame = window.CaptureRenderedFrame();
+                        Assert.NotNull(frame);
+                        using var locked = frame.Lock();
+                        var start = At(80, 640);
+                        var end = At(460, 1160);
+                        Assert.True(start.X >= 0 && start.Y >= 0 && end.X <= locked.Size.Width &&
+                            end.Y <= locked.Size.Height);
+                        for (int y = (int)start.Y; y < end.Y; y++)
+                        {
+                            var row = (uint*)((byte*)locked.Address + y * locked.RowBytes);
+                            int blue = 0;
+                            for (int x = (int)start.X; x < end.X; x++)
+                                if ((row[x] & 255) > 180 && (row[x] & 255) > ((row[x] >> 16) & 255) + 70)
+                                    blue++;
+                            if (blue > 12) return 640 + (y - (int)start.Y) * 2 + 6;
+                        }
+                        return -1;
+                    }
+                    // Web fonts can change the line breaks after the first paint.
+                    int linkY = -1;
+                    TimeSpan moved = default;
+                    bool LinkSettled()
+                    {
+                        int y = LinkY();
+                        if (y != linkY) { linkY = y; moved = clock.Elapsed; }
+                        return y > 0 && (clock.Elapsed - moved).TotalMilliseconds >= 400;
+                    }
+                    await Wait("webview", () => ReadyPage(0, home, "Example Domains", false) && LinkSettled(), 480);
+                    int beforeLink = events.Count;
+                    Click(200, linkY);
+                    await Wait("webview-linked", () => ReadyPage(beforeLink, reserved,
+                        "IANA-managed Reserved Domains", true), 35);
+                    Assert.Contains($"Android input 1 200 {linkY}", events);
+                    await Task.Delay(400, timeout.Token);
+                    await SwipeUp();
+                    await Task.Delay(1000, timeout.Token);
+                    await Wait("webview-scroll", () => events.Any(s =>
+                        s.StartsWith($"RulidotWebView Scrolled {reserved} y=")), 15);
+                    int beforeBack = events.Count;
+                    Click(360, 240, MouseButton.Right);
+                    await Wait("webview-back", () => ReadyPage(beforeBack, home, "Example Domains", false)
+                        && LinkY() > 0, 35);
+                    Assert.Contains("Android input KEY 4", events);
+                    int beforeReload = events.Count;
+                    Click(650, 80);
+                    await Wait("webview-reload", () => ReadyPage(beforeReload, home, "Example Domains", false)
+                        && LinkY() > 0, 35);
+                    Assert.Contains("Android input 1 650 80", events);
+                    Assert.Contains(events, s => System.Text.RegularExpressions.Regex.IsMatch(s,
+                        @"^Android NAT DNS=[1-9][0-9]* TCP=[1-9][0-9]*$"));
+                    Assert.Contains(events, s => s.Contains("Current WebView package (name, version): (com.android.webview,"));
+                    Assert.Contains(events, s => s.Contains("com.android.webview:sandboxed_process"));
+                    return;
+                }
                 if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_HTTPS") == "1")
                 {
                     // Require two successful downloads by the installed process,

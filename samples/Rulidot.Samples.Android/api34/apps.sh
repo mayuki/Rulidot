@@ -2,6 +2,11 @@
 prepare_apps() {
     # /data is a new tmpfs. The primary user's CE tree lives at /data/data.
     mkdir -p /data/user /data/misc/gatekeeper /data/misc/keystore /data/misc/vold/user_keys
+    if [ -n "$webview" ]; then
+        # Android's WebViewLoader creates the shared library RELRO as AID_SHARED_RELRO.
+        mkdir -m 771 /data/misc/shared_relro
+        chown 1037:1037 /data/misc/shared_relro
+    fi
     # vold creates the per-user directories here during the first unlock.
     mkdir -p /data/vendor_ce /data/vendor_de
     chmod 771 /data/vendor_ce /data/vendor_de

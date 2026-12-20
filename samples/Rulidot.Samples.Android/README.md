@@ -20,6 +20,10 @@ The live desktop starts offline by default. For [IPv4 and HTTPS](api34/README.md
 run `samples/Rulidot.Samples.Android/build.sh --https` once. Append `--network` to the live
 command for Launcher3 or `--https` to install the demo APK and fetch `https://example.com/`.
 
+To navigate a public site in [Android WebView](api34/README.md#webview), build with
+`samples/Rulidot.Samples.Android/build.sh --webview` and append `--webview` to the live
+command. This demo enables IPv4 and opens IANA's Example Domains page.
+
 Use only trusted test images. The guest runs with permissive SELinux and partial hardware
 services. Its data is discarded when the window closes.
 

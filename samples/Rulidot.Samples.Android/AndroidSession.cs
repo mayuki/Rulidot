@@ -62,7 +62,9 @@ internal sealed class AndroidSession
         var frame = await shm.CreateAsync("android.rgba", Width * Height * 4, cancellationToken: token);
         List<string> args = ["/demo/api34/guest.sh", "--live"];
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1") args.Add("--counter");
-        if (NetworkEnabled)
+        if (NetworkEnabled && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_WEBVIEW") == "1")
+            args.Add("--webview");
+        else if (NetworkEnabled)
             args.Add(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_HTTPS") == "1" ? "--https" : "--network");
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_TIMING") == "stock") args.Add("--stock-timing");
         await using var process = await machine.SpawnAsync("sh", args, cancellationToken: token);
@@ -87,7 +89,8 @@ internal sealed class AndroidSession
                 else
                 {
                     Report(line);
-                    if (network != null && line.StartsWith("RulidotHttps ", StringComparison.Ordinal))
+                    if (network != null && (line.StartsWith("RulidotHttps ", StringComparison.Ordinal) ||
+                        line.StartsWith("RulidotWebView ", StringComparison.Ordinal)))
                     {
                         var stats = network.Statistics;
                         Report($"Android NAT DNS={stats.DnsQueries} TCP={stats.TcpOpened}");

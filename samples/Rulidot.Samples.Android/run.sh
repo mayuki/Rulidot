@@ -11,7 +11,7 @@ guest=/demo/guest.sh
 if [[ ${1:-} == --api34 ]]; then
     shift
     api=34
-    unset RULIDOT_ANDROID_COUNTER RULIDOT_ANDROID_NETWORK RULIDOT_ANDROID_HTTPS
+    unset RULIDOT_ANDROID_COUNTER RULIDOT_ANDROID_NETWORK RULIDOT_ANDROID_HTTPS RULIDOT_ANDROID_WEBVIEW
     guest=/demo/api34/guest.sh
     if [[ -z ${RULIDOT_ANDROID_IMAGE_DIR:-} && -f "$out/arm64-v8a/system.img" ]]; then
         export RULIDOT_ANDROID_IMAGE_DIR="$out/arm64-v8a"
@@ -30,15 +30,18 @@ if [[ ${1:-} == --api34 ]]; then
         if [[ $# == 2 && $2 == --counter ]]; then
             export RULIDOT_ANDROID_COUNTER=1
             required+=("$out/demo/api34/counter.apk")
-        elif [[ $# == 2 && ( $2 == --network || $2 == --https ) ]]; then
+        elif [[ $# == 2 && ( $2 == --network || $2 == --https || $2 == --webview ) ]]; then
             export RULIDOT_ANDROID_NETWORK=1
             required+=("$out/demo/api34"/{dnsproxy,ipv4.so,ethernet.dex})
             if [[ $2 == --https ]]; then
                 export RULIDOT_ANDROID_HTTPS=1
                 required+=("$out/demo/api34/https.apk")
+            elif [[ $2 == --webview ]]; then
+                export RULIDOT_ANDROID_WEBVIEW=1
+                required+=("$out/demo/api34/webview.apk")
             fi
         elif [[ $# != 1 ]]; then
-            echo "Usage: $0 --api34 $1 [--counter|--network|--https]" >&2
+            echo "Usage: $0 --api34 $1 [--counter|--network|--https|--webview]" >&2
             exit 2
         fi
     fi
@@ -158,5 +161,5 @@ case "${1:-}" in
             --mount-ro "$RULIDOT_ANDROID_IMAGE_DIR" /images --mount-ro "$out/demo" /demo \
             --run-root "unshare -m sh $guest"
         ;;
-    *) echo "Usage: $0 [--api34] [--test|--binder|--zygote|--system-server|--framework|--offline|--apps|--settings|--boot|--boot-trace|--live [--counter|--network|--https]|--live-test [--counter|--network|--https]]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--api34] [--test|--binder|--zygote|--system-server|--framework|--offline|--apps|--settings|--boot|--boot-trace|--live [--counter|--network|--https|--webview]|--live-test [--counter|--network|--https|--webview]]" >&2; exit 2 ;;
 esac

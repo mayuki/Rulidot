@@ -173,6 +173,10 @@ check_boot() {
         if [ -n "$network" ]; then start_ethernet; fi
         if [ -n "$counter" ]; then start_apk counter Counter; fi
         if [ -n "$https" ]; then start_apk https HTTPS; fi
+        if [ -n "$webview" ]; then
+            "$dumpsys" webviewupdate
+            start_apk webview WebView
+        fi
         /system/bin/app_process64 -Xnorelocate $art_options /system/bin LiveDisplay
         kill "$watcher" 2>/dev/null || true
         return
@@ -242,6 +246,10 @@ start_apk() {
         grep -F 'topResumedActivity=' /data/activities | grep -Fq "$component" &&
         grep -F 'ActivityTaskManager Displayed ' /data/boot-events | grep -Fq "$component"; do
         kill -0 "$server"
+        if [ "$1" = webview ] && grep -Fq "Process: $package," /data/boot-events; then
+            tail -40 /data/boot-events >&2
+            return 1
+        fi
         sleep 1
     done
     pid=$(/system/bin/pidof "$package")
@@ -250,7 +258,7 @@ start_apk() {
     grep -Eq "^Uid:[[:space:]]+$uid[[:space:]]+$uid[[:space:]]" "/proc/$pid/status"
     grep -Eq "^PPid:[[:space:]]+$zygote$" "/proc/$pid/status"
     echo "$2 APK PID=$pid UID=$uid parent=$zygote"
-    if [ "$1" = https ]; then
+    if [ "$1" = https ] || [ "$1" = webview ]; then
         grep -E '^Groups:.*[[:space:]]3003([[:space:]]|$)' "/proc/$pid/status"
     fi
 }

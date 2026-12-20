@@ -12,7 +12,7 @@
 
 static int interesting(const char *tag, const char *msg)
 {
-    if (!strcmp(tag, "RulidotHttps")) return 1;
+    if (!strcmp(tag, "RulidotHttps") || !strcmp(tag, "RulidotWebView")) return 1;
     if (!strcmp(tag, "SystemServerTiming"))
         return (!strncmp(msg, "OnBootPhase_", 12) && !strchr(msg + 12, '_')) ||
                !strncmp(msg, "startHomeOnAllDisplays", 22) ||

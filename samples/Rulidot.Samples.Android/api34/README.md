@@ -87,6 +87,8 @@ demo=samples/Rulidot.Samples.Android/run.sh
 | `--live --network` | Start Launcher3 with the VM's Ethernet link as Android's default IPv4 network. |
 | `--live --https` | Install a signed APK, query ConnectivityManager and fetch a public page over HTTPS. |
 | `--live-test --https` | Check Android network validation, callbacks and two HTTPS requests from the installed app. |
+| `--live --webview` | Install the WebView APK and open IANA's Example Domains page over HTTPS. |
+| `--live-test --webview` | Tap a link, scroll the linked page, go back and reload the original page. |
 | `--test` | Headless Avalonia checks the reported API, title, size, day pixel, click, night pixel and clean exit. Frames are in `artifacts/android/screenshots/`. |
 | Interactive | The Android Canvas draws a landscape, text and framework icon. Click the switch to alternate between day and night. |
 
@@ -217,7 +219,7 @@ the [API 34 System API stubs](https://android.googlesource.com/platform/prebuilt
 It checks the SHA-256 and caches the file in `artifacts/android/framework-connectivity.jar`.
 Only the privileged Ethernet helper compiles against these stubs. The APK uses public APIs.
 
-Run the build once, then choose one of the launch commands. Both network modes let Android's
+Run the build once, then choose one of the launch commands. Network modes let Android's
 NetworkMonitor perform its normal Internet checks, including HTTP and HTTPS probes to Google.
 The HTTPS demo also contacts example.com on startup and whenever you tap **Request again**.
 
@@ -255,11 +257,42 @@ the asynchronous `resnsend` queries from NetworkMonitor on `/dev/socket/dnsproxy
 The prebuilt kernel lacks IPv6. When a dual-stack socket fails with `EAFNOSUPPORT`,
 the [library loaded into Zygote](ipv4.c) retries TCP and UDP socket creation with IPv4.
 
-**Use trusted test code only.** Both flags enable outbound networking for the whole guest,
+**Use trusted test code only.** Network modes enable outbound networking for the whole guest,
 which may reach services on the host's LAN. The gateway's host-loopback alias stays off.
 The guest still uses [partial netd and BPF implementations](#offline-test), permissive
 SELinux and no Android BPF firewall. The single IPv4 link lasts for the VM session.
 IPv6, Wi-Fi, network switching, private DNS and per-network routing are unsupported.
+
+### WebView
+
+Use the same guest and build tools as for [IPv4 and HTTPS](#ipv4-and-https). Build once
+and choose either the interactive desktop or the headless test.
+
+```bash
+sample=samples/Rulidot.Samples.Android
+"$sample/build.sh" --webview
+"$sample/run.sh" --api34 --live --webview
+"$sample/run.sh" --api34 --live-test --webview
+```
+
+This installs [a standalone APK](webview/WebViewActivity.java) with Android's package
+installer. The SDK image supplies the WebView provider and a separate renderer process.
+The app loads [Example Domains](https://www.iana.org/help/example-domains) directly in
+`android.webkit.WebView`. Click **IANA-managed Reserved Domains** under **Further Reading**,
+then drag upward to scroll the [linked page](https://www.iana.org/domains/reserved).
+Use **Back**, Escape or a right-click to return, and **Reload** to refresh the page.
+
+The test checks the provider, renderer, app PID and UID, and WebView's visual state
+callbacks with the expected URL, title and history state. It locates the blue link on
+the rendered page and uses Avalonia pointer events for navigation and scrolling. It
+saves the five stages as `webview*.png` in the reported capture directory. The test
+depends on the external site's availability, layout and link text.
+
+This demo limits page navigation to HTTPS on `www.iana.org`. JavaScript, local file
+and content access are disabled. The APK uses software drawing because the guest's
+accelerated path rendered an incomplete SVG logo on the tested image. The pinned SDK
+ships an older WebView (113.0.5672.136). Use the disposable guest for this test only.
+Do not enter credentials or personal information.
 
 ### Install a test APK
 

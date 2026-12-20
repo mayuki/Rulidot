@@ -18,15 +18,17 @@ chmod +x /data/properties
 manager=
 counter=
 https=
+webview=
 network=
 if [ "${1:-}" = --live ]; then
     case "${2:-}" in
         --counter) counter=1 ;;
         --https) network=1; https=1 ;;
+        --webview) network=1; webview=1 ;;
         --network) network=1 ;;
     esac
 fi
-export counter https network
+export counter https webview network
 props=
 services=
 cleanup() {
