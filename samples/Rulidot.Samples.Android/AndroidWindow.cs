@@ -104,6 +104,7 @@ internal sealed class AndroidWindow : Window
                 "Waiting for Android boot completion" => "Starting system apps",
                 "Waiting for Android user 0 to unlock" => "Unlocking user 0",
                 "Waiting for Launcher3" => "Opening the home screen",
+                "Installing HTTPS into user 0" => "Installing HTTPS demo",
                 "Installing Counter into user 0" => "Installing Counter",
                 "Rulidot display connected" => "Waiting for the first frame",
                 _ => null
@@ -200,7 +201,7 @@ internal sealed class AndroidWindow : Window
         {
             _loading.IsVisible = false;
             _navigation.IsEnabled = true;
-            _label.Text = "Offline";
+            _label.Text = _session.NetworkEnabled ? "IPv4" : "Offline";
             ScreenImage.Focus();
             if (ScreenImage.Benchmark != null) RunBenchmark();
         }

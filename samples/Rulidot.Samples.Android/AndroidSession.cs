@@ -1,15 +1,17 @@
 using System.Text;
 using System.Threading.Channels;
 using Rulidot.Devices;
+using Rulidot.Networking;
 
 namespace Rulidot.Samples.Android;
 
-/// <summary>One disposable offline guest. Only control messages cross the command pipes.</summary>
+/// <summary>One disposable guest. Networking is opt-in. Only control messages cross the command pipes.</summary>
 internal sealed class AndroidSession
 {
     public const int Width = 720, Height = 1280;
     private readonly Channel<string> _commands = Channel.CreateBounded<string>(128);
 
+    public bool NetworkEnabled { get; } = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_NETWORK") == "1";
     public event Action<string>? Log;
 
     // A full queue must never silently drop a touch release. Cancel a wedged
@@ -40,13 +42,14 @@ internal sealed class AndroidSession
         using var session = CancellationTokenSource.CreateLinkedTokenSource(stop);
         session.CancelAfter(TimeSpan.FromMinutes(8));
         var token = session.Token;
+        using var network = NetworkEnabled ? new NetStack(new NetStackOptions { Log = Report }) : null;
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions
         {
             MemoryMiB = 3072,
             CommandLine = "console=hvc0 rdinit=/init kw.root=base",
             DistroImage = Path.Combine(sdk, "system.img"),
             EnableShm = true,
-            Network = null,
+            Network = network,
             Log = Report
         });
         await machine.StartAsync(token);
@@ -59,6 +62,8 @@ internal sealed class AndroidSession
         var frame = await shm.CreateAsync("android.rgba", Width * Height * 4, cancellationToken: token);
         List<string> args = ["/demo/api34/guest.sh", "--live"];
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1") args.Add("--counter");
+        if (NetworkEnabled)
+            args.Add(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_HTTPS") == "1" ? "--https" : "--network");
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_TIMING") == "stock") args.Add("--stock-timing");
         await using var process = await machine.SpawnAsync("sh", args, cancellationToken: token);
 
@@ -82,6 +87,11 @@ internal sealed class AndroidSession
                 else
                 {
                     Report(line);
+                    if (network != null && line.StartsWith("RulidotHttps ", StringComparison.Ordinal))
+                    {
+                        var stats = network.Statistics;
+                        Report($"Android NAT DNS={stats.DnsQueries} TCP={stats.TcpOpened}");
+                    }
                     if (line.StartsWith("AndroidRuntime *** FATAL EXCEPTION IN SYSTEM PROCESS:", StringComparison.Ordinal))
                         throw new IOException("Android system_server stopped. See the guest log for details.");
                 }

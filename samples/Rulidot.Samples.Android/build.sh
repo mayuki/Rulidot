@@ -3,6 +3,20 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 out=../../artifacts/android
+# These DSOs resolve their imports against the image's bionic. Zig provides
+# arm64 Linux headers only. The standalone helpers use static musl.
+build_library() {
+    local name=${1##*/}
+    zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector -c "$1.c" -o "$out/$name.o"
+    zig cc -target aarch64-linux-musl -nostdlib -shared -Wl,--hash-style=both \
+        "$out/$name.o" -o "$out/demo/$1.so"
+}
+build_helpers() {
+    local name
+    for name in "$@"; do
+        zig cc -target aarch64-linux-musl -Os -static -s "api34/$name.c" -o "$out/demo/api34/$name"
+    done
+}
 copy_scripts() {
     mkdir -p "$out/demo/api34"
     cp guest.sh binder-test.sh "$out/demo/"
@@ -10,9 +24,14 @@ copy_scripts() {
 }
 case "${1:-}" in
     --scripts) copy_scripts; exit 0 ;;
-    --counter) exec bash api34/counter/build.sh ;;
+    --counter) exec bash api34/build-apk.sh counter ;;
+    --https)
+        copy_scripts
+        build_library api34/ipv4
+        build_helpers bootlog dnsproxy
+        exec bash api34/build-apk.sh https ;;
     ""|--dex) ;;
-    *) echo "Usage: $0 [--scripts|--dex|--counter]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--scripts|--dex|--counter|--https]" >&2; exit 2 ;;
 esac
 
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}"
@@ -28,20 +47,11 @@ java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -source 8 -target 
 
 if [[ ${1:-} == --dex ]]; then exit 0; fi
 
-# These DSOs resolve their imports against the image's bionic. Zig provides
-# arm64 Linux headers only. The standalone helpers use static musl.
-build_library() {
-    local name=${1##*/}
-    zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector -c "$1.c" -o "$out/$name.o"
-    zig cc -target aarch64-linux-musl -nostdlib -shared -Wl,--hash-style=both \
-        "$out/$name.o" -o "$out/demo/$1.so"
-}
 mkdir -p "$out/demo/api34"
 build_library bridge
 build_library api34/manager
-for name in properties zygote bootlog binder-context; do
-    zig cc -target aarch64-linux-musl -Os -static -s "api34/$name.c" -o "$out/demo/api34/$name"
-done
+build_library api34/ipv4
+build_helpers properties zygote bootlog dnsproxy binder-context
 # The JNI declarations come from the Linux JDK. Use a direct dependency on
 # libc.so for the APEX linker namespace. The guest resolves it to bionic.
 jdk=${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")}

@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TieredPGO>false</TieredPGO>
-    <Description>Avalonia display and input for the offline Android 14 guest.</Description>
+    <Description>Avalonia display and input for the disposable Android 14 guest.</Description>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Rulidot/Rulidot.csproj" />

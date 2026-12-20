@@ -170,7 +170,8 @@ check_boot() {
         test -f /dev/shm/android.rgba
         tail -n +1 -f /data/boot-events &
         watcher=$!
-        if [ -n "$counter" ]; then start_counter; fi
+        if [ -n "$counter" ]; then start_apk counter Counter; fi
+        if [ -n "$https" ]; then start_apk https HTTPS; fi
         /system/bin/app_process64 -Xnorelocate $art_options /system/bin LiveDisplay
         kill "$watcher" 2>/dev/null || true
         return
@@ -207,13 +208,13 @@ check_tap() {
 }
 
 # Signed sample APK installed into the disposable guest after user unlock.
-start_counter() {
-    echo "Installing Counter into user 0"
-    apk=/demo/api34/counter.apk
+start_apk() {
+    echo "Installing $2 into user 0"
+    apk="/demo/api34/$1.apk"
     /system/bin/restorecon /data/app
     /system/bin/cmd package install --user 0 -S "$(wc -c <"$apk")" <"$apk"
-    package=org.rulidot.counter
-    component=$package/.CounterActivity
+    package=org.rulidot.$1
+    component=$package/.${2}Activity
     /system/bin/cmd package path "$package" | grep -F 'package:/data/app/'
     /system/bin/cmd activity start-activity --user 0 -n "$component"
     until "$dumpsys" activity activities >/data/activities &&
@@ -223,9 +224,12 @@ start_counter() {
         sleep 1
     done
     pid=$(/system/bin/pidof "$package")
-    uid=$(/system/bin/cmd package list packages -U "$package" | sed -n 's/^package:org[.]rulidot[.]counter uid://p')
+    uid=$(/system/bin/cmd package list packages -U "$package" | grep -F "package:$package uid:" | sed 's/.*uid://')
     test "$uid" -ge 10000 && test "$uid" -lt 20000 || return 1
     grep -Eq "^Uid:[[:space:]]+$uid[[:space:]]+$uid[[:space:]]" "/proc/$pid/status"
     grep -Eq "^PPid:[[:space:]]+$zygote$" "/proc/$pid/status"
-    echo "Counter APK PID=$pid UID=$uid parent=$zygote"
+    echo "$2 APK PID=$pid UID=$uid parent=$zygote"
+    if [ "$1" = https ]; then
+        grep -E '^Groups:.*[[:space:]]3003([[:space:]]|$)' "/proc/$pid/status"
+    fi
 }

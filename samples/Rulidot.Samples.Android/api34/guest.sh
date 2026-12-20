@@ -17,8 +17,16 @@ cp /demo/classes.dex /demo/api34/properties /data/
 chmod +x /data/properties
 manager=
 counter=
-if [ "${1:-}" = --live ] && [ "${2:-}" = --counter ]; then counter=1; fi
-export counter
+https=
+network=
+if [ "${1:-}" = --live ]; then
+    case "${2:-}" in
+        --counter) counter=1 ;;
+        --https) network=1; https=1 ;;
+        --network) network=1 ;;
+    esac
+fi
+export counter https
 props=
 services=
 cleanup() {
@@ -228,6 +236,19 @@ elif [ -n "$probe" ]; then
         fi
         if [ -n "$apps" ]; then . /demo/api34/apps.sh; fi
         start_services
+        if [ -n "$network" ]; then
+            /bin/busybox ip addr show dev eth0
+            /bin/busybox ip route
+            cat /etc/resolv.conf
+            cp /demo/api34/dnsproxy /data/
+            chmod 755 /data/dnsproxy
+            start /data/dnsproxy
+            resolver=$!
+            until [ -S /dev/socket/dnsproxyd ]; do
+                kill -0 "$resolver"
+                sleep 0.05
+            done
+        fi
         if [ -n "$apps" ]; then start_apps_support; fi
         if [ -n "$offline" ]; then start_offline; fi
         export framework offline apps trace settings
@@ -239,6 +260,11 @@ elif [ -n "$probe" ]; then
             # The base VM shell normally starts in /root.
             cd /
             # The desktop bounds startup and owns the lifetime of the VM.
+            if [ -n "$network" ]; then
+                cp /demo/api34/ipv4.so /data/
+                chmod 755 /data/ipv4.so
+                export LD_PRELOAD=/data/ipv4.so
+            fi
             if ! /data/zygote --apps; then
                 tail -40 /data/boot-events >&2
                 exit 1

@@ -42,7 +42,7 @@ public class AndroidLiveTests
                     "Android 14 (API 34) servicemanager ready" or "Waiting for platform_compat" or
                     "Waiting for Android boot completion" or "Waiting for Android user 0 to unlock" or
                     "Android reported sys.boot_completed=1, user 0 unlocked" or "Waiting for Launcher3" or
-                    "Installing Counter into user 0" or "Rulidot display connected" ||
+                    "Installing Counter into user 0" or "Installing HTTPS into user 0" or "Rulidot display connected" ||
                     line.StartsWith("Android input ", StringComparison.Ordinal))
                     Console.WriteLine($"Live event at {clock.Elapsed.TotalSeconds:F3}s: {line}");
             };
@@ -120,6 +120,31 @@ public class AndroidLiveTests
             }
             try
             {
+                if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_HTTPS") == "1")
+                {
+                    // Require two successful downloads by the installed process,
+                    // with a real pointer click on the rendered retry button.
+                    bool Downloaded(int count)
+                    {
+                        var failure = events.FirstOrDefault(s => s.StartsWith("RulidotHttps Failed "));
+                        Assert.True(failure == null, failure);
+                        var apk = events.FirstOrDefault(s => s.StartsWith("HTTPS APK PID="));
+                        if (apk == null) return false;
+                        var identity = apk["HTTPS APK ".Length..apk.IndexOf(" parent=", StringComparison.Ordinal)];
+                        return events.Count(s => s.StartsWith("RulidotHttps OK HTTP 200 bytes=") &&
+                            s.Contains(" cipher=TLS_") && s.Contains(" peer=") && s.EndsWith(identity)) >= count &&
+                            Pixel(180, 1150) == 0x7de8c3;
+                    }
+                    await Wait("https", () => Downloaded(1), 480);
+                    Click(360, 1150);
+                    await Wait("https-again", () => Downloaded(2), 45);
+                    Assert.Contains("Android input 0 360 1150", events);
+                    Assert.Contains("Android input 1 360 1150", events);
+                    Assert.Contains(events, s => s.StartsWith("RulidotHttps DNS "));
+                    Assert.Contains(events, s => System.Text.RegularExpressions.Regex.IsMatch(s,
+                        @"^Android NAT DNS=[1-9][0-9]* TCP=[1-9][0-9]*$"));
+                    return;
+                }
                 if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1")
                 {
                     // Require both the app UID check in the guest and a
