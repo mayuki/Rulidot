@@ -60,6 +60,13 @@ service.sf.prime_shader_cache=0
 ro.boot.qemu.vsync=10
 ro.opengles.version=196608
 PROPS
+    # On the 30 Hz placeholder display the default app and compositor
+    # callbacks nearly coincide. Give a UI update a chance to reach the
+    # current composition instead of waiting another 33 ms.
+    if [ "$trace" = --live ] && [ "${2:-}" != --stock-timing ] && [ "${3:-}" != --stock-timing ]; then
+        echo ro.surface_flinger.vsync_event_phase_offset_ns=1000000
+        echo ro.surface_flinger.vsync_sf_event_phase_offset_ns=9000000
+    fi
 }
 
 # Track guest daemons for cleanup.

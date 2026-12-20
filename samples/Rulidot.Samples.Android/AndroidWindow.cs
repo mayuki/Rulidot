@@ -1,10 +1,10 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
-using Avalonia.Platform;
 using Avalonia.Threading;
 using Rulidot.Devices;
 
@@ -28,14 +28,12 @@ internal sealed class AndroidWindow : Window
     private readonly Grid _navigation = new() { ColumnDefinitions = new("*,*,*"), IsEnabled = false };
     private readonly AndroidSession _session = new();
     private readonly CancellationTokenSource _stop = new();
-    private readonly WriteableBitmap _bitmap = new(new PixelSize(AndroidSession.Width, AndroidSession.Height),
-        new Vector(96, 96), PixelFormat.Rgba8888, AlphaFormat.Opaque);
     private IPointer? _pointer;
     private PixelPoint _last;
     private long _lastMove;
     private bool _closing;
 
-    internal Image ScreenImage { get; } = new() { Stretch = Stretch.Uniform, Focusable = true };
+    internal AndroidScreen ScreenImage { get; } = new() { Focusable = true };
     internal int Frames { get; private set; }
     internal Task Completion { get; private set; } = Task.CompletedTask;
     internal Exception? Failure { get; private set; }
@@ -43,6 +41,10 @@ internal sealed class AndroidWindow : Window
 
     public AndroidWindow()
     {
+        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime &&
+            Environment.GetEnvironmentVariable("RULIDOT_ANDROID_BENCHMARK") == "1" &&
+            Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1")
+            ScreenImage.Benchmark = new();
         Title = "Android 14 · Rulidot";
         Width = 360;
         Height = 736;
@@ -121,7 +123,7 @@ internal sealed class AndroidWindow : Window
         };
         Closed += (_, _) =>
         {
-            _bitmap.Dispose();
+            ScreenImage.Dispose();
             _stop.Dispose();
         };
     }
@@ -160,6 +162,11 @@ internal sealed class AndroidWindow : Window
         {
             Failure = ex;
             Console.Error.WriteLine(ex);
+            if (ScreenImage.Benchmark != null && Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+            {
+                desktop.Shutdown(1);
+                return;
+            }
             _status.Text = ex is OperationCanceledException ? "Android startup timed out" : ex.Message;
             _progress.IsVisible = false;
             _loading.IsVisible = true;
@@ -168,27 +175,35 @@ internal sealed class AndroidWindow : Window
         }
     }
 
+    private async void RunBenchmark()
+    {
+        try { await ScreenImage.Benchmark!.RunAsync(_session, _stop.Token); }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested) { return; }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex);
+            if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+                desktop.Shutdown(1);
+            return;
+        }
+        Close();
+    }
+
     private async Task PresentAsync(ShmExport frame) =>
         await Dispatcher.UIThread.InvokeAsync(() => Present(frame));
 
-    private unsafe void Present(ShmExport frame)
+    private void Present(ShmExport frame)
     {
         if (_closing) return;
-        using (var pixels = _bitmap.Lock())
-        {
-            const int row = AndroidSession.Width * 4;
-            if (pixels.RowBytes != row) throw new InvalidOperationException("Unexpected display stride");
-            frame.Read(0, new Span<byte>((void*)pixels.Address, row * AndroidSession.Height));
-        }
+        ScreenImage.Present(frame);
         if (Frames++ == 0)
         {
-            ScreenImage.Source = _bitmap;
             _loading.IsVisible = false;
             _navigation.IsEnabled = true;
             _label.Text = "Offline";
             ScreenImage.Focus();
+            if (ScreenImage.Benchmark != null) RunBenchmark();
         }
-        ScreenImage.InvalidateVisual();
     }
 
     // The Android display is fixed in portrait. Keep the aspect ratio on

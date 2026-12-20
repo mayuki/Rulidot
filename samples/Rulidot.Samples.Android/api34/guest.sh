@@ -152,7 +152,7 @@ fi
         sed -n 's/^ro.product.product[.]/ro.product./p' /product/etc/build.prop
         echo dalvik.vm.heapsize=256m
         echo ro.property_service.version=2
-        if [ -n "$framework" ]; then graphics_properties; fi
+        if [ -n "$framework" ]; then graphics_properties "$@"; fi
         if [ -n "$offline" ]; then echo ro.hardware.audio.primary=default; fi
         if [ -n "$apps" ]; then
             # The SDK KeyMint HAL waits for this property even when empty.

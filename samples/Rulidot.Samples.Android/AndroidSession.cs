@@ -57,9 +57,9 @@ internal sealed class AndroidSession
         // directory is writable, and the Android SDK disk is read-only.
         var shm = machine.Shm ?? throw new InvalidOperationException("Missing kwshm device");
         var frame = await shm.CreateAsync("android.rgba", Width * Height * 4, cancellationToken: token);
-        string[] args = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1"
-            ? ["/demo/api34/guest.sh", "--live", "--counter"]
-            : ["/demo/api34/guest.sh", "--live"];
+        List<string> args = ["/demo/api34/guest.sh", "--live"];
+        if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1") args.Add("--counter");
+        if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_TIMING") == "stock") args.Add("--stock-timing");
         await using var process = await machine.SpawnAsync("sh", args, cancellationToken: token);
 
         async Task ReadAsync(Stream pipe, bool display)

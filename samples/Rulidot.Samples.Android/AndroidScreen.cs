@@ -1,0 +1,99 @@
+using System.Runtime.InteropServices;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using Avalonia.Rendering.SceneGraph;
+using Avalonia.Skia;
+using Rulidot.Devices;
+using SkiaSharp;
+
+namespace Rulidot.Samples.Android;
+
+internal sealed class AndroidScreen : Control, IDisposable
+{
+    private static readonly PixelSize Pixels = new(AndroidSession.Width, AndroidSession.Height);
+    private readonly WriteableBitmap _bitmap = new(Pixels, new Vector(96, 96), PixelFormat.Rgba8888, AlphaFormat.Opaque);
+    private MetalDisplay? _metal;
+    private volatile bool _enableMetal;
+    private bool _ready, _identified;
+    private int _sharedFrames, _bitmapFrames;
+    internal DisplayBenchmark? Benchmark { get; set; }
+
+    public unsafe void Present(ShmExport frame)
+    {
+        Benchmark?.Receiving(frame);
+        if (_enableMetal)
+        {
+            _enableMetal = false;
+            _metal = MetalDisplay.Create(Pixels);
+            Console.WriteLine(_metal == null ? "Metal shared textures unavailable" : "Using shared Metal textures");
+        }
+
+        var destination = _metal == null ? default : _metal.BeginFrame();
+        if (!destination.IsEmpty)
+        {
+            frame.Read(0, destination);
+            _sharedFrames++;
+        }
+        else
+        {
+            // Also used while the render thread identifies its backend, or
+            // if it has not finished with any of the shared textures yet.
+            using var pixels = _bitmap.Lock();
+            const int row = AndroidSession.Width * 4;
+            if (pixels.RowBytes != row) throw new InvalidOperationException("Unexpected display stride");
+            frame.Read(0, new Span<byte>((void*)pixels.Address, row * AndroidSession.Height));
+            _bitmapFrames++;
+        }
+        Benchmark?.Copied();
+        _ready = true;
+        InvalidateVisual();
+    }
+
+    public override void Render(DrawingContext context)
+    {
+        if (!_ready) return;
+        var target = new Rect(Bounds.Size).CenterRect(new Rect(Stretch.Uniform.CalculateSize(Bounds.Size, _bitmap.Size)));
+        var markers = Benchmark?.Markers();
+        if (markers != null) context.Custom(new Marker(target, null, markers.Value.Before));
+        if (_metal?.CreateDraw(target) is { } draw)
+            context.Custom(draw);
+        else
+            context.DrawImage(_bitmap, target);
+        if (!_identified || markers != null)
+            context.Custom(new Marker(target, _identified ? null : this, markers?.After));
+        _identified = true;
+    }
+
+    private sealed class Marker(Rect bounds, AndroidScreen? screen, Action? painted) : ICustomDrawOperation
+    {
+        public Rect Bounds => bounds;
+        public bool HitTest(Point p) => bounds.Contains(p);
+        public bool Equals(ICustomDrawOperation? other) => ReferenceEquals(this, other);
+        public void Dispose() { }
+        public void Render(ImmediateDrawingContext context)
+        {
+            if (screen != null)
+            {
+                using var lease = context.TryGetFeature<ISkiaSharpApiLeaseFeature>()?.Lease();
+                var backend = lease?.GrContext?.Backend;
+                Console.WriteLine($"Android desktop renderer: {backend?.ToString() ?? "software"}");
+                if (backend == GRBackend.Metal && OperatingSystem.IsMacOS() &&
+                    RuntimeInformation.ProcessArchitecture == Architecture.Arm64 &&
+                    Environment.GetEnvironmentVariable("RULIDOT_ANDROID_RENDERER") != "bitmap")
+                    screen._enableMetal = true;
+            }
+            painted?.Invoke();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Benchmark != null)
+            Console.WriteLine($"Display frames: shared={_sharedFrames} bitmap={_bitmapFrames}");
+        _metal?.Dispose();
+        _bitmap.Dispose();
+    }
+}

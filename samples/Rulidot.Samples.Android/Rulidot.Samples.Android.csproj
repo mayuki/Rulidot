@@ -8,6 +8,7 @@
     <ProjectReference Include="../../src/Rulidot/Rulidot.csproj" />
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Avalonia.Skia" />
     <PackageReference Include="Avalonia.Fonts.Inter" />
     <PackageReference Include="Avalonia.Themes.Fluent" />
     <InternalsVisibleTo Include="Rulidot.Desktop.Avalonia.Test" />

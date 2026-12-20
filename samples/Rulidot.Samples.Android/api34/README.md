@@ -104,7 +104,8 @@ On Apple silicon, `run.sh --api34` uses the signed .NET apphost and defaults to
 `Hypervisor.framework`. Use `RULIDOT_HYPERVISOR=required` to fail if unavailable,
 or `off` for software execution. When overriding `RULIDOT_KERNEL`, enable the
 hypervisor only if that kernel's CPU supports tagged addresses on this host.
-The guest still uses software rendering at 720 × 1280.
+The guest still uses software rendering at 720 × 1280. Apple silicon hosts
+can present the resulting frames with [shared Metal textures](#desktop-rendering-and-latency).
 
 For timing, compare `Live event` and `Live display` lines from fresh runs of the
 same test. They use one host stopwatch, starting before the window opens and
@@ -137,7 +138,7 @@ needed in the guest.
 [LiveDisplay.java](LiveDisplay.java) runs under Android's app_process. A non-secure SurfaceControl
 virtual display mirrors the default layer stack into an ImageReader. It copies the latest RGBA
 image to a single file in guest tmpfs, handling row padding. The [host](../AndroidSession.cs)
-pins that file with kwshm. A message on stdout tells Avalonia to update the bitmap, then
+pins that file with kwshm. A message on stdout tells Avalonia to copy the frame, then
 the host sends a credit on stdin so the guest can reuse the frame. This avoids launching
 screencap or encoding PNGs in the display loop. Input goes through InputManagerGlobal.
 The protocol uses private APIs of this exact SDK build. The Canvas demo still uses Wayland.
@@ -150,6 +151,56 @@ The SDK setup APK would normally do this. WindowManager ignores Home until that
 step. The guest starts without a lock screen and uses a 30-minute screen timeout.
 Press F2 to wake it after inactivity. Window animations are disabled to reduce
 the work on the software CPU. These settings are lost at shutdown.
+
+### Desktop rendering and latency
+
+The SDK's [placeholder display](https://android.googlesource.com/device/generic/goldfish-opengl/+/refs/heads/android14-release/system/hwc3/DisplayFinder.cpp)
+in `gem5` / `noop` mode runs at 30 Hz. Changing `ro.boot.qemu.vsync` has no
+effect on this display. In live mode the guest now schedules the application
+and SurfaceFlinger callbacks at 1 and 9 ms into the cycle. This gives the app
+8 ms to supply a new buffer before composition. If the guest misses that
+window it can still wait an extra cycle. Set `RULIDOT_ANDROID_TIMING=stock`
+to compare with the original schedule. Refresh an older guest bundle with
+`samples/Rulidot.Samples.Android/build.sh --scripts`.
+
+[Avalonia](https://docs.avaloniaui.net/docs/platform-specific-guides/macos)
+already prefers Metal on macOS. On Apple silicon the first desktop frame
+identifies the active backend. When it is Metal, [AndroidScreen](../AndroidScreen.cs)
+copies the next guest frames directly into a pool of three shared Metal buffers.
+Each [linear texture](https://developer.apple.com/documentation/metal/mtlbuffer/maketexture(descriptor:offset:bytesperrow:))
+uses the corresponding buffer's storage. Skia samples it during presentation.
+The pool waits for both the scene and Skia to release a frame before reusing
+it. If all buffers are busy or texture import is unavailable, the host uses
+the bitmap path. Look for `Android desktop renderer: Metal` and
+`Using shared Metal textures` in the log. Android still runs ANGLE and
+SwiftShader in the VM. The host does not receive guest GLES or Vulkan commands.
+
+To compare the paths on an Apple silicon Mac, use the same window size and
+leave the demo in the foreground. Each invocation opens a fresh guest, runs
+five warm-up taps and 60 measured taps on Counter, then closes the window.
+
+```bash
+sample=samples/Rulidot.Samples.Android
+export RULIDOT_ANDROID_BENCHMARK=1 RULIDOT_HYPERVISOR=required
+RULIDOT_ANDROID_TIMING=stock RULIDOT_ANDROID_RENDERER=bitmap "$sample/run.sh" --api34 --live --counter
+RULIDOT_ANDROID_RENDERER=bitmap "$sample/run.sh" --api34 --live --counter
+RULIDOT_ANDROID_RENDERER=metal "$sample/run.sh" --api34 --live --counter
+RULIDOT_ANDROID_RENDERER=software "$sample/run.sh" --api34 --live --counter
+unset RULIDOT_ANDROID_BENCHMARK RULIDOT_HYPERVISOR
+```
+
+Both `bitmap` and `metal` request the Metal backend. The former uses the
+original WriteableBitmap upload. The latter allows shared textures.
+`software` requests CPU presentation. Leave the renderer unset for normal
+use with platform fallbacks. The headless tests use software presentation.
+
+[DisplayBenchmark](../DisplayBenchmark.cs) varies the intervals with a fixed seed.
+It times each touch command until the number changes in the guest buffer
+(`tap-to-buffer`) and until Avalonia draws that image (`tap-to-draw`).
+`host-copy+draw` sums the elapsed time spent copying and issuing the draw on
+the host, excluding the wait between the two. The render marker runs on the
+CPU. GPU completion, display scanout and physical input latency are outside
+this measurement. Compare the frame counters to check which path was used.
 
 ### Install a test APK
 

@@ -8,8 +8,21 @@ namespace Rulidot.Samples.Android;
 internal sealed class App : Application
 {
     [STAThread]
-    public static int Main(string[] args) => AppBuilder.Configure<App>()
-        .UsePlatformDetect().WithInterFont().StartWithClassicDesktopLifetime(args);
+    public static int Main(string[] args)
+    {
+        var builder = AppBuilder.Configure<App>().UsePlatformDetect().WithInterFont();
+        if (OperatingSystem.IsMacOS() && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_RENDERER") is { Length: > 0 } mode)
+            builder.With(new AvaloniaNativePlatformOptions
+            {
+                RenderingMode = mode switch
+                {
+                    "metal" or "bitmap" => [AvaloniaNativeRenderingMode.Metal],
+                    "software" => [AvaloniaNativeRenderingMode.Software],
+                    _ => throw new ArgumentException("RULIDOT_ANDROID_RENDERER must be metal, bitmap or software")
+                }
+            });
+        return builder.StartWithClassicDesktopLifetime(args);
+    }
 
     public override void Initialize()
     {
