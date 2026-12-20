@@ -16,8 +16,8 @@ namespace Rulidot.Host;
 /// beside it the same way (<see cref="SmpMetadataKey"/>), for machines of more than one CPU.
 /// </summary>
 /// <remarks>
-/// Each linked kernel is reserved for one machine at a time. The saved UP and SMP kernels both
-/// use instance state (<see cref="WasmStateMode.Argument"/>), with one CPU module per instance.
+/// Each linked kernel is reserved for one machine at a time. UP keeps its state in static fields.
+/// SMP passes a state object per CPU. Both open a fresh CPU module on each instantiation.
 /// Disposing the machine releases the reservation. The linked
 /// assemblies must be the ones that were saved from the kernel file (eng/update-kernel saves the two of one file);
 /// where they keep the kernel's modules and the file is noted as that one, nothing of the file is read

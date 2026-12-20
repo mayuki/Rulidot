@@ -104,8 +104,10 @@ can still translate AArch64 user code at runtime independently of .NET's JIT.
    The upstream bundler then computes the SMP patch.
 3. When saving the kernel, [KernelModule](../eng/kernel-modules/KernelModule.cs) checks
    the Wasm signatures against the public instance methods returned by `Open()`.
-   `WasmCompiler.Save` binds the methods via `StaticImports`. Both saved kernels use instance
-   state. Each CPU gets a `KernelCpu.Seat` and attaches its memory. The generated CIL calls
+   `WasmCompiler.Save` binds the methods via `StaticImports`. UP keeps its state in static
+   fields to avoid an extra argument on every kernel call. SMP passes one state object per CPU.
+   With `OpenImportProviders` both modes open a fresh `KernelCpu.Seat` per CPU and attach its
+   memory. The generated CIL calls
    methods such as `Seat.Run` directly. ILRepack combines the kernel and module implementations.
 4. Compiling the Wasm at startup uses the same `KernelCpu.Open()` and `Seat.Imports`. This
    path needs the standalone CPU assembly. Old Wasm files importing `kw_emu` need relinking.

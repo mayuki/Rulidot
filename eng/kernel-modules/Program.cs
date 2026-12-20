@@ -87,8 +87,9 @@ void Build(string name, byte[] source)
             AssemblyName = "Rulidot.Kernel",
             GuardedMemory = true,
             SplitFunctions = FunctionSplitOptions.OutsideLoops,
-            // Every CPU, including the only CPU of a UP kernel, gets fresh module objects.
-            StateMode = WasmStateMode.Argument,
+            // UP needs no state argument on each call. Both modes open fresh module objects.
+            StateMode = KernelHost.StateModeOf(kernel),
+            OpenImportProviders = true,
             KeepModule = true,
             KeepCustomSection = static name => name != KernelPatch.SmpPatchSection,
             StaticImports = providers,

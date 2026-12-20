@@ -33,8 +33,7 @@
     <NoWarn>$(NoWarn);IL2026;IL2104;IL3000;IL3050;IL3053</NoWarn>
     <!-- The saved assembly is named as its file (unkernel.cil.dll, the extension included: eng/update-kernel), and the
          compiler finds a reference by its file's name without the extension -->
-    <!-- The experimental C# modules build has its own inputs and staging directory.
-         Both of its kernels take instance state (docs/kernel-modules.md). -->
+    <!-- The experimental C# modules build has its own inputs and staging directory. -->
     <_RulidotKernelSource>$(MSBuildThisFileDirectory)../kernel</_RulidotKernelSource>
     <_RulidotKernelStage>$(MSBuildProjectDirectory)/obj/kernel</_RulidotKernelStage>
     <_RulidotKernelSource Condition="'$(_RulidotModuleDirectory)' != ''">$(MSBuildThisFileDirectory)../artifacts/$(_RulidotModuleDirectory)</_RulidotKernelSource>

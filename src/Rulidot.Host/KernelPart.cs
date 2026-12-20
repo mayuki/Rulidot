@@ -144,8 +144,8 @@ internal sealed class KernelPart
     /// <exception cref="ArgumentException">The part has no such value of an option; the message is the part's.</exception>
     public unsafe void Start(WasmInstance instance, IReadOnlyDictionary<string, string> options)
     {
-        // (a part in the kernel's own assembly finds the memory in the kernel's static state itself; where the
-        // kernel's state is an object per instance, the instance has an object of the part too, which is told)
+        // A saved kernel can open a provider in either state mode. Older static-method
+        // bindings find the memory in the kernel's own fields and have no object to attach.
         object? told = _beside ?? instance.GetStaticImports(Module);
         told?.GetType().GetMethod("Attach")!.Invoke(told, [(nint)instance.Memory.Pointer, instance.Memory.Size]);
         foreach (string export in (string[])["words", "option", "text", "close"])

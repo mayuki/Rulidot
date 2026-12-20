@@ -828,7 +828,9 @@ per CPU on one shared memory (upstream `.agents/kernel/smp.md`, `js/core/cpu.ts`
   a load for every global: with the UP kernel compiled both ways, 8 million one-byte `read`/`write` pairs take 5%
   longer, 300 `ls -lR` of `/proc/sys` and `/sys/devices` 7.5%, 6,000 `fork`/`exec` 2%, and tmpfs I/O and user-mode
   work the same (x64 Linux; the best of five runs in a boot, medians of five boots). The UP kernel still uses static fields
-  when compiled at startup. The saved UP kernel now uses instance state for its CPU module. (Until then every CPU had a copy of the
+  both when saved and when compiled at startup. With `OpenImportProviders` a saved kernel keeps a fresh CPU object
+  in its state even in this mode. This avoids passing a state argument through all the UP kernel's functions.
+  (Before sharing the code every CPU had a copy of the
   compiled kernel, static fields and all: another load of the saved assembly in a load context of its own, which
   the JIT compiled again, or, of a precompiled image, a load of a copy of the file, `kernel-….2.dll`, since the
   runtime gives an image's precompiled code to one module only. An SMP kernel's assembly that keeps its state in
@@ -1356,7 +1358,8 @@ process is seen next to the command that started it. The guest's own account is 
 waits for the host is idle there) and the CPU engine's report (`LinuxMachine.GuestCpuReport`: instructions run,
 blocks translated and the time that took). `eng/start-bench.cs` takes the times below in one process:
 `dotnet run --file eng/start-bench.cs -c Release -- machines --precompile` (the first machine, eleven more, and
-eleven restores of a snapshot of the last), and `-- containers IMAGE` for containers (containers.md, Templates).
+eleven restores of a snapshot of the last). Add `--cpus 2` to measure SMP. For containers use
+`-- containers IMAGE` (containers.md, Templates).
 
 **Where the time went.** A machine of a process that has run others took 190 ms from `LinuxMachine.Create` to
 the result of its first program, and a restore of a snapshot 80 ms. Of those:

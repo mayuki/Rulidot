@@ -228,8 +228,8 @@ public static class KernelAssembly
                     GuardedMemory = guardedMemory,
                     SplitFunctions = splitFunctions ? FunctionSplitOptions.OutsideLoops : null,
                     StaticImports = staticImports,
-                    // Built-in CPU modules have one instance per CPU, including in a UP kernel.
-                    StateMode = cpuInAssembly ? WasmStateMode.Argument : Host.KernelHost.StateModeOf(kernel),
+                    StateMode = Host.KernelHost.StateModeOf(kernel),
+                    OpenImportProviders = cpuInAssembly,
                     // (the assembly is all a start takes of the kernel; the SMP kernel's patch is of no use to it)
                     KeepModule = true,
                     KeepCustomSection = static name => name != Host.KernelPatch.SmpPatchSection,

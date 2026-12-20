@@ -151,7 +151,7 @@ public sealed unsafe class WasmInstance
         if (missing.Count > 0)
             throw new InvalidOperationException($"unresolved imports: {string.Join(", ", missing)}");
         var staticImports = new Dictionary<string, object>(StringComparer.Ordinal);
-        if (state is not null && compiled.StaticImports.Count > 0) binding.OpenStaticImports(state, staticImports);
+        if (compiled.StaticImports.Count > 0) binding.OpenStaticImports(state, staticImports);
 
         var instance = new WasmInstance(compiled, memory, state, staticImports);
 
@@ -235,9 +235,7 @@ public sealed unsafe class WasmInstance
 
     /// <summary>
     /// This instance's object of the functions of an import module that was bound when the module was compiled
-    /// (<see cref="WasmCompilerOptions.StaticImports"/>), where the code keeps its state in an object per instance
-    /// (<see cref="WasmStateMode.Argument"/>); null where it calls the type's static methods, or for a module
-    /// that was not bound so.
+    /// (<see cref="WasmCompilerOptions.StaticImports"/>). Returns null for static method calls and unbound modules.
     /// </summary>
     public object? GetStaticImports(string module) => _staticImports.GetValueOrDefault(module);
 
