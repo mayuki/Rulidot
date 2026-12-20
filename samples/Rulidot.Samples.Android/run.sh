@@ -12,7 +12,7 @@ if [[ ${1:-} == --api34 ]]; then
     shift
     api=34
     unset RULIDOT_ANDROID_COUNTER RULIDOT_ANDROID_NETWORK RULIDOT_ANDROID_HTTPS RULIDOT_ANDROID_WEBVIEW RULIDOT_ANDROID_CHROMIUM
-    unset RULIDOT_ANDROID_DATA RULIDOT_ANDROID_DROP_TEST
+    unset RULIDOT_ANDROID_DATA RULIDOT_ANDROID_DROP_TEST RULIDOT_ANDROID_SNAPSHOT
     persist=
     guest=/demo/api34/guest.sh
     if [[ -z ${RULIDOT_ANDROID_IMAGE_DIR:-} && -f "$out/arm64-v8a/system.img" ]]; then
@@ -29,12 +29,18 @@ if [[ ${1:-} == --api34 ]]; then
     fi
     required=("$RULIDOT_KERNEL" "${RULIDOT_KERNEL%.wasm}.cil.dll" "$out/demo/api34"/{properties,guest.sh})
     if [[ ${1:-} == --live || ${1:-} == --live-test ]]; then
+        if [[ ${!#} == --snapshot ]]; then
+            export RULIDOT_ANDROID_SNAPSHOT=1
+            required+=("$out/demo/api34/live.sh")
+            persist=1
+            set -- "${@:1:$#-1}"
+        fi
         if [[ ${!#} == --persist ]]; then
             persist=1
             set -- "${@:1:$#-1}"
-            if [[ $1 == --live ]]; then
-                export RULIDOT_ANDROID_DATA="$out/userdata/android14.img"
-            fi
+        fi
+        if [[ -n $persist && $1 == --live ]]; then
+            export RULIDOT_ANDROID_DATA="$out/userdata/android14.img"
         fi
         if [[ $# == 2 && $1 == --live-test && $2 == --drop-apk && -n $persist ]]; then
             export RULIDOT_ANDROID_DROP_TEST=1
@@ -62,8 +68,8 @@ if [[ ${1:-} == --api34 ]]; then
                 fi
             fi
         elif [[ $# != 1 ]]; then
-            echo "Usage: $0 --api34 $1 [--counter|--network|--https|--webview|--chromium] [--persist]" >&2
-            if [[ $1 == --live-test ]]; then echo "       $0 --api34 --live-test --drop-apk --persist" >&2; fi
+            echo "Usage: $0 --api34 $1 [--counter|--network|--https|--webview|--chromium] [--persist] [--snapshot]" >&2
+            if [[ $1 == --live-test ]]; then echo "       $0 --api34 --live-test --drop-apk (--persist|--snapshot)" >&2; fi
             exit 2
         fi
     fi

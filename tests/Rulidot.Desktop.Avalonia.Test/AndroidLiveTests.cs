@@ -33,21 +33,26 @@ public class AndroidLiveTests
         var dir = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_LIVE_TEST");
         Assert.SkipUnless(!string.IsNullOrEmpty(dir), "Run samples/Rulidot.Samples.Android/run.sh --api34 --live-test");
         bool persistent = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DATA"));
-        await RunSession(dir, persistent, restoring: false);
-        if (persistent && (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1" ||
+        bool snapshot = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_SNAPSHOT") == "1";
+        var first = await RunSession(dir, persistent, snapshot);
+        if (persistent && (snapshot || Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1" ||
             Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DROP_TEST") == "1"))
-            await RunSession(dir, persistent, restoring: true);
+            await RunSession(dir, persistent, snapshot, first);
     }
 
-    private static Task RunSession(string dir, bool persistent, bool restoring)
+    private static async Task<ConcurrentQueue<string>> RunSession(string dir, bool persistent, bool snapshot,
+        ConcurrentQueue<string>? previous = null)
     {
-        return Desk.RunAsync(async () =>
+        bool restoring = previous != null;
+        bool resume = snapshot && restoring;
+        var events = new ConcurrentQueue<string>();
+        var boot = resume ? previous! : events;
+        await Desk.RunAsync(async () =>
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
             timeout.CancelAfter(TimeSpan.FromMinutes(10));
             var clock = Stopwatch.StartNew();
             var window = new AndroidWindow();
-            var events = new ConcurrentQueue<string>();
             window.Log += line =>
             {
                 events.Enqueue(line);
@@ -160,6 +165,7 @@ public class AndroidLiveTests
             {
                 using var frame = window.CaptureRenderedFrame();
                 Assert.NotNull(frame);
+                if (resume) name = "resume-" + name;
                 frame.Save(Path.Combine(dir, name + ".png"), new PngBitmapEncoderOptions());
                 Console.WriteLine($"Live display {name} at {clock.Elapsed.TotalSeconds:F3}s, frame {window.Frames}");
             }
@@ -229,17 +235,17 @@ public class AndroidLiveTests
                         bool Table(int y) => Pixel(38, y) >> 16 is >= 215 and <= 235 &&
                             Pixel(682, y) >> 16 is >= 215 and <= 235 && Pixel(30, y) == 0xffffff;
 
-                        // A fling can carry the bottom of the table above the
-                        // centre. In either position the top half must change.
-                        bool ScrolledTable() => Table(350) || Table(530);
+                        // A fling can carry the bottom of the table close to
+                        // the top of the screen when the page reaches the footer.
+                        bool ScrolledTable() => Table(180) || Table(350) || Table(530);
                         bool ExampleDomains() => !ScrolledTable() && !Table(740) && !Table(1140) && LinkSettled();
 
-                        await Wait("chromium-start", () => events.Any(s => s.StartsWith("Chromium APK PID="))
-                            && (NotificationPrompt() || LinkSettled()), 480);
+                        await Wait("chromium-start", () => boot.Any(s => s.StartsWith("Chromium APK PID="))
+                            && (NotificationPrompt() || LinkSettled()), resume ? 45 : 480);
                         if (NotificationPrompt()) Click(370, 958);
                         await Wait("chromium", LinkSettled, 35);
-                        Assert.Contains(events, s => s.Contains("ActivityTaskManager Displayed org.chromium.chrome/"));
-                        Assert.Contains(events, s => s.Contains("org.chromium.chrome:sandboxed_process"));
+                        Assert.Contains(boot, s => s.Contains("ActivityTaskManager Displayed org.chromium.chrome/"));
+                        Assert.Contains(boot, s => s.Contains("org.chromium.chrome:sandboxed_process"));
 
                         Assert.True(events.Contains("Rulidot keyboard ime"), "Refresh the guest with build.sh --keyboard");
                         Assert.NotNull(window.Clipboard);
@@ -312,13 +318,14 @@ public class AndroidLiveTests
                     {
                         var failure = events.FirstOrDefault(s => s.StartsWith("RulidotWebView Failed "));
                         Assert.True(failure == null, failure);
-                        var apk = events.FirstOrDefault(s => s.StartsWith("WebView APK PID="));
+                        var apk = boot.FirstOrDefault(s => s.StartsWith("WebView APK PID="));
                         if (apk == null) return false;
                         var identity = apk["WebView APK ".Length..apk.IndexOf(" parent=", StringComparison.Ordinal)];
                         return events.Skip(from).Contains($"RulidotWebView Ready {url} title={title} " +
                             $"back={(back ? "true" : "false")} {identity}");
                     }
-                    await Wait("webview", () => ReadyPage(0, home, "Example Domains", false) && LinkSettled(), 480);
+                    await Wait("webview", () => (resume || ReadyPage(0, home, "Example Domains", false)) &&
+                        LinkSettled(), resume ? 45 : 480);
                     int beforeLink = events.Count;
                     Click(200, linkY);
                     await Wait("webview-linked", () => ReadyPage(beforeLink, reserved,
@@ -339,10 +346,10 @@ public class AndroidLiveTests
                     await Wait("webview-reload", () => ReadyPage(beforeReload, home, "Example Domains", false)
                         && LinkY() > 0, 35);
                     Assert.Contains("Android input 1 650 80", events);
-                    Assert.Contains(events, s => System.Text.RegularExpressions.Regex.IsMatch(s,
+                    Assert.Contains(boot, s => System.Text.RegularExpressions.Regex.IsMatch(s,
                         @"^Android NAT DNS=[1-9][0-9]* TCP=[1-9][0-9]*$"));
-                    Assert.Contains(events, s => s.Contains("Current WebView package (name, version): (com.android.webview,"));
-                    Assert.Contains(events, s => s.Contains("com.android.webview:sandboxed_process"));
+                    Assert.Contains(boot, s => s.Contains("Current WebView package (name, version): (com.android.webview,"));
+                    Assert.Contains(boot, s => s.Contains("com.android.webview:sandboxed_process"));
                     return;
                 }
                 if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_HTTPS") == "1")
@@ -353,8 +360,8 @@ public class AndroidLiveTests
                     {
                         var failure = events.FirstOrDefault(s => s.StartsWith("RulidotHttps Failed "));
                         Assert.True(failure == null, failure);
-                        var apk = events.FirstOrDefault(s => s.StartsWith("HTTPS APK PID="));
-                        var service = events.FirstOrDefault(s => s.StartsWith(defaultNetwork));
+                        var apk = boot.FirstOrDefault(s => s.StartsWith("HTTPS APK PID="));
+                        var service = boot.FirstOrDefault(s => s.StartsWith(defaultNetwork));
                         if (apk == null || service == null) return false;
                         var identity = apk["HTTPS APK ".Length..apk.IndexOf(" parent=", StringComparison.Ordinal)];
                         var network = service[defaultNetwork.Length..].Split(' ')[0];
@@ -369,6 +376,15 @@ public class AndroidLiveTests
                             s.StartsWith("RulidotHttps OK HTTP 200 bytes=") && s.Contains(" cipher=TLS_") &&
                             s.Contains(" peer=") && s.EndsWith($" network={network}" + suffix)) &&
                             Pixel(180, 1150) == 0x7de8c3;
+                    }
+                    if (resume)
+                    {
+                        await Wait("https", () => Pixel(180, 1150) == 0x7de8c3, 45);
+                        Click(360, 1150);
+                        await Wait("https-again", () => Downloaded(3), 45);
+                        Assert.Contains(events, s => System.Text.RegularExpressions.Regex.IsMatch(s,
+                            @"^Android NAT DNS=[0-9]+ TCP=[1-9][0-9]*$"));
+                        return;
                     }
                     await Wait("https", () => Downloaded(1), 480);
                     Click(360, 1150);
@@ -393,18 +409,21 @@ public class AndroidLiveTests
                         // A second VM must display the saved value before any input.
                         await Wait("restored", () => Incremented() || Ready(), 480);
                         Assert.True(Incremented(), "Counter lost its saved value. Rebuild the APK with build.sh --counter.");
-                        Assert.Contains("Reusing Android settings for user 0", events);
-                        Assert.Contains("Reusing Counter for user 0", events);
+                        if (!snapshot)
+                        {
+                            Assert.Contains("Reusing Android settings for user 0", events);
+                            Assert.Contains("Reusing Counter for user 0", events);
+                        }
                     }
                     else
                     {
-                        await Wait("counter", Ready, 480);
+                        await Wait("counter", () => Ready() && events.Any(s => s.StartsWith("Counter APK PID=")), 480);
                         Click(360, 1030);
                         await Wait("increment", Incremented, 60);
                         Assert.Contains("Android input 0 360 1030", events);
                         Assert.Contains("Android input 1 360 1030", events);
                     }
-                    Assert.Contains(events, s => s.StartsWith("Counter APK PID="));
+                    Assert.Contains(boot, s => s.StartsWith("Counter APK PID="));
                     if (persistent && !restoring) return;
                     var button = At(360, 1030);
                     window.MouseDown(button, MouseButton.Left);
@@ -471,6 +490,13 @@ public class AndroidLiveTests
                     }
                     return;
                 }
+                if (resume)
+                {
+                    await Wait("settings", Settings, 45);
+                    Press(PhysicalKey.Home);
+                    await Wait("home", () => Launcher() && events.Contains("Android input KEY 3"), 30);
+                    return;
+                }
                 await Wait("home", Launcher, 480);
                 Assert.Equal(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_NETWORK") == "1",
                     events.Any(s => s.StartsWith(defaultNetwork) && s.Contains("ETHERNET")));
@@ -505,6 +531,7 @@ public class AndroidLiveTests
                 Desk.Pump();
                 Assert.True(Settings());
                 Assert.DoesNotContain(events, s => s.Contains("UsbManager.getPorts"));
+                if (snapshot) return; // Resume inside Settings, away from the initial home screen.
                 Click(360, 240, MouseButton.Right);
                 await Wait("back", () => Launcher() || FindSettings() != null, 90);
                 Assert.Contains("Android input KEY 4", events);
@@ -532,16 +559,25 @@ public class AndroidLiveTests
             finally
             {
                 window.Close();
-                await window.Completion.WaitAsync(TimeSpan.FromSeconds(30));
+                await window.Completion.WaitAsync(TimeSpan.FromSeconds(snapshot ? 90 : 30));
                 Desk.Pump();
+                if (window.Failure != null) throw window.Failure;
                 Assert.False(window.IsVisible);
                 if (persistent && window.Frames > 0)
                 {
-                    Assert.Null(window.Failure);
                     Assert.Contains("Android user data synced", events);
+                    if (snapshot) Assert.Contains(events, s => s.StartsWith("Android snapshot saved ("));
                     Assert.DoesNotContain(events, s => s.StartsWith("PackageManager Failed to migrate "));
                 }
             }
         });
+        if (resume)
+        {
+            Assert.Contains("Restoring Android snapshot", events);
+            Assert.DoesNotContain("Waiting for Android boot completion", events);
+            const string attach = "Attaching Android display to system_server PID=";
+            Assert.Equal(boot.Single(s => s.StartsWith(attach)), events.Single(s => s.StartsWith(attach)));
+        }
+        return events;
     }
 }

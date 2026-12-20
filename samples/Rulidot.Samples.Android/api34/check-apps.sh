@@ -171,8 +171,10 @@ check_boot() {
         # attached to the host's stdin for touch events and frame credits.
         test -f /dev/shm/android.rgba
         # Keep boot messages separate from frame and clipboard replies.
-        tail -n +1 -f /run/android/boot-events >&2 &
-        watcher=$!
+        if [ -z "${RULIDOT_DETACHED:-}" ]; then
+            tail -n +1 -f /run/android/boot-events >&2 &
+            watcher=$!
+        fi
         # Older prebuilt demos still work without the optional host IME.
         keyboard_uid=0
         if [ -f /demo/api34/keyboard.apk ]; then
@@ -211,6 +213,15 @@ check_boot() {
             else
                 start_apk webview WebView
             fi
+        fi
+        if [ -n "${RULIDOT_DETACHED:-}" ]; then
+            # Keep Zygote's supervisor alive without a host connection.
+            state=/run/rulidot-live
+            env | grep -E '^(ANDROID_[A-Z0-9_]+|[A-Z0-9_]*CLASSPATH|LD_LIBRARY_PATH|LD_PRELOAD|art_options)=' >"$state/env"
+            echo "$keyboard_uid $server $lmkd" >"$state/ready.tmp"
+            mv "$state/ready.tmp" "$state/ready"
+            while kill -0 "$server"; do sleep 30; done
+            exit 1
         fi
         /system/bin/app_process64 -Xnorelocate $art_options /system/bin LiveDisplay "$keyboard_uid"
         kill "$watcher" 2>/dev/null || true

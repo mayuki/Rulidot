@@ -86,6 +86,8 @@ demo=samples/Rulidot.Samples.Android/run.sh
 | `--boot-trace` | Start the emulator GNSS service and check Android boot, user unlock and the foreground home activity. |
 | `--live` | Open an Avalonia window on the Android display. |
 | `--live --persist` | Boot Launcher3 with a saved user data disk. Append `--persist` last to use this disk with any live app. |
+| `--live --snapshot` | Resume the last suspended VM or boot with the saved user disk. Save memory on normal window close. |
+| `--live-test --snapshot` | Suspend inside Settings, resume in a second VM and return to Home. |
 | `--live-test --counter --persist` | Start two VMs on an isolated test disk and check that Counter remembers the first click. |
 | `--live-test --drop-apk --persist` | Drop an APK, place its launcher icon on Home and open it from there after a reboot. |
 | `--live-test` | Check Launcher3, Gallery, Home, the app drawer, Settings, Back and keyboard input in Avalonia Headless. |
@@ -182,8 +184,9 @@ sample=samples/Rulidot.Samples.Android
 The first launch creates `artifacts/android/userdata/android14.img`, a sparse
 4 GiB ext4 disk for `/data`. Installed packages, app files, browser profiles and
 Android settings stay on this disk. The SDK and vendor images stay read-only.
-Every launch boots a new VM. Use the corresponding network or browser mode
-each time you need its services. Omitting `--persist` leaves the saved disk alone.
+With `--persist` alone Android boots from scratch. Use the corresponding network
+or browser mode each time you need its services. Omitting both `--persist` and
+`--snapshot` leaves the saved disk and suspended session alone.
 
 Close the window normally and wait for `Android user data synced` before copying
 or moving the image. A lock prevents a second live session from sharing it.
@@ -197,6 +200,47 @@ Refresh older guest scripts with `"$sample/build.sh" --scripts`. Build the
 window, boots again, checks the restored value before sending any input and
 then holds to reset. Each `--live-test --persist` invocation keeps its own
 disk with the screenshots, separate from the interactive user.
+
+### Suspend and resume
+
+Append `--snapshot` last to keep the running Android system and foreground app
+along with the [saved user disk](#saving-user-data). For example, with the
+[Chromium guest](#chromium) installed, run the following from the repository root.
+
+```bash
+sample=samples/Rulidot.Samples.Android
+"$sample/build.sh" --scripts
+"$sample/run.sh" --api34 --live --chromium --snapshot
+```
+
+1. The first run boots Android. Wait for the display, then use the apps normally.
+2. Close the window and wait for *Saving snapshot* to finish. The terminal prints
+   `Android snapshot saved` with the size, task count and write time.
+3. Repeat the same run command. The desktop reconnects to the running framework
+   and reuses its framebuffer. App selection and setup only run on a cold boot.
+   Existing TCP connections can break, so retry interrupted requests.
+
+There is one suspended session per user disk. A successful start consumes it.
+Force quitting or closing before the first frame can leave only the disk.
+Use the same kernel, images and network mode when resuming. If validation fails,
+retry with the original options. To discard suspended memory and cold boot with
+the same app data, run once with `--persist` alone. Do this before changing guest
+files or switching modes. The next `--snapshot` run starts a new session.
+
+Keep `android14.img`, its generation file `android14.img.kwsnap` and the memory
+file `android14.img.snap` together in `artifacts/android/userdata/`. Only back
+them up while stopped. Preserve modification times. A snapshot contains guest
+memory in plaintext, including possible credentials. Use trusted local test
+data only and allow several GiB of free space for the file and its replacement.
+On the bundled kernel, snapshot mode passes `audit=0` inside this VM because
+`kauditd` cannot suspend. It stops Android's low memory killer during suspension
+to release its pressure monitor and restarts it on resume.
+
+To test with a separate disk, run `"$sample/run.sh" --api34 --live-test --snapshot`.
+Add `--counter`, `--https`, `--webview`, `--chromium` or `--drop-apk` before
+`--snapshot` to exercise that case across two VMs. The HTTPS test checks a fresh
+connection from the same app process after resume. Each run saves its own disk,
+snapshot and screenshots in the reported capture directory.
 
 ### Drop an APK
 
@@ -215,7 +259,7 @@ samples/Rulidot.Samples.Android/run.sh --api34 --live --persist
    shortcut or find the app in the drawer. Dropping the file again requests
    an update, subject to Android's signature and version checks.
 
-This works in all live modes. Without `--persist`, installations last only
+This works in all live modes. Without `--persist` or `--snapshot`, installations last only
 until the window closes. The host streams the file to Android's package
 installer for user 0 over a separate pipe. Its containing directory is never
 shared by the drop. Android handles package validation. Use single APKs

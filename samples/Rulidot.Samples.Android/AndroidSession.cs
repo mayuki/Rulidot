@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Threading.Channels;
 using Rulidot.Devices;
+using Rulidot.Host;
 using Rulidot.Networking;
 
 namespace Rulidot.Samples.Android;
@@ -10,6 +12,7 @@ namespace Rulidot.Samples.Android;
 internal sealed class AndroidSession
 {
     public const int Width = 720, Height = 1280;
+    private const int FrameBytes = Width * Height * 4;
     private readonly Channel<string> _commands = Channel.CreateBounded<string>(128);
     private readonly Channel<(string Path, TaskCompletionSource Done)> _installs =
         Channel.CreateBounded<(string, TaskCompletionSource)>(1);
@@ -17,6 +20,7 @@ internal sealed class AndroidSession
     public bool NetworkEnabled { get; } = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_NETWORK") == "1";
     private readonly string? _data = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DATA");
     public bool Persistent => !string.IsNullOrEmpty(_data);
+    public bool SnapshotEnabled { get; } = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_SNAPSHOT") == "1";
     public event Action<string>? Log;
     public event Action<string>? Selection;
     public bool HasText { get; private set; }
@@ -126,7 +130,25 @@ internal sealed class AndroidSession
         }
     }
 
+    private string SnapshotPath => _data + ".snap";
+
     public async Task RunAsync(Func<ShmExport, Task> present, CancellationToken stop)
+    {
+        if (SnapshotEnabled && !Persistent) throw new InvalidOperationException("Snapshots require a user data disk.");
+        using var dataLock = Persistent ? LockData() : null;
+        if (Persistent) Report($"Android user data: {_data}");
+        bool restore = SnapshotEnabled && File.Exists(SnapshotPath);
+        try
+        {
+            await RunGuestAsync(restore, present, stop);
+        }
+        catch (Exception ex) when (restore && ex is not OperationCanceledException && File.Exists(SnapshotPath))
+        {
+            throw new IOException($"Cannot resume Android. {ex.Message} To cold boot with the saved data, replace --snapshot with --persist.", ex);
+        }
+    }
+
+    private async Task RunGuestAsync(bool restore, Func<ShmExport, Task> present, CancellationToken stop)
     {
         var sdk = DirectoryFrom("RULIDOT_ANDROID_IMAGE_DIR");
         var vendor = DirectoryFrom("RULIDOT_ANDROID_WAYDROID_DIR");
@@ -134,28 +156,52 @@ internal sealed class AndroidSession
         using var session = CancellationTokenSource.CreateLinkedTokenSource(stop);
         session.CancelAfter(TimeSpan.FromMinutes(8));
         var token = session.Token;
-        using var dataLock = Persistent ? LockData() : null;
-        if (Persistent) Report($"Android user data: {_data}");
+        KernelSnapshot? saved = null;
+        if (restore)
+        {
+            Report("Restoring Android snapshot");
+            saved = await KernelSnapshot.LoadAsync(SnapshotPath, token);
+            if ((saved.Devices.Network != null) != NetworkEnabled)
+                throw new IOException("Use the same network mode as the saved session.");
+            if (saved.Devices.Shm?.Exports is not [{ Size: FrameBytes }])
+                throw new IOException("The saved Android display is incompatible.");
+        }
         using var network = NetworkEnabled ? new NetStack(new NetStackOptions { Log = Report }) : null;
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions
         {
             MemoryMiB = 3072,
-            CommandLine = "console=hvc0 rdinit=/init kw.root=base",
+            // The shipped Binder kernel's kauditd cannot park. Only the
+            // opt-in snapshot guest boots without the kernel audit thread.
+            CommandLine = "console=hvc0 rdinit=/init kw.root=base" + (SnapshotEnabled ? " audit=0" : ""),
             DistroImage = Path.Combine(sdk, "system.img"),
             DataDiskPath = Persistent ? _data : null,
+            Restore = saved,
+            RestoreMounts = saved == null ? [] : [new HostMount(demo, "/demo", true), new HostMount(vendor, "/vendor-sdk", true)],
             EnableShm = true,
             Network = network,
             Log = Report
         });
         await machine.StartAsync(token);
+        // Both resume and an explicit cold boot can advance the disk generation.
+        // Consume the old checkpoint only after validation. Mapped pages keep
+        // their open file handle until the running VM releases them.
+        if (Persistent && File.Exists(SnapshotPath))
+        {
+            File.Delete(SnapshotPath);
+            if (!restore) Report("Discarded Android snapshot for cold boot");
+        }
         Report($"Guest CPU: {machine.GuestCodeRunner}");
-        await machine.MountAsync(demo, "/demo", readOnly: true, cancellationToken: token);
-        await machine.MountAsync(vendor, "/vendor-sdk", readOnly: true, cancellationToken: token);
+        if (saved == null)
+        {
+            await machine.MountAsync(demo, "/demo", readOnly: true, cancellationToken: token);
+            await machine.MountAsync(vendor, "/vendor-sdk", readOnly: true, cancellationToken: token);
+        }
         // Pin one private file for the lifetime of the machine. No host
         // directory is writable, and the Android SDK disk is read-only.
         var shm = machine.Shm ?? throw new InvalidOperationException("Missing kwshm device");
-        var frame = await shm.CreateAsync("android.rgba", Width * Height * 4, cancellationToken: token);
-        List<string> args = ["/demo/api34/guest.sh", "--live"];
+        var frame = saved == null ? await shm.CreateAsync("android.rgba", FrameBytes, cancellationToken: token)
+            : shm.Find(saved.Devices.Shm!.Exports.Single().Id) ?? throw new IOException("Missing restored Android framebuffer.");
+        List<string> args = [SnapshotEnabled ? "/demo/api34/live.sh" : "/demo/api34/guest.sh", saved == null ? "--live" : "--resume"];
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1") args.Add("--counter");
         if (NetworkEnabled && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CHROMIUM") == "1")
             args.Add("--chromium");
@@ -166,6 +212,7 @@ internal sealed class AndroidSession
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_TIMING") == "stock") args.Add("--stock-timing");
         if (Persistent) args.Add("--persist");
         await using var process = await machine.SpawnAsync("sh", args, cancellationToken: token);
+        bool connected = false;
 
         async Task ReadAsync(Stream pipe, bool display)
         {
@@ -193,6 +240,7 @@ internal sealed class AndroidSession
                         if (Persistent && !mounted)
                             throw new IOException("Android user data was not mounted. Run build.sh --scripts.");
                         session.CancelAfter(Timeout.InfiniteTimeSpan);
+                        connected = true;
                         firstFrame = false;
                     }
                     // Do not return the buffer until the UI has copied it.
@@ -237,12 +285,61 @@ internal sealed class AndroidSession
             session.Cancel();
             _commands.Writer.TryComplete();
             _installs.Writer.TryComplete();
-            try { await Task.WhenAll(output, errors, input, installs); }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            bool suspend = false;
+            try
+            {
+                try { await Task.WhenAll(output, errors, input, installs); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                suspend = SnapshotEnabled && connected && stop.IsCancellationRequested;
+                if (suspend)
+                {
+                    Report("Detaching Android display");
+                    await process.StandardInput.DisposeAsync();
+                    var status = await process.Exited.WaitAsync(TimeSpan.FromSeconds(8));
+                    if (status.ExitCode != 0)
+                        throw new IOException($"Cannot suspend Android. Display exited with status {status.ShellExitCode}.");
+                }
+            }
             finally
             {
                 if (Persistent) await SyncDataAsync(machine);
             }
+            if (suspend) await SaveSnapshotAsync(machine);
+        }
+    }
+
+    private async Task SaveSnapshotAsync(LinuxMachine machine)
+    {
+        Report("Saving Android snapshot");
+        var clock = Stopwatch.StartNew();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    // Commit while all tasks are parked. No subsequent guest
+                    // write can invalidate the disk generation in the snapshot.
+                    var snapshot = await machine.SnapshotAsync(new SnapshotOptions
+                    {
+                        Commit = (state, ct) => state.SaveAsync(SnapshotPath, ct)
+                    }, limit.Token);
+                    Report($"Android snapshot saved ({snapshot.Memory.StoredBytes / 1048576} MiB, " +
+                        $"{snapshot.Tasks} tasks, {clock.Elapsed.TotalSeconds:F2} s)");
+                    return;
+                }
+                catch (SnapshotException ex) when (attempt < 3 && ex is not SnapshotCommitException)
+                {
+                    // A recently closed vsock or disk can still be busy.
+                    Report($"Retrying Android snapshot. {ex.Message}");
+                    await Task.Delay(250, limit.Token);
+                }
+            }
+        }
+        catch (OperationCanceledException ex)
+        {
+            throw new IOException("Timed out saving the Android snapshot.", ex);
         }
     }
 

@@ -60,7 +60,9 @@ internal sealed class AndroidWindow : Window
             Environment.GetEnvironmentVariable("RULIDOT_ANDROID_BENCHMARK") == "1" &&
             Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1")
             ScreenImage.Benchmark = new();
-        Title = _session.Persistent ? "Android 14 · Rulidot · Persistent" : "Android 14 · Rulidot";
+        Title = "Android 14 · Rulidot";
+        if (_session.SnapshotEnabled) Title += " · Snapshot";
+        else if (_session.Persistent) Title += " · Persistent";
         Width = 360;
         Height = 736;
         MinWidth = 290;
@@ -147,6 +149,7 @@ internal sealed class AndroidWindow : Window
             Log?.Invoke(line);
             string? text = line switch
             {
+                "Restoring Android snapshot" => "Resuming Android",
                 "Android 14 SELinux policy loaded (permissive)" => "Preparing Android",
                 "Android 14 (API 34) servicemanager ready" => "Starting Android services",
                 "Waiting for platform_compat" => "Starting the system server",
@@ -171,7 +174,8 @@ internal sealed class AndroidWindow : Window
             if (_closing) return;
             _closing = true;
             _navigation.IsEnabled = false;
-            if (_session.Persistent) _label.Text = "Saving";
+            if (_session.SnapshotEnabled && Frames > 0) _label.Text = "Saving snapshot";
+            else if (_session.Persistent) _label.Text = "Saving";
             _stop.Cancel();
             await Completion;
             if (Failure == null) Close();

@@ -20,7 +20,7 @@ build_helpers() {
 copy_scripts() {
     mkdir -p "$out/demo/api34"
     cp guest.sh binder-test.sh "$out/demo/"
-    cp api34/{guest,selinux,services,check-services,offline,apps,check-apps}.sh "$out/demo/api34/"
+    cp api34/{guest,live,selinux,services,check-services,offline,apps,check-apps}.sh "$out/demo/api34/"
 }
 case "${1:-}" in
     --scripts) copy_scripts; exit 0 ;;
