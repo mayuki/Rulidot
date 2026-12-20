@@ -107,7 +107,7 @@ internal sealed class AndroidSession
     private static string DirectoryFrom(string key) =>
         Environment.GetEnvironmentVariable(key) is { Length: > 0 } path
             ? Path.GetFullPath(path)
-            : throw new InvalidOperationException($"Missing {key}. Start with run.sh --api34 --live.");
+            : throw new InvalidOperationException($"Missing {key}. Start with run.sh --live.");
 
     private void Report(string line)
     {
@@ -152,6 +152,7 @@ internal sealed class AndroidSession
 
     public async Task RunAsync(Func<AndroidFrame, Task> present, CancellationToken stop)
     {
+        AndroidTarget.Current.CheckApi(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_API"));
         if (SnapshotEnabled && !Persistent) throw new InvalidOperationException("Snapshots require a user data disk.");
         using var dataLock = Persistent ? LockData() : null;
         if (Persistent) Report($"Android user data: {_data}");
@@ -234,7 +235,7 @@ internal sealed class AndroidSession
                 : shm.Find(saved.Devices.Shm!.Exports[1].Id) ?? throw new IOException("Missing restored ADB public key file.");
             keys.Write(0, adbKey);
         }
-        List<string> args = [SnapshotEnabled ? "/demo/api34/live.sh" : "/demo/api34/guest.sh", saved == null ? "--live" : "--resume"];
+        List<string> args = [AndroidTarget.Current.GuestScript(SnapshotEnabled), saved == null ? "--live" : "--resume"];
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1") args.Add("--counter");
         if (NetworkEnabled && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CHROMIUM") == "1")
             args.Add("--chromium");

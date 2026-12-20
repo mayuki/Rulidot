@@ -1,5 +1,3 @@
-import android.graphics.PixelFormat;
-import android.graphics.Rect;
 import android.media.Image;
 import android.media.ImageReader;
 import android.net.LocalSocket;
@@ -14,7 +12,6 @@ import android.view.InputEvent;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
-import android.view.Surface;
 
 import java.io.BufferedReader;
 import java.io.DataInputStream;
@@ -22,13 +19,12 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
-import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 
-// Runs once in the disposable API 34 guest, with app_process and no Activity.
+// Runs once in the Android guest, with app_process and no Activity.
 // The virtual display mirrors the default display's layer stack. No secure
 // content is requested. The frame buffer stays in guest tmpfs.
 public final class LiveDisplay implements ImageReader.OnImageAvailableListener, Runnable {
@@ -36,12 +32,7 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
     private static final int WIDTH = 720, HEIGHT = 1280;
     private static final int ROW = WIDTH * 4;
 
-    private final Class<?> sc = Class.forName("android.view.SurfaceControl");
-    private final Class<?> inputManager = Class.forName("android.hardware.input.InputManagerGlobal");
-    private final Object manager = inputManager.getMethod("getInstance").invoke(null);
-    private final Method inject = inputManager.getMethod("injectInputEvent", InputEvent.class, int.class);
-    private final Method interactive = Class.forName("android.os.IPowerManager").getMethod("isInteractive");
-    private final Object power;
+    private final DisplayPlatform platform = new DisplayPlatform();
     private long down;
     private ByteBuffer frame;
     private boolean ready = true;
@@ -50,30 +41,21 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
     private static final int BYTES = ROW * HEIGHT, SLOTS = 4;
     private static final int TABLE = (1 + 2 * SLOTS) * BYTES;
     private Image held;
-    private Method hardwareBuffer, bufferId;
 
     private int layerSlot(Image image) {
-        if (hardwareBuffer == null) return -1;
-        try (AutoCloseable buffer = (AutoCloseable) hardwareBuffer.invoke(image)) {
-            long id = (long) bufferId.invoke(buffer);
-            for (int i = 0; i < SLOTS; i++) {
-                int offset = TABLE + i * 16;
-                if (frame.getLong(offset) == id && frame.getInt(offset + 8) != 0) return i;
-            }
-            return -1;
-        } catch (Exception e) {
-            throw new IllegalStateException("Cannot identify Android display buffer", e);
+        if (frame.capacity() == BYTES) return -1;
+        long id = platform.bufferId(image);
+        for (int i = 0; i < SLOTS; i++) {
+            int offset = TABLE + i * 16;
+            if (frame.getLong(offset) == id && frame.getInt(offset + 8) != 0) return i;
         }
+        return -1;
     }
 
     private final int keyboardUid;
 
     private LiveDisplay(int keyboardUid) throws Exception {
         this.keyboardUid = keyboardUid;
-        IBinder binder = (IBinder) Class.forName("android.os.ServiceManager")
-                .getMethod("getService", String.class).invoke(null, "power");
-        power = Class.forName("android.os.IPowerManager$Stub").getMethod("asInterface", IBinder.class)
-                .invoke(null, binder);
     }
 
     // Only send text after verifying the peer is the keyboard installed by
@@ -125,22 +107,6 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
         try { send(event); } finally { event.recycle(); }
     }
 
-    private IBinder mirror(Surface surface) throws Exception {
-        IBinder display = (IBinder) sc.getMethod("createDisplay", String.class, boolean.class)
-                .invoke(null, "Rulidot", false);
-        Rect bounds = new Rect(0, 0, WIDTH, HEIGHT);
-        sc.getMethod("openTransaction").invoke(null);
-        try {
-            sc.getMethod("setDisplaySurface", IBinder.class, Surface.class).invoke(null, display, surface);
-            sc.getMethod("setDisplayProjection", IBinder.class, int.class, Rect.class, Rect.class)
-                    .invoke(null, display, 0, bounds, bounds);
-            sc.getMethod("setDisplayLayerStack", IBinder.class, int.class).invoke(null, display, 0);
-        } finally {
-            sc.getMethod("closeTransaction").invoke(null);
-        }
-        return display;
-    }
-
     // The host reads a single buffer through kwshm and returns NEXT only
     // when it is finished. Both callbacks run on the same HandlerThread.
     // On NEXT acquire the newest queued image, discarding older frames.
@@ -185,7 +151,7 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
         // A sleeping display may reject ordinary keys. Leave the mirror
         // and its credit loop running so the next wake key can reach it.
         boolean wait = event instanceof KeyEvent && ((KeyEvent) event).getKeyCode() != KeyEvent.KEYCODE_WAKEUP;
-        return Boolean.TRUE.equals(inject.invoke(manager, event, wait ? 2 : 0));
+        return platform.inject(event, wait);
     }
 
     private void input(String line) throws Exception {
@@ -194,7 +160,7 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
         // Synchronous key injection can block for the entire input timeout
         // while asleep, including any wake command queued behind it.
         if ((args[0].equals("KEY") || args[0].equals("TEXT")) &&
-                !line.equals("KEY " + KeyEvent.KEYCODE_WAKEUP) && !Boolean.TRUE.equals(interactive.invoke(power)))
+                !line.equals("KEY " + KeyEvent.KEYCODE_WAKEUP) && !platform.isInteractive())
             return;
         if (args[0].equals("TEXT")) {
             text(args[1]);
@@ -262,20 +228,13 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
         HandlerThread thread = new HandlerThread("frames");
         thread.start();
         Handler handler = new Handler(thread.getLooper());
-        if (frame.capacity() > BYTES) {
-            // Newer Android APIs, while retaining the API 23 DEX build.
-            hardwareBuffer = Image.class.getMethod("getHardwareBuffer");
-            bufferId = Class.forName("android.hardware.HardwareBuffer").getMethod("getId");
+        boolean layers = frame.capacity() > BYTES;
+        if (layers) {
             for (int i = TABLE; i < frame.capacity(); i += 8) frame.putLong(i, 0);
-            // Vendor usage bit 0 identifies only this non-secure mirror.
-            reader = (ImageReader) ImageReader.class.getMethod("newInstance",
-                int.class, int.class, int.class, int.class, long.class)
-                .invoke(null, WIDTH, HEIGHT, PixelFormat.RGBA_8888, 3, 0x10000003L);
-        } else {
-            reader = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBA_8888, 3);
         }
+        reader = platform.createReader(WIDTH, HEIGHT, layers);
         reader.setOnImageAvailableListener(this, handler);
-        IBinder display = mirror(reader.getSurface());
+        IBinder display = platform.mirror(reader.getSurface(), WIDTH, HEIGHT);
         System.out.println("Rulidot keyboard " + (keyboardUid == 0 ? "keys" : "ime"));
         System.out.println("Rulidot display connected");
         try {
@@ -289,7 +248,7 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
                 }
             }
         } finally {
-            sc.getMethod("destroyDisplay", IBinder.class).invoke(null, display);
+            platform.destroy(display);
             thread.quitSafely();
             thread.join();
             if (held != null) held.close();

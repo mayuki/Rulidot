@@ -56,6 +56,11 @@ int main(int argc, char **argv)
     }
     int apps = argc == 2 && !strcmp(argv[1], "--apps");
     int system_server = apps || (argc == 2 && !strcmp(argv[1], "--system-server"));
+    const char *script = getenv("RULIDOT_CHECK_SERVICES");
+    if (system_server && (!script || script[0] != '/')) {
+        fputs("Missing guest service check script\n", stderr);
+        return 1;
+    }
     int server = inherited_socket("zygote", SOCK_STREAM);
     int pool = inherited_socket("usap_pool_primary", SOCK_STREAM);
     pid_t child = fork();
@@ -99,7 +104,7 @@ int main(int argc, char **argv)
         pid_t check = fork();
         if (check == 0) {
             signal(SIGPIPE, SIG_DFL);
-            execl("/bin/sh", "sh", "/demo/api34/check-services.sh", pid, (char *)NULL);
+            execl("/bin/sh", "sh", script, pid, (char *)NULL);
             _exit(1);
         }
         int status;

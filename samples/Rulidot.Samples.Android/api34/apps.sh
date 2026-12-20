@@ -60,7 +60,7 @@ prepare_apps() {
 }
 
 start_apps_support() {
-    cp /demo/api34/bootlog /data/
+    cp "$bundle/bootlog" /data/
     chmod 755 /data/bootlog
     # Android sends logs without blocking. A boot burst can fill Linux's
     # default queue of ten datagrams before bootlog gets another timeslice.
@@ -70,7 +70,7 @@ start_apps_support() {
     echo 256 >"$queue"
     if [ "$trace" = --live ] && [ -f /dev/shm/android.adb ]; then
         mkdir -m 700 /run/android/adb
-        cp /demo/api34/adb-init /run/android/adb/
+        cp "$bundle/adb-init" /run/android/adb/
         chmod 755 /run/android/adb/adb-init
         mkdir -p /data/misc/logd /data/misc/adb
         chown 1036:1036 /data/misc/logd

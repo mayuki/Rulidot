@@ -9,7 +9,7 @@ Follow the [image and guest setup instructions](api34/README.md#run), including 
 [Waydroid graphics files](api34/README.md#capture-the-android-14-display), then run
 
 ```bash
-samples/Rulidot.Samples.Android/run.sh --api34 --live
+samples/Rulidot.Samples.Android/run.sh --live
 ```
 
 Click a text field and type using the [host keyboard and IME](api34/README.md#keyboard-and-clipboard).
@@ -21,7 +21,7 @@ window. Swipe up on Home to find the app. Use `--live --persist` to keep it acro
 
 To use [Android Debug Bridge](api34/README.md#android-debug-bridge), install SDK
 Platform-Tools and refresh older guests with `samples/Rulidot.Samples.Android/build.sh --adb`.
-Run `samples/Rulidot.Samples.Android/run.sh --api34 --live --adb`, then use the
+Run `samples/Rulidot.Samples.Android/run.sh --live --adb`, then use the
 `adb connect` command printed when the display starts. This also works offline.
 
 To install and run the [Counter sample](api34/README.md#install-a-test-apk) in the
@@ -49,6 +49,40 @@ well, append [`--snapshot`](api34/README.md#suspend-and-resume) and use the same
 command next time. Both options use the same user disk. With neither option,
 closing the window discards the session. Use only trusted test images and test
 data. The guest runs with permissive SELinux and partial hardware services.
+
+## Changing the Android target
+
+The live desktop builds for one Android release at a time. Use `run.sh --live`
+or `run.sh --live-test`. The explicit `--api34` prefix still works with this
+checkout. The unprefixed Canvas, `--binder` and `--test` commands keep the
+[older demo](#android-60-api-23). Prefix those three commands with `--api34`
+to use the current image instead.
+
+* [target.properties](target.properties) sets the live API and release. Bash,
+  the guest and the embedded [host metadata](AndroidTarget.cs) read the same
+  two assignments. Keep them as plain, unquoted values. The API determines
+  the source directory, staged guest paths and host build output. The release
+  determines the window label and user disk name.
+* [image.sh](api34/image.sh) pairs the system and vendor digests with the
+  partition layout, build ID, SELinux policy digest, VNDK and APEX list.
+  Update these together for a new SDK image. The [guest boot code](api34/guest.sh),
+  service probes, HAL setup, Binder and JNI helpers live beside it.
+* [LiveDisplay](LiveDisplay.java) handles frame credits, shared memory and input
+  commands. [DisplayPlatform](api34/DisplayPlatform.java) supplies the private
+  display, buffer, input, power and font calls. Recheck [layers.c](api34/layers.c)
+  against the exact SurfaceFlinger build before enabling host composition.
+* The [apps](apps/) use public SDKs. Their manifest targets and the API 23
+  compilation baseline are independent of the OS image. The privileged
+  [Ethernet helper](api34/build-ethernet.sh) needs matching System API stubs.
+
+For an OS upgrade, prepare the matching `api<level>/` implementation and update
+the target together. Rebuild the guest and host, including the shared DEX.
+Use a fresh disk and start with Binder, framework and live tests. Check
+`--live-test --adb --gpu --snapshot` on a disposable disk before using
+persistence. Never reuse a memory snapshot across OS builds.
+
+Run `bash samples/Rulidot.Samples.Android/tests/launcher.sh` to check command
+routing, output paths and image rejection with a synthetic target and no VM.
 
 ## Canvas demo
 
@@ -123,8 +157,8 @@ The desktop test boots a real guest with a fresh data disk, waits for the Waylan
 
 ## Android 6.0 desktop rendering
 
-1. [guest.sh](guest.sh) uses a private mount namespace to mount the system image read-only at `/system` through a loop device and a tmpfs at `/data`. It uses the boot class path from the image’s ramdisk. The default kernel runs `dalvikvm64`. With the Binder kernel it starts `servicemanager` and uses `app_process64` for the Canvas program.
-2. [bridge.c](bridge.c) maps ART's anonymous ashmem allocations to Linux memfd. It populates bionic's property area from `build.prop` and, only in the direct `dalvikvm64` path, calls `AndroidRuntime::startReg` to register the framework JNI methods. It provides no property service or ashmem pinning or purging.
+1. [guest.sh](api23/guest.sh) uses a private mount namespace to mount the system image read-only at `/system` through a loop device and a tmpfs at `/data`. It uses the boot class path from the image’s ramdisk. The default kernel runs `dalvikvm64`. With the Binder kernel it starts `servicemanager` and uses `app_process64` for the Canvas program.
+2. [bridge.c](api23/bridge.c) maps ART's anonymous ashmem allocations to Linux memfd. It populates bionic's property area from `build.prop` and, only in the direct `dalvikvm64` path, calls `AndroidRuntime::startReg` to register the framework JNI methods. It provides no property service or ashmem pinning or purging.
 3. [AndroidDemo.java](AndroidDemo.java) draws into an Android Bitmap. [Wayland.java](Wayland.java) uses Android LocalSocket to create an xdg-shell window, passes a shared file descriptor for a wl_shm buffer, waits for buffer release before reuse and handles pointer clicks. The existing Debian wlandr relay, kwshm and Rulidot compositor carry frames and events to and from Avalonia.
 
 ## Remaining work

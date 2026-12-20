@@ -2,12 +2,13 @@
 # A restored VM has new host pipes. Keep Android in its own session and
 # attach a fresh display client to the running framework on each connection.
 set -eu
+bundle=${0%/*}
 state=/run/rulidot-live
 cd /
 if [ "$1" = --live ]; then
     mkdir -m 700 "$state"
     export RULIDOT_DETACHED=1
-    setsid sh /demo/api34/guest.sh "$@" </dev/null >"$state/log" 2>&1 &
+    setsid sh "$bundle/guest.sh" "$@" </dev/null >"$state/log" 2>&1 &
     boot=$!
     tail -n +1 -f "$state/log" >&2 &
     watcher=$!
@@ -24,7 +25,7 @@ else
 fi
 while IFS= read -r entry; do export "$entry"; done <"$state/env"
 read -r keyboard_uid server lmkd <"$state/ready"
-. /demo/api34/selinux.sh
+. "$bundle/selinux.sh"
 check_domain "$server" system_server
 grep -q '^/dev/wdb /data ext4 rw,' /proc/mounts
 if [ "$1" = --resume ]; then
@@ -48,7 +49,7 @@ trap 'kill "$events" ${watcher:-} 2>/dev/null || true' EXIT
 echo "Android user data mounted"
 echo "Attaching Android display to system_server PID=$server"
 if [ -f /dev/shm/android.adb ]; then
-    . /demo/api34/adb.sh
+    . "$bundle/adb.sh"
     start_adb
 fi
 /system/bin/app_process64 -Xnorelocate $art_options /system/bin LiveDisplay "$keyboard_uid"

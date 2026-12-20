@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TieredPGO>false</TieredPGO>
-    <Description>Avalonia display and input for the disposable Android 14 guest.</Description>
+    <Description>Avalonia display and input for the disposable Android guest.</Description>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Rulidot/Rulidot.csproj" />
@@ -11,6 +11,7 @@
     <PackageReference Include="Avalonia.Skia" />
     <PackageReference Include="Avalonia.Fonts.Inter" />
     <PackageReference Include="Avalonia.Themes.Fluent" />
+    <EmbeddedResource Include="target.properties" LogicalName="target.properties" />
     <InternalsVisibleTo Include="Rulidot.Desktop.Avalonia.Test" />
   </ItemGroup>
 </Project>

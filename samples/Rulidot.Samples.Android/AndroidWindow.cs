@@ -60,7 +60,8 @@ internal sealed class AndroidWindow : Window
             Environment.GetEnvironmentVariable("RULIDOT_ANDROID_BENCHMARK") == "1" &&
             Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1")
             ScreenImage.Benchmark = new();
-        Title = "Android 14 · Rulidot";
+        var target = AndroidTarget.Current;
+        Title = $"{target.Name} · Rulidot";
         if (_session.SnapshotEnabled) Title += " · Snapshot";
         else if (_session.Persistent) Title += " · Persistent";
         Width = 360;
@@ -72,7 +73,7 @@ internal sealed class AndroidWindow : Window
         var header = new Grid { ColumnDefinitions = new("*,Auto"), Margin = new Thickness(16, 0) };
         header.Children.Add(new TextBlock
         {
-            Text = "Android 14", FontSize = 15, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center
+            Text = target.Name, FontSize = 15, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center
         });
         _label.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(_label, 1);
@@ -150,8 +151,8 @@ internal sealed class AndroidWindow : Window
             string? text = line switch
             {
                 "Restoring Android snapshot" => "Resuming Android",
-                "Android 14 SELinux policy loaded (permissive)" => "Preparing Android",
-                "Android 14 (API 34) servicemanager ready" => "Starting Android services",
+                _ when line == target.PolicyLoaded => "Preparing Android",
+                _ when line == target.ServicesReady => "Starting Android services",
                 "Waiting for platform_compat" => "Starting the system server",
                 "Waiting for Android boot completion" => "Starting system apps",
                 "Waiting for Android user 0 to unlock" => "Unlocking user 0",

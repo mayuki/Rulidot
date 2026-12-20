@@ -2,8 +2,10 @@
 # Build the optional Android CPU into the Binder kernel's saved assembly.
 # Keep the release kernel, its CPU sources and the regular CLI output intact.
 set -euo pipefail
-cd "$(dirname "$0")/../../.."
-sample="$PWD/samples/Rulidot.Samples.Android/api34"
+cd "$(dirname "$0")"
+sample=$PWD
+. ../target.properties
+cd ../../..
 out="$PWD/artifacts/android/kernel"
 # Re-saving after changing the .NET compiler or CPU does not require a
 # Linux build. Preserve a developer's explicitly rebuilt local kernel.
@@ -12,7 +14,7 @@ if [[ ! -f "$out/unkernel.wasm" ]]; then
     mkdir -p "$out"
     cp kernel/android/unkernel.wasm "$out/"
 fi
-cpu="$PWD/artifacts/android/api34-cpu"
+cpu="$PWD/artifacts/android/api$android_api-cpu"
 mkdir -p "$cpu"
 cp kernel/cpu/*.{cs,csproj} "$cpu/"
 patch --batch -d "$cpu" -p1 < "$sample/tbi.patch"

@@ -1,6 +1,9 @@
 #!/bin/sh
 # Only in an isolated Rulidot guest. The desktop caller uses unshare -m.
 set -eu
+bundle=${0%/*}
+. "$bundle/target.properties"
+. "$bundle/image.sh"
 for device in /dev/binder /dev/hwbinder; do
     test -c "$device" || { echo "Missing $device. Rebuild the Binder kernel." >&2; exit 1; }
 done
@@ -56,7 +59,7 @@ mkdir -p /run/android
 mount -t tmpfs tmpfs /run/android
 mkdir -p /data/dalvik-cache/arm64 /data/local/tmp /data/misc/zoneinfo /data/system \
     /data/misc/apexdata/com.android.art /storage
-cp /demo/classes.dex /demo/api34/properties /data/
+cp /demo/classes.dex "$bundle/properties" /data/
 chmod +x /data/properties
 props=
 services=
@@ -69,9 +72,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The default API 34 arm64-v8a r04 SDK image has a GPT and a super partition.
-# All four logical partitions have one linear extent. run.sh checks the exact
-# image hash before using these offsets (relative to the start of super).
 probe=
 framework=
 offline=
@@ -90,55 +90,26 @@ case "${1:-}" in
         if [ "$1" = --settings ]; then settings=1; fi
         ;;
 esac
-if [ "${1:-}" = --binder ] || [ -n "$probe" ]; then
-    disk=/dev/wda2
-    base=0
-    bb=/bin/busybox
-else
-    disk=/images/system.img
-    base=2097152
-    bb=/run/kw-lower/bin/busybox
-fi
-partition() {
-    loop=$("$bb" losetup -f)
-    "$bb" losetup -r -o "$((base + $1))" "$loop" "$disk"
-    "$bb" mount -t ext4 -o ro,noload "$loop" "$2" || { "$bb" losetup -d "$loop"; exit 1; }
-    "$bb" losetup -d "$loop"  # autoclear on unmount
-}
-partition 1048576 /rom
-mount --bind /rom/system /system
-grep -qx 'ro.build.version.sdk=34' /system/build.prop && grep -qx 'ro.build.version.incremental=11228894' /system/build.prop || {
-    echo "Expected Android 14 arm64 build 11228894" >&2
-    exit 1
-}
-partition 860880896 /system_ext
-partition 1010827264 /product
-partition 1317011456 /vendor
+mount_android_image "$@"
 
 # Keep the provider in memory for this boot.
 if [ -n "$webview" ]; then
     test -f /product/app/webview/webview.apk
     mkdir -m 755 /run/android/provider
-    cp /demo/api34/SystemWebView.apk /run/android/provider/webview.apk
+    cp "$bundle/SystemWebView.apk" /run/android/provider/webview.apk
     chmod 644 /run/android/provider/webview.apk
     mount --bind /run/android/provider /product/app/webview
     echo "Mounted Chromium SystemWebView in guest tmpfs"
 fi
 
 if [ "$disk" = /dev/wda2 ]; then
-    . /demo/api34/selinux.sh
+    . "$bundle/selinux.sh"
     load_android_policy
 fi
 
 # The CAPEX files contain a second ZIP. Keep the mounted ext4 payloads
 # in guest tmpfs, never modifying or unpacking anything into the host SDK.
-modules="runtime art i18n tzdata sdkext os.statsd conscrypt tethering"
-if [ -n "$probe" ]; then modules="$modules adbd"; fi
-if [ "$probe" = --system-server ]; then
-    modules="$modules adservices appsearch btservices configinfrastructure devicelock healthfitness"
-    modules="$modules ipsec media mediaprovider ondevicepersonalization permission scheduling uwb wifi"
-    modules="$modules virt rkpd extservices cellbroadcast resolv neuralnetworks vndk.current"
-fi
+select_apex_modules
 for module in $modules; do
     name=com.android.$module
     file=/system/apex/$name.apex
@@ -186,7 +157,7 @@ CONF
 done
 
 if [ "$probe" = --system-server ]; then
-    . /demo/api34/services.sh
+    . "$bundle/services.sh"
     if [ -n "$framework" ]; then prepare_graphics; fi
 fi
 
@@ -245,7 +216,7 @@ if [ "$disk" = /dev/wda2 ]; then
     /system/bin/restorecon /dev/binder /dev/hwbinder
     /system/bin/ls -lZ /dev/binder /dev/hwbinder
 fi
-test "$(/system/bin/getprop ro.build.version.sdk)" = 34
+test "$(/system/bin/getprop ro.build.version.sdk)" = "$android_api"
 /apex/com.android.sdkext/bin/derive_classpath /data/classpath
 while read -r op key value; do
     case "$key" in
@@ -261,35 +232,36 @@ if [ "$disk" = /dev/wda2 ]; then
     /system/bin/servicemanager &
 else
     # The Wayland Canvas sample shares a Debian VM. Never replace its policy.
-    cp /demo/api34/manager.so /data/
+    cp "$bundle/manager.so" /data/
     LD_PRELOAD=/data/manager.so /system/bin/servicemanager &
 fi
 manager=$!
 "$bb" timeout 15 /system/bin/service list >/data/services
 grep -Fq 'manager: [android.os.IServiceManager]' /data/services || { cat /data/services; exit 1; }
 if [ "$disk" = /dev/wda2 ]; then check_domain "$manager" servicemanager; fi
-echo "Android 14 (API 34) servicemanager ready"
+echo "Android $android_release (API $android_api) servicemanager ready"
 export manager preload="" art_options="-Ximage:/system/framework/boot.art -Xnoimage-dex2oat"
 if [ "${1:-}" = --binder ]; then
-    cp /demo/api34/binder-context /data/
+    cp "$bundle/binder-context" /data/
     chmod +x /data/binder-context
     "$bb" timeout 15 /data/binder-context
     "$bb" timeout 120 sh /demo/binder-test.sh
 elif [ -n "$probe" ]; then
-    cp /demo/api34/zygote /data/
+    cp "$bundle/zygote" /data/
     chmod +x /data/zygote
+    export RULIDOT_CHECK_SERVICES="$bundle/check-services.sh"
     if [ "$probe" = --system-server ]; then
         if [ -n "$offline" ]; then
-            . /demo/api34/offline.sh
+            . "$bundle/offline.sh"
             prepare_offline
         fi
-        if [ -n "$apps" ]; then . /demo/api34/apps.sh; fi
+        if [ -n "$apps" ]; then . "$bundle/apps.sh"; fi
         start_services
         if [ -n "$network" ]; then
             /bin/busybox ip addr show dev eth0
             /bin/busybox ip route
             cat /etc/resolv.conf
-            cp /demo/api34/dnsproxy /data/
+            cp "$bundle/dnsproxy" /data/
             chmod 755 /data/dnsproxy
             start /data/dnsproxy
             resolver=$!
@@ -310,11 +282,11 @@ elif [ -n "$probe" ]; then
             cd /
             # The desktop bounds startup and owns the lifetime of the VM.
             if [ -n "$network" ]; then
-                cp /demo/api34/ipv4.so /data/
+                cp "$bundle/ipv4.so" /data/
                 chmod 755 /data/ipv4.so
                 export LD_PRELOAD=/data/ipv4.so
                 if [ -n "$webview" ]; then
-                    cp /demo/api34/chromium-memfd.so /data/
+                    cp "$bundle/chromium-memfd.so" /data/
                     chmod 755 /data/chromium-memfd.so
                     export LD_PRELOAD="$LD_PRELOAD:/data/chromium-memfd.so"
                 fi

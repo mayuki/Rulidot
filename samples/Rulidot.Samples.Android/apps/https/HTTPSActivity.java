@@ -8,6 +8,7 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
 import android.net.NetworkRequest;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -54,7 +55,7 @@ public final class HTTPSActivity extends Activity {
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(64, 96, 64, 72);
         layout.setBackgroundColor(INK);
-        label("RULIDOT    /    ANDROID 14", 14, MINT);
+        label("RULIDOT    /    ANDROID " + Build.VERSION.RELEASE, 14, MINT);
         status = label("", 44, MINT);
         status.setPadding(0, 86, 0, 8);
         label(ENDPOINT, 22, 0xfff3f9f8);

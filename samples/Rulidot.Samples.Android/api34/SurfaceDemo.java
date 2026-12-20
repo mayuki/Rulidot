@@ -149,7 +149,7 @@ public final class SurfaceDemo {
             return;
         }
         System.out.println("SurfaceDemo: preparing Canvas layers");
-        Typeface.class.getMethod("loadPreinstalledSystemFontMap").invoke(null);
+        DisplayPlatform.loadFonts();
         // BLAST controls the buffer origin. Put the short landscape over a
         // display-sized background so the two surfaces can share an origin.
         SurfaceDemo landscape = new SurfaceDemo("Rulidot Landscape", HORIZON, 1001);

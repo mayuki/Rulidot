@@ -42,7 +42,7 @@ prepare_offline() {
     # Android 14 loads these JNI libraries through the tethering APEX.
     # Keep the original framework Java services and all SDK files on disk.
     for lib in libservice-connectivity libandroid_net_connectivity_com_android_net_module_util_jni; do
-        cp /demo/api34/offline.so "/data/$lib.so"
+        cp "$bundle/offline.so" "/data/$lib.so"
         chmod 755 "/data/$lib.so"
         mount --bind "/data/$lib.so" "/apex/com.android.tethering/lib64/$lib.so"
     done

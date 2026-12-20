@@ -51,7 +51,7 @@ ro.hardware=ranchu
 ro.hardware.egl=angle
 ro.hardware.gralloc=default
 ro.hardware.vulkan=pastel
-ro.vndk.version=34
+ro.vndk.version=$vndk_version
 sys.use_memfd=true
 ro.vendor.hwcomposer.mode=noop
 ro.vendor.hwcomposer.display_finder_mode=gem5
@@ -119,7 +119,7 @@ start_services() {
         start /data/allocator
         start /vendor/bin/hw/android.hardware.graphics.composer3-service.ranchu
         if [ "${RULIDOT_LAYERS:-}" = 1 ]; then
-            cp /demo/api34/layers.so /run/android/layers.so
+            cp "$bundle/layers.so" /run/android/layers.so
             chmod 755 /run/android/layers.so
             start env LD_PRELOAD=/run/android/layers.so /system/bin/surfaceflinger
         else

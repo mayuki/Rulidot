@@ -3,20 +3,37 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 out="$PWD/artifacts/android"
 export RULIDOT_ANDROID_DEMO_DIR="$out/demo"
-api=23
+sample=samples/Rulidot.Samples.Android
+. "$sample/target.properties"
+target=api$android_api
+bundle="$out/demo/$target"
+data_image="android$android_release.img"
+
+# Only the old Canvas and Binder invocations default to the legacy demo.
+# The explicit flag is an alias for the one live target, never a path.
+legacy=
+case "${1:-}" in
+    "--$target") shift ;;
+    ""|--binder|--test) legacy=1 ;;
+    --api*) echo "Unsupported target $1. This checkout targets Android $android_release (API $android_api)." >&2; exit 2 ;;
+esac
+
 framework=
 offline=
 apps=
-guest=/demo/guest.sh
-if [[ ${1:-} == --api34 ]]; then
-    shift
-    api=34
+persist=
+if [[ -n $legacy ]]; then
+    api=23
+    guest=/demo/guest.sh
+    required=("$out/demo"/{bridge.so,guest.sh})
+else
+    . "$sample/$target/image.sh"
+    api=$android_api
+    guest=/demo/$target/guest.sh
     unset RULIDOT_ANDROID_COUNTER RULIDOT_ANDROID_NETWORK RULIDOT_ANDROID_HTTPS RULIDOT_ANDROID_WEBVIEW RULIDOT_ANDROID_CHROMIUM
     unset RULIDOT_ANDROID_DATA RULIDOT_ANDROID_DROP_TEST RULIDOT_ANDROID_SNAPSHOT RULIDOT_ANDROID_GPU
     adb_key=${RULIDOT_ANDROID_ADB_KEY:-}
     unset RULIDOT_ANDROID_ADB_KEY RULIDOT_ANDROID_ADB_TEST
-    persist=
-    guest=/demo/api34/guest.sh
     if [[ -z ${RULIDOT_ANDROID_IMAGE_DIR:-} && -f "$out/arm64-v8a/system.img" ]]; then
         export RULIDOT_ANDROID_IMAGE_DIR="$out/arm64-v8a"
     fi
@@ -29,7 +46,16 @@ if [[ ${1:-} == --api34 ]]; then
             export RULIDOT_HYPERVISOR="${RULIDOT_HYPERVISOR:-auto}"
         fi
     fi
-    required=("$RULIDOT_KERNEL" "${RULIDOT_KERNEL%.wasm}.cil.dll" "$out/demo/api34"/{properties,guest.sh})
+    # Old handoff bundles are self-contained. Once refreshed, refuse to
+    # combine a stale staged image layout with different host checks.
+    if [[ -f "$bundle/target.properties" || -f "$bundle/image.sh" ]] && {
+        ! cmp -s "$sample/target.properties" "$bundle/target.properties" ||
+        ! cmp -s "$sample/$target/image.sh" "$bundle/image.sh"
+    }; then
+        echo "Guest target changed. Run $sample/build.sh --scripts." >&2
+        exit 1
+    fi
+    required=("$RULIDOT_KERNEL" "${RULIDOT_KERNEL%.wasm}.cil.dll" "$bundle"/{properties,guest.sh})
     if [[ ${1:-} == --live || ${1:-} == --live-test ]]; then
         adb=
         args=()
@@ -39,7 +65,7 @@ if [[ ${1:-} == --api34 ]]; then
         set -- "${args[@]}"
         if [[ ${!#} == --snapshot ]]; then
             export RULIDOT_ANDROID_SNAPSHOT=1
-            required+=("$out/demo/api34/live.sh")
+            required+=("$bundle/live.sh")
             persist=1
             set -- "${@:1:$#-1}"
         fi
@@ -49,44 +75,44 @@ if [[ ${1:-} == --api34 ]]; then
         fi
         if [[ ${!#} == --gpu ]]; then
             export RULIDOT_ANDROID_GPU=1
-            required+=("$out/demo/api34/layers.so")
+            required+=("$bundle/layers.so")
             set -- "${@:1:$#-1}"
         fi
         if [[ -n $persist && $1 == --live ]]; then
-            export RULIDOT_ANDROID_DATA="$out/userdata/android14.img"
+            export RULIDOT_ANDROID_DATA="$out/userdata/$data_image"
         fi
         if [[ $# == 2 && $1 == --live-test && $2 == --drop-apk && -n $persist ]]; then
             export RULIDOT_ANDROID_DROP_TEST=1
-            required+=("$out/demo/api34/counter.apk")
+            required+=("$bundle/counter.apk")
         elif [[ $# == 2 && $2 == --counter ]]; then
             export RULIDOT_ANDROID_COUNTER=1
-            required+=("$out/demo/api34/counter.apk")
+            required+=("$bundle/counter.apk")
         elif [[ $# == 2 && ( $2 == --network || $2 == --https || $2 == --webview || $2 == --chromium ) ]]; then
             export RULIDOT_ANDROID_NETWORK=1
-            required+=("$out/demo/api34"/{dnsproxy,ipv4.so,ethernet.dex})
+            required+=("$bundle"/{dnsproxy,ipv4.so,ethernet.dex})
             if [[ $2 == --https ]]; then
                 export RULIDOT_ANDROID_HTTPS=1
-                required+=("$out/demo/api34/https.apk")
+                required+=("$bundle/https.apk")
             elif [[ $2 == --webview || $2 == --chromium ]]; then
-                bash samples/Rulidot.Samples.Android/api34/chromium.sh "$2" --verify || {
+                bash "$sample/$target/chromium.sh" "$2" --verify || {
                     echo "Run samples/Rulidot.Samples.Android/build.sh $2 first." >&2
                     exit 1
                 }
-                required+=("$out/demo/api34/chromium-memfd.so")
+                required+=("$bundle/chromium-memfd.so")
                 if [[ $2 == --chromium ]]; then
                     export RULIDOT_ANDROID_CHROMIUM=1
                 else
                     export RULIDOT_ANDROID_WEBVIEW=1
-                    required+=("$out/demo/api34/webview.apk")
+                    required+=("$bundle/webview.apk")
                 fi
             fi
         elif [[ $# != 1 ]]; then
-            echo "Usage: $0 --api34 $1 [--counter|--network|--https|--webview|--chromium] [--adb] [--gpu] [--persist] [--snapshot]" >&2
-            if [[ $1 == --live-test ]]; then echo "       $0 --api34 --live-test --drop-apk (--persist|--snapshot)" >&2; fi
+            echo "Usage: $0 $1 [--counter|--network|--https|--webview|--chromium] [--adb] [--gpu] [--persist] [--snapshot]" >&2
+            if [[ $1 == --live-test ]]; then echo "       $0 --live-test --drop-apk (--persist|--snapshot)" >&2; fi
             exit 2
         fi
         if [[ -n $adb ]]; then
-            required+=("$out/demo/api34"/{adb.sh,adb-init})
+            required+=("$bundle"/{adb.sh,adb-init})
             if [[ -z ${RULIDOT_ADB:-} ]]; then
                 for tool in "${ANDROID_HOME:-$out/sdk}/platform-tools/adb" "$out/sdk/platform-tools/adb" adb; do
                     if command -v "$tool" >/dev/null 2>&1; then export RULIDOT_ADB="$tool"; break; fi
@@ -107,27 +133,27 @@ if [[ ${1:-} == --api34 ]]; then
                 if [[ $# == 1 ]]; then
                     : "${RULIDOT_ADB:?Install SDK Platform-Tools to run the ADB test}"
                     export RULIDOT_ANDROID_ADB_TEST=1
-                    required+=("$out/demo/api34/counter.apk")
+                    required+=("$bundle/counter.apk")
                 fi
             fi
         fi
     fi
     if [[ -z ${1:-} || ${1:-} == --test ]]; then
-        required+=("$out/demo/api34/manager.so")
+        required+=("$bundle/manager.so")
     else
-        required+=("$out/demo/api34/selinux.sh")
+        required+=("$bundle/selinux.sh")
     fi
     case "${1:-}" in
-        --binder) required+=("$out/demo/api34/binder-context") ;;
+        --binder) required+=("$bundle/binder-context") ;;
         --apps|--settings|--boot|--boot-trace|--live|--live-test) apps=1; offline=1; framework=1 ;;
         --offline) offline=1; framework=1 ;;
         --framework) framework=1 ;;
     esac
     if [[ ${1:-} == --zygote || ${1:-} == --system-server || -n $framework ]]; then
-        required+=("$out/demo/api34/zygote")
+        required+=("$bundle/zygote")
     fi
     if [[ ${1:-} == --system-server || -n $framework ]]; then
-        required+=("$out/demo/api34"/{services.sh,check-services.sh})
+        required+=("$bundle"/{services.sh,check-services.sh})
     fi
     if [[ -n $framework ]]; then
         export RULIDOT_ANDROID_WAYDROID_DIR="${RULIDOT_ANDROID_WAYDROID_DIR:-$out/waydroid}"
@@ -135,13 +161,11 @@ if [[ ${1:-} == --api34 ]]; then
         required+=("$vendor/vendor.img")
     fi
     if [[ -n $offline ]]; then
-        required+=("$out/demo/api34"/{offline.sh,offline.so})
+        required+=("$bundle"/{offline.sh,offline.so})
     fi
     if [[ -n $apps ]]; then
-        required+=("$out/demo/api34"/{apps.sh,bootlog,check-apps.sh})
+        required+=("$bundle"/{apps.sh,bootlog,check-apps.sh})
     fi
-else
-    required=("$out/demo"/{bridge.so,guest.sh})
 fi
 export RULIDOT_ANDROID_API="$api"
 export RULIDOT_ANDROID_IMAGE_DIR="${RULIDOT_ANDROID_IMAGE_DIR:-${ANDROID_HOME:?Set ANDROID_HOME}/system-images/android-$api/default/arm64-v8a}"
@@ -152,26 +176,24 @@ for file in "$RULIDOT_ANDROID_IMAGE_DIR/system.img" "$out/demo/classes.dex" "${r
     fi
 done
 
-if (( api == 34 )); then
-    # This revision has known linear logical partition extents in super.
-    expected=250ee9bb4e87b7beb5755a3b6984822bcf4335cd2d80701ac2e5ce9fb9da105d
+if [[ -z $legacy ]]; then
     actual=$(sha256sum "$RULIDOT_ANDROID_IMAGE_DIR/system.img")
-    [[ ${actual%% *} == "$expected" ]] || { echo "Expected the arm64-v8a-34_r04.zip system image" >&2; exit 1; }
+    [[ ${actual%% *} == "$system_sha256" ]] || { echo "Expected the $system_archive system image" >&2; exit 1; }
 fi
 
-# The API 34 saved assembly contains the matching CPU. The normal build
+# The Android saved assembly contains the matching CPU. The normal build
 # places a different CPU beside the application, so build a separate host.
 launch() {
     local project=$1
     shift
-    if (( api == 34 )); then
-        local dir="$project/bin/api34/Release/net10.0"
+    if [[ -z $legacy ]]; then
+        local dir="$project/bin/$target/Release/net10.0"
         if [[ ${RULIDOT_ANDROID_NO_BUILD:-0} != 1 ]]; then
-            dotnet build "$project" -c Release -m:1 -p:BaseOutputPath=bin/api34/ \
+            dotnet build "$project" -c Release -m:1 -p:BaseOutputPath=bin/$target/ \
                 -p:RulidotKernelCpuBeside=false -p:RulidotExternalKernel=true \
                 -p:CreateHardLinksForCopyLocalIfPossible=true
         elif [[ ! -f "$dir/${project##*/}.dll" ]]; then
-            echo "Missing API 34 host. Unset RULIDOT_ANDROID_NO_BUILD for the initial build." >&2
+            echo "Missing $target host. Unset RULIDOT_ANDROID_NO_BUILD for the initial build." >&2
             exit 1
         fi
         # On macOS the hypervisor entitlement belongs to the signed apphost.
@@ -186,7 +208,6 @@ launch() {
 
 case "${1:-}" in
     --binder|--zygote|--system-server|--framework|--offline|--apps|--settings|--boot|--boot-trace|--live|--live-test)
-        if [[ $1 != --binder && $api != 34 ]]; then echo "Use --api34 $1" >&2; exit 2; fi
         if [[ $1 == --binder && ! -f "$out/demo/binder-test.sh" ]]; then echo "Run build.sh first" >&2; exit 1; fi
         kernel="${RULIDOT_KERNEL:-$out/kernel/unkernel.wasm}"
         [[ -f "$kernel" ]] || { echo "Build the kernel with eng/build-kernel.sh --binder first" >&2; exit 1; }
@@ -196,9 +217,8 @@ case "${1:-}" in
         if [[ $1 == --system-server || $1 == --framework ]]; then memory=2048; fi
         if [[ -n $framework ]]; then
             if [[ -n $offline ]]; then memory=3072; fi
-            expected=6dbf79ef655804c3f5d6eebbcac13108fe3bb8c2448bae4c04528a63920ff533
             actual=$(sha256sum "$vendor/vendor.img")
-            [[ ${actual%% *} == "$expected" ]] || { echo "Expected Waydroid arm64 MAINLINE 20261022 vendor.img" >&2; exit 1; }
+            [[ ${actual%% *} == "$vendor_sha256" ]] || { echo "Expected $vendor_description vendor.img" >&2; exit 1; }
             if [[ $1 == --live ]]; then
                 launch samples/Rulidot.Samples.Android
             fi
@@ -208,7 +228,7 @@ case "${1:-}" in
             if [[ $1 == --live-test ]]; then
                 export RULIDOT_ANDROID_LIVE_TEST="$frames"
                 # Never run automated input against the interactive profile.
-                if [[ -n $persist ]]; then export RULIDOT_ANDROID_DATA="$frames/android14.img"; fi
+                if [[ -n $persist ]]; then export RULIDOT_ANDROID_DATA="$frames/$data_image"; fi
                 launch tests/Rulidot.Desktop.Avalonia.Test -class Rulidot.Desktop.Avalonia.Test.AndroidLiveTests
             fi
             mounts+=(--mount "$vendor:/vendor-sdk:ro" --mount "$frames:/frames")
@@ -221,7 +241,7 @@ case "${1:-}" in
         ;;
     --test)
         export RULIDOT_ANDROID_SCREENSHOTS="$out/screenshots"
-        if (( api == 34 )); then launch tests/Rulidot.Desktop.Avalonia.Test; fi
+        if [[ -z $legacy ]]; then launch tests/Rulidot.Desktop.Avalonia.Test; fi
         exec dotnet test --project tests/Rulidot.Desktop.Avalonia.Test -c Release
         ;;
     "")
@@ -230,5 +250,5 @@ case "${1:-}" in
             --mount-ro "$RULIDOT_ANDROID_IMAGE_DIR" /images --mount-ro "$out/demo" /demo \
             --run-root "unshare -m sh $guest"
         ;;
-    *) echo "Usage: $0 [--api34] [--test|--binder|--zygote|--system-server|--framework|--offline|--apps|--settings|--boot|--boot-trace|--live [--counter|--network|--https|--webview|--chromium]|--live-test [--counter|--network|--https|--webview|--chromium]]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--$target] [--test|--binder|--zygote|--system-server|--framework|--offline|--apps|--settings|--boot|--boot-trace|--live [--counter|--network|--https|--webview|--chromium]|--live-test [--counter|--network|--https|--webview|--chromium]]" >&2; exit 2 ;;
 esac

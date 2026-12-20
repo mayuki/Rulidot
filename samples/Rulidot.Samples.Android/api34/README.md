@@ -6,7 +6,7 @@ On Linux x64, the Android 14 ARM64 system image can run the [Canvas demo](../And
 
 ## Run
 
-Use Bash, .NET 10 SDK and a trusted Android SDK image. The tested **default** image is [arm64-v8a-34_r04.zip](https://dl.google.com/android/repository/sys-img/android/arm64-v8a-34_r04.zip), build 11228894. Obtain it under the Android SDK terms. The script checks the SHA-256 of the extracted `system.img` because it uses the positions of the linear extents in this specific super partition. Other API 34 images may have different layouts.
+Use Bash, .NET 10 SDK and a trusted Android SDK image. The tested **default** image is [arm64-v8a-34_r04.zip](https://dl.google.com/android/repository/sys-img/android/arm64-v8a-34_r04.zip), build 11228894. Obtain it under the Android SDK terms. The script uses [the pinned image layout](image.sh) to check the SHA-256 of the extracted `system.img` because it uses the positions of the linear extents in this specific super partition. Other API 34 images may have different layouts.
 
 From the root of this checkout, set `ANDROID_HOME` and install the image.
 
@@ -112,11 +112,15 @@ Set the SDK and Waydroid paths as in [Capture the Android 14 display](#capture-t
 With the guest files prepared, run one of the following from the repository root.
 
 ```bash
-samples/Rulidot.Samples.Android/run.sh --api34 --live
-samples/Rulidot.Samples.Android/run.sh --api34 --live-test
+samples/Rulidot.Samples.Android/run.sh --live
+samples/Rulidot.Samples.Android/run.sh --live-test
 ```
 
-On Apple silicon, `run.sh --api34` uses the signed .NET apphost and defaults to
+The explicit `--api34` prefix remains optional for live sessions and probes
+specific to this image. See [Changing the Android target](../README.md#changing-the-android-target)
+for the shared and version-specific code.
+
+On Apple silicon, the live desktop uses the signed .NET apphost and defaults to
 `RULIDOT_HYPERVISOR=auto` with the bundled kernel. Check the `Guest CPU` line for
 `Hypervisor.framework`. Use `RULIDOT_HYPERVISOR=required` to fail if unavailable,
 or `off` for software execution. When overriding `RULIDOT_KERNEL`, enable the
@@ -155,14 +159,14 @@ is needed in the guest.
   Rendered windows are saved under
   `artifacts/android/screenshots/live-test.XXXXXX/`.
 
-[LiveDisplay.java](LiveDisplay.java) runs under Android's app_process. A non-secure SurfaceControl
+[LiveDisplay.java](../LiveDisplay.java) runs under Android's app_process. A non-secure SurfaceControl
 virtual display mirrors the default layer stack into an ImageReader. It copies the latest RGBA
 image to a single file in guest tmpfs, handling row padding. The [host](../AndroidSession.cs)
 pins that file with kwshm. A message on stdout tells Avalonia to copy the frame, then
 the host sends a credit on stdin so the guest can reuse the frame. This avoids launching
 screencap or encoding PNGs in the display loop. Touch, wheel and hardware key
 events go through InputManagerGlobal.
-The protocol uses private APIs of this exact SDK build. The Canvas demo still uses Wayland.
+The [platform adapter](DisplayPlatform.java) uses private APIs of this exact SDK build. The Canvas demo still uses Wayland.
 
 The boot probes and live mode enable Android's USB host service with the SDK example
 USB HAL and an empty bus. No host device is connected. This allows Settings to query
@@ -363,7 +367,7 @@ The bridge skips fields marked as passwords. Paste reads plain text from
 the desktop clipboard. Each transfer is limited to 16,384 UTF-16 code units.
 The desktop and guest clipboards do not synchronize in the background.
 
-The live session installs [HostKeyboard](keyboard/HostKeyboard.java) for
+The live session installs [HostKeyboard](../apps/keyboard/HostKeyboard.java) for
 user 0 after unlock. This input method has no network permission or
 on-screen keyboard. It accepts commands from the guest's root display process
 over a local socket. The display checks the installed keyboard UID before
@@ -448,7 +452,7 @@ in the guest over transparent black. For a status bar alone only the top
 the guest sends a complete frame. App shaders, Vulkan and web content
 rasterization still run inside the VM.
 
-[LiveDisplay](LiveDisplay.java) holds the matching output buffer until
+[LiveDisplay](../LiveDisplay.java) holds the matching output buffer until
 the host copies the frame and returns its credit. A single shared file
 occupies about 32 MiB and includes four pairs of surface slots and one
 output plane. [AndroidFrame](../AndroidFrame.cs) validates the indices
@@ -474,7 +478,7 @@ The headless tests verify the same composition and input paths in software.
 
 Start with the [live desktop](#live-desktop) files. Use Zig 0.13.0 plus the
 [Counter build tools](#install-a-test-apk). The build refreshes the guest scripts, DEX and
-networking helpers and signs the [HTTPS APK](https/HTTPSActivity.java). With the prebuilt
+networking helpers and signs the [HTTPS APK](../apps/https/HTTPSActivity.java). With the prebuilt
 guest you can skip Linux JNI headers and use the checked-in kernel unchanged.
 
 On the first build, [build-ethernet.sh](build-ethernet.sh) uses curl and base64 to fetch
@@ -494,7 +498,7 @@ sample=samples/Rulidot.Samples.Android
 "$sample/run.sh" --api34 --live-test --https    # automated Internet test
 ```
 
-The app [requests INTERNET and ACCESS_NETWORK_STATE](https/AndroidManifest.xml). Before each
+The app [requests INTERNET and ACCESS_NETWORK_STATE](../apps/https/AndroidManifest.xml). Before each
 request it obtains the default network from [ConnectivityManager](https://developer.android.com/reference/android/net/ConnectivityManager),
 waits for a matching `NetworkCallback.onAvailable`, and checks the connected state, Ethernet
 transport, Internet capability, interface and DNS servers. It displays the validation status
@@ -619,7 +623,7 @@ sample=samples/Rulidot.Samples.Android
 "$sample/run.sh" --api34 --live-test --webview
 ```
 
-This installs [a standalone APK](webview/WebViewActivity.java) with Android's package
+This installs [a standalone APK](../apps/webview/WebViewActivity.java) with Android's package
 installer. The pinned Chromium provider runs the renderer in a separate process.
 The app loads [Example Domains](https://www.iana.org/help/example-domains) directly in
 `android.webkit.WebView`. Click **IANA-managed Reserved Domains** under **Further Reading**,
@@ -640,8 +644,8 @@ accelerated path rendered an incomplete SVG logo on the tested image.
 
 <img src="../../../docs/images/android14-counter.png" width="360" alt="Counter after one tap in the Android 14 guest">
 
-[Counter](counter/CounterActivity.java) is a standalone Java Activity with no Rulidot
-dependencies. Its [manifest](counter/AndroidManifest.xml) targets API 34 and requests
+[Counter](../apps/counter/CounterActivity.java) is a standalone Java Activity with no Rulidot
+dependencies. Its [manifest](../apps/counter/AndroidManifest.xml) targets API 34 and requests
 no permissions. It uses a software Canvas. Rotated paths showed rendering artifacts
 with the SDK graphics stack in this guest. Use the same SDK tools as for the DEX build, plus `keytool` and `zip`.
 The demo build keeps a separate local debug key for each app in

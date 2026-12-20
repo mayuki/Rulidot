@@ -1,6 +1,7 @@
 kernel/*.wasm binary
 kernel/*.dll binary
 *.sh text eol=lf
+samples/Rulidot.Samples.Android/target.properties text eol=lf
 src/Rulidot.Containers/Sandboxes/Agent/rulidoc binary
 eng/*.mibc binary
 kernel/android/*.wasm binary

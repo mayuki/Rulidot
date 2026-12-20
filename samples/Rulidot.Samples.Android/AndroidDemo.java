@@ -24,9 +24,7 @@ public final class AndroidDemo {
 
         System.out.println("Android " + Build.VERSION.RELEASE + " API " + Build.VERSION.SDK_INT
                 + " / " + Build.MODEL + " / ART " + System.getProperty("java.vm.version"));
-        // A standalone app_process has no Zygote to supply the shared font map.
-        if (Build.VERSION.SDK_INT == 34)
-            Typeface.class.getMethod("loadPreinstalledSystemFontMap").invoke(null);
+        DisplayPlatform.loadFonts();
         AndroidDemo demo = new AndroidDemo();
         demo.draw();
         String socket = System.getenv("WAYLAND_DISPLAY");

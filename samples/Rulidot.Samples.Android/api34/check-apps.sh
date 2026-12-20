@@ -145,7 +145,7 @@ check_boot() {
     if [ "$trace" = --boot ]; then
         cat /run/android/boot-events
         if grep -q 'FATAL EXCEPTION IN SYSTEM PROCESS' /run/android/boot-events; then return 1; fi
-        echo "Android 14 boot and user 0 checks passed"
+        echo "Android $android_release boot and user 0 checks passed"
         return
     fi
     echo "Waiting for Launcher3"
@@ -177,7 +177,7 @@ check_boot() {
         fi
         # Older prebuilt demos still work without the optional host IME.
         keyboard_uid=0
-        if [ -f /demo/api34/keyboard.apk ]; then
+        if [ -f "$bundle/keyboard.apk" ]; then
             install_apk keyboard Keyboard
             ime=org.rulidot.keyboard/.HostKeyboard
             if [ -z "$installed" ]; then
@@ -224,7 +224,7 @@ check_boot() {
             exit 1
         fi
         if [ -f /dev/shm/android.adb ]; then
-            . /demo/api34/adb.sh
+            . "$bundle/adb.sh"
             start_adb
         fi
         /system/bin/app_process64 -Xnorelocate $art_options /system/bin LiveDisplay "$keyboard_uid"
@@ -268,7 +268,7 @@ start_ethernet() {
     dns=$(awk '$1 == "nameserver" {print $2; exit}' /etc/resolv.conf)
     test -n "$gateway"
     test -n "$dns"
-    cp /demo/api34/ethernet.dex /data/
+    cp "$bundle/ethernet.dex" /data/
     CLASSPATH=/data/ethernet.dex /system/bin/app_process64 -Xnorelocate $art_options \
         /system/bin EthernetAgent "$gateway" "$dns" </dev/null &
     ethernet=$!
@@ -285,7 +285,7 @@ start_ethernet() {
 
 # Reuse identical APKs and let Android check the signer on upgrades.
 install_apk() {
-    apk="/demo/api34/$1.apk"
+    apk="$bundle/$1.apk"
     installed=
     if [ -n "$persist" ]; then
         name=org.rulidot.$1

@@ -2,6 +2,8 @@
 # Invoked only after the Zygote socket has returned its own PID. The caller
 # bounds the whole probe with timeout, including any blocked Binder call.
 set -eu
+bundle=${0%/*}
+. "$bundle/target.properties"
 zygote=$1
 getprop=/system/bin/getprop
 dumpsys=/system/bin/dumpsys
@@ -32,13 +34,13 @@ test "$("$getprop" hwservicemanager.ready)" = true
 echo "system_server PID=$server UID=1000 parent=$zygote start_count=1"
 
 wait_for_service lights
-. /demo/api34/selinux.sh
+. "$bundle/selinux.sh"
 check_domain "$zygote" zygote
 check_domain "$server" system_server
 check_domain "$hwmanager" hwservicemanager
 if [ -n "$apps" ]; then check_domain "$keystore" keystore; fi
 if [ -n "$apps" ]; then
-    . /demo/api34/check-apps.sh
+    . "$bundle/check-apps.sh"
     if [ -n "$settings" ]; then
         check_settings
         exit 0

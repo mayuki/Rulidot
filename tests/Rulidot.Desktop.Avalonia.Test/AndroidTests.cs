@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Rulidot.Samples.Android;
 
 namespace Rulidot.Desktop.Avalonia.Test;
 
@@ -34,8 +35,11 @@ public class AndroidTests
                     DataDisk = Path.Combine(temp.FullName, "data.img"),
                     Gl = false, Sound = false, Precompile = false
                 }, token);
-                bool api34 = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_API") == "34";
-                var script = api34 ? "/demo/api34/guest.sh" : "/demo/guest.sh";
+                var target = AndroidTarget.Current;
+                var api = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_API") ?? "23";
+                bool legacy = api == "23";
+                if (!legacy) target.CheckApi(api);
+                var script = legacy ? "/demo/guest.sh" : target.GuestScript(false);
                 var version = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var run = guest.RunAsync($"unshare -m sh {script}", line =>
                 {
@@ -78,7 +82,7 @@ public class AndroidTests
                 window.Close();
                 Assert.Equal(0, await run.WaitAsync(token));
                 Assert.True(version.Task.IsCompletedSuccessfully, "No Android runtime version was reported");
-                Assert.Contains(api34 ? "Android 14 API 34 /" : " API 23 /", await version.Task);
+                Assert.Contains(legacy ? $" API {api} /" : $"{target.Name} API {target.Api} /", await version.Task);
             }
             finally
             {

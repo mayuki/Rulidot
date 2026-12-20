@@ -17,6 +17,18 @@ namespace Rulidot.Desktop.Avalonia.Test;
 public class AndroidLiveTests
 {
     [Fact]
+    public void LiveTargetOwnsTheGuestPathsAndBootMessages()
+    {
+        var target = new AndroidTarget("99", "Future");
+        Assert.Equal("/demo/api99/guest.sh", target.GuestScript(false));
+        Assert.Equal("/demo/api99/live.sh", target.GuestScript(true));
+        Assert.Equal("Android Future SELinux policy loaded (permissive)", target.PolicyLoaded);
+        Assert.Equal("Android Future (API 99) servicemanager ready", target.ServicesReady);
+        target.CheckApi("99");
+        Assert.Throws<InvalidOperationException>(() => target.CheckApi("98"));
+    }
+
+    [Fact]
     public void BoundDisplayPlanesAndAcceptSingleFrameFallback()
     {
         Assert.Equal((-1, false, 0), AndroidFrame.Parse("RULIDOT_FRAME", false));
@@ -104,7 +116,7 @@ public class AndroidLiveTests
     public async Task AndroidReceivesMouseAndKeys()
     {
         var dir = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_LIVE_TEST");
-        Assert.SkipUnless(!string.IsNullOrEmpty(dir), "Run samples/Rulidot.Samples.Android/run.sh --api34 --live-test");
+        Assert.SkipUnless(!string.IsNullOrEmpty(dir), "Run samples/Rulidot.Samples.Android/run.sh --live-test");
         bool persistent = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DATA"));
         bool snapshot = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_SNAPSHOT") == "1";
         var first = await RunSession(dir, persistent, snapshot);
@@ -126,12 +138,13 @@ public class AndroidLiveTests
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
             timeout.CancelAfter(TimeSpan.FromMinutes(10));
             var clock = Stopwatch.StartNew();
+            var target = AndroidTarget.Current;
             var window = new AndroidWindow();
             window.Log += line =>
             {
                 events.Enqueue(line);
-                if (line is "Android 14 SELinux policy loaded (permissive)" or
-                    "Android 14 (API 34) servicemanager ready" or "Waiting for platform_compat" or
+                if (line == target.PolicyLoaded || line == target.ServicesReady ||
+                    line is "Waiting for platform_compat" or
                     "Waiting for Android boot completion" or "Waiting for Android user 0 to unlock" or
                     "Android reported sys.boot_completed=1, user 0 unlocked" or "Waiting for Launcher3" or
                     "Installing Counter into user 0" or "Installing HTTPS into user 0" or "Rulidot display connected" ||
@@ -289,7 +302,7 @@ public class AndroidLiveTests
                     var address = window.AdbEndpoint!;
                     Assert.StartsWith("127.0.0.1:", address);
                     var demo = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DEMO_DIR")!;
-                    var apk = Path.Combine(demo, "api34", "counter.apk");
+                    var apk = Path.Combine(demo, target.Bundle, "counter.apk");
                     var copy = Path.Combine(dir, "adb-roundtrip.apk");
                     const string remote = "/sdcard/rulidot-transfer.apk";
                     bool Number(uint button) => Pixel(170, 1030) == button && Pixel(30, 740) == 0x10202a;
@@ -300,7 +313,7 @@ public class AndroidLiveTests
                         Assert.Equal("device", await Device("get-state"));
                         Console.WriteLine($"ADB connected at {clock.Elapsed.TotalSeconds:F3}s");
                         Assert.Equal("2000", await Device("shell", "id", "-u"));
-                        Assert.Equal("34", await Device("shell", "getprop", "ro.build.version.sdk"));
+                        Assert.Equal(target.Api, await Device("shell", "getprop", "ro.build.version.sdk"));
                         Assert.Equal("1", await Device("shell", "getprop", "ro.adb.secure"));
                         string marker = Guid.NewGuid().ToString("N");
                         await Device("shell", "log", "-t", "RulidotAdbTest", marker);
@@ -589,7 +602,7 @@ public class AndroidLiveTests
                     if (!restoring)
                     {
                         var demo = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DEMO_DIR")!;
-                        await Drop(Path.Combine(demo, "api34", "guest.sh"));
+                        await Drop(Path.Combine(demo, target.Bundle, "guest.sh"));
                         Assert.Equal("Drop one local .apk file at a time.", window.ApkNotice);
                         var bad = Path.Combine(dir, "invalid.apk");
                         await File.WriteAllTextAsync(bad, "Invalid APK", timeout.Token);
@@ -597,7 +610,7 @@ public class AndroidLiveTests
                         await Wait("rejected", () => window.ApkNotice?.StartsWith("Install failed.") == true, 30);
                         Assert.Contains("valid APK", window.ApkNotice);
                         var apk = Path.Combine(dir, "テスト ' app.APK");
-                        File.Copy(Path.Combine(demo, "api34", "counter.apk"), apk);
+                        File.Copy(Path.Combine(demo, target.Bundle, "counter.apk"), apk);
                         await Drop(apk);
                         await Wait("dropped", () => window.ApkNotice?.StartsWith("Installing ") == false, 120);
                         Assert.StartsWith("Installed.", window.ApkNotice);

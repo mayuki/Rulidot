@@ -22,7 +22,7 @@ load_android_policy() {
     platform=/system/etc/selinux/plat_sepolicy_and_mapping.sha256
     test "$(cat "$platform")" = "$(cat "$policy.plat_sepolicy_and_mapping.sha256")"
     # The host already checks the SDK disk. Pin the policy before loading it.
-    echo "ff63bf66d362c15d1f3b9722e46d4d3265b544b70be065a29b6b7715bfd146ef  $policy" | sha256sum -c -
+    echo "$policy_sha256  $policy" | sha256sum -c -
     mount -t selinuxfs selinuxfs /sys/fs/selinux
     test "$(cat /sys/fs/selinux/enforce)" = 0 && test ! -d /sys/fs/selinux/class/process || {
         echo "Expected an uninitialized, permissive guest" >&2
@@ -31,7 +31,7 @@ load_android_policy() {
     # selinuxfs takes a complete binary policy in one write.
     dd if="$policy" of=/sys/fs/selinux/load bs=1048576
     test -d /sys/fs/selinux/class/process
-    echo "Android 14 SELinux policy loaded (permissive)"
+    echo "Android $android_release SELinux policy loaded (permissive)"
     # This shell performs second-stage init's service launches. Let the
     # policy select domains from the real executable labels on the SDK disk.
     printf 'u:r:init:s0' >/proc/self/attr/current
