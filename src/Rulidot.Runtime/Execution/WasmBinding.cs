@@ -18,8 +18,11 @@ public abstract unsafe class WasmBinding
     /// <summary>A new instance's state object; null where the state is static fields.</summary>
     public abstract object? NewState();
 
-    /// <summary>The memory: its first byte, its size, and the highest addresses that accesses of 1, 2, 4 and 8 bytes may start at.</summary>
-    public abstract void SetMemory(object? state, byte* memory, ulong size, ulong limit1, ulong limit2, ulong limit4, ulong limit8);
+    /// <summary>
+    /// The memory: its first byte, its size, the highest addresses that accesses of 1, 2, 4 and 8 bytes may start at,
+    /// and the mask of a memory64 index on a guarded memory (<see cref="LinearMemory.AddressMask"/>).
+    /// </summary>
+    public abstract void SetMemory(object? state, byte* memory, ulong size, ulong limit1, ulong limit2, ulong limit4, ulong limit8, ulong addressMask);
 
     /// <summary>A function import, by its index among the module's function imports; false where the delegate is not of the type the code calls it as (<see cref="ImportType"/>).</summary>
     public abstract bool SetImport(object? state, int import, Delegate function);

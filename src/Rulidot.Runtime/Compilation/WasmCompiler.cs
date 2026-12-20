@@ -428,6 +428,8 @@ public static partial class WasmCompiler
             state.DefineField("MemLimit4", typeof(ulong), staticField),
             state.DefineField("MemLimit8", typeof(ulong), staticField),
         ];
+        // (a guarded memory64's index mask: LinearMemory.AddressMask)
+        var memMaskField = state.DefineField("MemMask", typeof(ulong), staticField);
         // The function table: its first entry's address for the code, and the table itself, which the field keeps
         // from being collected while the code can run
         var table = state.DefineField(TableFieldName, typeof(nint), staticField);
@@ -537,6 +539,7 @@ public static partial class WasmCompiler
             MemField = memField,
             MemSizeField = memSizeField,
             MemLimitFields = limits,
+            MemMaskField = memMaskField,
             TableField = table,
             TableSize = module.Tables.Count > 0 ? checked((int)module.Tables[0].Limits.Min) : 0,
             PassiveDataField = passiveData,
@@ -582,7 +585,7 @@ public static partial class WasmCompiler
                 if (export.Kind == ExternalKind.Function && exported.Add(export.Name)) Entry(ExportMethodPrefix + export.Name, export.Index);
             if (module.StartFunction is { } start) Entry(StartMethodName, start);
         }
-        var (binding, stubs) = EmitBinding(mb, module, options, new BindingParts(state, stateConstructor, memField, memSizeField, limits, table, tableOwner,
+        var (binding, stubs) = EmitBinding(mb, module, options, new BindingParts(state, stateConstructor, memField, memSizeField, limits, memMaskField, table, tableOwner,
             passiveData, globals, importFields, importDelegateTypes, importObjects, functions, fills, entries));
         return new Emitted(state, [.. classes.Select(c => c.Type)], binding, stubs, typeIds, importDelegateTypes, names, registry, regions);
     }
