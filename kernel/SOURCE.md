@@ -33,11 +33,11 @@ The host can also compile the Wasm at startup using the same module beside the a
 assemblies include both. Startup compilation uses `Rulidot.Kernel.Modules.dll`.
 See [the module API](../docs/kernel-modules.md) for device configuration and replacement.
 
-### Provenance of build a5608cba0a75
+## Provenance of build 098b60fe0b43
 
 Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` at Rulidot commit
-`1136852169fb`. The Linux link used the generated CPU archives for UP and SMP.
-The module linker added the control exports to each lowered kernel before the upstream
+`3d21e62b2e1a`. The Linux link used the generated CPU archives for UP and SMP.
+The module linker added CPU and input control exports to each lowered kernel before the upstream
 bundler computed the SMP patch. Only the initramfs, command line and disk template
 came from the pinned upstream release bundle.
 
@@ -173,12 +173,12 @@ source. Different compiler or linker version strings change the Linux banner and
 bundle hash even when the kernel sources are the same.
 
 Fresh builds derive a common build number for UP and SMP from the upstream commit,
-Rulidot patches, Linux patch series, wasm-ld patches, compiler version, generated imports
-and module linker sources.
+Rulidot patches, Linux patch series, wasm-ld patches, compiler version, generated imports,
+module linker sources and the C# sources under `modules/`.
 
 The kernel's release (`uname -r`, and the banner's `Linux version ...`) names the commit of this repository the
 kernel was built from, where upstream's has a `+`: `7.3.8-rulidot-g<12 hex digits of the commit>`, with `-dirty`
-when `patches/`, `eng/kernel-modules` or `eng/build-kernel.sh` differ from that commit. It does not name Rulidot's
+when `patches/`, `modules/`, `eng/kernel-modules` or `eng/build-kernel.sh` differ from that commit. It does not name Rulidot's
 version, which is decided when a release is made, after the kernel was built, and which a kernel outlives. So a
 build of the same sources at another commit of this repository differs from the committed file in that string. `LOCALVERSION` in the environment takes precedence (empty for `7.3.8` alone).
 

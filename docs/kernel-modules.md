@@ -307,6 +307,29 @@ optional procfs tests.
 dotnet test --project tests/Rulidot.Test -c Release -- --filter-class Rulidot.Test.KernelModuleTests --filter-class Rulidot.Test.InputTests
 ```
 
+## Startup with the built-in input driver
+
+These runs compare the standard saved kernels before the change (`4982074`) and with the
+driver linked (sources at `3d21e62`, build `098b60fe0b43`). Input was disabled, the default.
+Each sample ran in a fresh CoreCLR process on Linux x64 with .NET 10.0.16, workstation GC,
+tiered PGO disabled, a two-CPU quota, a 256 MiB guest and the base initramfs. The order of
+the two builds alternated between pairs. The host file cache was warm. Each series discarded
+one warm-up pair. Both times start just before `LinuxMachine.Create`. The first ends when
+`StartAsync` returns, the second when the guest finishes `/bin/true`.
+
+| Measurement | Guest CPUs | Pairs | Median ms, before → after | p90 ms, before → after |
+|---|---:|---:|---:|---:|
+| StartAsync | 1 | 80 | 262 → 260 | 326 → 328 |
+| First command | 1 | 80 | 1546 → 1549 | 1692 → 1764 |
+| StartAsync | 2 | 15 | 413 → 417 | 483 → 474 |
+| First command | 2 | 15 | 2225 → 2267 | 2519 → 2468 |
+
+The median changes were within 2%. The one-CPU first-command p90 rose by 4.3%.
+A paired bootstrap over the 80 pairs put the 95% interval for that change at
+−2.4% to +12.1%. The timings leave uncertainty about slower starts, especially
+with only 15 pairs on SMP. This comparison measures the default startup path.
+It does not measure input latency or throughput.
+
 ## Startup measurements before the input module
 
 This comparison covers the **standard CPU-only kernels** before the module link (`a9930ab`)
