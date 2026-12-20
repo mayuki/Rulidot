@@ -195,6 +195,9 @@ internal sealed class AndroidSession
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions
         {
             MemoryMiB = 3072,
+            // The SDK minigbm allocator needs guest DRM buffers even when
+            // ANGLE renders in software. Independent of host layer composition.
+            Gpu = AndroidTarget.Current.VirtioGpu ? new VirtioGpuOptions() : null,
             // The shipped Binder kernel's kauditd cannot park. Only the
             // opt-in snapshot guest boots without the kernel audit thread.
             CommandLine = "console=hvc0 rdinit=/init kw.root=base" + (SnapshotEnabled ? " audit=0" : ""),

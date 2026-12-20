@@ -67,7 +67,7 @@ start_apps_support() {
     # The socket takes its limit at creation.
     queue=/proc/sys/net/unix/max_dgram_qlen
     previous=$(cat "$queue")
-    echo 256 >"$queue"
+    echo "${log_queue:-256}" >"$queue"
     if [ "$trace" = --live ] && [ -f /dev/shm/android.adb ]; then
         mkdir -m 700 /run/android/adb
         cp "$bundle/adb-init" /run/android/adb/

@@ -85,7 +85,7 @@ start_services() {
     export hwmanager=$!
     start_installd
     start /system/bin/hw/android.system.suspend-service
-    start_base_hals /apex/com.android.vndk.current/lib64
+    start_base_hals "${hal_libs:-/apex/com.android.vndk.current/lib64}"
     if [ -n "$framework" ]; then
         start_sensor_hal
         mkdir -p /data/misc/vold /data/misc/storaged /mnt/media_rw /mnt/secure /dev/block/vold

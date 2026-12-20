@@ -9,7 +9,7 @@ import android.view.InputEvent;
 import android.view.Surface;
 import java.lang.reflect.Method;
 
-// Android 14 framework calls for the live mirror, compiled against the
+// Android framework calls for the live mirror, compiled against the
 // public API 23 android.jar. Resolve layer-only APIs only in GPU mode.
 final class DisplayPlatform {
     private final Class<?> sc = Class.forName("android.view.SurfaceControl");
@@ -30,7 +30,7 @@ final class DisplayPlatform {
     static void loadFonts() throws Exception {
         // Standalone app_process lacks Zygote's font map. The older
         // Canvas demo in the same DEX has no such framework method.
-        if (Build.VERSION.SDK_INT == 34)
+        if (Build.VERSION.SDK_INT >= 34)
             Typeface.class.getMethod("loadPreinstalledSystemFontMap").invoke(null);
     }
 
@@ -60,7 +60,18 @@ final class DisplayPlatform {
         }
     }
 
+    private android.hardware.display.VirtualDisplay virtualDisplay;
+
     IBinder mirror(Surface surface, int width, int height) throws Exception {
+        if (Build.VERSION.SDK_INT >= 37) {
+            // Android 17 moved the mirror operation out of SurfaceControl.
+            virtualDisplay = (android.hardware.display.VirtualDisplay)
+                android.hardware.display.DisplayManager.class.getMethod("createVirtualDisplay",
+                    String.class, int.class, int.class, int.class, Surface.class)
+                    .invoke(null, "Rulidroid", width, height, 0, surface);
+            if (virtualDisplay == null) throw new IllegalStateException("Could not mirror display 0");
+            return null;
+        }
         IBinder display = (IBinder) sc.getMethod("createDisplay", String.class, boolean.class)
                 .invoke(null, "Rulidot", false);
         Rect bounds = new Rect(0, 0, width, height);
@@ -77,6 +88,11 @@ final class DisplayPlatform {
     }
 
     void destroy(IBinder display) throws Exception {
+        if (virtualDisplay != null) {
+            virtualDisplay.release();
+            virtualDisplay = null;
+            return;
+        }
         sc.getMethod("destroyDisplay", IBinder.class).invoke(null, display);
     }
 }

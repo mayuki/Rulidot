@@ -20,4 +20,7 @@ java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -source 8 -target 
     -bootclasspath "$stubs:$platform" -d "$temp" "../framework/api$android_api/EthernetAgent.java"
 "$ANDROID_HOME/build-tools/${BUILD_TOOLS:-30.0.3}/d8" --min-api "$android_api" --lib "$platform" \
     --output "$temp" "$temp/EthernetAgent.class"
-cp "$temp/classes.dex" "$out/demo/api$android_api/ethernet.dex"
+# Compile against the same System API surface for both runtime versions.
+dest="$out/demo/api$android_api"
+if [[ ${1:-} == --api37 ]]; then dest="$out/api37/demo/api37"; fi
+cp "$temp/classes.dex" "$dest/ethernet.dex"

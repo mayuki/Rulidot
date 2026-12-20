@@ -1,0 +1,91 @@
+select_apex_modules() {
+    modules="runtime art i18n tzdata sdkext os.statsd conscrypt tethering"
+    if [ -n "$probe" ]; then modules="$modules adbd"; fi
+    if [ "$probe" = --system-server ]; then
+        modules="$modules adservices appsearch bt configinfrastructure devicelock healthfitness"
+        modules="$modules ipsec media mediaprovider ondevicepersonalization permission scheduling uwb wifi"
+        modules="$modules virt rkpd extservices cellbroadcast resolv neuralnetworks crashrecovery nfcservices npumanager profiling telephonycore uprobestats webapp"
+    fi
+}
+
+# The SDK ships these HALs as vendor APEX packages. They must be visible
+# to servicemanager before the first lookup of the vendor manifest.
+log_queue=1024
+extra_libs=:/apex/com.android.tethering/lib64
+hal_libs=/apex/com.android.hardware.power/lib64:/apex/com.android.hardware.vibrator/lib64
+base_hals="lights health"
+unavailable_features=uwb
+authsecret=/apex/com.android.hardware.authsecret/bin/hw/android.hardware.authsecret-service.example
+gatekeeper=/apex/com.android.hardware.gatekeeper.nonsecure/bin/hw/android.hardware.gatekeeper-service.nonsecure
+thermal=/apex/com.android.hardware.thermal/bin/hw/android.hardware.thermal-service.example
+codec_manifest=android.hardware.media.c2-service-goldfish.xml
+allocator=/vendor/bin/hw/android.hardware.graphics.allocator-service.minigbm
+gralloc=minigbm
+
+start_apex_hals() {
+    start /apex/com.android.hardware.power/bin/hw/android.hardware.power-service.example
+    start /apex/com.android.hardware.power/bin/hw/android.hardware.power.stats-service.example
+    start /apex/com.android.hardware.vibrator/bin/hw/android.hardware.vibrator-service.example
+}
+
+prepare_platform() {
+    if [ ! -f /sys/fs/cgroup/cgroup.controllers ]; then mount -t cgroup2 none /sys/fs/cgroup; fi
+    # system_server places isolated WebView children into process groups.
+    # Match the image's cgroups.json, including migration via the common
+    # ancestor. This hierarchy exists only inside the guest VM.
+    mkdir -p /sys/fs/cgroup/system /sys/fs/cgroup/apps
+    for group in /sys/fs/cgroup /sys/fs/cgroup/system /sys/fs/cgroup/apps; do
+        chown 1000:1000 "$group" "$group/cgroup.procs"
+        chmod 775 "$group"
+    done
+    mkdir -p /data/misc/adb /data/misc/apexdata/com.android.permission
+    chown 1000:1000 /data/misc/apexdata/com.android.permission
+    chown 1000:2000 /data/misc/adb
+    chmod 2750 /data/misc/adb
+
+    mkdir /run/android/vintf
+    cp /vendor/etc/vintf/manifest/*.xml /run/android/vintf/
+    for hal in power vibrator authsecret gatekeeper.nonsecure thermal; do
+        name=com.android.hardware.$hal
+        "$bb" unzip -p "/vendor/apex/$name.apex" apex_payload.img >/run/android/payload
+        mkdir "/apex/$name"
+        "$bb" mount -t ext4 -o loop,ro,noload /run/android/payload "/apex/$name"
+        rm -f /run/android/payload
+        for xml in "/apex/$name"/etc/vintf/*.xml; do
+            if [ -f "$xml" ]; then cp "$xml" /run/android/vintf/; fi
+        done
+    done
+    mount --bind /run/android/vintf /vendor/etc/vintf/manifest
+
+    # Use the SDK's own flag defaults on each boot. No aconfigd in this guest.
+    mkdir -p /metadata/aconfig/maps /metadata/aconfig/boot
+    for dir in /system /system_ext /product /vendor /apex/*; do
+        if [ -f "$dir/etc/aconfig/package.map" ]; then
+            name=${dir##*/}
+            cp "$dir/etc/aconfig/package.map" "/metadata/aconfig/maps/$name.package.map"
+            cp "$dir/etc/aconfig/flag.map" "/metadata/aconfig/maps/$name.flag.map"
+            cp "$dir/etc/aconfig/flag.val" "/metadata/aconfig/boot/$name.val"
+            cp "$dir/etc/aconfig/flag.info" "/metadata/aconfig/boot/$name.info"
+        fi
+    done
+}
+
+prepare_kernel_config() {
+    cp "$bundle/kernel-config.so" "$bundle/config.gz" /run/android/
+    chmod 444 /run/android/config.gz
+    export LD_PRELOAD=/run/android/kernel-config.so
+}
+
+prepare_minigbm() {
+    # Pair ANGLE with its SwiftShader build. The API 37 system ANGLE
+    # corrupts rounded rectangles in Launcher3 and Settings with this ICD.
+    for lib in libEGL_angle libGLESv1_CM_angle libGLESv2_angle; do
+        cp "/software/lib64/egl/$lib.so" "/run/android/$lib.so"
+        mount --bind "/run/android/$lib.so" "/system/lib64/$lib.so"
+    done
+    cp "$bundle/gralloc.so" /run/android/hw/gralloc.default.so
+    # The virtual DRM driver implements dumb buffers on the primary node.
+    # Both nodes are guest-only and backed by Rulidot, with no host GPU access.
+    chmod 666 /dev/dri/card0
+    mount --bind /dev/dri/card0 /dev/dri/renderD128
+}

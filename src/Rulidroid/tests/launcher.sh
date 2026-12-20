@@ -16,6 +16,11 @@ cp "$rulidroid/common/"*.sh "$root/$rulidroid/common/"
 cp "$rulidroid/vendor/"*.sh "$root/$rulidroid/vendor/"
 cp "$rulidroid/framework/api$android_api/"*.sh "$root/$rulidroid/framework/api99/"
 cp "$rulidroid/images/sdk/api$android_api/image.sh" "$root/$rulidroid/images/sdk/api99/"
+mkdir -p "$root/$rulidroid"/{api37,framework/api34,framework/api37,images/sdk/api37}
+cp "$rulidroid/api37/target.properties" "$root/$rulidroid/api37/"
+cp "$rulidroid/framework/api34/"*.sh "$root/$rulidroid/framework/api34/"
+cp "$rulidroid/framework/api37/platform.sh" "$root/$rulidroid/framework/api37/"
+cp "$rulidroid/images/sdk/api37/image.sh" "$root/$rulidroid/images/sdk/api37/"
 cd "$root"
 export PATH="$root/bin:$PATH"
 unset RULIDOT_ANDROID_IMAGE_DIR RULIDOT_ANDROID_WAYDROID_DIR RULIDOT_ANDROID_NO_BUILD
@@ -94,3 +99,28 @@ printf bad >"$out/waydroid/vendor.img"
 reject 'Expected fixture vendor.img' --live
 printf bad >"$out/arm64-v8a/system.img"
 reject 'Expected the fixture system image' --live
+
+# The preview must never fall through to the default SDK or data disk.
+unset RULIDOT_KERNEL
+mkdir -p kernel/android "$out/api37/arm64-v8a"
+touch kernel/android/{unkernel.wasm,unkernel.cil.dll,linux.config}
+(cd kernel/android && sha256sum unkernel.wasm unkernel.cil.dll linux.config >SHA256SUMS)
+printf preview > "$out/api37/arm64-v8a/system.img"
+printf vendor > "$out/waydroid/vendor.img"
+echo "system_sha256=$(sha256sum "$out/api37/arm64-v8a/system.img" | cut -d' ' -f1)" >> "$rulidroid/images/sdk/api37/image.sh"
+target=api37
+. "$rulidroid/bundle.sh"
+bundle=$out/api37/demo/api37
+mkdir -p "$bundle"
+cp "${guest_sources[@]}" "$bundle/"
+touch "$bundle"/{../classes.dex,properties,zygote,offline.so,bootlog,kernel-config.so,config.gz,gralloc.so}
+printf dex >"$bundle/apex.dex"
+printf lib >"$bundle/installd-storage.so"
+check 'api37/userdata/android17.img' --api37 --live --persist
+check 'src/Rulidroid/bin/api37/Release/net10.0/Rulidroid.dll' --api37 --live
+check '--gpu --exec sh /demo/api37/guest.sh --boot' --api37 --boot
+reject 'unavailable' --api37 --live --gpu
+reject 'unavailable' --api37 --live --chromium
+reject 'unavailable' --api37 --live --snapshot
+printf stale >"$bundle/platform.sh"
+reject 'framework/api37/platform.sh' --api37 --boot

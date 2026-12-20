@@ -29,7 +29,7 @@ configure_codec_manifests() {
     # media.swcodec APEX. Leave Chromium's built-in decoders available.
     echo '<manifest version="1.0" type="device"/>' > /run/android/no-goldfish-codecs.xml
     mount --bind /run/android/no-goldfish-codecs.xml \
-        /vendor/etc/vintf/manifest/android.hardware.media.c2@1.0-service-goldfish.xml
+        "/vendor/etc/vintf/manifest/${codec_manifest:-android.hardware.media.c2@1.0-service-goldfish.xml}"
     echo '<manifest version="1.0" type="framework"/>' > /run/android/no-software-codecs.xml
     mount --bind /run/android/no-software-codecs.xml \
         /system/etc/vintf/manifest/manifest_media_c2_software.xml

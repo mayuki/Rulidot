@@ -12,7 +12,11 @@ cd "$app"
 jar="$ANDROID_HOME/platforms/android-23/android.jar"
 tools="$ANDROID_HOME/build-tools/${BUILD_TOOLS:-30.0.3}"
 base="$PWD/../../../../artifacts/android"
-out="$base/demo/api$android_api/$app.apk"
+if [[ ${2:-} == --api37 ]]; then
+    out="$base/api37/demo/api37/$app.apk"
+else
+    out="$base/demo/api$android_api/$app.apk"
+fi
 mkdir -p "$(dirname "$out")"
 mkdir -p -m 700 "$base/signing"
 key="$base/signing/$app.p12"

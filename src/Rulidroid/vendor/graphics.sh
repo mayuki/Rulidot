@@ -1,4 +1,4 @@
-# The extra vendor image supplies five drivers only. The SDK vendor partition
+# The extra vendor image supplies the software graphics drivers. The SDK vendor partition
 # remains mounted for the other HALs. The host uses just the digest check.
 vendor_description='Waydroid arm64 MAINLINE 20261022'
 vendor_sha256=6dbf79ef655804c3f5d6eebbcac13108fe3bb8c2448bae4c04528a63920ff533
@@ -18,25 +18,36 @@ prepare_graphics() {
     mkdir -p /software /run/android/hw
     mount -t ext4 -o ro,loop,noload /vendor-sdk/vendor.img /software
     cp /vendor/lib64/hw/* /run/android/hw/
-    for driver in vulkan.pastel gralloc.default android.hardware.graphics.allocator@2.0-impl \
-                  android.hardware.graphics.mapper@2.0-impl-2.1; do
-        cp "/software/lib64/hw/$driver.so" /run/android/hw/
-    done
-    cp /software/bin/hw/android.hardware.graphics.allocator@2.0-service /data/allocator
-    chmod +x /data/allocator
+    cp /software/lib64/hw/vulkan.pastel.so /run/android/hw/
+    if [ "${gralloc:-}" = minigbm ]; then
+        prepare_minigbm
+    else
+        for driver in gralloc.default android.hardware.graphics.allocator@2.0-impl \
+                      android.hardware.graphics.mapper@2.0-impl-2.1; do
+            cp "/software/lib64/hw/$driver.so" /run/android/hw/
+        done
+        cp /software/bin/hw/android.hardware.graphics.allocator@2.0-service /data/allocator
+        chmod +x /data/allocator
+        configure_gralloc_manifest
+    fi
     umount /software
-    configure_gralloc_manifest
     mount --bind /run/android/hw /vendor/lib64/hw
 }
 
 graphics_properties() {
-    sed -n '/^ro.surface_flinger[.]/p; /^ro.hardware[.]/p' /vendor/build.prop
+    if [ "${gralloc:-}" = minigbm ]; then
+        sed -n '/^ro.surface_flinger[.]supports_background_blur=/d; /^ro.surface_flinger[.]/p; /^ro.hardware[.]/p' /vendor/build.prop
+        echo ro.surface_flinger.supports_background_blur=0
+        echo debug.sf.disable_client_composition_cache=1
+    else
+        sed -n '/^ro.surface_flinger[.]/p; /^ro.hardware[.]/p' /vendor/build.prop
+        echo ro.vndk.version=$vndk_version
+    fi
     cat <<PROPS
 ro.hardware=ranchu
 ro.hardware.egl=angle
-ro.hardware.gralloc=default
+ro.hardware.gralloc=${gralloc:-default}
 ro.hardware.vulkan=pastel
-ro.vndk.version=$vndk_version
 ro.vendor.hwcomposer.mode=noop
 ro.vendor.hwcomposer.display_finder_mode=gem5
 ro.sf.lcd_density=240
@@ -55,6 +66,6 @@ PROPS
 }
 
 start_graphics_hals() {
-    start /data/allocator
+    start "${allocator:-/data/allocator}"
     start /vendor/bin/hw/android.hardware.graphics.composer3-service.ranchu
 }

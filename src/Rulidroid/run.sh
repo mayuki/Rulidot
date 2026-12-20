@@ -2,9 +2,23 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out="$PWD/artifacts/android"
-export RULIDOT_ANDROID_DEMO_DIR="$out/demo"
 rulidroid=src/Rulidroid
-. "$rulidroid/target.properties"
+shared="$out"
+preview=false
+preview_flag=
+if [[ ${1:-} == --api37 ]]; then
+    preview=true
+    preview_flag="--api37 "
+    out="$shared/api37"
+    . "$rulidroid/api37/target.properties"
+    if [[ -n ${RULIDOT_KERNEL:-} && ! $RULIDOT_KERNEL -ef "$PWD/kernel/android/unkernel.wasm" ]]; then
+        echo "Android 17 requires the bundled kernel and matching linux.config." >&2
+        exit 2
+    fi
+else
+    . "$rulidroid/target.properties"
+fi
+export RULIDOT_ANDROID_DEMO_DIR="$out/demo"
 target=api$android_api
 bundle="$out/demo/$target"
 data_image="android$android_release.img"
@@ -28,7 +42,21 @@ if [[ -n $legacy ]]; then
     required=("$out/demo"/{bridge.so,guest.sh})
 else
     . "$rulidroid/bundle.sh"
+    . "$rulidroid/common/sdk.sh"
     . "$image_dir/image.sh"
+    if [[ $preview == true ]]; then
+        case "${1:-}" in
+            --binder|--zygote|--system-server|--boot|--live|--live-test) ;;
+            *) echo "Android 17 preview: use --binder, --zygote, --system-server, --boot, --live or --live-test." >&2; exit 2 ;;
+        esac
+        for arg in "$@"; do
+            case "$arg" in
+                --gpu|--snapshot|--chromium)
+                    echo "$arg is unavailable in the Android 17 preview. Use the default guest for this mode." >&2
+                    exit 2 ;;
+            esac
+        done
+    fi
     . "$rulidroid/vendor/graphics.sh"
     api=$android_api
     guest=/demo/$target/guest.sh
@@ -41,20 +69,23 @@ else
     fi
     # The Android guest needs the matching saved CPU with TBI. Do not pick
     # up a stale local Binder build or change the default Debian kernel.
-    if [[ -z ${RULIDOT_KERNEL:-} ]]; then
+    if [[ $preview == true || -z ${RULIDOT_KERNEL:-} ]]; then
         (cd kernel/android && sha256sum -c SHA256SUMS)
         export RULIDOT_KERNEL="$PWD/kernel/android/unkernel.wasm"
         if [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]]; then
             export RULIDOT_HYPERVISOR="${RULIDOT_HYPERVISOR:-auto}"
         fi
     fi
+    refresh=--scripts
+    apex_refresh=--apex
+    if [[ $preview == true ]]; then refresh=--api37; apex_refresh=--api37; fi
     # The original handoff predates the split and has a self-contained guest.
     # After the first refresh keep every sourced module in sync, including
     # the ones used only on resume. Never source guest artifacts on the host.
     if [[ -f "$bundle/target.properties" || -f "$bundle/image.sh" || -f "$bundle/runtime.sh" ]]; then
         for src in "${guest_sources[@]}"; do
             if ! cmp -s "$src" "$bundle/${src##*/}"; then
-                echo "Guest target changed ($src). Run $rulidroid/build.sh --scripts." >&2
+                echo "Guest target changed ($src). Run $rulidroid/build.sh $refresh." >&2
                 exit 1
             fi
         done
@@ -93,13 +124,21 @@ else
             required+=("$bundle/counter.apk")
         elif [[ $# == 2 && ( $2 == --network || $2 == --https || $2 == --webview || $2 == --chromium ) ]]; then
             export RULIDOT_ANDROID_NETWORK=1
+            if [[ $preview == true && ! -f "$bundle/ethernet.dex" ]]; then
+                option=$2
+                if [[ $option == --network ]]; then option=--https; fi
+                echo "Run $rulidroid/build.sh --api37 $option first." >&2
+                exit 1
+            fi
             required+=("$bundle"/{dnsproxy,ipv4.so,ethernet.dex})
             if [[ $2 == --https ]]; then
                 export RULIDOT_ANDROID_HTTPS=1
                 required+=("$bundle/https.apk")
             elif [[ $2 == --webview || $2 == --chromium ]]; then
-                bash "$rulidroid/$target/chromium.sh" "$2" --verify || {
-                    echo "Run $rulidroid/build.sh $2 first." >&2
+                chromium_tool=("$rulidroid/$target/chromium.sh")
+                if [[ $preview == true ]]; then chromium_tool=("$rulidroid/api34/chromium.sh" --api37); fi
+                bash "${chromium_tool[@]}" "$2" --verify || {
+                    echo "Run $rulidroid/build.sh $preview_flag$2 first." >&2
                     exit 1
                 }
                 required+=("$bundle/chromium-memfd.so")
@@ -118,7 +157,7 @@ else
         if [[ -n $adb ]]; then
             required+=("$bundle"/{adb.sh,adb-init})
             if [[ -z ${RULIDOT_ADB:-} ]]; then
-                for tool in "${ANDROID_HOME:-$out/sdk}/platform-tools/adb" "$out/sdk/platform-tools/adb" adb; do
+                for tool in "${ANDROID_HOME:-$shared/sdk}/platform-tools/adb" "$shared/sdk/platform-tools/adb" adb; do
                     if command -v "$tool" >/dev/null 2>&1; then export RULIDOT_ADB="$tool"; break; fi
                 done
             fi
@@ -158,13 +197,16 @@ else
     fi
     if [[ ${1:-} == --system-server || -n $framework ]]; then
         required+=("$bundle"/{services.sh,check-services.sh})
+        if [[ $preview == true ]]; then
+            required+=("$bundle"/{kernel-config.so,config.gz,gralloc.so})
+        fi
         if [[ -f "$bundle/runtime.sh" && ( ! -s "$bundle/apex.dex" || ! -s "$bundle/installd-storage.so" ) ]]; then
-            echo "Missing APEX helpers in $bundle. Run $rulidroid/build.sh --apex." >&2
+            echo "Missing APEX helpers in $bundle. Run $rulidroid/build.sh $apex_refresh." >&2
             exit 1
         fi
     fi
     if [[ -n $framework ]]; then
-        export RULIDOT_ANDROID_WAYDROID_DIR="${RULIDOT_ANDROID_WAYDROID_DIR:-$out/waydroid}"
+        export RULIDOT_ANDROID_WAYDROID_DIR="${RULIDOT_ANDROID_WAYDROID_DIR:-$shared/waydroid}"
         vendor=$RULIDOT_ANDROID_WAYDROID_DIR
         required+=("$vendor/vendor.img")
     fi
@@ -176,7 +218,7 @@ else
     fi
 fi
 export RULIDOT_ANDROID_API="$api"
-export RULIDOT_ANDROID_IMAGE_DIR="${RULIDOT_ANDROID_IMAGE_DIR:-${ANDROID_HOME:?Set ANDROID_HOME}/system-images/android-$api/default/arm64-v8a}"
+export RULIDOT_ANDROID_IMAGE_DIR="${RULIDOT_ANDROID_IMAGE_DIR:-${ANDROID_HOME:?Set ANDROID_HOME}/system-images/android-${sdk_api:-$api}/default/arm64-v8a}"
 for file in "$RULIDOT_ANDROID_IMAGE_DIR/system.img" "$out/demo/classes.dex" "${required[@]}"; do
     if [[ ! -f "$file" ]]; then
         echo "Missing $file. See $rulidroid/README.md." >&2
@@ -196,7 +238,7 @@ launch() {
     if [[ -z $legacy ]]; then
         local dir="$project/bin/$target/Release/net10.0"
         if [[ ${RULIDOT_ANDROID_NO_BUILD:-0} != 1 ]]; then
-            dotnet build "$project" -c Release -m:1 -p:BaseOutputPath=bin/$target/ \
+            dotnet build "$project" -c Release -m:1 -p:RulidroidPreview="$preview" -p:BaseOutputPath=bin/$target/ \
                 -p:RulidotKernelCpuBeside=false -p:RulidotExternalKernel=true \
                 -p:CreateHardLinksForCopyLocalIfPossible=true
         elif [[ ! -f "$dir/${project##*/}.dll" ]]; then
@@ -238,6 +280,7 @@ case "${1:-}" in
                 launch tests/Rulidot.Desktop.Avalonia.Test -class Rulidot.Desktop.Avalonia.Test.AndroidLiveTests
             fi
             mounts+=(--mount "$vendor:/vendor-sdk:ro" --mount "$frames:/frames")
+            if [[ ${android_virtio_gpu:-0} == 1 ]]; then mounts+=(--gpu); fi
         fi
         # Use the bundled initramfs, with the Android disk image attached read-only.
         launch src/Rulidot.Cli \

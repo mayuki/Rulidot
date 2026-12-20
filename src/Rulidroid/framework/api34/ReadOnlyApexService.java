@@ -28,7 +28,14 @@ public final class ReadOnlyApexService extends Binder {
         Class<?> stub = Class.forName(DESCRIPTOR + "$Stub");
         for (String method : new String[] {"getActivePackages", "getAllPackages", "getActivePackage",
                 "getSessions", "markBootCompleted", "destroyCeSnapshotsNotSpecified"}) {
-            Field field = stub.getDeclaredField("TRANSACTION_" + method);
+            Field field;
+            try {
+                field = stub.getDeclaredField("TRANSACTION_" + method);
+            } catch (NoSuchFieldException e) {
+                // Android 17 removed only the single-package lookup.
+                if ("getActivePackage".equals(method)) continue;
+                throw e;
+            }
             field.setAccessible(true);
             calls.put(field.getInt(null), method);
         }

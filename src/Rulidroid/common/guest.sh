@@ -3,8 +3,10 @@
 set -eu
 bundle=${0%/*}
 . "$bundle/target.properties"
+. "$bundle/sdk.sh"
 . "$bundle/image.sh"
 . "$bundle/runtime.sh"
+if [ -n "${platform_script:-}" ]; then . "$bundle/$platform_script"; fi
 for device in /dev/binder /dev/hwbinder; do
     test -c "$device" || { echo "Missing $device. Rebuild the Binder kernel." >&2; exit 1; }
 done
@@ -111,6 +113,7 @@ if [ -n "$base_guest" ]; then
 fi
 
 mount_apex_modules
+if [ "$probe" = --system-server ] && [ -n "${platform_script:-}" ]; then prepare_platform; fi
 configure_linker
 if [ "$probe" = --system-server ]; then
     . "$bundle/services.sh"
@@ -143,5 +146,6 @@ else
         if [ -n "$offline" ]; then start_offline; fi
         export framework offline apps trace settings
     fi
+    if [ "$probe" = --system-server ] && [ -n "${platform_script:-}" ]; then prepare_kernel_config; fi
     run_zygote
 fi

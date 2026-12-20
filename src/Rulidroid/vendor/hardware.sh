@@ -14,7 +14,7 @@ prepare_device_features() {
             echo '<feature name="android.hardware.usb.host" />'
         fi
         for feature in wifi wifi.direct wifi.aware wifi.rtt wifi.passpoint bluetooth bluetooth_le \
-                       telephony telephony.gsm telephony.cdma ethernet lowpan fingerprint biometrics.face; do
+                       ${unavailable_features:-} telephony telephony.gsm telephony.cdma ethernet lowpan fingerprint biometrics.face; do
             echo "<unavailable-feature name=\"android.hardware.$feature\" />"
         done
         echo '</permissions>'
@@ -32,7 +32,8 @@ device_properties() {
 
 start_base_hals() {
     export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/vendor/lib64:/vendor/lib64/hw:/vendor/lib64/egl:$1"
-    for name in power.stats power lights health vibrator; do
+    if [ -n "${base_hals:-}" ]; then start_apex_hals; fi
+    for name in ${base_hals:-power.stats power lights health vibrator}; do
         start "/vendor/bin/hw/android.hardware.$name-service.example"
     done
 }
@@ -54,6 +55,6 @@ start_keymint_hal() {
 }
 
 start_auth_hals() {
-    start /vendor/bin/hw/android.hardware.authsecret-service.example
-    start /vendor/bin/hw/android.hardware.gatekeeper@1.0-service.software
+    start "${authsecret:-/vendor/bin/hw/android.hardware.authsecret-service.example}"
+    start "${gatekeeper:-/vendor/bin/hw/android.hardware.gatekeeper@1.0-service.software}"
 }

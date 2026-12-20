@@ -3,11 +3,11 @@ prepare_media() {
     # The ranchu implementation normally expects the emulator transport.
     cp /run/android/hw/android.hardware.audio.legacy@7.1-impl.ranchu.so /run/android/hw/android.hardware.audio@7.1-impl.ranchu.so
 
-    if [ -n "$webview" ]; then configure_codec_manifests; fi
+    if [ -n "$webview${codec_manifest:-}" ]; then configure_codec_manifests; fi
 }
 
 start_media_hals() {
-    start /vendor/bin/hw/android.hardware.thermal@2.0-service.mock
+    start "${thermal:-/vendor/bin/hw/android.hardware.thermal@2.0-service.mock}"
     start env LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$1" /vendor/bin/hw/android.hardware.audio.service
 }
 

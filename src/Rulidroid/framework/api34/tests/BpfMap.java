@@ -27,6 +27,20 @@ public class BpfMap {
         assert !nativeGetNextMapKey(fd, key, out);
         assert nativeDeleteMapEntry(fd, key) && !nativeDeleteMapEntry(fd, key);
         assert !nativeGetNextMapKey(fd, null, out);
+        byte[] chunk = new byte[128 * Long.BYTES], copy = new byte[chunk.length];
+        chunk[chunk.length - 1] = 17;
+        nativeWriteToMapEntry(fd, key, chunk, 1);
+        assert nativeFindMapEntry(fd, key, copy) && Arrays.equals(chunk, copy);
+        int config = nativeBpfFdGet("/sys/fs/bpf/netd_shared/map_netd_configuration_map", 0, 4, 4);
+        byte[] index = new byte[4], flags = {1, 2, 3, 4};
+        assert nativeFindMapEntry(config, index, flags) && Arrays.equals(flags, new byte[4]);
+        index[0] = 1;
+        assert nativeFindMapEntry(config, index, flags);
+        index[0] = 2;
+        assert !nativeFindMapEntry(config, index, flags);
+        int saver = nativeBpfFdGet("/sys/fs/bpf/netd_shared/map_netd_data_saver_enabled_map", 0, 4, 1);
+        byte[] enabled = {1};
+        assert nativeFindMapEntry(saver, new byte[4], enabled) && enabled[0] == 0;
         System.out.println("Offline map JNI OK: insert, lookup, FD isolation, update, iteration, delete");
     }
 }

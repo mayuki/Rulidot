@@ -125,6 +125,9 @@ static int permitted(uid_t uid, const char *key)
     if (uid == 1036) return !strcmp(key, "logd.ready");
     static const char *const root[] = {
         "servicemanager.ready", "hwservicemanager.ready", "debug.rulidot.test",
+#ifdef RULIDROID_API37
+        "hwservicemanager.disabled",
+#endif
         "vold.has_adoptable", "vold.has_quota", "vold.has_reserved", "vold.has_compress",
         "sys.lmk.reportkills", "sys.lmk.minfree_levels",
         "service.sf.present_timestamp", "service.bootanim.exit", "service.bootanim.progress",
@@ -142,6 +145,9 @@ static int permitted(uid_t uid, const char *key)
         "debug.tracing.battery_stats.charging", "debug.tracing.plug_type",
         "debug.tracing.battery_stats.running", "debug.tracing.battery_stats.plugged",
         "debug.tracing.battery_stats.audio",
+#ifdef RULIDROID_API37
+        "crashrecovery.rescue_boot_count", "crashrecovery.rescue_boot_start",
+#endif
         "sys.retaildemo.enabled", "persist.sys.device_provisioned", "ro.organization_owned",
         "debug.tracing.battery_stats.wake_lock", "debug.tracing.battery_stats.brightness",
         "debug.tracing.battery_stats.screen", "debug.tracing.screen_brightness", "debug.tracing.screen_state",
@@ -227,6 +233,15 @@ static uint32_t request(int fd, int framework)
     }
     if (framework && peer.uid == 0 && !strcmp(key, "selinux.restorecon_recursive")) {
         if (relabel_user_storage(value)) return 0x18;
+#ifdef RULIDROID_API37
+    // Only SystemUI can publish its visible task count. Its app ID is
+    // assigned on first boot and can vary between user data images.
+    } else if (framework && !strcmp(key, "debug.tracing.desktop_mode_visible_tasks")) {
+        struct stat st;
+        if (peer.uid < 10000 || stat("/data/user_de/0/com.android.systemui", &st)
+                || st.st_uid != peer.uid || !*value || strspn(value, "0123456789") != strlen(value))
+            return 0x18;
+#endif
     } else if (!permitted(peer.uid, key)) {
         fprintf(stderr, "Property denied: uid=%d %s\n", peer.uid, key);
         return 0x18;
@@ -272,10 +287,14 @@ int main(int argc, char **argv)
     if (area == MAP_FAILED) return 1;
     if (!serve) return initialize();
     if (area->magic != 0x504f5250 || area->version != 0xfc6ed0ab) return 1;
+    mode_t access_mode = 0660;
+#ifdef RULIDROID_API37
+    if (framework) access_mode = 0666; // SystemUI is outside the system group
+#endif
     struct sockaddr_un addr = { AF_UNIX, "/dev/socket/property_service" };
     int listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (listener < 0 || bind(listener, (void *)&addr, sizeof(addr)) ||
-        chown(addr.sun_path, 0, 1000) || chmod(addr.sun_path, 0660) ||
+        chown(addr.sun_path, 0, 1000) || chmod(addr.sun_path, access_mode) ||
         listen(listener, 8)) return 1;
     setvbuf(stdout, NULL, _IOLBF, 0);
     puts("Property service listening");

@@ -11,7 +11,8 @@
     <PackageReference Include="Avalonia.Skia" />
     <PackageReference Include="Avalonia.Fonts.Inter" />
     <PackageReference Include="Avalonia.Themes.Fluent" />
-    <EmbeddedResource Include="target.properties" LogicalName="target.properties" />
+    <EmbeddedResource Include="target.properties" LogicalName="target.properties" Condition="'$(RulidroidPreview)' != 'true'" />
+    <EmbeddedResource Include="api37/target.properties" LogicalName="target.properties" Condition="'$(RulidroidPreview)' == 'true'" />
     <InternalsVisibleTo Include="Rulidot.Desktop.Avalonia.Test" />
   </ItemGroup>
 </Project>

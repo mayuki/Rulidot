@@ -61,6 +61,10 @@ int main(int argc, char **argv)
         fputs("Missing guest service check script\n", stderr);
         return 1;
     }
+    // Android 17 registers Perfetto JNI during full preload.
+#ifdef RULIDROID_API37
+    if (system_server) apps = 1;
+#endif
     int server = inherited_socket("zygote", SOCK_STREAM);
     int pool = inherited_socket("usap_pool_primary", SOCK_STREAM);
     pid_t child = fork();
@@ -91,8 +95,17 @@ int main(int argc, char **argv)
     struct timeval timeout = { .tv_sec = 60 };
     char pid[24];
     snprintf(pid, sizeof(pid), "%d", child);
+    // API 37 authenticates the system UID on the Zygote socket. Use
+    // the system client credentials just for connect, before launching
+    // the privileged service checks.
     int ok = fd >= 0 && !setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout))
+#ifdef RULIDROID_API37
+        && !setegid(1000) && !seteuid(1000)
+#endif
         && !connect(fd, (void *)&addr, sizeof(addr))
+#ifdef RULIDROID_API37
+        && !seteuid(0) && !setegid(0)
+#endif
         && !query(fd, "--query-abi-list", "arm64-v8a")
         && !query(fd, "--get-pid", pid);
     close(fd);

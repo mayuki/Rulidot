@@ -52,7 +52,7 @@ configure_linker() {
     libs=/system/lib64:$ANDROID_RUNTIME_ROOT/lib64/bionic:$ANDROID_ART_ROOT/lib64:$ANDROID_I18N_ROOT/lib64
     libs=$libs:/system_ext/lib64:/apex/com.android.os.statsd/lib64:$ANDROID_RUNTIME_ROOT/lib64
     if [ -n "$probe" ]; then libs=$libs:/apex/com.android.adbd/lib64; fi
-    export LD_LIBRARY_PATH=$libs:/apex/com.android.conscrypt/lib64
+    export LD_LIBRARY_PATH=$libs:/apex/com.android.conscrypt/lib64${extra_libs:-}
     namespaces=
     for module in $modules; do
         ns=com_android_$(echo "$module" | tr . _)

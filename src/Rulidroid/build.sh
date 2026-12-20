@@ -2,11 +2,25 @@
 # Build the guest files only. No Android system binaries are copied.
 set -euo pipefail
 cd "$(dirname "$0")"
-. ./target.properties
+if [[ ${1:-} == --api37 ]]; then
+    . ./api37/target.properties
+    shift
+    network=
+    case "${1:-}" in
+        --https|--webview) network=$1; shift ;;
+    esac
+    if [[ $# != 0 ]]; then
+        echo "Usage: build.sh --api37 [--https|--webview]" >&2
+        exit 2
+    fi
+else
+    . ./target.properties
+fi
 target=api$android_api
 rulidroid=.
 . ./bundle.sh
 out=../../artifacts/android
+if [[ $target == api37 ]]; then out="$out/api37"; fi
 bundle="$out/demo/$target"
 # These DSOs resolve their imports against the image's bionic. Zig provides
 # arm64 Linux headers only. The standalone helpers use static musl.
@@ -18,8 +32,10 @@ build_library() {
 }
 build_helpers() {
     local name
+    local flags=
+    if [[ $target == api37 ]]; then flags=-DRULIDROID_API37; fi
     for name in "$@"; do
-        zig cc -target aarch64-linux-musl -Os -static -s "$framework_dir/$name.c" -o "$bundle/$name"
+        zig cc -target aarch64-linux-musl -Os -static -s $flags "$framework_dir/$name.c" -o "$bundle/$name"
     done
 }
 build_layers() {
@@ -38,7 +54,8 @@ build_apex() {
     mkdir -p "$dir" "$bundle"
     java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -source 8 -target 8 -Xlint:-options \
         -bootclasspath "$platform" -d "$dir" "$framework_dir/ReadOnlyApexService.java"
-    "$ANDROID_HOME/build-tools/${BUILD_TOOLS:-30.0.3}/d8" --min-api "$android_api" --lib "$platform" \
+    # The shared service uses reflection on both images. It needs only API 34 bytecode.
+    "$ANDROID_HOME/build-tools/${BUILD_TOOLS:-30.0.3}/d8" --min-api 34 --lib "$platform" \
         --output "$dir" "$dir/ReadOnlyApexService.class"
     cp "$dir/classes.dex" "$bundle/apex.dex"
     build_library "$framework_dir/installd-storage"
@@ -74,7 +91,7 @@ case "${1:-}" in
         bash "$target/chromium.sh" "$1"
         exec bash apps/build.sh webview ;;
     ""|--dex) ;;
-    *) echo "Usage: $0 [--scripts|--dex|--apex|--adb|--gpu|--keyboard|--counter|--https|--webview|--chromium]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--api37|--scripts|--dex|--apex|--adb|--gpu|--keyboard|--counter|--https|--webview|--chromium]" >&2; exit 2 ;;
 esac
 
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}"
@@ -92,11 +109,35 @@ if [[ ${1:-} == --dex ]]; then exit 0; fi
 
 mkdir -p "$bundle"
 build_apex
-bash apps/build.sh keyboard
+if [[ $target == api37 ]]; then
+    bash apps/build.sh keyboard --api37
+    bash apps/build.sh counter --api37
+    if [[ -n $network ]]; then
+        bash api34/build-ethernet.sh --api37
+        bash apps/build.sh https --api37
+        if [[ $network != --https ]]; then
+            build_library "$framework_dir/chromium-memfd"
+            bash api34/chromium.sh --api37 "$network"
+            bash apps/build.sh webview --api37
+        fi
+    fi
+    build_library framework/api37/kernel-config
+    # The loader resolves the real stable-C mapper on the vendor partition.
+    # Link against its SONAME without copying an SDK library to the host.
+    zig cc -target aarch64-linux-musl -nostdlib -shared -Wl,-soname,mapper.minigbm.so \
+        framework/api37/mapper-link.c -o "$out/mapper.minigbm.so"
+    zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector -c framework/api37/gralloc.c -o "$out/gralloc.o"
+    zig cc -target aarch64-linux-musl -shared -lc -Wl,--hash-style=both "$out/gralloc.o" \
+        "$out/mapper.minigbm.so" -o "$bundle/gralloc.so"
+    (cd ../../kernel/android && sha256sum -c SHA256SUMS)
+    gzip -n -c ../../kernel/android/linux.config >"$bundle/config.gz"
+else
+    bash apps/build.sh keyboard
+fi
 build_library api23/bridge bridge
 build_library "$framework_dir/manager"
 build_library "$framework_dir/ipv4"
-build_layers
+if [[ $target != api37 ]]; then build_layers; fi
 build_helpers properties zygote bootlog adb-init dnsproxy binder-context
 # Linux and macOS JDKs supply compatible LP64 JNI declarations. Zig still
 # targets arm64 Linux. The guest's APEX linker resolves libc.so to bionic.
@@ -105,7 +146,7 @@ jni=${JNI_INCLUDE_DIR:-$jdk/include}
 if [[ -f "$jni/jni.h" && ( -f "$jni/linux/jni_md.h" || -f "$jni/darwin/jni_md.h" ) ]]; then
     zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector \
         -fno-builtin-memcmp -fno-builtin-bcmp -I"$jni" -I"$jni/linux" -I"$jni/darwin" \
-        -c "$framework_dir/offline.c" -o "$out/offline.o"
+        -c "framework/$target/offline.c" -o "$out/offline.o"
     zig cc -target aarch64-linux-musl -shared -lc -Wl,--hash-style=both \
         "$out/offline.o" -o "$bundle/offline.so"
 elif [[ -f "$bundle/offline.so" ]]; then

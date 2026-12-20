@@ -5,6 +5,10 @@ An Avalonia window shows Launcher3 and sends touch and keyboard events to Androi
 Rulidroid uses the Binder-enabled kernel and matching CPU in
 [`kernel/android`](../../kernel/android/). No Linux build is required.
 
+For the [Android 17 preview](api37/README.md), use `build.sh --api37` and
+`run.sh --api37 --live`. It has its own SDK image, host and user disk. The
+commands below still default to Android 14.
+
 Follow the [image and guest setup instructions](api34/README.md#run), including the
 [Waydroid graphics files](api34/README.md#capture-the-android-14-display), then run the launcher from the repository root.
 For an older guest without the [read-only APEX service](api34/README.md#read-only-apex-service),
@@ -54,20 +58,20 @@ data. The guest runs with permissive SELinux and partial hardware services.
 
 ## Changing the Android target
 
-The live desktop builds for one Android release at a time. Use `run.sh --live`
+Each desktop host builds for one Android release. Use `run.sh --live`
 or `run.sh --live-test`. The explicit `--api34` prefix still works with this
 checkout. The unprefixed Canvas, `--binder` and `--test` commands keep the
 [older demo](#android-60-api-23). Prefix those three commands with `--api34`
 to use the current image instead.
 
-* [target.properties](target.properties) sets the live API and release. Bash,
-  the guest and the embedded [host metadata](AndroidTarget.cs) read the same
-  two assignments. Keep them as plain, unquoted values. The API determines
+* [target.properties](target.properties) and the [preview profile](api37/target.properties)
+  set the API and release. Bash, the guest and the embedded [host metadata](AndroidTarget.cs)
+  read the same assignments. Keep them as plain, unquoted values. The API determines
   the source directory, staged guest paths and host build output. The release
   determines the window label and user disk name.
-* [images/sdk/api34/](images/sdk/api34/image.sh) verifies the SDK disk, mounts
-  its logical partitions and handles image-specific defaults, SdkSetup and
-  the WebView provider. Review the build ID, extents and policy digest together.
+* [common/sdk.sh](common/sdk.sh) verifies and mounts the SDK disk and handles
+  SdkSetup and the WebView provider. The [API 34](images/sdk/api34/image.sh)
+  and [API 37](images/sdk/api37/image.sh) image profiles supply offsets and properties. Review the build ID, extents and policy digest together.
 * [framework/api34/](framework/api34/) owns [APEX and ART](framework/api34/runtime.sh),
   [Zygote](framework/api34/zygote.sh), system services, JNI and private Android APIs.
   [DisplayPlatform](framework/api34/DisplayPlatform.java) adapts the display and
@@ -89,7 +93,8 @@ to use the current image instead.
 [bundle.sh](bundle.sh) lists the scripts staged in `/demo/api<level>/`.
 Keep their filenames unique. After editing shell modules, run `build.sh --scripts`
 to refresh the bundle. The launcher checks the staged copies before booting.
-Use `build.sh --apex` for the API-specific Binder service, storage and logging helpers.
+Use `build.sh --apex` for the Android 14 Binder service, storage and logging helpers.
+For the preview, refresh with `build.sh --api37` instead.
 
 For an OS upgrade, update the image, framework, vendor configuration and target
 together. Rebuild the guest and host, including the shared DEX.

@@ -1,4 +1,4 @@
-// Small logdw receiver for the isolated API 34 guest. Keep only startup
+// Small logdw receiver for the isolated guest. Keep only startup
 // messages. Android's logger_entry write header is packed: id, tid, sec,
 // nsec (11 bytes), followed by priority and two NUL-terminated strings.
 #define _GNU_SOURCE
@@ -38,7 +38,8 @@ static int interesting(const char *tag, const char *msg)
     if (!strcmp(tag, "PackageManager"))
         return strstr(msg, "Failed to rename") || strstr(msg, "Failed to restorecon") ||
                strstr(msg, "Failed to migrate ");
-    if (!strcmp(tag, "DeviceLockControllerApplication")) return !strcmp(msg, "Policies enforced");
+    if (!strcmp(tag, "DeviceLockServiceImpl")) return strstr(msg, "User unlocked reported for: UserHandle{0}") != NULL;
+    if (!strcmp(tag, "DeviceLockControllerApplication")) return !strcmp(msg, "Policies enforced") || !strcmp(msg, "onCreate");
     if (!strcmp(tag, "PowerManagerService"))
         return strstr(msg, "sleep") || strstr(msg, "Waking up");
     if (!strcmp(tag, "WindowManager"))
@@ -90,6 +91,16 @@ int main(int argc, char **argv)
         if (!end || end + 1 >= buf + n) continue;
         const char *msg = end + 1;
         if (!memchr(msg, 0, buf + n - msg) || !interesting(tag, msg)) continue;
+        // The desktop stops reading when it sees a fatal system_server
+        // header. Preserve the exception and stack in the host log first.
+        if (!strcmp(tag, "AndroidRuntime") && strstr(msg, "FATAL EXCEPTION IN SYSTEM PROCESS")) {
+            const char *cause = strchr(msg, '\n');
+            if (cause) {
+                printf("AndroidRuntime %.4096s\n", cause + 1);
+                printf("%s %.*s\n", tag, (int)(cause - msg), msg);
+                continue;
+            }
+        }
         printf("%s %.1024s\n", tag, msg);
     }
 }

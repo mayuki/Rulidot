@@ -202,9 +202,11 @@ check_boot() {
         if [ -n "$counter" ]; then start_apk counter Counter; fi
         if [ -n "$https" ]; then start_apk https HTTPS; fi
         if [ -n "$webview" ]; then
-            # StorageManagerService only publishes this after codec discovery
-            # returns. A responsive launcher alone does not detect a stuck HAL.
-            grep -Fx "Property set: pid=$server uid=1000 sys.fuse.transcode_enabled=false" /run/android/property.log
+            # Android 14 publishes this property after codec discovery.
+            # Newer images have removed the transcode property.
+            if [ "$android_api" = 34 ]; then
+                grep -Fx "Property set: pid=$server uid=1000 sys.fuse.transcode_enabled=false" /run/android/property.log
+            fi
             test "$("$dumpsys" --pid media.player)" -gt 1
             test "$("$dumpsys" --pid media.extractor)" -gt 1
             "$dumpsys" webviewupdate >/run/android/provider-info

@@ -221,7 +221,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | [Containers, Aspire & Testcontainers](docs/containers-guide.md) | `rulic` CLI, `rulic daemon`, Aspire, Testcontainers, and `ContainerEngine` .NET API |
 | [Using Rulidot as a .NET Library](docs/library.md) | `LinuxMachine`, processes, mounts, managed file systems, host commands, managed devices, snapshots, tuning |
 | [Linux GUI Apps](docs/desktop.md) | `Rulidot.Desktop.Avalonia` (Windows, Linux, macOS), `Rulidot.Desktop.Windows` (WPF), options, and 3D OpenGL setup |
-| [Rulidroid](src/Rulidroid/) | Run Android 14 in an Avalonia window, install APKs and connect with ADB |
+| [Rulidroid](src/Rulidroid/) | Run Android 14 or the [Android 17 preview](src/Rulidroid/api37/), install APKs and connect with ADB |
 | [Building, Testing & Packaging](docs/development.md) | Repository layout, running tests, rebuilding/updating the kernel, NuGet packing, and Native AOT releases |
 
 ### Architecture & Deep Dives

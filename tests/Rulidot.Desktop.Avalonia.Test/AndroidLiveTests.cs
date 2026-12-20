@@ -186,16 +186,29 @@ public class AndroidLiveTests
                 return light >= 5;
             }
             // Sample the blue image and camera icons on the pinned SDK workspace.
-            bool Launcher() => Blue(196, 920) && Blue(624, 1140);
+            bool Launcher() => target.Api == "37"
+                ? Blue(186, 852) && Blue(606, 1052)
+                : Blue(196, 920) && Blue(624, 1140);
             // Light list, search field and the Network & internet icon.
             bool Settings() => (Pixel(36, 640) >> 16) > 225 && (Pixel(680, 850) >> 16) > 225 &&
-                (Pixel(502, 342) >> 16) > 245 && (Pixel(64, 468) >> 16) < 165;
+                (target.Api == "37"
+                    ? Pixel(502, 112) == 0xffffff && Pixel(74, 508) >> 16 < 205
+                    : (Pixel(502, 342) >> 16) > 245 && (Pixel(64, 468) >> 16) < 165);
             PixelPoint? FindSettings()
             {
                 // The keyboard shortcut can appear late, moving Settings to
                 // the next row. Locate the white gear on its slate tile.
                 static bool Slate(uint rgb) => rgb >> 16 is > 60 and < 90 &&
                     ((rgb >> 8) & 255) is > 78 and < 110 && (rgb & 255) is > 130 and < 165;
+                if (target.Api == "37")
+                {
+                    // The newer drawer starts below the search bar.
+                    foreach (var p in new[] { new PixelPoint(638, 416), new PixelPoint(80, 596) })
+                        if (Slate(Pixel(p.X - 24, p.Y - 24)) && Slate(Pixel(p.X + 24, p.Y + 24)) &&
+                            Pixel(p.X, p.Y) >> 16 > 220)
+                            return p;
+                    return null;
+                }
                 if ((Pixel(60, 992) >> 16) < 185) return null;
                 foreach (var p in new[] { new PixelPoint(80, 560), new PixelPoint(638, 380) })
                     if (Slate(Pixel(p.X - 26, p.Y - 26)) && Slate(Pixel(p.X + 26, p.Y + 26)) &&
@@ -322,8 +335,16 @@ public class AndroidLiveTests
                         Assert.Equal(systemServer, await Device("shell", "dumpsys", "--pid", "device_lock"));
                         var apex = await Device("shell", "cmd", "package", "list", "packages", "--apex-only", "-f");
                         Assert.Contains("/system/apex/com.android.devicelock.apex=com.android.devicelock", apex);
-                        Assert.Contains("/system/apex/com.android.art.capex=com.android.art", apex);
-                        Assert.Contains("/system/apex/com.android.vndk.current.apex=com.android.vndk.v34", apex);
+                        if (target.Api == "37")
+                        {
+                            Assert.Contains("/system/apex/com.android.art.apex=com.android.art", apex);
+                            Assert.Contains("/system/apex/com.android.crashrecovery.apex=com.android.crashrecovery", apex);
+                        }
+                        else
+                        {
+                            Assert.Contains("/system/apex/com.android.art.capex=com.android.art", apex);
+                            Assert.Contains("/system/apex/com.android.vndk.current.apex=com.android.vndk.v34", apex);
+                        }
                         Assert.DoesNotContain("com.android.devicelockcontroller", await Device("logcat", "-b", "crash", "-d"));
                         string marker = Guid.NewGuid().ToString("N");
                         await Device("shell", "log", "-t", "RulidotAdbTest", marker);
@@ -400,7 +421,7 @@ public class AndroidLiveTests
                         bool ScrolledTable() => Table(180) || Table(350) || Table(530);
                         bool ExampleDomains() => !ScrolledTable() && !Table(740) && !Table(1140) && LinkSettled();
 
-                        await Wait("chromium-start", () => boot.Any(s => s.StartsWith("Chromium APK PID="))
+                        await Wait("chromium-start", () => !Launcher() && boot.Any(s => s.StartsWith("Chromium APK PID="))
                             && (NotificationPrompt() || LinkSettled()), resume ? 45 : 480);
                         if (NotificationPrompt()) Click(370, 958);
                         await Wait("chromium", LinkSettled, 35);
@@ -605,7 +626,10 @@ public class AndroidLiveTests
                     // Counter uses the SDK's default white Android glyph on a blue grid.
                     bool CounterIcon(int x, int y) => Pixel(x, y) >> 16 > 225 &&
                         Pixel(x, y - 20) >> 16 is > 50 and < 120 && (Pixel(x, y - 20) & 255) > 125;
-                    bool Shortcut() => Launcher() && CounterIcon(360, 740);
+                    bool updatedDrawer = target.Api == "37";
+                    int iconX = updatedDrawer ? 638 : 80, iconY = updatedDrawer ? 236 : 380;
+                    int shortcutY = updatedDrawer ? 688 : 744;
+                    bool Shortcut() => Launcher() && CounterIcon(360, updatedDrawer ? shortcutY : 740);
                     await Wait(restoring ? "home-again" : "home", restoring ? Shortcut : Launcher, 480);
                     Assert.DoesNotContain("Installing Counter into user 0", events);
                     Assert.DoesNotContain("Reusing Counter for user 0", events);
@@ -626,19 +650,19 @@ public class AndroidLiveTests
                         Assert.StartsWith("Installed.", window.ApkNotice);
                         Assert.Contains("Dropped APK installed for user 0", events);
                         await Task.Delay(1000, timeout.Token);
-                        await OpenDrawer("installed-drawer", () => Pixel(60, 992) >> 16 > 185 && CounterIcon(80, 380));
+                        await OpenDrawer("installed-drawer", () => Pixel(60, 992) >> 16 > 185 && CounterIcon(iconX, iconY));
                         // Long-press the new app and drag it onto the first workspace.
-                        window.MouseDown(At(80, 380), MouseButton.Left);
+                        window.MouseDown(At(iconX, iconY), MouseButton.Left);
                         await Task.Delay(800, timeout.Token);
                         for (int i = 1; i <= 14; i++)
                         {
-                            window.MouseMove(At(80 + i * 20, 380 + i * 26));
+                            window.MouseMove(At(iconX + (360 - iconX) * i / 14, iconY + (shortcutY - iconY) * i / 14));
                             await Task.Delay(80, timeout.Token);
                         }
                         await Task.Delay(600, timeout.Token);
                         Desk.Pump();
                         Capture("drag");
-                        window.MouseUp(At(360, 744), MouseButton.Left);
+                        window.MouseUp(At(360, shortcutY), MouseButton.Left);
                         await Wait("shortcut", Shortcut, 30);
                         // Allow Launcher3's asynchronous workspace update to reach disk.
                         await Task.Delay(1000, timeout.Token);
@@ -646,7 +670,7 @@ public class AndroidLiveTests
                     else
                     {
                         Assert.DoesNotContain("Dropped APK installed for user 0", events);
-                        Click(360, 744);
+                        Click(360, shortcutY);
                         await Wait("launched", () => Pixel(170, 1030) == 0x7de8c3 && Pixel(30, 740) == 0x10202a &&
                             events.Any(s => s.StartsWith("ActivityTaskManager START u0 ") &&
                                 s.Contains("android.intent.category.LAUNCHER") &&
@@ -666,10 +690,11 @@ public class AndroidLiveTests
                 await Wait("home", Launcher, 480);
                 Assert.Equal(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_NETWORK") == "1",
                     events.Any(s => s.StartsWith(defaultNetwork) && s.Contains("ETHERNET")));
-                Click(220, 945);
+                int galleryY = target.Api == "37" ? 878 : 945;
+                Click(220, galleryY);
                 await Wait("gallery", () => Blue(268, 552) && Pixel(60, 300) == 0, 75);
-                Assert.Contains(events, s => s.Contains("Android input 0 220 945"));
-                Assert.Contains(events, s => s.Contains("Android input 1 220 945"));
+                Assert.Contains($"Android input 0 220 {galleryY}", events);
+                Assert.Contains($"Android input 1 220 {galleryY}", events);
                 int beforeHome = events.Count;
                 Press(PhysicalKey.Home);
                 await Wait("return", () => Launcher() && events.Skip(beforeHome).Any(s =>
@@ -709,7 +734,7 @@ public class AndroidLiveTests
                     Desk.Pump();
                     if (Launcher()) await OpenDrawer("search-drawer");
                     else Assert.NotNull(FindSettings());
-                    Click(360, 104);
+                    Click(360, target.Api == "37" ? 144 : 104);
                     await Task.Delay(600, timeout.Token);
                     window.KeyTextInput("Rulidot 日本語");
                     await CheckSelection("Rulidot 日本語", PhysicalKey.C, RawInputModifiers.Control);
@@ -739,7 +764,9 @@ public class AndroidLiveTests
         Assert.DoesNotContain(events, s => s.StartsWith("PackageManager Failed to migrate "));
         Assert.DoesNotContain(events, s => s.Contains("Process: com.android.devicelockcontroller,"));
         Assert.Contains("DeviceLock service registered in system_server", boot);
-        Assert.Contains("DeviceLockControllerApplication Policies enforced", boot);
+        Assert.Contains(AndroidTarget.Current.Api == "37"
+            ? "DeviceLockControllerApplication onCreate"
+            : "DeviceLockControllerApplication Policies enforced", boot);
         if (resume)
         {
             Assert.Contains("Restoring Android snapshot", events);
