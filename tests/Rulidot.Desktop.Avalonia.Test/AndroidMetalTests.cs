@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 using Avalonia;
-using Rulidot.Samples.Android;
+using Rulidroid;
 using SkiaSharp;
 
 namespace Rulidot.Desktop.Avalonia.Test;

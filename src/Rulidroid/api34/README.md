@@ -1,4 +1,4 @@
-# Android 14 on Rulidot
+# Android 14 on Rulidroid
 
 On Linux x64, the Android 14 ARM64 system image can run the [Canvas demo](../AndroidDemo.java) and [Binder test](../BinderDemo.java) under its own ART and `app_process64`. The headless probes also start Zygote, system_server and Binder services. With an extra software graphics driver image, the framework test queries PackageManager, checks WindowManager and captures two Android surfaces through SurfaceFlinger. The app probes run the preinstalled SystemUI, PermissionController and Settings APKs. The guest stops after verification. The offline boot probes can reach the unlocked primary user and bring Launcher3 to the foreground. The [live desktop](#live-desktop) mirrors that display to Avalonia and feeds touches and key presses back to Android. The [Counter sample](#install-a-test-apk) exercises the Android package installer with a locally built APK.
 
@@ -33,9 +33,9 @@ refresh its shell scripts from this checkout. This step needs no toolchain.
 Use [`--keyboard`](#keyboard-and-clipboard) in place of `--scripts` for host IME support.
 
 ```bash
-samples/Rulidot.Samples.Android/build.sh --scripts
-samples/Rulidot.Samples.Android/run.sh --api34 --live-test --counter
-samples/Rulidot.Samples.Android/run.sh --api34 --live-test
+src/Rulidroid/build.sh --scripts
+src/Rulidroid/run.sh --api34 --live-test --counter
+src/Rulidroid/run.sh --api34 --live-test
 ```
 
 The [Android kernel](../../../kernel/android/) and its matching saved CPU are in the checkout.
@@ -43,12 +43,12 @@ No Linux build is needed. Leave `RULIDOT_KERNEL` unset to use this verified pair
 the guest files in `artifacts/android/demo`. Extract them from the matching test bundle or build
 them using JDK 17 or 21 and Zig 0.13.0. For offline modes use a Linux or macOS JDK with JNI headers.
 Set `JNI_INCLUDE_DIR` to its `include` directory if it is outside `JAVA_HOME`.
-The sample targets API 23 at compile time so the same DEX works on both images.
+The shared guest code targets API 23 at compile time so the same DEX works on both images.
 The keyboard APK build also uses `keytool` and `zip`.
 
 ```bash
 sdkmanager "platforms;android-23" "build-tools;30.0.3"
-samples/Rulidot.Samples.Android/build.sh
+src/Rulidroid/build.sh
 ```
 
 Only for changes to Linux itself, install the [kernel prerequisites](../../../kernel/SOURCE.md) and run
@@ -58,14 +58,14 @@ The script takes the .NET 10 runtime for the saved assembly even if a newer runt
 It uses a local kernel in `artifacts/android/kernel/` if present. Otherwise it copies the checked-in Wasm.
 
 ```bash
-samples/Rulidot.Samples.Android/api34/kernel.sh
+src/Rulidroid/api34/kernel.sh
 export RULIDOT_KERNEL="$PWD/artifacts/android/kernel/unkernel.wasm"
 ```
 
 Run one command at a time. The last command opens the interactive desktop. The desktop fetches the Debian image on first use and enables guest networking. The service tests use the base initramfs with networking disabled.
 
 ```bash
-demo=samples/Rulidot.Samples.Android/run.sh
+demo=src/Rulidroid/run.sh
 "$demo" --api34 --binder
 "$demo" --api34 --zygote
 "$demo" --api34 --system-server
@@ -112,8 +112,8 @@ Set the SDK and Waydroid paths as in [Capture the Android 14 display](#capture-t
 With the guest files prepared, run one of the following from the repository root.
 
 ```bash
-samples/Rulidot.Samples.Android/run.sh --live
-samples/Rulidot.Samples.Android/run.sh --live-test
+src/Rulidroid/run.sh --live
+src/Rulidroid/run.sh --live-test
 ```
 
 The explicit `--api34` prefix remains optional for live sessions and probes
@@ -185,9 +185,9 @@ and put `adb` on your PATH. For an older guest bundle run `build.sh --adb` once
 with Zig on your PATH. A full guest build already includes these helpers.
 
 ```bash
-sample=samples/Rulidot.Samples.Android
-"$sample/build.sh" --adb
-"$sample/run.sh" --api34 --live --adb
+rulidroid=src/Rulidroid
+"$rulidroid/build.sh" --adb
+"$rulidroid/run.sh" --api34 --live --adb
 ```
 
 Wait for the terminal to print `Android ADB: adb connect ...`. The window title
@@ -230,7 +230,7 @@ adb disconnect "$device"
   resume, so reconnect using the printed endpoint. The host port and public
   key may change.
 
-Run `"$sample/run.sh" --api34 --live-test --adb --snapshot` to exercise the SDK
+Run `"$rulidroid/run.sh" --api34 --live-test --adb --snapshot` to exercise the SDK
 client on a separate test disk. Replace `--snapshot` with `--persist` to check
 a cold reboot. Both tests verify the shell UID, a log message, a file round
 trip, installation, launch and a tap by checking the rendered Counter UI.
@@ -241,10 +241,10 @@ Append `--persist` to a live command to share one local Android user across
 boots. Close the window between commands. The window title includes *Persistent*.
 
 ```bash
-sample=samples/Rulidot.Samples.Android
-"$sample/run.sh" --api34 --live --counter --persist
-"$sample/run.sh" --api34 --live --persist
-"$sample/run.sh" --api34 --live --chromium --persist
+rulidroid=src/Rulidroid
+"$rulidroid/run.sh" --api34 --live --counter --persist
+"$rulidroid/run.sh" --api34 --live --persist
+"$rulidroid/run.sh" --api34 --live --chromium --persist
 ```
 
 The first launch creates `artifacts/android/userdata/android14.img`, a sparse
@@ -260,9 +260,9 @@ To start over, move the image to a backup location while the VM is stopped.
 The disk has no additional encryption. Avoid setting a screen lock, as startup
 requires user 0 to unlock automatically. A forced exit can lose recent changes.
 
-Refresh older guest scripts with `"$sample/build.sh" --scripts`. Build the
+Refresh older guest scripts with `"$rulidroid/build.sh" --scripts`. Build the
 [Counter APK](#install-a-test-apk) from this checkout for the persistence test.
-`"$sample/run.sh" --api34 --live-test --counter --persist` taps once, closes the
+`"$rulidroid/run.sh" --api34 --live-test --counter --persist` taps once, closes the
 window, boots again, checks the restored value before sending any input and
 then holds to reset. Each `--live-test --persist` invocation keeps its own
 disk with the screenshots, separate from the interactive user.
@@ -274,9 +274,9 @@ along with the [saved user disk](#saving-user-data). For example, with the
 [Chromium guest](#chromium) installed, run the following from the repository root.
 
 ```bash
-sample=samples/Rulidot.Samples.Android
-"$sample/build.sh" --scripts
-"$sample/run.sh" --api34 --live --chromium --snapshot
+rulidroid=src/Rulidroid
+"$rulidroid/build.sh" --scripts
+"$rulidroid/run.sh" --api34 --live --chromium --snapshot
 ```
 
 1. The first run boots Android. Wait for the display, then use the apps normally.
@@ -302,7 +302,7 @@ On the bundled kernel, snapshot mode passes `audit=0` inside this VM because
 `kauditd` cannot suspend. It stops Android's low memory killer during suspension
 to release its pressure monitor and restarts it on resume.
 
-To test with a separate disk, run `"$sample/run.sh" --api34 --live-test --snapshot`.
+To test with a separate disk, run `"$rulidroid/run.sh" --api34 --live-test --snapshot`.
 Add `--counter`, `--https`, `--webview`, `--chromium` or `--drop-apk` before
 `--snapshot` to exercise that case across two VMs. The HTTPS test checks a fresh
 connection from the same app process after resume. Each run saves its own disk,
@@ -314,7 +314,7 @@ Start the desktop with the [saved user disk](#saving-user-data) to keep installe
 For an app that needs Internet access, use `--live --network --persist` instead.
 
 ```bash
-samples/Rulidot.Samples.Android/run.sh --api34 --live --persist
+src/Rulidroid/run.sh --api34 --live --persist
 ```
 
 1. Wait for the Android screen. Drag one trusted, signed local `.apk` file from
@@ -338,7 +338,7 @@ a non-APK and a corrupt file, then drops a renamed Counter APK, pins its icon
 on Home, reboots and checks the launcher intent and a tap in Counter.
 
 ```bash
-samples/Rulidot.Samples.Android/run.sh --api34 --live-test --drop-apk --persist
+src/Rulidroid/run.sh --api34 --live-test --drop-apk --persist
 ```
 
 ### Keyboard and clipboard
@@ -349,9 +349,9 @@ use the JDK and SDK tools listed [above](#run). This refreshes the guest scripts
 display DEX and locally signed `keyboard.apk`. The kernel and system image stay unchanged.
 
 ```bash
-sample=samples/Rulidot.Samples.Android
-"$sample/build.sh" --keyboard
-"$sample/run.sh" --api34 --live
+rulidroid=src/Rulidroid
+"$rulidroid/build.sh" --keyboard
+"$rulidroid/run.sh" --api34 --live
 ```
 
 Click an Android text field and type with the desktop keyboard layout. With
@@ -382,7 +382,7 @@ and SurfaceFlinger callbacks at 1 and 9 ms into the cycle. This gives the app
 8 ms to supply a new buffer before composition. If the guest misses that
 window it can still wait an extra cycle. Set `RULIDOT_ANDROID_TIMING=stock`
 to compare with the original schedule. Refresh an older guest bundle with
-`samples/Rulidot.Samples.Android/build.sh --scripts`.
+`src/Rulidroid/build.sh --scripts`.
 
 [Avalonia](https://docs.avaloniaui.net/docs/platform-specific-guides/macos)
 already prefers Metal on macOS. On Apple silicon the first desktop frame
@@ -401,13 +401,13 @@ leave the demo in the foreground. Each invocation opens a fresh guest, runs
 five warm-up taps and 60 measured taps on Counter, then closes the window.
 
 ```bash
-sample=samples/Rulidot.Samples.Android
+rulidroid=src/Rulidroid
 export RULIDOT_ANDROID_BENCHMARK=1 RULIDOT_HYPERVISOR=required
-RULIDOT_ANDROID_TIMING=stock RULIDOT_ANDROID_RENDERER=bitmap "$sample/run.sh" --api34 --live --counter
-RULIDOT_ANDROID_RENDERER=bitmap "$sample/run.sh" --api34 --live --counter
-RULIDOT_ANDROID_RENDERER=metal "$sample/run.sh" --api34 --live --counter
-RULIDOT_ANDROID_RENDERER=metal "$sample/run.sh" --api34 --live --counter --gpu
-RULIDOT_ANDROID_RENDERER=software "$sample/run.sh" --api34 --live --counter
+RULIDOT_ANDROID_TIMING=stock RULIDOT_ANDROID_RENDERER=bitmap "$rulidroid/run.sh" --api34 --live --counter
+RULIDOT_ANDROID_RENDERER=bitmap "$rulidroid/run.sh" --api34 --live --counter
+RULIDOT_ANDROID_RENDERER=metal "$rulidroid/run.sh" --api34 --live --counter
+RULIDOT_ANDROID_RENDERER=metal "$rulidroid/run.sh" --api34 --live --counter --gpu
+RULIDOT_ANDROID_RENDERER=software "$rulidroid/run.sh" --api34 --live --counter
 unset RULIDOT_ANDROID_BENCHMARK RULIDOT_HYPERVISOR
 ```
 
@@ -431,10 +431,10 @@ as for the guest build. The bundled kernel works unchanged. For example,
 with Chromium already installed in the demo bundle, run
 
 ```bash
-sample=samples/Rulidot.Samples.Android
-"$sample/build.sh" --gpu
-"$sample/run.sh" --api34 --live --chromium --gpu
-"$sample/run.sh" --api34 --live-test --chromium --gpu --snapshot
+rulidroid=src/Rulidroid
+"$rulidroid/build.sh" --gpu
+"$rulidroid/run.sh" --api34 --live --chromium --gpu
+"$rulidroid/run.sh" --api34 --live-test --chromium --gpu --snapshot
 ```
 
 Place `--gpu` after the app option and before `--persist` or `--snapshot`.
@@ -491,11 +491,11 @@ NetworkMonitor perform its normal Internet checks, including HTTP and HTTPS prob
 The HTTPS demo also contacts example.com on startup and whenever you tap **Request again**.
 
 ```bash
-sample=samples/Rulidot.Samples.Android
-"$sample/build.sh" --https
-"$sample/run.sh" --api34 --live --network       # Launcher3, no APK installation
-"$sample/run.sh" --api34 --live --https         # install and open the HTTPS app
-"$sample/run.sh" --api34 --live-test --https    # automated Internet test
+rulidroid=src/Rulidroid
+"$rulidroid/build.sh" --https
+"$rulidroid/run.sh" --api34 --live --network       # Launcher3, no APK installation
+"$rulidroid/run.sh" --api34 --live --https         # install and open the HTTPS app
+"$rulidroid/run.sh" --api34 --live-test --https    # automated Internet test
 ```
 
 The app [requests INTERNET and ACCESS_NETWORK_STATE](../apps/https/AndroidManifest.xml). Before each
@@ -542,10 +542,10 @@ Launch also checks the hashes of the required Chromium APKs. The offline modes a
 the HTTPS request demo do not need this download.
 
 ```bash
-sample=samples/Rulidot.Samples.Android
-"$sample/build.sh" --chromium
-"$sample/run.sh" --api34 --live --chromium
-"$sample/run.sh" --api34 --live-test --chromium
+rulidroid=src/Rulidroid
+"$rulidroid/build.sh" --chromium
+"$rulidroid/run.sh" --api34 --live --chromium
+"$rulidroid/run.sh" --api34 --live-test --chromium
 ```
 
 The build stages both `ChromePublic.apk` (org.chromium.chrome) and `SystemWebView.apk`
@@ -572,7 +572,7 @@ This selects Chromium's [fallback for software GL](https://chromium.googlesource
 and keeps it off the [SurfaceControl path that requires working fences](https://chromium.googlesource.com/chromium/src/+/HEAD/gpu/config/gpu_finch_features.cc#743).
 The host's Metal presentation and the WebView APK are unchanged.
 
-When updating an existing guest, run `"$sample/build.sh" --chromium` (or
+When updating an existing guest, run `"$rulidroid/build.sh" --chromium` (or
 `--webview` for the WebView demo alone) and restart the VM. The property
 service binary must be updated along with the scripts.
 
@@ -617,10 +617,10 @@ Use the [Chromium](#chromium) prerequisites. If you already built with `--chromi
 skip the `--webview` build. Building only `--webview` skips the standalone browser APK.
 
 ```bash
-sample=samples/Rulidot.Samples.Android
-"$sample/build.sh" --webview
-"$sample/run.sh" --api34 --live --webview
-"$sample/run.sh" --api34 --live-test --webview
+rulidroid=src/Rulidroid
+"$rulidroid/build.sh" --webview
+"$rulidroid/run.sh" --api34 --live --webview
+"$rulidroid/run.sh" --api34 --live-test --webview
 ```
 
 This installs [a standalone APK](../apps/webview/WebViewActivity.java) with Android's package
@@ -657,14 +657,14 @@ On Apple silicon the Counter build also works with JDK 21, the API 23 platform
 and `BUILD_TOOLS=35.0.1` for native macOS tools.
 
 ```bash
-sample=samples/Rulidot.Samples.Android
-"$sample/build.sh" --counter
-"$sample/run.sh" --api34 --live --counter
+rulidroid=src/Rulidroid
+"$rulidroid/build.sh" --counter
+"$rulidroid/run.sh" --api34 --live --counter
 ```
 
 Tap to increment the counter. Press and hold to reset it. Counter stores the
 value in Android SharedPreferences. Home returns to Launcher3.
-Run `"$sample/run.sh" --api34 --live-test --counter` for the headless test.
+Run `"$rulidroid/run.sh" --api34 --live-test --counter` for the headless test.
 The normal live mode skips Counter installation, even if its APK has already been built.
 
 The command streams `artifacts/android/demo/api34/counter.apk` into Android's
@@ -688,27 +688,27 @@ host incrementally. It omits the kernel package and the normal kernel CPU projec
 For guest-only changes, update only the affected files, then reuse that host.
 
 ```bash
-sample=samples/Rulidot.Samples.Android
-"$sample/build.sh" --scripts  # shell files only, no SDK or compiler
-"$sample/build.sh" --adb      # scripts, ADB and logging helpers, needs Zig
-"$sample/build.sh" --dex      # shared DEX only, needs JDK and Android SDK tools
-"$sample/build.sh" --gpu      # layer library, scripts and shared DEX
-"$sample/build.sh" --keyboard # scripts, shared DEX and keyboard APK
-RULIDOT_ANDROID_NO_BUILD=1 "$sample/run.sh" --api34 --live
+rulidroid=src/Rulidroid
+"$rulidroid/build.sh" --scripts  # shell files only, no SDK or compiler
+"$rulidroid/build.sh" --adb      # scripts, ADB and logging helpers, needs Zig
+"$rulidroid/build.sh" --dex      # shared DEX only, needs JDK and Android SDK tools
+"$rulidroid/build.sh" --gpu      # layer library, scripts and shared DEX
+"$rulidroid/build.sh" --keyboard # scripts, shared DEX and keyboard APK
+RULIDOT_ANDROID_NO_BUILD=1 "$rulidroid/run.sh" --api34 --live
 ```
 
 Check the shared memory layout, slot reuse and plane copies on macOS or Linux
 without booting a guest.
 
 ```bash
-cc -std=c11 -Wall -Wextra -Werror "$sample/tests/display-frames.c" -o artifacts/android/check-frames
+cc -std=c11 -Wall -Wextra -Werror "$rulidroid/tests/display-frames.c" -o artifacts/android/check-frames
 artifacts/android/check-frames
 ```
 
 The small property test can also run on Linux without booting a guest.
 
 ```bash
-cc -Wall -Wextra -Werror "$sample/framework/api34/tests/properties.c" -o artifacts/android/check-properties
+cc -Wall -Wextra -Werror "$rulidroid/framework/api34/tests/properties.c" -o artifacts/android/check-properties
 artifacts/android/check-properties
 ```
 
@@ -725,10 +725,10 @@ echo "89d5fb9a5c977adcc9fc7755483d3762c397b9c8579524f9d1df052b51c83fb3  $archive
 export RULIDOT_ANDROID_WAYDROID_DIR="$PWD/artifacts/android/waydroid"
 mkdir -p "$RULIDOT_ANDROID_WAYDROID_DIR"
 unzip "$archive" vendor.img -d "$RULIDOT_ANDROID_WAYDROID_DIR"
-samples/Rulidot.Samples.Android/run.sh --api34 --framework
-samples/Rulidot.Samples.Android/run.sh --api34 --offline
-samples/Rulidot.Samples.Android/run.sh --api34 --apps
-samples/Rulidot.Samples.Android/run.sh --api34 --settings
+src/Rulidroid/run.sh --api34 --framework
+src/Rulidroid/run.sh --api34 --offline
+src/Rulidroid/run.sh --api34 --apps
+src/Rulidroid/run.sh --api34 --settings
 ```
 
 `--system-server` and `--framework` use 2048 MiB of guest RAM. The other graphics probes use 3072 MiB. The capture probes share a fresh writable directory printed on startup, such as `artifacts/android/screenshots/settings.XXXXXX/`. Diagnostic screens show the service and package counts at capture time. They can vary with startup timing.
@@ -748,7 +748,7 @@ Startup reached `StartNetworkManagementService` and waited for `netd`. The probe
 `--offline` uses the same Binder kernel and launches the guest with `--no-net`. It is a short startup test. The following changes are local to the disposable guest.
 
 * [OfflineNetd.java](../framework/api34/OfflineNetd.java) publishes two Binder endpoints, `netd` and `dnsresolver`. They accept listener registration, and `INetd.interfaceGetList` returns an empty list. They send no events and implement no routing, DNS lookups or policy changes. The transaction IDs and private interfaces are specific to this image.
-* [offline.sh](../framework/api34/offline.sh) overlays two tethering JNI libraries in the guest. [offline.c](../framework/api34/offline.c) keeps a small table of settings in system_server memory for the lifetime of the cached map descriptors. Traffic counters are zero. No kernel BPF program is loaded and no firewall policy is enforced. The host-only map test runs with `samples/Rulidot.Samples.Android/framework/api34/tests/offline-map.sh` on Linux or macOS with a C compiler and the JDK.
+* [offline.sh](../framework/api34/offline.sh) overlays two tethering JNI libraries in the guest. [offline.c](../framework/api34/offline.c) keeps a small table of settings in system_server memory for the lifetime of the cached map descriptors. Traffic counters are zero. No kernel BPF program is loaded and no firewall policy is enforced. The host-only map test runs with `src/Rulidroid/framework/api34/tests/offline-map.sh` on Linux or macOS with a C compiler and the JDK.
 * [hardware.sh](../vendor/hardware.sh) marks radios, Ethernet, facial recognition and fingerprint hardware as unavailable. [media.sh](../vendor/media.sh) starts the SDK's mock thermal HAL and the legacy audio HAL with the default primary driver. The framework starts mediametrics and audioserver. Starting mediametrics before audioserver avoids repeated five-second Binder timeouts while audio policy starts. The test checks that media.metrics, AudioFlinger and audio policy are registered. It does not play sound.
 
 The probe verifies that system_server itself requested the interface list and registered a listener. A second process queries the SDK's ConnectivityService through Binder and requires an empty network list and no active network. The probe checks Launcher3 against a MAIN/HOME query that includes both direct-boot-aware and unaware components for user 0. This includes activities that might be unavailable until unlock. The captured screen shows the two diagnostic layers. No launcher activity is started.
@@ -774,8 +774,8 @@ Both app tests deliberately leave the emulator GNSS HAL stopped. This gives the 
 Use the same API 34 and Waydroid images as for `--settings`. Both boot modes run the SDK GNSS service and the real Android low memory killer daemon (lmkd). The guest opens the init-style seqpacket socket with credential passing before running lmkd. Without that socket, priority updates take about three seconds each. Like the other test daemons, lmkd runs as guest root. The service is in the lmkd SELinux domain. These tests hide the SDK's SdkSetup APK with an empty bind mount just for the package scan. Its first-run HOME activity crashes on this image when it calls WifiManager.addNetwork without a Wi-Fi service. Android can instead select the normal Launcher3 HOME activity. This does not change any SDK file. They run the Android framework in the isolated base VM with a temporary data partition, software rendering, offline network stubs and permissive SELinux. A timeout of 420 seconds bounds the Zygote probe in these two modes.
 
 ```bash
-samples/Rulidot.Samples.Android/run.sh --api34 --boot
-samples/Rulidot.Samples.Android/run.sh --api34 --boot-trace
+src/Rulidroid/run.sh --api34 --boot
+src/Rulidroid/run.sh --api34 --boot-trace
 ```
 
 The short test checks that the PID and UID writing `sys.boot_completed=1` belong to system_server. It also verifies phase 1000, the state of the only user (0), enabled input dispatch and the live WindowManager owner. User 0 starts without credentials in a fresh VM. No lock screen credentials are created by the test. Android initialization uses the SDK's KeyMint and Keystore2 services. The guest script never sets the boot completion flag or changes a user to the unlocked state.

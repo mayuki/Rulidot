@@ -2,11 +2,12 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Threading.Channels;
+using Rulidot;
 using Rulidot.Devices;
 using Rulidot.Host;
 using Rulidot.Networking;
 
-namespace Rulidot.Samples.Android;
+namespace Rulidroid;
 
 /// <summary>One guest. Networking and persistent storage are opt-in.</summary>
 internal sealed class AndroidSession

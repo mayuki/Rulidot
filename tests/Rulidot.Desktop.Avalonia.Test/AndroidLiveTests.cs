@@ -10,7 +10,7 @@ using Avalonia.Input.TextInput;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
-using Rulidot.Samples.Android;
+using Rulidroid;
 
 namespace Rulidot.Desktop.Avalonia.Test;
 
@@ -59,9 +59,9 @@ public class AndroidLiveTests
     public void WindowsUsesAngleWithSoftwareFallback()
     {
         Assert.Equal(new[] { Win32RenderingMode.AngleEgl, Win32RenderingMode.Software },
-            Samples.Android.App.WindowsRenderingModes(null));
-        Assert.Equal(Win32RenderingMode.AngleEgl, Assert.Single(Samples.Android.App.WindowsRenderingModes("angle")));
-        Assert.Equal(Win32RenderingMode.Software, Assert.Single(Samples.Android.App.WindowsRenderingModes("software")));
+            Rulidroid.App.WindowsRenderingModes(null));
+        Assert.Equal(Win32RenderingMode.AngleEgl, Assert.Single(Rulidroid.App.WindowsRenderingModes("angle")));
+        Assert.Equal(Win32RenderingMode.Software, Assert.Single(Rulidroid.App.WindowsRenderingModes("software")));
     }
 
     private sealed class Surface(AndroidOverlay overlay) : Control
@@ -116,7 +116,7 @@ public class AndroidLiveTests
     public async Task AndroidReceivesMouseAndKeys()
     {
         var dir = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_LIVE_TEST");
-        Assert.SkipUnless(!string.IsNullOrEmpty(dir), "Run samples/Rulidot.Samples.Android/run.sh --live-test");
+        Assert.SkipUnless(!string.IsNullOrEmpty(dir), "Run src/Rulidroid/run.sh --live-test");
         bool persistent = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DATA"));
         bool snapshot = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_SNAPSHOT") == "1";
         var first = await RunSession(dir, persistent, snapshot);
@@ -140,6 +140,7 @@ public class AndroidLiveTests
             var clock = Stopwatch.StartNew();
             var target = AndroidTarget.Current;
             var window = new AndroidWindow();
+            Assert.StartsWith($"Rulidroid · {target.Name}", window.Title);
             window.Log += line =>
             {
                 events.Enqueue(line);

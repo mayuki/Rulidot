@@ -8,7 +8,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 
-namespace Rulidot.Samples.Android;
+namespace Rulidroid;
 
 internal sealed class AndroidWindow : Window
 {
@@ -61,7 +61,7 @@ internal sealed class AndroidWindow : Window
             Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1")
             ScreenImage.Benchmark = new();
         var target = AndroidTarget.Current;
-        Title = $"{target.Name} · Rulidot";
+        Title = $"{App.ProductName} · {target.Name}";
         if (_session.SnapshotEnabled) Title += " · Snapshot";
         else if (_session.Persistent) Title += " · Persistent";
         Width = 360;

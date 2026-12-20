@@ -1,45 +1,45 @@
-# Android on Rulidot
+# Rulidroid
 
-The [Android 14 live desktop](api34/README.md#live-desktop) starts Launcher3 in a
-Rulidot VM. An Avalonia window shows the Android display and sends touch and keyboard
-events to the guest. The sample uses the Binder-enabled kernel and matching CPU in
+Rulidroid runs an [Android 14 desktop](api34/README.md#live-desktop) in a Rulidot VM.
+An Avalonia window shows Launcher3 and sends touch and keyboard events to Android.
+Rulidroid uses the Binder-enabled kernel and matching CPU in
 [`kernel/android`](../../kernel/android/). No Linux build is required.
 
 Follow the [image and guest setup instructions](api34/README.md#run), including the
-[Waydroid graphics files](api34/README.md#capture-the-android-14-display), then run
+[Waydroid graphics files](api34/README.md#capture-the-android-14-display), then run the launcher from the repository root.
 
 ```bash
-samples/Rulidot.Samples.Android/run.sh --live
+src/Rulidroid/run.sh --live
 ```
 
 Click a text field and type using the [host keyboard and IME](api34/README.md#keyboard-and-clipboard).
 To add Unicode input and clipboard shortcuts to an older guest bundle, run
-`samples/Rulidot.Samples.Android/build.sh --keyboard` once before starting the VM.
+`src/Rulidroid/build.sh --keyboard` once before starting the VM.
 
 After Android starts, [drop a standalone APK](api34/README.md#drop-an-apk) onto the
 window. Swipe up on Home to find the app. Use `--live --persist` to keep it across boots.
 
 To use [Android Debug Bridge](api34/README.md#android-debug-bridge), install SDK
-Platform-Tools and refresh older guests with `samples/Rulidot.Samples.Android/build.sh --adb`.
-Run `samples/Rulidot.Samples.Android/run.sh --live --adb`, then use the
+Platform-Tools and refresh older guests with `src/Rulidroid/build.sh --adb`.
+Run `src/Rulidroid/run.sh --live --adb`, then use the
 `adb connect` command printed when the display starts. This also works offline.
 
 To install and run the [Counter sample](api34/README.md#install-a-test-apk) in the
-guest, build it once with `samples/Rulidot.Samples.Android/build.sh --counter` and
+guest, build it once with `src/Rulidroid/build.sh --counter` and
 append `--counter` to the live command.
 
 The live desktop starts offline by default. For [IPv4 and HTTPS](api34/README.md#ipv4-and-https),
-run `samples/Rulidot.Samples.Android/build.sh --https` once. Append `--network` to the live
+run `src/Rulidroid/build.sh --https` once. Append `--network` to the live
 command for Launcher3 or `--https` to install the demo APK and fetch `https://example.com/`.
 
 To navigate a public site in [Android WebView](api34/README.md#webview), build with
-`samples/Rulidot.Samples.Android/build.sh --webview` and append `--webview` to the live
+`src/Rulidroid/build.sh --webview` and append `--webview` to the live
 command. To open the same page in the [standalone Chromium browser](api34/README.md#chromium),
 use `--chromium` for both commands. Both modes enable IPv4 and use a pinned Chromium
 development snapshot. The first build downloads about 450 MB.
 
 To try [host GPU layer composition](api34/README.md#host-gpu-layer-composition),
-run `samples/Rulidot.Samples.Android/build.sh --gpu` once, then add `--gpu`
+run `src/Rulidroid/build.sh --gpu` once, then add `--gpu`
 after the app option and before any storage options. The guest still renders
 the apps. The desktop can combine their surfaces with browser and system UI.
 
@@ -94,9 +94,9 @@ Use a fresh disk and start with Binder, framework and live tests. Check
 `--live-test --adb --gpu --snapshot` on a disposable disk before using
 persistence. Never reuse a memory snapshot across OS builds.
 
-Run `bash samples/Rulidot.Samples.Android/tests/launcher.sh` to check command
+Run `bash src/Rulidroid/tests/launcher.sh` to check command
 routing, script packaging, output paths and image rejection with a synthetic
-target and no VM. Run `sh samples/Rulidot.Samples.Android/tests/vintf.sh` to
+target and no VM. Run `sh src/Rulidroid/tests/vintf.sh` to
 check the allocator and mapper version changes on a small manifest.
 
 ## Canvas demo
@@ -122,8 +122,8 @@ Use Bash, .NET 10 SDK, JDK 17 or 21, Zig 0.13.0 and the Android SDK command-line
 
 ```bash
 sdkmanager "system-images;android-23;default;arm64-v8a" "platforms;android-23" "build-tools;30.0.3"
-samples/Rulidot.Samples.Android/build.sh
-samples/Rulidot.Samples.Android/run.sh
+src/Rulidroid/build.sh
+src/Rulidroid/run.sh
 ```
 
 If you already have the prebuilt guest files, place `bridge.so`, `classes.dex`, `guest.sh` and `binder-test.sh` in `artifacts/android/demo/` at the repository root. You only need the system image and .NET SDK to run them. Skip `build.sh`.
@@ -138,7 +138,7 @@ After building the guest files above, build the experimental single-CPU kernel o
 
 ```bash
 eng/build-kernel.sh --binder
-samples/Rulidot.Samples.Android/run.sh --binder
+src/Rulidroid/run.sh --binder
 ```
 
 The [opt-in patch](../../kernel/patches/android/0013-kernel-android-binder.patch) enables the in-kernel C Binder driver and two static devices, `/dev/binder` and `/dev/hwbinder`. The build uses `artifacts/android/kernel-build`, leaves the release kernel and manifest unchanged and needs no C# device emulation. The CLI can compile the Wasm bundle on startup. Set `RULIDOT_KERNEL` to select a different bundle.
@@ -157,7 +157,7 @@ Binder death notification OK
 To launch the graphical demo with the same Binder kernel, set `RULIDOT_KERNEL` for the desktop command. This runs the Canvas program via `app_process64`. Add `--test` for headless verification.
 
 ```bash
-RULIDOT_KERNEL="$PWD/artifacts/android/kernel/unkernel.wasm" samples/Rulidot.Samples.Android/run.sh
+RULIDOT_KERNEL="$PWD/artifacts/android/kernel/unkernel.wasm" src/Rulidroid/run.sh
 ```
 
 ## Verify without a display
@@ -165,7 +165,7 @@ RULIDOT_KERNEL="$PWD/artifacts/android/kernel/unkernel.wasm" samples/Rulidot.Sam
 After the build, run the Avalonia suite with the Android integration test enabled.
 
 ```bash
-samples/Rulidot.Samples.Android/run.sh --test
+src/Rulidroid/run.sh --test
 ```
 
 The desktop test boots a real guest with a fresh data disk, waits for the Wayland window, checks its dimensions and a day pixel, injects a left click, checks the night pixel, then closes the window and checks the guest process exit status. The rendered frames are saved in `artifacts/android/screenshots/{day,night}.png`. Normal test runs skip this test unless both `RULIDOT_ANDROID_IMAGE_DIR` and `RULIDOT_ANDROID_DEMO_DIR` are set.

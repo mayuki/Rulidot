@@ -29,6 +29,7 @@
 | `src/Rulidot.Wayland` | Platform-independent Wayland compositor over vsock + `kwshm` |
 | `src/Rulidot.Desktop.Windows` | Windows WPF desktop host for Linux GUI apps |
 | `src/Rulidot.Desktop.Avalonia` | Cross-platform Avalonia desktop host for Linux GUI apps (Windows, Linux, macOS) |
+| [`src/Rulidroid`](../src/Rulidroid/) | Android desktop, guest setup and APK tools |
 | `src/Rulidot.Tools.Inspect` | Prints Wasm imports, exports, and instruction statistics as JSON |
 
 ### Tests, Samples & Tooling

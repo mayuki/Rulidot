@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 . ./target.properties
 target=api$android_api
-sample=.
+rulidroid=.
 . ./bundle.sh
 out=../../artifacts/android
 bundle="$out/demo/$target"

@@ -3,10 +3,12 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 
-namespace Rulidot.Samples.Android;
+namespace Rulidroid;
 
 internal sealed class App : Application
 {
+    internal const string ProductName = "Rulidroid";
+
     [STAThread]
     public static int Main(string[] args)
     {
@@ -39,7 +41,7 @@ internal sealed class App : Application
 
     public override void Initialize()
     {
-        Name = "Rulidot";
+        Name = ProductName;
         RequestedThemeVariant = ThemeVariant.Dark;
         Styles.Add(new FluentTheme());
     }

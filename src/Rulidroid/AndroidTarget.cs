@@ -1,4 +1,4 @@
-namespace Rulidot.Samples.Android;
+namespace Rulidroid;
 
 // This checkout builds one live target. The launcher and the guest source
 // the same two assignments. Never construct a guest command from a CLI path.

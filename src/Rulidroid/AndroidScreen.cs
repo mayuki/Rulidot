@@ -6,7 +6,7 @@ using Avalonia.Platform;
 using Avalonia.Rendering.SceneGraph;
 using Avalonia.Skia;
 
-namespace Rulidot.Samples.Android;
+namespace Rulidroid;
 
 internal sealed class AndroidScreen : Control, IDisposable
 {

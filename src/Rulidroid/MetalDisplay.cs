@@ -6,7 +6,7 @@ using Avalonia.Rendering.SceneGraph;
 using Avalonia.Skia;
 using SkiaSharp;
 
-namespace Rulidot.Samples.Android;
+namespace Rulidroid;
 
 // A linear texture shares storage with its MTLBuffer on Apple silicon.
 // Only the UI thread takes a free buffer. The scene graph and Skia can

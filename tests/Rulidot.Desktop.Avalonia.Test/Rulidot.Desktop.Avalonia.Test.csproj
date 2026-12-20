@@ -19,7 +19,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rulidot.Desktop.Avalonia\Rulidot.Desktop.Avalonia.csproj" />
     <ProjectReference Include="..\..\src\Rulidot.Wayland\Rulidot.Wayland.csproj" />
-    <ProjectReference Include="..\..\samples\Rulidot.Samples.Android\Rulidot.Samples.Android.csproj" />
+    <ProjectReference Include="..\..\src\Rulidroid\Rulidroid.csproj" />
   </ItemGroup>
 
   <ItemGroup>

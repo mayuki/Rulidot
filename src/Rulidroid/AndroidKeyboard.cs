@@ -5,7 +5,7 @@ using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Input.TextInput;
 
-namespace Rulidot.Samples.Android;
+namespace Rulidroid;
 
 // Avalonia handles layout, dead keys and composition. Only committed text
 // crosses the VM boundary. Editing/navigation still use Android key events.

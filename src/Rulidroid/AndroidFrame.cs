@@ -1,7 +1,7 @@
 using System.Globalization;
 using Rulidot.Devices;
 
-namespace Rulidot.Samples.Android;
+namespace Rulidroid;
 
 // One credit covers all planes. Offsets are derived on the host from
 // bounded slot indices, never from guest pointers or arbitrary lengths.

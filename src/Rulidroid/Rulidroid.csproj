@@ -2,10 +2,10 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TieredPGO>false</TieredPGO>
-    <Description>Avalonia display and input for the disposable Android guest.</Description>
+    <Description>Rulidroid runs an Android guest on Rulidot with an Avalonia desktop window.</Description>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Rulidot/Rulidot.csproj" />
+    <ProjectReference Include="../Rulidot/Rulidot.csproj" />
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Desktop" />
     <PackageReference Include="Avalonia.Skia" />

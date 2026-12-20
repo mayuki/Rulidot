@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 out="$PWD/artifacts/android"
 export RULIDOT_ANDROID_DEMO_DIR="$out/demo"
-sample=samples/Rulidot.Samples.Android
-. "$sample/target.properties"
+rulidroid=src/Rulidroid
+. "$rulidroid/target.properties"
 target=api$android_api
 bundle="$out/demo/$target"
 data_image="android$android_release.img"
@@ -27,9 +27,9 @@ if [[ -n $legacy ]]; then
     guest=/demo/guest.sh
     required=("$out/demo"/{bridge.so,guest.sh})
 else
-    . "$sample/bundle.sh"
+    . "$rulidroid/bundle.sh"
     . "$image_dir/image.sh"
-    . "$sample/vendor/graphics.sh"
+    . "$rulidroid/vendor/graphics.sh"
     api=$android_api
     guest=/demo/$target/guest.sh
     unset RULIDOT_ANDROID_COUNTER RULIDOT_ANDROID_NETWORK RULIDOT_ANDROID_HTTPS RULIDOT_ANDROID_WEBVIEW RULIDOT_ANDROID_CHROMIUM
@@ -54,7 +54,7 @@ else
     if [[ -f "$bundle/target.properties" || -f "$bundle/image.sh" || -f "$bundle/runtime.sh" ]]; then
         for src in "${guest_sources[@]}"; do
             if ! cmp -s "$src" "$bundle/${src##*/}"; then
-                echo "Guest target changed ($src). Run $sample/build.sh --scripts." >&2
+                echo "Guest target changed ($src). Run $rulidroid/build.sh --scripts." >&2
                 exit 1
             fi
         done
@@ -98,8 +98,8 @@ else
                 export RULIDOT_ANDROID_HTTPS=1
                 required+=("$bundle/https.apk")
             elif [[ $2 == --webview || $2 == --chromium ]]; then
-                bash "$sample/$target/chromium.sh" "$2" --verify || {
-                    echo "Run samples/Rulidot.Samples.Android/build.sh $2 first." >&2
+                bash "$rulidroid/$target/chromium.sh" "$2" --verify || {
+                    echo "Run $rulidroid/build.sh $2 first." >&2
                     exit 1
                 }
                 required+=("$bundle/chromium-memfd.so")
@@ -175,7 +175,7 @@ export RULIDOT_ANDROID_API="$api"
 export RULIDOT_ANDROID_IMAGE_DIR="${RULIDOT_ANDROID_IMAGE_DIR:-${ANDROID_HOME:?Set ANDROID_HOME}/system-images/android-$api/default/arm64-v8a}"
 for file in "$RULIDOT_ANDROID_IMAGE_DIR/system.img" "$out/demo/classes.dex" "${required[@]}"; do
     if [[ ! -f "$file" ]]; then
-        echo "Missing $file. See samples/Rulidot.Samples.Android/README.md." >&2
+        echo "Missing $file. See $rulidroid/README.md." >&2
         exit 1
     fi
 done
@@ -222,7 +222,7 @@ case "${1:-}" in
             if [[ -n $offline ]]; then memory=3072; fi
             verify_graphics_image "$vendor/vendor.img"
             if [[ $1 == --live ]]; then
-                launch samples/Rulidot.Samples.Android
+                launch "$rulidroid"
             fi
             mkdir -p "$out/screenshots"
             frames=$(mktemp -d "$out/screenshots/${1#--}.XXXXXX")

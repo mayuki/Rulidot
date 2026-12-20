@@ -4,7 +4,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Rulidot.Devices;
 
-namespace Rulidot.Samples.Android;
+namespace Rulidroid;
 
 // Immutable premultiplied images keep deferred draws consistent with the
 // background. Reuse the upload when only the web content underneath changes.

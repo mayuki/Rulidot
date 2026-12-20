@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-namespace Rulidot.Samples.Android;
+namespace Rulidroid;
 
 // Opt-in, on the real desktop compositor. Measure one outstanding tap at a
 // time. A rendered frame must contain a change to the number, not just the

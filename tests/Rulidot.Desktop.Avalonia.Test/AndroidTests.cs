@@ -3,7 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
-using Rulidot.Samples.Android;
+using Rulidroid;
 
 namespace Rulidot.Desktop.Avalonia.Test;
 
@@ -14,7 +14,7 @@ public class AndroidTests
     {
         string? image = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_IMAGE_DIR");
         string? demo = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DEMO_DIR");
-        Assert.SkipUnless(image != null && demo != null, "See samples/Rulidot.Samples.Android for the guest files");
+        Assert.SkipUnless(image != null && demo != null, "See src/Rulidroid for the guest files");
         return Desk.RunAsync(async () =>
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
