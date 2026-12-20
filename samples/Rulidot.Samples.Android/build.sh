@@ -27,6 +27,8 @@ case "${1:-}" in
     --counter) exec bash api34/build-apk.sh counter ;;
     --https)
         copy_scripts
+        bash build.sh --dex
+        bash api34/build-ethernet.sh
         build_library api34/ipv4
         build_helpers bootlog dnsproxy
         exec bash api34/build-apk.sh https ;;

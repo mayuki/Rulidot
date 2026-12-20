@@ -26,7 +26,7 @@ if [ "${1:-}" = --live ]; then
         --network) network=1 ;;
     esac
 fi
-export counter https
+export counter https network
 props=
 services=
 cleanup() {

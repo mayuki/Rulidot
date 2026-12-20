@@ -170,6 +170,7 @@ check_boot() {
         test -f /dev/shm/android.rgba
         tail -n +1 -f /data/boot-events &
         watcher=$!
+        if [ -n "$network" ]; then start_ethernet; fi
         if [ -n "$counter" ]; then start_apk counter Counter; fi
         if [ -n "$https" ]; then start_apk https HTTPS; fi
         /system/bin/app_process64 -Xnorelocate $art_options /system/bin LiveDisplay
@@ -204,6 +205,26 @@ check_tap() {
         sleep 1
     done
     echo "No Gallery activity after tap" >&2
+    return 1
+}
+
+start_ethernet() {
+    gateway=$(/bin/busybox ip route | awk '$1 == "default" && $5 == "eth0" {print $3; exit}')
+    dns=$(awk '$1 == "nameserver" {print $2; exit}' /etc/resolv.conf)
+    test -n "$gateway"
+    test -n "$dns"
+    cp /demo/api34/ethernet.dex /data/
+    CLASSPATH=/data/ethernet.dex /system/bin/app_process64 -Xnorelocate $art_options \
+        /system/bin EthernetAgent "$gateway" "$dns" </dev/null &
+    ethernet=$!
+    for n in $(seq 1 200); do
+        if [ -f /data/ethernet.ready ]; then cat /data/netd.log; return 0; fi
+        kill -0 "$ethernet" 2>/dev/null || break
+        sleep 0.1
+    done
+    cat /data/netd.log >&2
+    "$dumpsys" connectivity | head -60 >&2
+    echo "Ethernet registration failed" >&2
     return 1
 }
 

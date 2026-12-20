@@ -84,9 +84,9 @@ demo=samples/Rulidot.Samples.Android/run.sh
 | `--boot-trace` | Start the emulator GNSS service and check Android boot, user unlock and the foreground home activity. |
 | `--live` | Open an Avalonia window on the Android display. |
 | `--live-test` | Check the home screen, Gallery launch, Home key, app drawer, Settings and Back in Avalonia Headless. |
-| `--live --network` | Start Launcher3 with outbound IPv4 and DNS enabled. |
-| `--live --https` | Enable IPv4, install a signed APK and fetch a public page over HTTPS. |
-| `--live-test --https` | Check two HTTPS requests from the installed app, including the retry button. |
+| `--live --network` | Start Launcher3 with the VM's Ethernet link as Android's default IPv4 network. |
+| `--live --https` | Install a signed APK, query ConnectivityManager and fetch a public page over HTTPS. |
+| `--live-test --https` | Check Android network validation, callbacks and two HTTPS requests from the installed app. |
 | `--test` | Headless Avalonia checks the reported API, title, size, day pixel, click, night pixel and clean exit. Frames are in `artifacts/android/screenshots/`. |
 | Interactive | The Android Canvas draws a landscape, text and framework icon. Click the switch to alternate between day and night. |
 
@@ -207,13 +207,19 @@ this measurement. Compare the frame counters to check which path was used.
 
 ### IPv4 and HTTPS
 
-Start with the [live desktop](#live-desktop) files. The following build adds two networking
-helpers, refreshes the guest scripts and log reader, and signs the [HTTPS APK](https/HTTPSActivity.java).
-Use Zig 0.13.0 plus the [Counter build tools](#install-a-test-apk). With the prebuilt guest
-you can skip Linux JNI headers and use the checked-in kernel unchanged.
+Start with the [live desktop](#live-desktop) files. Use Zig 0.13.0 plus the
+[Counter build tools](#install-a-test-apk). The build refreshes the guest scripts, DEX and
+networking helpers and signs the [HTTPS APK](https/HTTPSActivity.java). With the prebuilt
+guest you can skip Linux JNI headers and use the checked-in kernel unchanged.
 
-Run the build once, then choose one of the launch commands. The HTTPS demo contacts the public
-Internet on startup and whenever you tap **Request again**.
+On the first build, [build-ethernet.sh](build-ethernet.sh) uses curl and base64 to fetch
+the [API 34 System API stubs](https://android.googlesource.com/platform/prebuilts/sdk/+/refs/heads/android14-release/34/system/framework-connectivity.jar).
+It checks the SHA-256 and caches the file in `artifacts/android/framework-connectivity.jar`.
+Only the privileged Ethernet helper compiles against these stubs. The APK uses public APIs.
+
+Run the build once, then choose one of the launch commands. Both network modes let Android's
+NetworkMonitor perform its normal Internet checks, including HTTP and HTTPS probes to Google.
+The HTTPS demo also contacts example.com on startup and whenever you tap **Request again**.
 
 ```bash
 sample=samples/Rulidot.Samples.Android
@@ -223,26 +229,37 @@ sample=samples/Rulidot.Samples.Android
 "$sample/run.sh" --api34 --live-test --https    # automated Internet test
 ```
 
-The app [requests only INTERNET](https/AndroidManifest.xml). It uses Android's
-`InetAddress` and `HttpsURLConnection` with the default certificate and hostname checks.
-It requires a direct HTTP 200 from `https://example.com/` and checks the body for
-`Example Domain`. The test matches the app's PID and UID to the installed package, checks
-DNS and TCP counters in Rulidot, and clicks the retry button on the rendered Android display.
-It saves `https.png` and `https-again.png` in the reported capture directory. A second
-request can reuse the first connection. The test depends on the public page being available.
+The app [requests INTERNET and ACCESS_NETWORK_STATE](https/AndroidManifest.xml). Before each
+request it obtains the default network from [ConnectivityManager](https://developer.android.com/reference/android/net/ConnectivityManager),
+waits for a matching `NetworkCallback.onAvailable`, and checks the connected state, Ethernet
+transport, Internet capability, interface and DNS servers. It displays the validation status
+reported by Android. If the validation endpoint is unreachable, the app still tries HTTPS
+after a short wait. The automated test requires `NET_CAPABILITY_VALIDATED`.
+
+The first GET uses `URL.openConnection()`. The retry uses `Network.openConnection()` on the
+network returned by Android. Both use `HttpsURLConnection` with default certificate and
+hostname checks. Each requires HTTP 200 from `https://example.com/` and `Example Domain`
+in the body. The test matches both network IDs to the system default and the PID and UID to
+the installed package. It checks Rulidot's DNS and TCP counters, clicks the retry button and
+saves `https.png` and `https-again.png` in the reported capture directory.
+
+[EthernetAgent](EthernetAgent.java) runs in a separate guest process. It reads the live
+interface address and MTU and publishes the existing routes and DNS to ConnectivityService
+through the SDK's NetworkAgent. Android selects the default network and validates it.
+[OfflineNetd](OfflineNetd.java) accepts the registration calls for this single preconfigured
+link. The normal offline modes keep returning an empty interface list.
 
 The guest uses `eth0` through Rulidot’s user-mode NAT. The gateway is `10.0.2.2` and
-DNS is `10.0.2.3`. [dnsproxy](dnsproxy.c) handles bionic's `getaddrinfo` requests on
-`/dev/socket/dnsproxyd` and resolves IPv4 addresses via the guest's resolver settings.
+DNS is `10.0.2.3`. [dnsproxy](dnsproxy.c) handles bionic's `getaddrinfo` requests and
+the asynchronous `resnsend` queries from NetworkMonitor on `/dev/socket/dnsproxyd`.
 The prebuilt kernel lacks IPv6. When a dual-stack socket fails with `EAFNOSUPPORT`,
 the [library loaded into Zygote](ipv4.c) retries TCP and UDP socket creation with IPv4.
 
 **Use trusted test code only.** Both flags enable outbound networking for the whole guest,
 which may reach services on the host's LAN. The gateway's host-loopback alias stays off.
-The guest still uses [offline service stubs](#offline-test), permissive SELinux and no
-Android BPF firewall. ConnectivityManager has no active network, so apps that wait for
-network callbacks or require a particular network may remain offline. IPv6, Wi-Fi and
-per-network DNS are unsupported.
+The guest still uses [partial netd and BPF implementations](#offline-test), permissive
+SELinux and no Android BPF firewall. The single IPv4 link lasts for the VM session.
+IPv6, Wi-Fi, network switching, private DNS and per-network routing are unsupported.
 
 ### Install a test APK
 

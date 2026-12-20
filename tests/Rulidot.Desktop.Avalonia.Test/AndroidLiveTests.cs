@@ -120,19 +120,30 @@ public class AndroidLiveTests
             }
             try
             {
+                const string defaultNetwork = "ConnectivityService default network=";
                 if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_HTTPS") == "1")
                 {
                     // Require two successful downloads by the installed process,
                     // with a real pointer click on the rendered retry button.
-                    bool Downloaded(int count)
+                    bool Downloaded(int request)
                     {
                         var failure = events.FirstOrDefault(s => s.StartsWith("RulidotHttps Failed "));
                         Assert.True(failure == null, failure);
                         var apk = events.FirstOrDefault(s => s.StartsWith("HTTPS APK PID="));
-                        if (apk == null) return false;
+                        var service = events.FirstOrDefault(s => s.StartsWith(defaultNetwork));
+                        if (apk == null || service == null) return false;
                         var identity = apk["HTTPS APK ".Length..apk.IndexOf(" parent=", StringComparison.Ordinal)];
-                        return events.Count(s => s.StartsWith("RulidotHttps OK HTTP 200 bytes=") &&
-                            s.Contains(" cipher=TLS_") && s.Contains(" peer=") && s.EndsWith(identity)) >= count &&
+                        var network = service[defaultNetwork.Length..].Split(' ')[0];
+                        var suffix = $" request={request} {identity}";
+                        var state = events.FirstOrDefault(s => s.StartsWith("RulidotHttps ConnectivityManager ") &&
+                            s.EndsWith(suffix));
+                        if (state == null) return false;
+                        Assert.Equal($"RulidotHttps ConnectivityManager active={network} connected=true " +
+                            "transport=ETHERNET interface=eth0 internet=true validated=true callback=available" +
+                            suffix, state);
+                        return events.SkipWhile(s => s != state).Any(s =>
+                            s.StartsWith("RulidotHttps OK HTTP 200 bytes=") && s.Contains(" cipher=TLS_") &&
+                            s.Contains(" peer=") && s.EndsWith($" network={network}" + suffix)) &&
                             Pixel(180, 1150) == 0x7de8c3;
                     }
                     await Wait("https", () => Downloaded(1), 480);
@@ -140,6 +151,8 @@ public class AndroidLiveTests
                     await Wait("https-again", () => Downloaded(2), 45);
                     Assert.Contains("Android input 0 360 1150", events);
                     Assert.Contains("Android input 1 360 1150", events);
+                    Assert.Equal(2, events.Count(s => s.StartsWith("RulidotHttps ConnectivityManager ")));
+                    Assert.Equal(2, events.Count(s => s.StartsWith("RulidotHttps OK HTTP 200 ")));
                     Assert.Contains(events, s => s.StartsWith("RulidotHttps DNS "));
                     Assert.Contains(events, s => System.Text.RegularExpressions.Regex.IsMatch(s,
                         @"^Android NAT DNS=[1-9][0-9]* TCP=[1-9][0-9]*$"));
@@ -166,6 +179,8 @@ public class AndroidLiveTests
                     return;
                 }
                 await Wait("home", Launcher, 480);
+                Assert.Equal(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_NETWORK") == "1",
+                    events.Any(s => s.StartsWith(defaultNetwork) && s.Contains("ETHERNET")));
                 Click(220, 945);
                 await Wait("gallery", () => Blue(268, 552) && Pixel(60, 300) == 0, 75);
                 Assert.Contains(events, s => s.Contains("Android input 0 220 945"));

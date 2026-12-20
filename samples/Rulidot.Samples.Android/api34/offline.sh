@@ -1,4 +1,5 @@
-# Only for the --offline probe in an isolated, networkless base guest.
+# Shared framework setup for the offline probes and live guest. In network
+# mode EthernetAgent manages eth0 independently of the hardware service.
 prepare_offline() {
     # Hide unavailable network and biometric hardware. PackageManager applies unavailable-feature
     # declarations after reading the complete set of permission XMLs.

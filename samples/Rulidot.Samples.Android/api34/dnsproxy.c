@@ -1,9 +1,10 @@
-// Minimal dnsproxyd getaddrinfo protocol for API 34 bionic. This helper
+// Minimal dnsproxyd for API 34 bionic and DnsResolver. This helper
 // links static musl so its own lookups go to the VM's /etc/resolv.conf.
 #include <arpa/inet.h>
 #include <errno.h>
 #include <grp.h>
 #include <netdb.h>
+#include <resolv.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -19,15 +20,60 @@ static int word(FILE *out, int value)
     return fwrite(&n, sizeof(n), 1, out) == 1;
 }
 
+// NetworkMonitor uses DnsResolver's asynchronous resnsend command. Its
+// payload is a base64 DNS packet, followed by NUL. Return the DNS response
+// from the same VM resolver as getaddrinfo, prefixed by RCODE and length.
+static void send_query(FILE *client, const char *request)
+{
+    static const char alphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    unsigned char query[4096], reply[4096];
+    int offset = 0;
+    sscanf(request, "resnsend %*u %*u %n", &offset);
+    const char *encoded = request + offset;
+    size_t len = strlen(encoded);
+    if (!offset || len % 4 || len > sizeof(query)) goto invalid;
+    size_t bytes = 0;
+    unsigned bits = 0, value = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (encoded[i] == '=') {
+            if (i < len - 2 || encoded[len - 1] != '=') goto invalid;
+            break;
+        }
+        const char *p = strchr(alphabet, encoded[i]);
+        if (!p) goto invalid;
+        value = (value << 6) | (unsigned)(p - alphabet);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            query[bytes++] = value >> bits;
+        }
+    }
+    if (bytes < 12 || (query[2] & 0x80) || query[4] != 0 || query[5] != 1) goto invalid;
+    int size = res_send(query, bytes, reply, sizeof(reply));
+    if (size < 12 || size > (int)sizeof(reply)) {
+        word(client, -EIO);
+        return;
+    }
+    if (word(client, reply[3] & 15) && word(client, size)) fwrite(reply, 1, size, client);
+    return;
+invalid:
+    word(client, -EINVAL);
+}
+
 static void resolve(FILE *client)
 {
-    char request[512], host[256], service[32];
+    char request[4096], host[256], service[32];
     size_t n = 0;
     for (;;) {
         int c = fgetc(client);
         if (c == EOF || n == sizeof(request)) return;
         request[n++] = c;
         if (c == 0) break;
+    }
+    if (!strncmp(request, "resnsend ", 9)) {
+        send_query(client, request);
+        return;
     }
 
     int flags, family, type, protocol;

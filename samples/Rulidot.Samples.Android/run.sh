@@ -32,7 +32,7 @@ if [[ ${1:-} == --api34 ]]; then
             required+=("$out/demo/api34/counter.apk")
         elif [[ $# == 2 && ( $2 == --network || $2 == --https ) ]]; then
             export RULIDOT_ANDROID_NETWORK=1
-            required+=("$out/demo/api34"/{dnsproxy,ipv4.so})
+            required+=("$out/demo/api34"/{dnsproxy,ipv4.so,ethernet.dex})
             if [[ $2 == --https ]]; then
                 export RULIDOT_ANDROID_HTTPS=1
                 required+=("$out/demo/api34/https.apk")
