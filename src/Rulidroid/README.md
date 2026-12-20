@@ -7,6 +7,8 @@ Rulidroid uses the Binder-enabled kernel and matching CPU in
 
 Follow the [image and guest setup instructions](api34/README.md#run), including the
 [Waydroid graphics files](api34/README.md#capture-the-android-14-display), then run the launcher from the repository root.
+For an older guest without the [read-only APEX service](api34/README.md#read-only-apex-service),
+run `src/Rulidroid/build.sh --apex` once. Start with a cold boot to load it.
 
 ```bash
 src/Rulidroid/run.sh --live
@@ -85,8 +87,9 @@ to use the current image instead.
   [Ethernet helper](api34/build-ethernet.sh) needs matching System API stubs.
 
 [bundle.sh](bundle.sh) lists the scripts staged in `/demo/api<level>/`.
-Keep their filenames unique. After editing any module, run `build.sh --scripts`
+Keep their filenames unique. After editing shell modules, run `build.sh --scripts`
 to refresh the bundle. The launcher checks the staged copies before booting.
+Use `build.sh --apex` for the API-specific Binder service, storage and logging helpers.
 
 For an OS upgrade, update the image, framework, vendor configuration and target
 together. Rebuild the guest and host, including the shared DEX.

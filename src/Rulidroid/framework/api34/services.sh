@@ -23,6 +23,40 @@ start_properties() {
     echo "Property service v2 OK: insert, update, denied cross-UID write"
 }
 
+start_apex_service() {
+    test "$(/system/bin/getprop ro.apex.updatable)" = true
+    cp "$bundle/apex.dex" /run/android/
+    CLASSPATH="/run/android/apex.dex:$SYSTEMSERVERCLASSPATH" \
+        /system/bin/app_process64 -Xnorelocate $art_options /system/bin \
+        ReadOnlyApexService $apex_packages >/run/android/apex.log 2>&1 &
+    apex_pid=$!
+    services="$apex_pid $services"
+    # system_server would otherwise wait indefinitely for this Binder service.
+    for n in $(seq 1 300); do
+        if [ -f /run/android/apex.ready ]; then
+            cat /run/android/apex.log
+            test "$(/system/bin/dumpsys --pid apexservice)" = "$apex_pid"
+            return
+        fi
+        kill -0 "$apex_pid" 2>/dev/null || break
+        sleep 0.05
+    done
+    cat /run/android/apex.log >&2
+    echo "Failed to start the read-only APEX service" >&2
+    exit 1
+}
+
+# No app storage for these packages. Keep installd's user.default markers
+# out of /data/data, where reconciliation would delete them on every boot.
+start_installd() {
+    mkdir -m 700 /run/android/installd
+    for name in com.android.sdksandbox $apex_names; do
+        touch "/run/android/installd/$name"
+    done
+    cp "$bundle/installd-storage.so" /run/android/
+    start env LD_PRELOAD=/run/android/installd-storage.so /system/bin/installd
+}
+
 start_services() {
     mkdir -p /mnt/user/0 /mnt/runtime/default /mnt/runtime/read /mnt/runtime/write \
         /mnt/runtime/full /mnt/pass_through/0 /mnt/installer/0 /mnt/androidwritable/0 \
@@ -46,9 +80,10 @@ start_services() {
     else
         mkdir -p /data/user/0
     fi
+    start_apex_service
     start /system/bin/hwservicemanager
     export hwmanager=$!
-    start /system/bin/installd
+    start_installd
     start /system/bin/hw/android.system.suspend-service
     start_base_hals /apex/com.android.vndk.current/lib64
     if [ -n "$framework" ]; then

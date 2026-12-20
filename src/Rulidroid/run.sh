@@ -158,6 +158,10 @@ else
     fi
     if [[ ${1:-} == --system-server || -n $framework ]]; then
         required+=("$bundle"/{services.sh,check-services.sh})
+        if [[ -f "$bundle/runtime.sh" && ( ! -s "$bundle/apex.dex" || ! -s "$bundle/installd-storage.so" ) ]]; then
+            echo "Missing APEX helpers in $bundle. Run $rulidroid/build.sh --apex." >&2
+            exit 1
+        fi
     fi
     if [[ -n $framework ]]; then
         export RULIDOT_ANDROID_WAYDROID_DIR="${RULIDOT_ANDROID_WAYDROID_DIR:-$out/waydroid}"

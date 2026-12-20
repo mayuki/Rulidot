@@ -20,16 +20,27 @@ mount_apex_modules() {
     # The CAPEX files contain a second ZIP. Keep the mounted ext4 payloads
     # in guest tmpfs, never modifying or unpacking anything into the host SDK.
     select_apex_modules
+    apex_packages=
+    apex_names=
     for module in $modules; do
         name=com.android.$module
-        file=/system/apex/$name.apex
-        if [ ! -f "$file" ]; then
-            "$bb" unzip -p "/system/apex/$name.capex" original_apex >/run/android/inner.apex
+        package=/system/apex/$name.apex
+        if [ -f "$package" ]; then
+            file=$package
+        else
+            package=/system/apex/$name.capex
+            "$bb" unzip -p "$package" original_apex >/run/android/inner.apex
             file=/run/android/inner.apex
         fi
         "$bb" unzip -p "$file" apex_payload.img >/run/android/payload
-        mkdir -p "/apex/$name"
-        "$bb" mount -t ext4 -o loop,ro,noload /run/android/payload "/apex/$name"
+        active=$(image_apex_name "$name")
+        mkdir "/apex/$active"
+        "$bb" mount -t ext4 -o loop,ro,noload /run/android/payload "/apex/$active"
+        if [ "$active" != "$name" ]; then ln -s "$active" "/apex/$name"; fi
+        # PackageManager reads AndroidManifest.xml from the outer archive.
+        # The temporary inner APEX used for mounting won't exist by then.
+        apex_packages="$apex_packages $active $package"
+        apex_names="$apex_names $active"
         rm -f /run/android/inner.apex /run/android/payload
     done
 }

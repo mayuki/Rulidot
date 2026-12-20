@@ -28,9 +28,11 @@ artifacts/android/waydroid/vendor.img
 artifacts/android/demo/
 ```
 
-After unpacking an older guest bundle or changing any [boot module](../README.md#changing-the-android-target),
-refresh its shell scripts from this checkout. This step needs no toolchain.
-Use [`--keyboard`](#keyboard-and-clipboard) in place of `--scripts` for host IME support.
+If the bundle predates the [read-only APEX service](#read-only-apex-service),
+run `src/Rulidroid/build.sh --apex` once with the build tools below. This also
+refreshes the shell scripts. For later changes to shell scripts alone, use
+`--scripts` without a toolchain. Use [`--keyboard`](#keyboard-and-clipboard)
+to add host IME support.
 
 ```bash
 src/Rulidroid/build.sh --scripts
@@ -690,6 +692,7 @@ For guest-only changes, update only the affected files, then reuse that host.
 ```bash
 rulidroid=src/Rulidroid
 "$rulidroid/build.sh" --scripts  # shell files only, no SDK or compiler
+"$rulidroid/build.sh" --apex     # APEX service, installd helper, bootlog and scripts
 "$rulidroid/build.sh" --adb      # scripts, ADB and logging helpers, needs Zig
 "$rulidroid/build.sh" --dex      # shared DEX only, needs JDK and Android SDK tools
 "$rulidroid/build.sh" --gpu      # layer library, scripts and shared DEX
@@ -784,7 +787,39 @@ The longer diagnostic waits for Launcher3's QuickstepLauncher to be the foregrou
 
 <img src="../../../docs/images/android14-home.png" width="360" alt="Android 14 Launcher3 with Gallery on the offline Rulidot guest">
 
-The image above is a screencap from an offline diagnostic run. During startup the first frame can contain only the wallpaper, even when the launcher has focus. The test is timing sensitive. Earlier runs saw Launcher3 stop responding and restart. DeviceLockController can terminate in the background. The separate `--settings` probe still captures Settings earlier, before the user has finished unlocking. No personal data should be used here.
+The image above is a screencap from an offline diagnostic run. During startup the first frame can contain only the wallpaper, even when the launcher has focus. The test is timing sensitive. Earlier runs saw Launcher3 stop responding and restart. The separate `--settings` probe still captures Settings earlier, before the user has finished unlocking. No personal data should be used here.
+
+### Read-only APEX service
+
+Boots with system_server use the SDK's `ro.apex.updatable=true` to enable the
+framework's APEX scan. The [guest service](../framework/api34/ReadOnlyApexService.java)
+exposes only the preinstalled modules actually mounted by the boot script.
+It checks each mounted `apex_manifest.pb` and supplies its name and version.
+PackageManager reads the outer `.apex` or `.capex` archive from the read-only SDK.
+This lets system_server start the SDK's own DeviceLockService before the
+Controller receives the locked-boot broadcast. APEX updates, staged installs,
+rollback and APEX data snapshots are unsupported.
+
+On this unencrypted guest, installd tries to mark default storage even for
+packages that cannot own app data. Its [storage helper](../framework/api34/installd-storage.c)
+keeps that empty attribute in guest tmpfs for mounted APEX containers and
+the SDK sandbox only when both user 0 data paths are absent. APKs inside
+the modules retain their normal storage. Run the path checks on Linux or macOS with
+
+```bash
+cc -Wall -Wextra -Werror src/Rulidroid/framework/api34/tests/installd-storage.c -o artifacts/android/check-storage
+artifacts/android/check-storage
+```
+
+After upgrading, use `--persist` once to cold boot an existing user disk.
+This discards suspended memory. A pre-upgrade snapshot contains the previous
+system_server and cannot load new services on resume.
+The `--live-test --adb --gpu --snapshot` test checks both archive formats,
+the owner of `device_lock` and the crash buffer before and after resume.
+Look for `DeviceLockControllerApplication Policies enforced` on a cold boot.
+On an unprovisioned emulator, the Controller can also log
+`Setup parameters does not exist!` while reading optional device management
+settings. No kiosk configuration is supplied.
 
 ## How the sample boots
 

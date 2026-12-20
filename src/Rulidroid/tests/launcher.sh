@@ -65,6 +65,10 @@ touch "$bundle/guest.sh" "$bundle/selinux.sh"
 check 'sh /demo/api99/guest.sh --binder' --api99 --binder
 "$rulidroid/build.sh" --scripts
 check 'sh /demo/api99/guest.sh --binder' --api99 --binder
+reject 'build.sh --apex' --system-server
+printf dex >"$bundle/apex.dex"
+reject 'build.sh --apex' --live
+printf lib >"$bundle/installd-storage.so"
 check 'src/Rulidroid/bin/api99/Release/net10.0/Rulidroid.dll' --live
 check 'userdata/android70.img' --live --gpu --snapshot
 check 'userdata/android70.img' --api99 --live --persist

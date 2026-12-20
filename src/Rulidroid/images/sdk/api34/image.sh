@@ -58,11 +58,21 @@ skip_image_setup() {
     mount --bind /run/android/no-sdksetup /system_ext/priv-app/SdkSetup
 }
 
+# The SDK uses a build-time alias for the versioned VNDK module.
+image_apex_name() {
+    case "$1" in
+        com.android.vndk.current) echo com.android.vndk.v34 ;;
+        *) echo "$1" ;;
+    esac
+}
+
 image_properties() {
     cat /system/build.prop
     if [ "$probe" != --system-server ]; then
         echo ro.product.model=sdk_phone64_arm64
     else
+        # Use PackageManager's APEX scan only when we supply apexservice.
+        grep '^ro[.]apex[.]updatable=true$' /vendor/build.prop
         sed -n 's/^ro.system.build.fingerprint=/ro.build.fingerprint=/p' /system/build.prop
         sed -n 's/^ro.product.product[.]/ro.product./p' /product/etc/build.prop
     fi

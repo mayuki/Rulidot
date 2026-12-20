@@ -120,6 +120,8 @@ check_boot() {
     grep -F 'DispatchEnabled: true' /data/input-state
     test "$("$dumpsys" --pid usb)" = "$server"
     echo "USB service registered in system_server"
+    test "$("$dumpsys" --pid device_lock)" = "$server"
+    echo "DeviceLock service registered in system_server"
     if [ "$trace" = --live ]; then
         # SdkSetup normally finishes the initial setup of this empty emulator.
         # Without that step WindowManager ignores HOME and Recents. The boot

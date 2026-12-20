@@ -316,6 +316,15 @@ public class AndroidLiveTests
                         Assert.Equal("2000", await Device("shell", "id", "-u"));
                         Assert.Equal(target.Api, await Device("shell", "getprop", "ro.build.version.sdk"));
                         Assert.Equal("1", await Device("shell", "getprop", "ro.adb.secure"));
+                        Assert.Equal("Service apexservice: found", await Device("shell", "service", "check", "apexservice"));
+                        var systemServer = await Device("shell", "pidof", "system_server");
+                        Assert.True(int.TryParse(systemServer, out var serverPid) && serverPid > 1);
+                        Assert.Equal(systemServer, await Device("shell", "dumpsys", "--pid", "device_lock"));
+                        var apex = await Device("shell", "cmd", "package", "list", "packages", "--apex-only", "-f");
+                        Assert.Contains("/system/apex/com.android.devicelock.apex=com.android.devicelock", apex);
+                        Assert.Contains("/system/apex/com.android.art.capex=com.android.art", apex);
+                        Assert.Contains("/system/apex/com.android.vndk.current.apex=com.android.vndk.v34", apex);
+                        Assert.DoesNotContain("com.android.devicelockcontroller", await Device("logcat", "-b", "crash", "-d"));
                         string marker = Guid.NewGuid().ToString("N");
                         await Device("shell", "log", "-t", "RulidotAdbTest", marker);
                         Assert.Contains(marker, await Device("logcat", "-d", "-s", "RulidotAdbTest"));
@@ -724,10 +733,13 @@ public class AndroidLiveTests
                 {
                     Assert.Contains("Android user data synced", events);
                     if (snapshot) Assert.Contains(events, s => s.StartsWith("Android snapshot saved ("));
-                    Assert.DoesNotContain(events, s => s.StartsWith("PackageManager Failed to migrate "));
                 }
             }
         });
+        Assert.DoesNotContain(events, s => s.StartsWith("PackageManager Failed to migrate "));
+        Assert.DoesNotContain(events, s => s.Contains("Process: com.android.devicelockcontroller,"));
+        Assert.Contains("DeviceLock service registered in system_server", boot);
+        Assert.Contains("DeviceLockControllerApplication Policies enforced", boot);
         if (resume)
         {
             Assert.Contains("Restoring Android snapshot", events);

@@ -36,7 +36,9 @@ static int interesting(const char *tag, const char *msg)
     if (!strcmp(tag, "ArtService") && strstr(msg, "packageName = org.rulidot.counter"))
         return 1;
     if (!strcmp(tag, "PackageManager"))
-        return strstr(msg, "Failed to rename") || strstr(msg, "Failed to restorecon");
+        return strstr(msg, "Failed to rename") || strstr(msg, "Failed to restorecon") ||
+               strstr(msg, "Failed to migrate ");
+    if (!strcmp(tag, "DeviceLockControllerApplication")) return !strcmp(msg, "Policies enforced");
     if (!strcmp(tag, "PowerManagerService"))
         return strstr(msg, "sleep") || strstr(msg, "Waking up");
     if (!strcmp(tag, "WindowManager"))

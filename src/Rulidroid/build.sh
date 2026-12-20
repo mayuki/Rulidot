@@ -32,8 +32,24 @@ copy_scripts() {
     cp api23/guest.sh binder-test.sh "$out/demo/"
     cp "${guest_sources[@]}" "$bundle/"
 }
+build_apex() {
+    local platform="${ANDROID_HOME:?Set ANDROID_HOME}/platforms/android-23/android.jar"
+    local dir="$out/apex"
+    mkdir -p "$dir" "$bundle"
+    java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -source 8 -target 8 -Xlint:-options \
+        -bootclasspath "$platform" -d "$dir" "$framework_dir/ReadOnlyApexService.java"
+    "$ANDROID_HOME/build-tools/${BUILD_TOOLS:-30.0.3}/d8" --min-api "$android_api" --lib "$platform" \
+        --output "$dir" "$dir/ReadOnlyApexService.class"
+    cp "$dir/classes.dex" "$bundle/apex.dex"
+    build_library "$framework_dir/installd-storage"
+}
 case "${1:-}" in
     --scripts) copy_scripts; exit 0 ;;
+    --apex)
+        build_apex
+        build_helpers bootlog
+        copy_scripts
+        exit 0 ;;
     --adb)
         copy_scripts
         build_helpers adb-init properties bootlog
@@ -58,7 +74,7 @@ case "${1:-}" in
         bash "$target/chromium.sh" "$1"
         exec bash apps/build.sh webview ;;
     ""|--dex) ;;
-    *) echo "Usage: $0 [--scripts|--dex|--adb|--gpu|--keyboard|--counter|--https|--webview|--chromium]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--scripts|--dex|--apex|--adb|--gpu|--keyboard|--counter|--https|--webview|--chromium]" >&2; exit 2 ;;
 esac
 
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}"
@@ -75,6 +91,7 @@ java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -source 8 -target 
 if [[ ${1:-} == --dex ]]; then exit 0; fi
 
 mkdir -p "$bundle"
+build_apex
 bash apps/build.sh keyboard
 build_library api23/bridge bridge
 build_library "$framework_dir/manager"
