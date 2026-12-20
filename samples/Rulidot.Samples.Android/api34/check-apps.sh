@@ -174,8 +174,14 @@ check_boot() {
         if [ -n "$counter" ]; then start_apk counter Counter; fi
         if [ -n "$https" ]; then start_apk https HTTPS; fi
         if [ -n "$webview" ]; then
-            "$dumpsys" webviewupdate
-            start_apk webview WebView
+            "$dumpsys" webviewupdate >/data/provider-info
+            cat /data/provider-info
+            grep -Fq 'Current WebView package (name, version): (com.android.webview, 162.0.8228.0)' /data/provider-info
+            if [ -n "$chromium" ]; then
+                start_apk ChromePublic Chromium
+            else
+                start_apk webview WebView
+            fi
         fi
         /system/bin/app_process64 -Xnorelocate $art_options /system/bin LiveDisplay
         kill "$watcher" 2>/dev/null || true
@@ -232,21 +238,33 @@ start_ethernet() {
     return 1
 }
 
-# Signed sample APK installed into the disposable guest after user unlock.
+# Install into the disposable guest after user unlock.
 start_apk() {
     echo "Installing $2 into user 0"
     apk="/demo/api34/$1.apk"
     /system/bin/restorecon /data/app
     /system/bin/cmd package install --user 0 -S "$(wc -c <"$apk")" <"$apk"
-    package=org.rulidot.$1
-    component=$package/.${2}Activity
+    if [ "$1" = ChromePublic ]; then
+        package=org.chromium.chrome
+        component=$package/.browser.ChromeTabbedActivity
+        # The guest has a fresh profile every time. Use CPU rasterization
+        # for SVGs on the emulator graphics stack and keep renderer isolation.
+        echo '_ --no-first-run --disable-fre --disable-background-networking --disable-sync' \
+            '--disable-gpu-rasterization --disable-features=SkiaGraphite' >/data/local/tmp/chrome-command-line
+        chmod 644 /data/local/tmp/chrome-command-line
+        /system/bin/cmd activity start-activity --user 0 -p "$package" -a android.intent.action.VIEW \
+            -d https://www.iana.org/help/example-domains
+    else
+        package=org.rulidot.$1
+        component=$package/.${2}Activity
+        /system/bin/cmd activity start-activity --user 0 -n "$component"
+    fi
     /system/bin/cmd package path "$package" | grep -F 'package:/data/app/'
-    /system/bin/cmd activity start-activity --user 0 -n "$component"
     until "$dumpsys" activity activities >/data/activities &&
         grep -F 'topResumedActivity=' /data/activities | grep -Fq "$component" &&
         grep -F 'ActivityTaskManager Displayed ' /data/boot-events | grep -Fq "$component"; do
         kill -0 "$server"
-        if [ "$1" = webview ] && grep -Fq "Process: $package," /data/boot-events; then
+        if grep -Fq "Process: $package," /data/boot-events || grep -Fq ">>> $package <<<" /data/boot-events; then
             tail -40 /data/boot-events >&2
             return 1
         fi
@@ -258,7 +276,7 @@ start_apk() {
     grep -Eq "^Uid:[[:space:]]+$uid[[:space:]]+$uid[[:space:]]" "/proc/$pid/status"
     grep -Eq "^PPid:[[:space:]]+$zygote$" "/proc/$pid/status"
     echo "$2 APK PID=$pid UID=$uid parent=$zygote"
-    if [ "$1" = https ] || [ "$1" = webview ]; then
+    if [ -n "$network" ]; then
         grep -E '^Groups:.*[[:space:]]3003([[:space:]]|$)' "/proc/$pid/status"
     fi
 }

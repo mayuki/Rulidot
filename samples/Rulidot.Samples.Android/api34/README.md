@@ -87,7 +87,9 @@ demo=samples/Rulidot.Samples.Android/run.sh
 | `--live --network` | Start Launcher3 with the VM's Ethernet link as Android's default IPv4 network. |
 | `--live --https` | Install a signed APK, query ConnectivityManager and fetch a public page over HTTPS. |
 | `--live-test --https` | Check Android network validation, callbacks and two HTTPS requests from the installed app. |
-| `--live --webview` | Install the WebView APK and open IANA's Example Domains page over HTTPS. |
+| `--live --chromium` | Install Chromium and open IANA's Example Domains page in a browser tab. |
+| `--live-test --chromium` | Follow a link in Chromium, scroll and return using Android Back. |
+| `--live --webview` | Use the pinned Chromium provider in a sample APK and open IANA's Example Domains page over HTTPS. |
 | `--live-test --webview` | Tap a link, scroll the linked page, go back and reload the original page. |
 | `--test` | Headless Avalonia checks the reported API, title, size, day pixel, click, night pixel and clean exit. Frames are in `artifacts/android/screenshots/`. |
 | Interactive | The Android Canvas draws a landscape, text and framework icon. Click the switch to alternate between day and night. |
@@ -263,10 +265,49 @@ The guest still uses [partial netd and BPF implementations](#offline-test), perm
 SELinux and no Android BPF firewall. The single IPv4 link lasts for the VM session.
 IPv6, Wi-Fi, network switching, private DNS and per-network routing are unsupported.
 
+### Chromium
+
+Use the guest and build tools from [IPv4 and HTTPS](#ipv4-and-https), plus `unzip`.
+The browser and [WebView](#webview) modes share one
+[Chromium Android ARM64 snapshot](https://commondatastorage.googleapis.com/chromium-browser-snapshots/index.html?prefix=Android_Arm64/1778589/).
+[chromium.sh](chromium.sh) downloads the 450 MB archive once to
+`artifacts/android/chromium/1778589.zip`. It verifies the archive and individual APKs
+against pinned SHA-256 hashes, then checks APK signatures with the SDK's `apksigner`.
+Launch also checks the hashes of the required Chromium APKs. The offline modes and
+the HTTPS request demo do not need this download.
+
+```bash
+sample=samples/Rulidot.Samples.Android
+"$sample/build.sh" --chromium
+"$sample/run.sh" --api34 --live --chromium
+"$sample/run.sh" --api34 --live-test --chromium
+```
+
+The build stages both `ChromePublic.apk` (org.chromium.chrome) and `SystemWebView.apk`
+(com.android.webview), version 162.0.8228.0, and builds the WebView sample. On each
+boot in these two modes the guest mounts the provider from temporary storage over
+the SDK's WebView directory before PackageManager scans it. It checks the selected
+version with `dumpsys webviewupdate`. The SDK image stays read-only. The [compatibility
+library](chromium-memfd.c) sets kernel size seals on Chromium's named shared memory
+regions in the API 34 guest. The kernel and the upstream APKs remain unchanged.
+
+In `--chromium` mode the Android package installer adds the standalone browser for
+user 0. Its first tab opens [Example Domains](https://www.iana.org/help/example-domains).
+Select **No thanks** if Chromium offers notifications. The guest uses CPU rasterization
+to draw SVGs, skips the first-run wizard and raises the temporary `/data` limit to
+2 GiB for installation. The VM still has 3 GiB of RAM. Closing the window discards
+the profile. Both browser tests depend on the live site and its layout.
+
+The [snapshot](https://www.chromium.org/getting-involved/download-chromium/) is for development.
+Use trusted test pages only. The browser can visit other sites and Chromium may also
+make background requests. Never enter personal information or credentials. The
+[WebView integration guide](https://chromium.googlesource.com/chromium/src/+/HEAD/android_webview/docs/aosp-system-integration.md)
+recommends a recent stable release for distribution.
+
 ### WebView
 
-Use the same guest and build tools as for [IPv4 and HTTPS](#ipv4-and-https). Build once
-and choose either the interactive desktop or the headless test.
+Use the [Chromium](#chromium) prerequisites. If you already built with `--chromium`,
+skip the `--webview` build. Building only `--webview` skips the standalone browser APK.
 
 ```bash
 sample=samples/Rulidot.Samples.Android
@@ -276,7 +317,7 @@ sample=samples/Rulidot.Samples.Android
 ```
 
 This installs [a standalone APK](webview/WebViewActivity.java) with Android's package
-installer. The SDK image supplies the WebView provider and a separate renderer process.
+installer. The pinned Chromium provider runs the renderer in a separate process.
 The app loads [Example Domains](https://www.iana.org/help/example-domains) directly in
 `android.webkit.WebView`. Click **IANA-managed Reserved Domains** under **Further Reading**,
 then drag upward to scroll the [linked page](https://www.iana.org/domains/reserved).
@@ -290,9 +331,7 @@ depends on the external site's availability, layout and link text.
 
 This demo limits page navigation to HTTPS on `www.iana.org`. JavaScript, local file
 and content access are disabled. The APK uses software drawing because the guest's
-accelerated path rendered an incomplete SVG logo on the tested image. The pinned SDK
-ships an older WebView (113.0.5672.136). Use the disposable guest for this test only.
-Do not enter credentials or personal information.
+accelerated path rendered an incomplete SVG logo on the tested image.
 
 ### Install a test APK
 

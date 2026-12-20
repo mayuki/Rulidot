@@ -105,6 +105,7 @@ internal sealed class AndroidWindow : Window
                 "Waiting for Android user 0 to unlock" => "Unlocking user 0",
                 "Waiting for Launcher3" => "Opening the home screen",
                 "Installing HTTPS into user 0" => "Installing HTTPS demo",
+                "Installing Chromium into user 0" => "Installing Chromium",
                 "Installing WebView into user 0" => "Installing WebView demo",
                 "Installing Counter into user 0" => "Installing Counter",
                 "Rulidot display connected" => "Waiting for the first frame",

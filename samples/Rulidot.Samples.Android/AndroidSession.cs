@@ -62,7 +62,9 @@ internal sealed class AndroidSession
         var frame = await shm.CreateAsync("android.rgba", Width * Height * 4, cancellationToken: token);
         List<string> args = ["/demo/api34/guest.sh", "--live"];
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1") args.Add("--counter");
-        if (NetworkEnabled && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_WEBVIEW") == "1")
+        if (NetworkEnabled && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CHROMIUM") == "1")
+            args.Add("--chromium");
+        else if (NetworkEnabled && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_WEBVIEW") == "1")
             args.Add("--webview");
         else if (NetworkEnabled)
             args.Add(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_HTTPS") == "1" ? "--https" : "--network");

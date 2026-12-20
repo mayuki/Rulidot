@@ -121,21 +121,9 @@ public class AndroidLiveTests
             try
             {
                 const string defaultNetwork = "ConnectivityService default network=";
-                if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_WEBVIEW") == "1")
+                bool browser = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CHROMIUM") == "1";
+                if (browser || Environment.GetEnvironmentVariable("RULIDOT_ANDROID_WEBVIEW") == "1")
                 {
-                    const string home = "https://www.iana.org/help/example-domains";
-                    const string reserved = "https://www.iana.org/domains/reserved";
-                    bool ReadyPage(int from, string url, string title, bool back)
-                    {
-                        var failure = events.FirstOrDefault(s => s.StartsWith("RulidotWebView Failed "));
-                        Assert.True(failure == null, failure);
-                        var apk = events.FirstOrDefault(s => s.StartsWith("WebView APK PID="));
-                        if (apk == null) return false;
-                        var identity = apk["WebView APK ".Length..apk.IndexOf(" parent=", StringComparison.Ordinal)];
-                        return events.Skip(from).Contains($"RulidotWebView Ready {url} title={title} " +
-                            $"back={(back ? "true" : "false")} {identity}");
-                    }
-
                     // Find the first blue link in Further Reading on the rendered
                     // page. Its vertical position depends on text wrapping.
                     unsafe int LinkY()
@@ -165,7 +153,56 @@ public class AndroidLiveTests
                     {
                         int y = LinkY();
                         if (y != linkY) { linkY = y; moved = clock.Elapsed; }
-                        return y > 0 && (clock.Elapsed - moved).TotalMilliseconds >= 400;
+                        return y > 0 && (clock.Elapsed - moved).TotalMilliseconds >= (browser ? 1800 : 400);
+                    }
+
+                    if (browser)
+                    {
+                        // If Chromium offers notifications, decline only on the
+                        // pinned dialog with a blue button and dimmed background.
+                        bool NotificationPrompt() => Pixel(476, 956) == 0x495d92 &&
+                            Pixel(100, 950) >> 16 > 230 && Pixel(24, 860) >> 16 < 140;
+                        // The IDN table on the linked page has light grey borders
+                        // on both sides. After a swipe it spans the screen centre.
+                        bool Table(int y) => Pixel(38, y) >> 16 is >= 215 and <= 235 &&
+                            Pixel(682, y) >> 16 is >= 215 and <= 235 && Pixel(30, y) == 0xffffff;
+
+                        await Wait("chromium-start", () => events.Any(s => s.StartsWith("Chromium APK PID="))
+                            && (NotificationPrompt() || LinkSettled()), 480);
+                        if (NotificationPrompt()) Click(370, 958);
+                        await Wait("chromium", LinkSettled, 35);
+                        Assert.Contains(events, s => s.Contains("ActivityTaskManager Displayed org.chromium.chrome/"));
+                        Assert.Contains(events, s => s.Contains("org.chromium.chrome:sandboxed_process"));
+
+                        // Give the browser a distinct down and up timestamp.
+                        var point = At(200, linkY + 2);
+                        window.MouseDown(point, MouseButton.Left);
+                        await Task.Delay(130, timeout.Token);
+                        window.MouseUp(point, MouseButton.Left);
+                        await Wait("chromium-linked", () => Table(1140) && !Table(530), 35);
+                        Assert.Contains($"Android input 1 200 {linkY + 2}", events);
+                        await Task.Delay(400, timeout.Token);
+                        await SwipeUp();
+                        await Task.Delay(1000, timeout.Token);
+                        await Wait("chromium-scroll", () => Table(530), 15);
+                        Click(360, 240, MouseButton.Right);
+                        linkY = -1;
+                        await Wait("chromium-back", () => !Table(530) && !Table(1140)
+                            && events.Contains("Android input KEY 4") && LinkSettled(), 35);
+                        return;
+                    }
+
+                    const string home = "https://www.iana.org/help/example-domains";
+                    const string reserved = "https://www.iana.org/domains/reserved";
+                    bool ReadyPage(int from, string url, string title, bool back)
+                    {
+                        var failure = events.FirstOrDefault(s => s.StartsWith("RulidotWebView Failed "));
+                        Assert.True(failure == null, failure);
+                        var apk = events.FirstOrDefault(s => s.StartsWith("WebView APK PID="));
+                        if (apk == null) return false;
+                        var identity = apk["WebView APK ".Length..apk.IndexOf(" parent=", StringComparison.Ordinal)];
+                        return events.Skip(from).Contains($"RulidotWebView Ready {url} title={title} " +
+                            $"back={(back ? "true" : "false")} {identity}");
                     }
                     await Wait("webview", () => ReadyPage(0, home, "Example Domains", false) && LinkSettled(), 480);
                     int beforeLink = events.Count;

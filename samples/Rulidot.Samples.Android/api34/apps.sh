@@ -1,4 +1,4 @@
-# Extend the offline guest using only the APKs supplied by the SDK.
+# Prepare Android app storage for both offline and live guests.
 prepare_apps() {
     # /data is a new tmpfs. The primary user's CE tree lives at /data/data.
     mkdir -p /data/user /data/misc/gatekeeper /data/misc/keystore /data/misc/vold/user_keys
@@ -46,7 +46,7 @@ prepare_apps() {
     ln -s /storage/self/primary /sdcard
     export EXTERNAL_STORAGE=/sdcard
     # SystemUI and Launcher3 also need hwbinder for the gralloc mapper.
-    # Use only the bundled APKs inside this disposable, offline guest.
+    # Use trusted APKs only in this disposable guest.
     chmod 666 /dev/binder /dev/hwbinder
 }
 

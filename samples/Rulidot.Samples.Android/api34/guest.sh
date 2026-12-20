@@ -10,25 +10,33 @@ test ! -e /dev/__properties__ && test ! -e /dev/socket/property_service &&
     exit 1
 }
 mkdir -p /rom /system /system_ext /product /vendor /apex /linkerconfig /data /dev/socket
-mount -t tmpfs tmpfs /data
-mkdir -p /data/dalvik-cache/arm64 /data/local/tmp /data/misc/zoneinfo /data/system \
-    /data/misc/apexdata/com.android.art /storage
-cp /demo/classes.dex /demo/api34/properties /data/
-chmod +x /data/properties
 manager=
 counter=
 https=
 webview=
+chromium=
 network=
 if [ "${1:-}" = --live ]; then
     case "${2:-}" in
         --counter) counter=1 ;;
         --https) network=1; https=1 ;;
         --webview) network=1; webview=1 ;;
+        --chromium) network=1; webview=1; chromium=1 ;;
         --network) network=1 ;;
     esac
 fi
-export counter https webview network
+export counter https webview chromium network
+if [ -n "$chromium" ]; then
+    # Android needs space for the browser APK and installer staging alongside
+    # the provider and APEX files. This raises the limit without reserving RAM.
+    mount -t tmpfs -o size=2g tmpfs /data
+else
+    mount -t tmpfs tmpfs /data
+fi
+mkdir -p /data/dalvik-cache/arm64 /data/local/tmp /data/misc/zoneinfo /data/system \
+    /data/misc/apexdata/com.android.art /storage
+cp /demo/classes.dex /demo/api34/properties /data/
+chmod +x /data/properties
 props=
 services=
 cleanup() {
@@ -85,6 +93,16 @@ grep -qx 'ro.build.version.sdk=34' /system/build.prop && grep -qx 'ro.build.vers
 partition 860880896 /system_ext
 partition 1010827264 /product
 partition 1317011456 /vendor
+
+# Keep the provider and its matching code in the disposable guest only.
+if [ -n "$webview" ]; then
+    test -f /product/app/webview/webview.apk
+    mkdir -m 755 /data/provider
+    cp /demo/api34/SystemWebView.apk /data/provider/webview.apk
+    chmod 644 /data/provider/webview.apk
+    mount --bind /data/provider /product/app/webview
+    echo "Mounted Chromium SystemWebView in guest tmpfs"
+fi
 
 if [ "$disk" = /dev/wda2 ]; then
     . /demo/api34/selinux.sh
@@ -266,6 +284,11 @@ elif [ -n "$probe" ]; then
                 cp /demo/api34/ipv4.so /data/
                 chmod 755 /data/ipv4.so
                 export LD_PRELOAD=/data/ipv4.so
+                if [ -n "$webview" ]; then
+                    cp /demo/api34/chromium-memfd.so /data/
+                    chmod 755 /data/chromium-memfd.so
+                    export LD_PRELOAD="$LD_PRELOAD:/data/chromium-memfd.so"
+                fi
             fi
             if ! /data/zygote --apps; then
                 tail -40 /data/boot-events >&2

@@ -22,7 +22,9 @@ command for Launcher3 or `--https` to install the demo APK and fetch `https://ex
 
 To navigate a public site in [Android WebView](api34/README.md#webview), build with
 `samples/Rulidot.Samples.Android/build.sh --webview` and append `--webview` to the live
-command. This demo enables IPv4 and opens IANA's Example Domains page.
+command. To open the same page in the [standalone Chromium browser](api34/README.md#chromium),
+use `--chromium` for both commands. Both modes enable IPv4 and use a pinned Chromium
+development snapshot. The first build downloads about 450 MB.
 
 Use only trusted test images. The guest runs with permissive SELinux and partial hardware
 services. Its data is discarded when the window closes.

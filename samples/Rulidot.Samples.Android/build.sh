@@ -25,15 +25,18 @@ copy_scripts() {
 case "${1:-}" in
     --scripts) copy_scripts; exit 0 ;;
     --counter) exec bash api34/build-apk.sh counter ;;
-    --https|--webview)
+    --https|--webview|--chromium)
         copy_scripts
         bash build.sh --dex
         bash api34/build-ethernet.sh
         build_library api34/ipv4
         build_helpers bootlog dnsproxy
-        exec bash api34/build-apk.sh "${1#--}" ;;
+        if [[ $1 == --https ]]; then exec bash api34/build-apk.sh https; fi
+        build_library api34/chromium-memfd
+        bash api34/chromium.sh "$1"
+        exec bash api34/build-apk.sh webview ;;
     ""|--dex) ;;
-    *) echo "Usage: $0 [--scripts|--dex|--counter|--https|--webview]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--scripts|--dex|--counter|--https|--webview|--chromium]" >&2; exit 2 ;;
 esac
 
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}"
