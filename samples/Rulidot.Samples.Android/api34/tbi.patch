@@ -80,3 +80,24 @@
 +            FaultAddress = DataAddress(ea);
              FaultWrite = write;
              FaultExec = false;
+--- a/AppleProcessor.cs
++++ b/AppleProcessor.cs
+@@ -458,5 +458,7 @@
+         ulong physical = AddressBits >= 40 ? 2UL : 1;
+         Set(Mair, 0xFF);
+-        Set(Tcr, 16 | 16UL << 16 | Walks | Walks << 16 | 2UL << 30 | physical << 32 | 1UL << 36);
++        // Android tags user data pointers. Ignore their top byte only for TTBR0 data accesses.
++        const ulong Tbi0 = 1UL << 37, Tbid0 = 1UL << 51;
++        Set(Tcr, 16 | 16UL << 16 | Walks | Walks << 16 | 2UL << 30 | physical << 32 | 1UL << 36 | Tbi0 | Tbid0);
+         Set(Ttbr1, _highRoot);
+         Set(Ttbr0, SpaceOf(EmptySpace, 0));
+--- a/CpuEngine.Unchanged.cs
++++ b/CpuEngine.Unchanged.cs
+@@ -341,5 +341,6 @@
+             {
+                 _unchangedFaults++;
+-                ulong address = apple.Address;
++                // FAR_EL1 may retain the tag. Shadow tables and Linux both use the untagged address.
++                ulong address = kind == ClassDataAbort ? DataAddress(apple.Address) : apple.Address;
+                 // (cache maintenance is said to write, and asks for a page that may be read)
+                 PageRights need = kind == ClassInstructionAbort ? PageRights.Execute

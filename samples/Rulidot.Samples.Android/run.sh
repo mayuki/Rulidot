@@ -13,11 +13,17 @@ if [[ ${1:-} == --api34 ]]; then
     api=34
     unset RULIDOT_ANDROID_COUNTER
     guest=/demo/api34/guest.sh
+    if [[ -z ${RULIDOT_ANDROID_IMAGE_DIR:-} && -f "$out/arm64-v8a/system.img" ]]; then
+        export RULIDOT_ANDROID_IMAGE_DIR="$out/arm64-v8a"
+    fi
     # The Android guest needs the matching saved CPU with TBI. Do not pick
     # up a stale local Binder build or change the default Debian kernel.
     if [[ -z ${RULIDOT_KERNEL:-} ]]; then
         (cd kernel/android && sha256sum -c SHA256SUMS)
         export RULIDOT_KERNEL="$PWD/kernel/android/unkernel.wasm"
+        if [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]]; then
+            export RULIDOT_HYPERVISOR="${RULIDOT_HYPERVISOR:-auto}"
+        fi
     fi
     required=("$RULIDOT_KERNEL" "${RULIDOT_KERNEL%.wasm}.cil.dll" "$out/demo/api34"/{properties,guest.sh})
     if [[ ${1:-} == --live || ${1:-} == --live-test ]]; then
@@ -47,7 +53,8 @@ if [[ ${1:-} == --api34 ]]; then
         required+=("$out/demo/api34"/{services.sh,check-services.sh})
     fi
     if [[ -n $framework ]]; then
-        vendor=${RULIDOT_ANDROID_WAYDROID_DIR:?Set RULIDOT_ANDROID_WAYDROID_DIR to the directory with vendor.img}
+        export RULIDOT_ANDROID_WAYDROID_DIR="${RULIDOT_ANDROID_WAYDROID_DIR:-$out/waydroid}"
+        vendor=$RULIDOT_ANDROID_WAYDROID_DIR
         required+=("$vendor/vendor.img")
     fi
     if [[ -n $offline ]]; then
@@ -90,6 +97,11 @@ launch() {
             echo "Missing API 34 host. Unset RULIDOT_ANDROID_NO_BUILD for the initial build." >&2
             exit 1
         fi
+        # On macOS the hypervisor entitlement belongs to the signed apphost.
+        # Running its DLL through dotnet also prevents the native JIT fallback.
+        if [[ $(uname -s) == Darwin ]]; then
+            exec "$dir/${project##*/}" "$@"
+        fi
         exec dotnet "$dir/${project##*/}.dll" "$@"
     fi
     exec dotnet run --project "$project" -c Release -- "$@"
@@ -102,7 +114,8 @@ case "${1:-}" in
         kernel="${RULIDOT_KERNEL:-$out/kernel/unkernel.wasm}"
         [[ -f "$kernel" ]] || { echo "Build the kernel with eng/build-kernel.sh --binder first" >&2; exit 1; }
         memory=1536
-        mounts=()
+        # Keep the array nonempty with nounset on macOS Bash 3.2.
+        mounts=(--mount "$RULIDOT_ANDROID_IMAGE_DIR:/images:ro" --mount "$out/demo:/demo:ro")
         if [[ $1 == --system-server || $1 == --framework ]]; then memory=2048; fi
         if [[ -n $framework ]]; then
             if [[ -n $offline ]]; then memory=3072; fi
@@ -125,7 +138,6 @@ case "${1:-}" in
         launch src/Rulidot.Cli \
             --kernel "$kernel" --mem "$memory" --no-net --distro "$RULIDOT_ANDROID_IMAGE_DIR/system.img" \
             --append 'console=hvc0 rdinit=/init kw.root=base' \
-            --mount "$RULIDOT_ANDROID_IMAGE_DIR:/images:ro" --mount "$out/demo:/demo:ro" \
             "${mounts[@]}" --exec "sh $guest $1"
         ;;
     --test)
