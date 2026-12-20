@@ -49,14 +49,16 @@ static struct slot *frame_slot(uint64_t id)
     return NULL;
 }
 
-static void copy_plane(struct slot *output, bool ui, int top, const void *data)
+static void copy_plane(struct slot *output, bool ui, int top, const void *data, size_t stride)
 {
     int index = output - frames->slots;
     uint8_t *dest = ui ? frames->ui[index] : frames->base[index];
     // A browser SurfaceView may start immediately below the status bar.
     size_t offset = top * WIDTH * 4;
     if (offset) memset(dest, 0, offset);
-    memcpy(dest + offset, data, BYTES - offset);
+    if (stride == WIDTH) memcpy(dest + offset, data, BYTES - offset);
+    else for (int y = top; y < HEIGHT; y++)
+        memcpy(dest + y * WIDTH * 4, (const uint8_t *)data + (y - top) * stride * 4, WIDTH * 4);
 }
 
 #endif

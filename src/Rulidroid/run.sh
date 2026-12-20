@@ -49,13 +49,6 @@ else
             --binder|--zygote|--system-server|--boot|--live|--live-test) ;;
             *) echo "Android 17 preview: use --binder, --zygote, --system-server, --boot, --live or --live-test." >&2; exit 2 ;;
         esac
-        for arg in "$@"; do
-            case "$arg" in
-                --gpu|--snapshot)
-                    echo "$arg is unavailable in the Android 17 preview. Use the default guest for this mode." >&2
-                    exit 2 ;;
-            esac
-        done
     fi
     . "$rulidroid/vendor/graphics.sh"
     api=$android_api

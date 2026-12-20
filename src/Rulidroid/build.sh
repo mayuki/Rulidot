@@ -40,7 +40,9 @@ build_helpers() {
 }
 build_layers() {
     # Keep compiler-rt's libc shims out of SurfaceFlinger's symbol scope.
-    zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector -Icommon -c "$framework_dir/layers.c" -o "$out/layers.o"
+    local engine=$framework_dir
+    if [[ $target == api37 ]]; then engine=framework/api37; fi
+    zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector -Icommon -c "$engine/layers.c" -o "$out/layers.o"
     zig ld.lld -shared --hash-style=both "$out/layers.o" -o "$bundle/layers.so"
 }
 copy_scripts() {
@@ -137,7 +139,7 @@ fi
 build_library api23/bridge bridge
 build_library "$framework_dir/manager"
 build_library "$framework_dir/ipv4"
-if [[ $target != api37 ]]; then build_layers; fi
+build_layers
 build_helpers properties zygote bootlog adb-init dnsproxy binder-context
 # Linux and macOS JDKs supply compatible LP64 JNI declarations. Zig still
 # targets arm64 Linux. The guest's APEX linker resolves libc.so to bionic.

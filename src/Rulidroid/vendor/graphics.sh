@@ -55,7 +55,7 @@ service.sf.prime_shader_cache=0
 ro.boot.qemu.vsync=10
 ro.opengles.version=196608
 PROPS
-    if [ "${RULIDOT_LAYERS:-}" = 1 ]; then echo debug.renderengine.backend=gles; fi
+    if [ "${RULIDOT_LAYERS:-}" = 1 ] && [ "${gralloc:-}" != minigbm ]; then echo debug.renderengine.backend=gles; fi
     # On the 30 Hz placeholder display the default app and compositor
     # callbacks nearly coincide. Give a UI update a chance to reach the
     # current composition instead of waiting another 33 ms.

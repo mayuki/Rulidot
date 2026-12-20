@@ -6,8 +6,9 @@ Rulidroid uses the Binder-enabled kernel and matching CPU in
 [`kernel/android`](../../kernel/android/). No Linux build is required.
 
 For the [Android 17 preview](api37/README.md), use `build.sh --api37` and
-`run.sh --api37 --live`. It has its own SDK image, host and user disk. The
-commands below still default to Android 14.
+`run.sh --api37 --live`. It has its own SDK image, host and user disk.
+[Host composition and resume](api37/README.md#host-composition-and-resume)
+are available with `--gpu --snapshot`. The commands below still default to Android 14.
 
 Follow the [image and guest setup instructions](api34/README.md#run), including the
 [Waydroid graphics files](api34/README.md#capture-the-android-14-display), then run the launcher from the repository root.

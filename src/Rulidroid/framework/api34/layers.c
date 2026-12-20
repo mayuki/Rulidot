@@ -1,25 +1,7 @@
 // Android 14 r04 SurfaceFlinger, GLESRenderEngine only. Split an opaque
 // 1:1 background from a transparent render target. Keep ordinary GLES for
 // all other draws, including the status bar, effects and transitions.
-#define _GNU_SOURCE
-#include <dlfcn.h>
-#include <pthread.h>
-#include "display-frames.h"
-
-// NDK ABI. As in ipv4.c, imports resolve against the pinned image.
-typedef struct {
-    uint32_t width, height, layers, format;
-    uint64_t usage;
-    uint32_t stride, reserved;
-    uint64_t reserved2;
-} Description;
-extern void *ANativeWindowBuffer_getHardwareBuffer(void *);
-extern void AHardwareBuffer_describe(void *, Description *);
-extern int AHardwareBuffer_getId(void *, uint64_t *);
-extern void AHardwareBuffer_acquire(void *);
-extern void AHardwareBuffer_release(void *);
-extern int AHardwareBuffer_lock(void *, uint64_t, int, const void *, void **);
-extern int AHardwareBuffer_unlock(void *, int *);
+#include "layer-images.h"
 
 extern void glGetIntegerv(unsigned, int *);
 extern void glGetFloatv(unsigned, float *);
@@ -31,7 +13,7 @@ extern void glGetUniformfv(unsigned, int, float *);
 extern void glGetProgramiv(unsigned, unsigned, int *);
 extern void glGetFramebufferAttachmentParameteriv(unsigned, unsigned, unsigned, int *);
 
-enum { EGL_NATIVE_BUFFER_ANDROID = 0x3140, GL_TEXTURE_2D = 0xde1, GL_TEXTURE_EXTERNAL_OES = 0x8d65,
+enum { GL_TEXTURE_2D = 0xde1, GL_TEXTURE_EXTERNAL_OES = 0x8d65,
        GL_TRIANGLE_FAN = 6, GL_COLOR_BUFFER_BIT = 0x4000, GL_BLEND = 0xbe2, GL_SCISSOR_TEST = 0xc11,
        GL_FRAMEBUFFER = 0x8d40, GL_COLOR_ATTACHMENT0 = 0x8ce0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME = 0x8cd1 };
 enum {
@@ -56,56 +38,10 @@ enum {
     GL_BLEND_EQUATION_RGB = 0x8009, GL_BLEND_EQUATION_ALPHA = 0x883d,
     GL_FUNC_ADD = 0x8006, GL_ONE_MINUS_SRC_ALPHA = 0x303
 };
-enum { RGBA = 1, RGBX = 2, PROTECTED = 0x4000, LIVE_DISPLAY = 0x10000000 };
-
-static struct slot *destination(void *buffer, const Description *desc)
-{
-    uint64_t id;
-    if (desc->usage != (LIVE_DISPLAY | 0x303) || desc->width != WIDTH || desc->height != HEIGHT ||
-        desc->format != RGBA || AHardwareBuffer_getId(buffer, &id)) return NULL;
-    return frame_slot(id);
-}
-
-// Image creation also occurs on the cache worker. Retain a source under
-// the same lock before using it on the GLES thread.
-struct image { void *egl, *buffer; };
-static struct image images[128];
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local struct slot *output;
 static _Thread_local void *source, *target_image;
 static _Thread_local int target_texture, source_texture;
 static _Thread_local bool first;
-
-static void forget(void *image)
-{
-    for (int i = 0; i < 128; ++i) {
-        if (images[i].egl != image) continue;
-        AHardwareBuffer_release(images[i].buffer);
-        images[i] = (struct image){0};
-        return;
-    }
-}
-
-#define ORIGINAL(name) static _Thread_local __typeof__(&name) original; if (!original) original = dlsym(RTLD_NEXT, #name)
-
-void *eglCreateImageKHR(void *display, void *context, int target, void *client, const int *attr)
-{
-    ORIGINAL(eglCreateImageKHR);
-    void *image = original(display, context, target, client, attr);
-    if (image && client && target == EGL_NATIVE_BUFFER_ANDROID) {
-        void *buffer = ANativeWindowBuffer_getHardwareBuffer(client);
-        pthread_mutex_lock(&lock);
-        forget(image);
-        if (buffer) for (int i = 0; i < 128; ++i) {
-            if (images[i].egl) continue;
-            AHardwareBuffer_acquire(buffer);
-            images[i] = (struct image){image, buffer};
-            break;
-        }
-        pthread_mutex_unlock(&lock);
-    }
-    return image;
-}
 
 unsigned eglDestroyImageKHR(void *display, void *image)
 {
@@ -244,7 +180,7 @@ static bool transfer(bool ui)
     }
     void *data = NULL;
     if (AHardwareBuffer_lock(source, 3, -1, NULL, &data)) return false;
-    copy_plane(output, ui, top, data);
+    copy_plane(output, ui, top, data, desc.stride);
     if (AHardwareBuffer_unlock(source, NULL)) return false;
     output->rows = 0;
     output->split = ui ? 2 : 1;
