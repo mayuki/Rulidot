@@ -351,16 +351,16 @@ internal sealed class VirtioHost
 
     /// <summary>
     /// What the transport knows of a device for a snapshot: the driver's status and features and its queues' rings.
-    /// Only for a device whose model keeps nothing else (the balloon), at the snapshot's consistent point, when no
+    /// The model saves its own state separately at the snapshot's consistent point, when no
     /// answer is kept (<see cref="SnapshotBlocker"/>).
     /// </summary>
     public VirtioDeviceSnapshot SaveState(int dev)
     {
         var d = Device(dev) ?? throw new ArgumentOutOfRangeException(nameof(dev));
-        int status;
-        lock (_lock) status = d.Status;
+        int status, interrupts;
+        lock (_lock) (status, interrupts) = (d.Status, d.Interrupts);
         return new VirtioDeviceSnapshot(d.Model.DeviceId, status, d.Features,
-            [.. d.Queues.OfType<Virtqueue>().Select(q => new VirtqueueSnapshot(q.Index, q.Size, q.Desc, q.Avail, q.Used, q.LastAvail))]);
+            [.. d.Queues.OfType<Virtqueue>().Select(q => new VirtqueueSnapshot(q.Index, q.Size, q.Desc, q.Avail, q.Used, q.LastAvail))]) { Interrupts = interrupts };
     }
 
     /// <summary>Gives a device what <see cref="SaveState"/> recorded, before the restored kernel runs.</summary>
@@ -368,23 +368,26 @@ internal sealed class VirtioHost
     {
         var d = Device(dev) ?? throw new ArgumentOutOfRangeException(nameof(dev));
         if (state.DeviceId != d.Model.DeviceId) throw new InvalidOperationException($"virtio device {dev} is {d.Model.DeviceId}, the snapshot's {state.DeviceId}");
+        if ((state.Interrupts & ~(InterruptConfig | InterruptVring)) != 0)
+            throw new SnapshotException($"snapshot: invalid interrupt status for virtio device {dev}");
         Probed = true;
         DropQueues(d);
         lock (_lock)
         {
             d.Status = state.Status;
-            d.Interrupts = 0;
+            d.Interrupts = state.Interrupts;
         }
         d.Features = state.Features;
         if (state.Features != 0) d.Model.SetFeatures(state.Features);
         foreach (var q in state.Queues)
         {
-            if ((uint)q.Index >= (uint)d.Queues.Length) throw new InvalidOperationException($"virtio device {dev} has no queue {q.Index}");
-            d.Queues[q.Index] = new Virtqueue(q.Index, q.Size, q.Desc, q.Avail, q.Used, _memory, (queue, chain, response) => Complete(d, queue, chain, response))
-            {
-                LastAvail = q.LastAvail,
-            };
+            // Validate the ring sizes and guest addresses just as at boot.
+            if ((uint)q.Index >= (uint)d.Queues.Length || d.Queues[q.Index] != null || q.Size <= 0 ||
+                QueueSet(dev, q.Index, q.Size, (long)q.Desc, (long)q.Avail, (long)q.Used) != 0)
+                throw new SnapshotException($"snapshot: invalid queue {q.Index} for virtio device {dev}");
+            d.Queues[q.Index]!.LastAvail = q.LastAvail;
         }
+        if (state.Interrupts != 0) _raiseIrq(Irq);
     }
 
     /// <summary>Why the devices cannot be in a snapshot now (answers kept for the kernel), or null.</summary>

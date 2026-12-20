@@ -176,7 +176,7 @@ public sealed record KernelOptions
     /// <summary>
     /// Resume this snapshot (<see cref="KernelHost.SnapshotAsync"/>) instead of booting: the same kernel build, the same
     /// disks unchanged (<see cref="DiskSnapshots.Mismatch"/>), the same devices configured (vsock, network with the same
-    /// MAC, shm, a sound card with or without capture; no graphics card, no managed devices) and the same number of CPUs. The memory size, command line and
+    /// MAC, shm, a sound card with or without capture; 2D graphics only, no managed devices) and the same number of CPUs. The memory size, command line and
     /// initramfs are the snapshot's: <see cref="MemoryMiB"/>, <see cref="CommandLine"/> and <see cref="Initrd"/> do not
     /// apply.
     /// </summary>
@@ -241,7 +241,7 @@ public sealed class KernelHost : IDisposable
     private readonly VirtioHost _virtio;
     private readonly SoundDevice? _sound;
     private readonly VirtioBalloon? _balloon;
-    private readonly int _balloonIndex;
+    private readonly int _balloonIndex, _gpuIndex;
     // The parts of the kernel that its side brings (KernelPart): CPU 0's instance's; every other CPU has its own
     // (SecondaryCpu)
     private readonly List<KernelPart> _parts = [];
@@ -292,7 +292,7 @@ public sealed class KernelHost : IDisposable
         if (options.Gpu is { } gpu)
         {
             Gpu = VirtioGpu.TryCreate(gpu, () => Memory, Log);
-            if (Gpu is not null) _virtio.Add(Gpu);
+            if (Gpu is not null) _gpuIndex = _virtio.Add(Gpu);
         }
         if (options.ManagedDevices is { } devices)
         {
@@ -971,15 +971,14 @@ public sealed class KernelHost : IDisposable
     /// requests are in flight at that point, or if a disk cannot be in a snapshot; the kernel then runs on.
     /// </summary>
     /// <exception cref="InvalidOperationException">The kernel is not running, or a snapshot is in progress.</exception>
-    /// <exception cref="NotSupportedException">This kernel or machine cannot be in a snapshot (no <c>kw_resume</c>, a graphics card, or managed devices).</exception>
+    /// <exception cref="NotSupportedException">This kernel or machine cannot be in a snapshot (no <c>kw_resume</c>, 3D graphics, or managed devices).</exception>
     /// <exception cref="SnapshotException">A disk cannot be in a snapshot.</exception>
     public Task<KernelSnapshot> SnapshotAsync(SnapshotOptions? options = null, CancellationToken cancellationToken = default)
     {
         options ??= new SnapshotOptions();
         if (_instance is null || Result is not null) throw new InvalidOperationException("snapshot: the kernel is not running");
         if (!SupportsSnapshots) throw new NotSupportedException("snapshot: this kernel cannot resume one (no kw_resume)");
-        // virtio-gpu keeps resources and 3D contexts on the host, which a snapshot does not save
-        if (Gpu is not null) throw new NotSupportedException("snapshot: a machine with a graphics card cannot be in a snapshot");
+        if (Gpu is { Is3D: true }) throw new NotSupportedException("snapshot: virgl 3D contexts cannot be saved");
         // rlcdev's queues and the requests in flight are not in a snapshot yet (docs/managed-devices.md, Snapshots)
         if (ManagedDevices is not null) throw new NotSupportedException("snapshot: a machine with managed devices cannot be in a snapshot");
         for (int i = 0; i < _options.Disks.Count; i++)
@@ -1059,6 +1058,7 @@ public sealed class KernelHost : IDisposable
         {
             _block.Busy ? "block requests in flight" : null,
             _shm.SnapshotBlocker() is { } shm ? $"{shm} in flight" : null,
+            Gpu?.SnapshotBlocker(),
             _virtio.SnapshotBlocker() is { } virtio ? $"{virtio} in flight" : null,
             mounts ? fileServer!.SnapshotBlocker() : null,
             mounts && _vsockDevice.HasQueued ? "vsock packets on the way to the guest" : null,
@@ -1100,6 +1100,7 @@ public sealed class KernelHost : IDisposable
                     : null,
                 Network = _net.SaveState(),
                 Shm = _shm.SaveState(),
+                Gpu = Gpu?.SaveState(_virtio.SaveState(_gpuIndex)),
                 Balloon = _balloon is not null ? new BalloonSnapshot(_virtio.SaveState(_balloonIndex), _balloon.Actual) : null,
                 Sound = _sound?.SaveState(),
                 SoundIn = _sound?.SaveCaptureState(),
@@ -1180,9 +1181,9 @@ public sealed class KernelHost : IDisposable
         if (DiskSnapshots.Mismatch(snapshot.Disks, _options.Disks) is { } disks) throw new SnapshotException($"snapshot: {disks}");
         var network = _options.Network;
         if (snapshot.Devices.Mismatch(_options.EnableVsock, network is not null, network is not null ? network.MacAddress : default, _options.EnableShm,
-            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true) is { } devices)
+            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true, gpu: Gpu is not null) is { } devices)
             throw new SnapshotException($"snapshot: {devices}");
-        if (_options.Gpu is not null) throw new SnapshotException("snapshot: the snapshot has no graphics card, but this machine is given one");
+        if (Gpu is { Is3D: true }) throw new SnapshotException("snapshot: cannot restore 2D graphics with virgl enabled");
         if (_options.ManagedDevices is not null) throw new SnapshotException("snapshot: the snapshot has no managed devices, but this machine is given some");
         if (!SupportsSnapshots) throw new SnapshotException("snapshot: this kernel cannot resume one (no kw_resume)");
         var saved = snapshot.Devices.Vsock?.Mounts ?? [];
@@ -1233,6 +1234,11 @@ public sealed class KernelHost : IDisposable
         if (snapshot.Devices.Network is { } network) _net.RestoreState(network);
         _sound?.RestoreState(snapshot.Devices.Sound, snapshot.Devices.SoundIn);
         if (snapshot.Devices.Shm is { } shm) _shm.RestoreState(shm);
+        if (snapshot.Devices.Gpu is { } gpu && Gpu is not null)
+        {
+            _virtio.RestoreState(_gpuIndex, gpu.Transport);
+            Gpu.RestoreState(gpu);
+        }
         if (snapshot.Devices.Balloon is { } balloon && _balloon is not null)
         {
             _virtio.RestoreState(_balloonIndex, balloon.Transport);

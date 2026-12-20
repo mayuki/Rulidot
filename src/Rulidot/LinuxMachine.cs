@@ -180,7 +180,7 @@ public sealed record LinuxMachineOptions
     /// same disks unchanged (<see cref="DistroImage"/>, <see cref="Disks"/> and <see cref="DataDiskPath"/> as they were;
     /// <see cref="KernelSnapshot.DistroDisk"/> names the distro image) and the same devices (<see cref="EnableVsock"/>,
     /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="FreePageReporting"/>, <see cref="Sound"/> with or
-    /// without its <see cref="SoundOptions.Input"/>; no <see cref="Gpu"/>), and runs on the
+    /// without its <see cref="SoundOptions.Input"/>; 2D <see cref="Gpu"/> only), and runs on the
     /// snapshot's CPUs: <see cref="Cpus"/>, <see cref="MemoryMiB"/>, <see cref="CommandLine"/>,
     /// <see cref="ExtraCommandLine"/> and <see cref="Initrd"/> do not apply. <see cref="LinuxMachine.StartAsync"/> fails
     /// with a <see cref="SnapshotException"/> naming what does not match. Mounts survive, given their file systems again
@@ -586,7 +586,7 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// <see cref="LinuxMachineOptions.Restore"/> resumes it in a new machine.
     /// </summary>
     /// <exception cref="InvalidOperationException">The machine is not running, or a snapshot is in progress.</exception>
-    /// <exception cref="NotSupportedException">The machine cannot be in a snapshot (a graphics card, managed devices, or a kernel without kw_resume).</exception>
+    /// <exception cref="NotSupportedException">The machine cannot be in a snapshot (3D graphics, managed devices, or a kernel without kw_resume).</exception>
     /// <exception cref="SnapshotException">The snapshot failed (a disk that cannot be in one, a task that did not park, I/O in flight); the machine runs on.</exception>
     public Task<KernelSnapshot> SnapshotAsync(SnapshotOptions? options = null, CancellationToken cancellationToken = default)
     {

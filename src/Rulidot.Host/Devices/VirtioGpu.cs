@@ -89,7 +89,7 @@ public readonly record struct GpuPicture(int Width, int Height, bool HasAlpha);
 /// data is its fence's signal, as in QEMU: it waits until the GPU is done with everything before it.
 /// </para>
 /// </remarks>
-public sealed class VirtioGpu : IVirtioDevice, IDisposable
+public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
 {
     internal const int VirtioIdGpu = 16;
     internal const ulong FeatureVirgl = 1 << 0, FeatureEdid = 1 << 1;

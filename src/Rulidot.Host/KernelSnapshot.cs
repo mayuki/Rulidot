@@ -21,8 +21,8 @@ namespace Rulidot.Host;
 /// </remarks>
 public sealed class KernelSnapshot
 {
-    /// <summary>The version this host writes and reads.</summary>
-    public const int CurrentVersion = 2;
+    /// <summary>The newest version this host writes and reads.</summary>
+    public const int CurrentVersion = 3;
 
     private const string Magic = "KWSNAP1\n";
 
@@ -71,16 +71,19 @@ public sealed class KernelSnapshot
     /// and the input), the input, the index of each 64 KiB chunk of the memory that is not zero (a u32 each,
     /// little-endian), zeros up to the next multiple of 64 KiB from the snapshot's start, then the chunks' bytes one
     /// after another. The chunks so start at a multiple of the system's page in a file that starts with the
-    /// snapshot, where a restore maps them (<see cref="SnapshotMemory"/>). This is version 2 of the format. Version
+    /// snapshot, where a restore maps them (<see cref="SnapshotMemory"/>). Machines with a 2D GPU use version
+    /// 3, which inserts its device data after the input. Others retain version 2 for older readers. Version
     /// 1, upstream unkernel's, which <see cref="ReadFrom"/> reads as well, has each chunk's index before its bytes.
     /// </summary>
     public void WriteTo(Stream stream)
     {
+        if (Devices.Gpu is { State.Length: <= 0 or > GpuSnapshot.MaxBytes })
+            throw new InvalidDataException("invalid GPU snapshot section");
         var header = new MemoryStream();
         using (var json = new Utf8JsonWriter(header))
         {
             json.WriteStartObject();
-            json.WriteNumber("version", CurrentVersion);
+            json.WriteNumber("version", Devices.Gpu is null ? 2 : CurrentVersion);
             json.WriteString("fingerprint", Fingerprint);
             json.WriteNumber("cpus", Cpus);
             json.WriteNumber("tasks", Tasks);
@@ -114,8 +117,9 @@ public sealed class KernelSnapshot
         stream.Write(word);
         stream.Write(header.GetBuffer().AsSpan(0, (int)header.Length));
         stream.Write(Input);
+        if (Devices.Gpu is { } gpu) stream.Write(gpu.State);
         Memory.WriteIndicesTo(stream);
-        long written = Magic.Length + 4 + header.Length + Input.Length + (long)Memory.ChunkCount * sizeof(uint);
+        long written = Magic.Length + 4 + header.Length + Input.Length + (Devices.Gpu?.State.Length ?? 0) + (long)Memory.ChunkCount * sizeof(uint);
         stream.Write(new byte[(int)(ChunksAt(written) - written)]);
         Memory.WriteChunksTo(stream);
     }
@@ -127,7 +131,7 @@ public sealed class KernelSnapshot
     /// <exception cref="InvalidDataException">The stream holds no snapshot, or one of another version.</exception>
     public static KernelSnapshot ReadFrom(Stream stream) => ReadFrom(stream, null);
 
-    // (with the file the stream reads from its start: the chunks of a version 2 snapshot stay in the file)
+    // (with the file the stream reads from its start: the chunks of a version 2 or 3 snapshot stay in the file)
     private static KernelSnapshot ReadFrom(Stream stream, Microsoft.Win32.SafeHandles.SafeFileHandle? file)
     {
         Span<byte> word = stackalloc byte[Magic.Length];
@@ -141,7 +145,7 @@ public sealed class KernelSnapshot
         using var json = JsonDocument.Parse(header);
         var h = json.RootElement;
         int version = h.GetProperty("version").GetInt32();
-        if (version is not (1 or CurrentVersion)) throw new InvalidDataException($"unsupported snapshot version {version}");
+        if (version is not (1 or 2 or CurrentVersion)) throw new InvalidDataException($"unsupported snapshot version {version}");
         if (h.TryGetProperty("memory64", out var m64) && m64.ValueKind == JsonValueKind.True)
             throw new InvalidDataException("the snapshot is of the memory64 kernel, which this host does not run");
         long size = h.GetProperty("memoryBytes").GetInt64();
@@ -162,13 +166,16 @@ public sealed class KernelSnapshot
         }
         var input = new byte[inputBytes];
         stream.ReadExactly(input);
+        var devices = h.TryGetProperty("devices", out var dev) && dev.ValueKind == JsonValueKind.Object
+            ? DeviceSnapshots.Read(dev, stream, version) : new DeviceSnapshots();
+        if (version == 3 && devices.Gpu is null) throw new InvalidDataException("missing GPU snapshot section");
         if (chunks < 0 || chunks > size / SnapshotMemory.ChunkSize) throw new InvalidDataException($"bad chunk count {chunks}");
         SnapshotMemory memory;
         if (version == 1) memory = SnapshotMemory.ReadRecordsFrom(stream, size, chunks);
         else
         {
             int[] indices = SnapshotMemory.ReadIndicesFrom(stream, size, chunks);
-            long read = Magic.Length + 4 + (long)headerLength + inputBytes + (long)chunks * sizeof(uint), at = ChunksAt(read);
+            long read = Magic.Length + 4 + (long)headerLength + inputBytes + (devices.Gpu?.State.Length ?? 0) + (long)chunks * sizeof(uint), at = ChunksAt(read);
             // (where a restore maps the chunks or reads them into their places: elsewhere the file is read now and let go)
             if (file is not null && OperatingSystem.IsLinux()) memory = SnapshotMemory.InFile(file, at, size, indices);
             else
@@ -188,7 +195,7 @@ public sealed class KernelSnapshot
             ConsoleSize = h.TryGetProperty("consoleSize", out var cs) && cs.TryGetInt32(out int s) ? s : 0,
             Input = input,
             Disks = disks,
-            Devices = h.TryGetProperty("devices", out var dev) && dev.ValueKind == JsonValueKind.Object ? DeviceSnapshots.Read(dev) : new(),
+            Devices = devices,
         };
     }
 
@@ -787,6 +794,8 @@ public sealed record DeviceSnapshots
     public NetworkSnapshot? Network { get; init; }
     /// <summary>kwshm, or null when the machine did not offer it.</summary>
     public ShmSnapshot? Shm { get; init; }
+    /// <summary>The 2D graphics card and its queues, or null without one.</summary>
+    public GpuSnapshot? Gpu { get; init; }
     /// <summary>The virtio balloon of free page reporting, or null when the machine did not offer it.</summary>
     public BalloonSnapshot? Balloon { get; init; }
     /// <summary>The sound card's playback stream (kwsnd), or null when the machine had no sound card.</summary>
@@ -860,31 +869,44 @@ public sealed record DeviceSnapshots
                 json.WriteEndObject();
             }
         }
+        if (Gpu is { } gpu)
+        {
+            json.WriteStartObject("gpu");
+            json.WriteNumber("bytes", gpu.State.Length);
+            WriteTransport(json, gpu.Transport);
+            json.WriteEndObject();
+        }
         if (Balloon is { } balloon)
         {
             json.WriteStartObject("balloon");
             json.WriteNumber("actual", balloon.Actual);
-            json.WriteNumber("status", balloon.Transport.Status);
-            json.WriteNumber("features", balloon.Transport.Features);
-            json.WriteStartArray("queues");
-            foreach (var q in balloon.Transport.Queues)
-            {
-                json.WriteStartObject();
-                json.WriteNumber("index", q.Index);
-                json.WriteNumber("size", q.Size);
-                json.WriteNumber("desc", q.Desc);
-                json.WriteNumber("avail", q.Avail);
-                json.WriteNumber("used", q.Used);
-                json.WriteNumber("lastAvail", q.LastAvail);
-                json.WriteEndObject();
-            }
-            json.WriteEndArray();
+            WriteTransport(json, balloon.Transport);
             json.WriteEndObject();
         }
         // (upstream's shape: null where the kernel had not probed the card, else {"state": {...}})
         if (Sound is { } sound) WriteSound(json, "sound", sound);
         if (SoundIn is { } soundIn) WriteSound(json, "soundIn", soundIn);
         json.WriteEndObject();
+    }
+
+    private static void WriteTransport(Utf8JsonWriter json, VirtioDeviceSnapshot transport)
+    {
+        if (transport.Interrupts != 0) json.WriteNumber("interrupts", transport.Interrupts);
+        json.WriteNumber("status", transport.Status);
+        json.WriteNumber("features", transport.Features);
+        json.WriteStartArray("queues");
+        foreach (var q in transport.Queues)
+        {
+            json.WriteStartObject();
+            json.WriteNumber("index", q.Index);
+            json.WriteNumber("size", q.Size);
+            json.WriteNumber("desc", q.Desc);
+            json.WriteNumber("avail", q.Avail);
+            json.WriteNumber("used", q.Used);
+            json.WriteNumber("lastAvail", q.LastAvail);
+            json.WriteEndObject();
+        }
+        json.WriteEndArray();
     }
 
     private static void WriteSound(Utf8JsonWriter json, string name, SoundSnapshot sound)
@@ -923,7 +945,15 @@ public sealed record DeviceSnapshots
         return new SoundSnapshot(true, new SoundState(s.GetProperty("open").GetBoolean(), s.GetProperty("playing").GetBoolean(), format));
     }
 
-    internal static DeviceSnapshots Read(JsonElement d)
+    private static VirtioDeviceSnapshot ReadTransport(JsonElement b, int id) =>
+        new(id, b.GetProperty("status").GetInt32(), b.GetProperty("features").GetUInt64(),
+                [.. b.GetProperty("queues").EnumerateArray().Select(q => new VirtqueueSnapshot(q.GetProperty("index").GetInt32(), q.GetProperty("size").GetInt32(),
+                    q.GetProperty("desc").GetUInt64(), q.GetProperty("avail").GetUInt64(), q.GetProperty("used").GetUInt64(), q.GetProperty("lastAvail").GetUInt16()))])
+        { Interrupts = b.TryGetProperty("interrupts", out var irq) ? irq.GetInt32() : 0 };
+
+    internal static DeviceSnapshots Read(JsonElement d) => Read(d, Stream.Null, 2);
+
+    internal static DeviceSnapshots Read(JsonElement d, Stream stream, int version)
     {
         VsockSnapshot? vsock = null;
         NetworkSnapshot? network = null;
@@ -964,13 +994,22 @@ public sealed record DeviceSnapshots
         BalloonSnapshot? balloon = null;
         if (d.TryGetProperty("balloon", out var b) && b.ValueKind == JsonValueKind.Object)
         {
-            balloon = new BalloonSnapshot(new VirtioDeviceSnapshot(VirtioBalloon.Id, b.GetProperty("status").GetInt32(), b.GetProperty("features").GetUInt64(),
-                [.. b.GetProperty("queues").EnumerateArray().Select(q => new VirtqueueSnapshot(q.GetProperty("index").GetInt32(), q.GetProperty("size").GetInt32(),
-                    q.GetProperty("desc").GetUInt64(), q.GetProperty("avail").GetUInt64(), q.GetProperty("used").GetUInt64(), q.GetProperty("lastAvail").GetUInt16()))]),
+            balloon = new BalloonSnapshot(ReadTransport(b, VirtioBalloon.Id),
                 b.GetProperty("actual").GetUInt32());
+        }
+        GpuSnapshot? gpu = null;
+        if (d.TryGetProperty("gpu", out var g))
+        {
+            int length = g.GetProperty("bytes").GetInt32();
+            if (version < 3 || length <= 0 || length > GpuSnapshot.MaxBytes)
+                throw new InvalidDataException("invalid GPU snapshot section");
+            byte[] data = new byte[length];
+            stream.ReadExactly(data);
+            gpu = new GpuSnapshot(ReadTransport(g, VirtioGpu.VirtioIdGpu), data);
         }
         return new DeviceSnapshots
         {
+            Gpu = gpu,
             Vsock = vsock,
             Network = network,
             Shm = shm,
@@ -983,13 +1022,13 @@ public sealed record DeviceSnapshots
     /// <summary>
     /// Why a machine with these devices configured (<paramref name="vsock"/>, <paramref name="network"/> with the MAC
     /// <paramref name="mac"/>, <paramref name="shm"/>, the balloon of free page reporting <paramref name="balloon"/>, a
-    /// sound card <paramref name="sound"/> with capture <paramref name="soundIn"/>) cannot resume a snapshot with
+    /// sound card <paramref name="sound"/> with capture <paramref name="soundIn"/>, 2D graphics <paramref name="gpu"/>) cannot resume a snapshot with
     /// these, or null if it can: the restored kernel has exactly the drivers it had.
     /// </summary>
-    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon = false, bool sound = false, bool soundIn = false)
+    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon = false, bool sound = false, bool soundIn = false, bool gpu = false)
     {
         foreach (var (kind, had, present) in (ReadOnlySpan<(string, bool, bool)>)[("vsock", Vsock is not null, vsock), ("network", Network is not null, network), ("shm", Shm is not null, shm),
-            ("free page reporting (virtio balloon)", Balloon is not null, balloon), ("sound", Sound is not null, sound), ("sound capture", SoundIn is not null, soundIn)])
+            ("graphics", Gpu is not null, gpu), ("free page reporting (virtio balloon)", Balloon is not null, balloon), ("sound", Sound is not null, sound), ("sound capture", SoundIn is not null, soundIn)])
         {
             if (had && !present) return $"the snapshot has a {kind} device, which this machine is not given";
             if (!had && present) return $"the snapshot has no {kind} device, but this machine is given one";
@@ -1005,8 +1044,18 @@ public sealed record SoundSnapshot(bool Probed, SoundState State);
 /// <summary>The virtio balloon of free page reporting in a snapshot: its transport, and the size its driver said it has.</summary>
 public sealed record BalloonSnapshot(VirtioDeviceSnapshot Transport, uint Actual);
 
+/// <summary>The transport and binary device state of the 2D graphics card.</summary>
+public sealed record GpuSnapshot(VirtioDeviceSnapshot Transport, byte[] State)
+{
+    internal const int MaxBytes = 512 * 1024 * 1024;
+}
+
 /// <summary>A kwvirtio device's transport in a snapshot: its virtio ID, the driver's status and features, and its queues.</summary>
-public sealed record VirtioDeviceSnapshot(int DeviceId, int Status, ulong Features, IReadOnlyList<VirtqueueSnapshot> Queues);
+public sealed record VirtioDeviceSnapshot(int DeviceId, int Status, ulong Features, IReadOnlyList<VirtqueueSnapshot> Queues)
+{
+    /// <summary>Used-buffer and configuration interrupts still pending in the transport.</summary>
+    public int Interrupts { get; init; }
+}
 
 /// <summary>A split virtqueue in a snapshot: its rings in the kernel's memory and the next available slot the device takes.</summary>
 public sealed record VirtqueueSnapshot(int Index, int Size, ulong Desc, ulong Avail, ulong Used, ushort LastAvail);

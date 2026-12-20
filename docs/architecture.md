@@ -746,8 +746,9 @@ which selects `CONFIG_PAGE_REPORTING`: `kernel/patches/0008-*`), over kwvirtio. 
 (`KernelOptions.FreePageReporting`, `LinuxMachineOptions.FreePageReporting`, on by default; CLI
 `--no-free-page-reporting`): it offers that feature alone and a balloon that never inflates (`num_pages` 0), and
 for each report, a chain of device-writable buffers that each name a range of free pages, it gives the physical
-memory behind the whole host pages of each range back to the operating system (`LinearMemory.Discard`: `madvise`
-with `MADV_DONTNEED` on Linux, `DiscardVirtualMemory` on Windows) and returns the chain inside the notification.
+memory behind the whole host pages of each range back to the operating system and returns the chain inside the
+notification. `LinearMemory.Discard` uses `MADV_DONTNEED` on Linux and `DiscardVirtualMemory` on Windows.
+On macOS, `VirtioBalloon` marks whole pages of guarded guest memory reclaimable with `MADV_FREE`.
 The range stays committed and accessible: what it reads is undefined until the guest writes it (zero on Linux),
 which Linux does not mind of a free page. A kernel that poisons or zeroes what it frees (`init_on_free`,
 `page_poison`) needs the content of free pages kept: its driver turns reporting off by itself, since the device does
@@ -936,7 +937,10 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   host again: kwvsock's guest CID and largest packet, kwnet's MAC (the network is attached to the restored device),
   kwshm's exports with their pages (the kernel keeps the pages held), and the mounts (below). A device is in the snapshot when it was
   configured, null inside when its driver had not started (it starts after the restore, as at boot); a restore needs
-  the same devices configured. The graphics card is refused.
+  the same devices configured. A 2D virtio-gpu saves both queues, pending interrupts, the display mode and
+  events, resource IDs and scatter/gather lists, and the active scanout rectangle. Guest memory holds the
+  backing pixels. The snapshot also saves each host scanout cache because the guest may have drawn changes
+  without transferring them yet. Virgl contexts cannot be saved.
 - **Placeholders.** A machine's disks are attached when it boots and none can be added afterwards, and a snapshot
   is bound to its disks as they were. A machine that is saved once to be resumed many times, each time with a disk
   of the resuming machine's own (the containers' templates: containers.md), boots with a
@@ -957,15 +961,15 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   identity starts with `distro`, so that the CLI finds the image a snapshot was taken with by its path. A
   `MemoryBlockDevice` can be in one only until it is written, its blocks not being saved (an overlay over a
   read-only image that nothing wrote yet). A restore with a missing data disk is refused rather than given a new one.
-- **Format.** `KernelSnapshot.WriteTo` writes version 2: `KWSNAP1\n`, a u32 header length, a JSON header (version,
+- **Format.** For machines without a graphics card, `KernelSnapshot.WriteTo` writes version 2 with `KWSNAP1\n`, a u32 header length, a JSON header (version,
   fingerprint, the memory's size, the chunk count, the tasks it had parked, the disks, the devices), the input, the
   index of each chunk that is kept (a u32 each), zeros up to the next multiple of 64 KiB, then the chunks' bytes one
-  after another. The chunks so start at a multiple of the system's page in the file. Version 1 is upstream's, with
-  each chunk's index before its bytes, and is still read (`ReadFrom`); upstream's readers refuse version 2 by its
-  number. (A snapshot is of one kernel build and one host either way: its fingerprint and `"host": "rulidot"` say
-  which.)
-- **A file's chunks stay in the file** (Linux; `KernelSnapshot.LoadAsync`, `SnapshotMemory.IsInFile`). Of a version 2
-  file the header, the input and the indices are read, and the file is kept open. A restore into a guarded memory
+  after another. A machine with a 2D graphics card uses version 3. It adds a binary section immediately after
+  the input, with its byte length in `devices.gpu.bytes`. Both formats align the start of the chunks to 64 KiB.
+  `ReadFrom` also accepts upstream's version 1, which places each chunk's index before its bytes.
+  Upstream's readers reject later versions. The fingerprint and host field identify the kernel build and host.
+- **A file's chunks stay in the file** (Linux; `KernelSnapshot.LoadAsync`, `SnapshotMemory.IsInFile`). For versions 2 and 3
+  the header, input, optional GPU state and indices are read, and the file is kept open. A restore into a guarded memory
   maps each run of chunks that are side by side from the file, private to the process (`mmap` with `MAP_PRIVATE` and
   `MAP_FIXED`: a page is read when the guest first touches it and copied when the guest first writes to it), so
   nothing of the memory is read or copied when the machine starts, and machines restored from one file share the

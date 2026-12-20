@@ -62,6 +62,64 @@ public sealed class VirtioGpuTests : IDisposable
     }
 
     [Fact]
+    public void SnapshotPreservesQueuesScatteredBackingAndUntransferredPixels()
+    {
+        _driver.Send(Command(VirtioGpu.CmdGetDisplayInfo));
+        Assert.Equal(VirtioGpu.RespOkNoData, Send(VirtioGpu.CmdResourceCreate2D, 5, FormatBgrx, 8, 4));
+        Assert.Equal(VirtioGpu.RespOkNoData, Attach(5, (Pages1, 60), (Pages2, 68)));
+        _memory.GetSpan(Pages1, 60).Fill(1);
+        _memory.GetSpan(Pages2, 68).Fill(2);
+        Assert.Equal(VirtioGpu.RespOkNoData, Send(VirtioGpu.CmdSetScanout, 1, 1, 6, 3, 0, 5));
+        var shown = Scanout();
+        _memory.GetSpan(Pages2, 68).Fill(3);
+        Assert.True(_gpu.SetDisplaySize(1024, 768, 120));
+        var transport = _host.SaveState(0);
+        var snapshot = new KernelSnapshot
+        {
+            Fingerprint = "gpu", Memory = SnapshotMemory.Copy(_memory, default, 0, out _),
+            Devices = new DeviceSnapshots { Gpu = _gpu.SaveState(transport) },
+        };
+        using var stream = new MemoryStream();
+        snapshot.WriteTo(stream);
+        stream.Position = 0;
+        var saved = KernelSnapshot.ReadFrom(stream);
+        Assert.NotNull(saved.Devices.Mismatch(false, false, default, false));
+        Assert.Null(saved.Devices.Mismatch(false, false, default, false, gpu: true));
+        var state = Assert.IsType<GpuSnapshot>(saved.Devices.Gpu);
+        Assert.Equal(transport.Queues.ToArray(), state.Transport.Queues.ToArray());
+
+        // Resume the same guest driver, with its next descriptor already advanced.
+        ((IVirtioDevice)_gpu).Reset();
+        _host.RestoreState(0, state.Transport);
+        _gpu.RestoreState(state);
+        Assert.Equal(2, _host.Interrupt(0) & 2);
+        Assert.Equal((1024, 768, 120), _gpu.DisplaySize);
+        Assert.Equal(shown, Scanout());
+        Assert.Equal(VirtioGpu.RespOkNoData, Transfer(5, 0, 0, 8, 4, 32));
+        Assert.Equal(3, Scanout()[^4]);
+        Assert.Equal(VirtioGpu.RespOkNoData, Send(VirtioGpu.CmdResourceUnref, 5, 0));
+        Assert.Null(_gpu.ScanoutSize);
+    }
+
+    [Fact]
+    public void RestoreRejectsInvalidQueueAndBackingRanges()
+    {
+        var transport = _host.SaveState(0);
+        var badQueue = transport.Queues[0] with { Desc = _memory.Size - 1 };
+        Assert.Throws<SnapshotException>(() => _host.RestoreState(0, transport with { Queues = [badQueue] }));
+
+        // Capture a valid backing in the eighth chunk, then give the device
+        // a machine that has only seven chunks.
+        Assert.Equal(VirtioGpu.RespOkNoData, U32(_gpu.Answer(Command(VirtioGpu.CmdResourceCreate2D, 1, FormatBgrx, 1, 1)), 0));
+        Assert.Equal(VirtioGpu.RespOkNoData, U32(_gpu.Answer(Command(VirtioGpu.CmdResourceAttachBacking,
+            1, 1, (uint)_memory.Size - 4, 0, 4, 0)), 0));
+        var snapshot = _gpu.SaveState(transport);
+        using var smaller = LinearMemory.Allocate(7);
+        using var device = new VirtioGpu(new VirtioGpuOptions(), () => smaller, _log.Add);
+        Assert.Throws<SnapshotException>(() => device.RestoreState(snapshot));
+    }
+
+    [Fact]
     public void TheDeviceIsAGpuWithOneScanoutAndNoCapsets()
     {
         Assert.Equal(VirtioGpu.VirtioIdGpu, _host.Init(0));

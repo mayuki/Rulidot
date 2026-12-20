@@ -142,6 +142,7 @@ await using var machine = LinuxMachine.Create(new LinuxMachineOptions
 - **`Commit` callback:** pauses at the snapshot point while your callback persists the snapshot, stopping only if `Commit` succeeds (throws `SnapshotCommitException` and resumes if it fails or times out).
 - Disks participating in snapshots implement `ISnapshotBlockDevice` (`FileBlockDevice`, or an unwritten `MemoryBlockDevice`).
 - **Template snapshots (`PlaceholderBlockDevice`):** save a booted machine with a placeholder disk and resume it repeatedly with a different disk substituted on each restore (used by `Rulidot.Containers` to start containers in ~1/3 of a boot). In-process restore returns its first command result in ~25–34 ms vs. ~105–136 ms for a fresh boot (see [Architecture](architecture.md)).
+- For a 2D graphics card, pass `Gpu = new VirtioGpuOptions()` on restore. The snapshot includes the saved display mode, resource backing and scanout caches. The GPU section is limited to 512 MiB. Virgl 3D contexts cannot be saved.
 - Restore mounts via `RestoreMounts` (`new HostMount(hostDirectory, guestPath)` or `new HostMount(managedFileSystem, guestPath)`), inspected via `machine.Mounts`.
 
 ---

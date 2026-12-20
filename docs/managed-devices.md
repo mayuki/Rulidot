@@ -798,8 +798,8 @@ Why these shapes:
 
 ## Snapshots
 
-Milestone 1 refuses `SnapshotAsync` on a machine with managed devices, as it does for the graphics card: the
-transport's state (the queues' rings and positions, the chains taken and not answered) is not in a snapshot.
+Milestone 1 refuses `SnapshotAsync` on a machine with managed devices because the snapshot omits the managed
+transport's queue positions and outstanding requests.
 
 Milestone 4 saves it: kwvirtio's state per device in `KernelSnapshot` (status, features, each queue's addresses and
 `LastAvail`) and the transport's (the nodes: id, name, minor; the event buffers it holds; the requests in flight,

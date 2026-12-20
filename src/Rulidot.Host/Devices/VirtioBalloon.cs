@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Devices;
@@ -33,7 +34,7 @@ public readonly record struct FreePageReportingStatistics(long Reports, long Rep
 /// page's content.
 /// </para>
 /// </remarks>
-internal sealed class VirtioBalloon(Func<LinearMemory> memory) : IVirtioDevice
+internal sealed partial class VirtioBalloon(Func<LinearMemory> memory) : IVirtioDevice
 {
     /// <summary>VIRTIO_ID_BALLOON.</summary>
     public const int Id = 5;
@@ -94,6 +95,22 @@ internal sealed class VirtioBalloon(Func<LinearMemory> memory) : IVirtioDevice
         }
     }
 
+    // Keep the runtime compatible with the prebuilt kernel. Its Discard
+    // implements Linux and Windows only. Darwin can reclaim private pages
+    // lazily, until the next write. Virtqueue.Pop has checked the range.
+    [LibraryImport("libc")]
+    private static partial int madvise(nint address, nuint length, int advice);
+
+    private static unsafe long DiscardDarwin(LinearMemory memory, VirtqBuffer buffer)
+    {
+        const int madvFree = 5;
+        ulong page = (ulong)Environment.SystemPageSize;
+        ulong start = (buffer.Address + page - 1) & ~(page - 1);
+        ulong end = (buffer.Address + buffer.Length) & ~(page - 1);
+        if (end <= start) return 0;
+        return madvise((nint)(memory.Pointer + start), (nuint)(end - start), madvFree) == 0 ? (long)(end - start) : 0;
+    }
+
     private void Discard(VirtqChain chain)
     {
         var mem = memory();
@@ -101,7 +118,8 @@ internal sealed class VirtioBalloon(Func<LinearMemory> memory) : IVirtioDevice
         foreach (var b in chain.Writable)
         {
             reported += b.Length;
-            discarded += (long)mem.Discard(b.Address, b.Length);
+            discarded += OperatingSystem.IsMacOS() && mem.IsGuarded
+                ? DiscardDarwin(mem, b) : (long)mem.Discard(b.Address, b.Length);
         }
         Interlocked.Increment(ref _reports);
         Interlocked.Add(ref _reportedBytes, reported);
