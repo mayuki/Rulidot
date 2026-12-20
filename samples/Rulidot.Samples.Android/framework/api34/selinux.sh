@@ -10,7 +10,7 @@ check_domain() {
 }
 
 load_android_policy() {
-    grep -qw 'kw.root=base' /proc/cmdline && test -b /dev/wda2 || {
+    grep -qw 'kw.root=base' /proc/cmdline && test -b "$disk" || {
         echo "Android policy requires the disposable base guest" >&2
         return 1
     }

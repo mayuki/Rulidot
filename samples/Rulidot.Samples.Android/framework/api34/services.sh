@@ -1,4 +1,4 @@
-# Sourced by guest.sh only for the offline system_server probes.
+# Sourced by guest.sh for all system_server modes.
 start_properties() {
     mode=--serve
     if [ -n "$framework" ]; then mode=--framework; fi
@@ -21,59 +21,6 @@ start_properties() {
     fi
     test -z "$(/system/bin/getprop sys.system_server.start_count)"
     echo "Property service v2 OK: insert, update, denied cross-UID write"
-}
-
-prepare_graphics() {
-    # The emulator's GPU transport isn't available. Overlay only the software
-    # drivers and gralloc declaration inside the temporary mount namespace.
-    mkdir -p /software /run/android/hw
-    mount -t ext4 -o ro,loop,noload /vendor-sdk/vendor.img /software
-    cp /vendor/lib64/hw/* /run/android/hw/
-    for driver in vulkan.pastel gralloc.default android.hardware.graphics.allocator@2.0-impl \
-                  android.hardware.graphics.mapper@2.0-impl-2.1; do
-        cp "/software/lib64/hw/$driver.so" /run/android/hw/
-    done
-    cp /software/bin/hw/android.hardware.graphics.allocator@2.0-service /data/allocator
-    chmod +x /data/allocator
-    umount /software
-    manifest=/vendor/etc/vintf/manifest/android.hardware.graphics.gralloc3.ranchu.xml
-    sed -e 's/>3\.0</>2.0</g' -e '/graphics.mapper/,/IMapper/s/>2\.0</>2.1</' \
-        "$manifest" >/data/gralloc.xml
-    mount --bind /data/gralloc.xml "$manifest"
-    mount --bind /run/android/hw /vendor/lib64/hw
-}
-
-graphics_properties() {
-    sed -n '/^ro.surface_flinger[.]/p; /^ro.hardware[.]/p' /vendor/build.prop
-    cat <<PROPS
-pm.dexopt.first-boot=skip
-ro.hardware=ranchu
-ro.hardware.egl=angle
-ro.hardware.gralloc=default
-ro.hardware.vulkan=pastel
-ro.vndk.version=$vndk_version
-sys.use_memfd=true
-ro.vendor.hwcomposer.mode=noop
-ro.vendor.hwcomposer.display_finder_mode=gem5
-ro.sf.lcd_density=240
-service.sf.prime_shader_cache=0
-ro.boot.qemu.vsync=10
-ro.opengles.version=196608
-PROPS
-    if [ "${RULIDOT_LAYERS:-}" = 1 ]; then echo debug.renderengine.backend=gles; fi
-    # On the 30 Hz placeholder display the default app and compositor
-    # callbacks nearly coincide. Give a UI update a chance to reach the
-    # current composition instead of waiting another 33 ms.
-    if [ "$trace" = --live ] && [ "${2:-}" != --stock-timing ] && [ "${3:-}" != --stock-timing ]; then
-        echo ro.surface_flinger.vsync_event_phase_offset_ns=1000000
-        echo ro.surface_flinger.vsync_sf_event_phase_offset_ns=9000000
-    fi
-}
-
-# Track guest daemons for cleanup.
-start() {
-    "$@" &
-    services="$! $services"
 }
 
 start_services() {
@@ -103,21 +50,14 @@ start_services() {
     export hwmanager=$!
     start /system/bin/installd
     start /system/bin/hw/android.system.suspend-service
-    export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/vendor/lib64:/vendor/lib64/hw:/vendor/lib64/egl:/apex/com.android.vndk.current/lib64"
-    for name in power.stats power lights health vibrator; do
-        start "/vendor/bin/hw/android.hardware.$name-service.example"
-    done
+    start_base_hals /apex/com.android.vndk.current/lib64
     if [ -n "$framework" ]; then
-        # The SDK sensor plugin requires an emulator pipe. Expose zero sensors.
-        touch /data/no-sensors
-        mount --bind /data/no-sensors /vendor/etc/sensors/hals.conf
-        start /vendor/bin/hw/android.hardware.sensors-service.multihal
+        start_sensor_hal
         mkdir -p /data/misc/vold /data/misc/storaged /mnt/media_rw /mnt/secure /dev/block/vold
         start /system/bin/vold --blkid_context u:r:blkid:s0 --blkid_untrusted_context u:r:blkid_untrusted:s0 \
             --fsck_context u:r:fsck:s0 --fsck_untrusted_context u:r:fsck_untrusted:s0
         start /system/bin/storaged
-        start /data/allocator
-        start /vendor/bin/hw/android.hardware.graphics.composer3-service.ranchu
+        start_graphics_hals
         if [ "${RULIDOT_LAYERS:-}" = 1 ]; then
             cp "$bundle/layers.so" /run/android/layers.so
             chmod 755 /run/android/layers.so

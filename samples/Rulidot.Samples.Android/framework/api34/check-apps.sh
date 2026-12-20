@@ -223,12 +223,8 @@ check_boot() {
             while kill -0 "$server"; do sleep 30; done
             exit 1
         fi
-        if [ -f /dev/shm/android.adb ]; then
-            . "$bundle/adb.sh"
-            start_adb
-        fi
-        /system/bin/app_process64 -Xnorelocate $art_options /system/bin LiveDisplay "$keyboard_uid"
-        if [ -n "${adbd:-}" ]; then stop_adb; fi
+        . "$bundle/display.sh"
+        attach_display
         kill "$watcher" 2>/dev/null || true
         return
     fi

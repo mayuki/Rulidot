@@ -6,7 +6,7 @@ On Linux x64, the Android 14 ARM64 system image can run the [Canvas demo](../And
 
 ## Run
 
-Use Bash, .NET 10 SDK and a trusted Android SDK image. The tested **default** image is [arm64-v8a-34_r04.zip](https://dl.google.com/android/repository/sys-img/android/arm64-v8a-34_r04.zip), build 11228894. Obtain it under the Android SDK terms. The script uses [the pinned image layout](image.sh) to check the SHA-256 of the extracted `system.img` because it uses the positions of the linear extents in this specific super partition. Other API 34 images may have different layouts.
+Use Bash, .NET 10 SDK and a trusted Android SDK image. The tested **default** image is [arm64-v8a-34_r04.zip](https://dl.google.com/android/repository/sys-img/android/arm64-v8a-34_r04.zip), build 11228894. Obtain it under the Android SDK terms. The script uses [the pinned image layout](../images/sdk/api34/image.sh) to check the SHA-256 of the extracted `system.img` because it uses the positions of the linear extents in this specific super partition. Other API 34 images may have different layouts.
 
 From the root of this checkout, set `ANDROID_HOME` and install the image.
 
@@ -28,8 +28,8 @@ artifacts/android/waydroid/vendor.img
 artifacts/android/demo/
 ```
 
-After unpacking an older guest bundle, refresh its shell scripts from this
-checkout to pick up changes to the boot sequence. This step needs no toolchain.
+After unpacking an older guest bundle or changing any [boot module](../README.md#changing-the-android-target),
+refresh its shell scripts from this checkout. This step needs no toolchain.
 Use [`--keyboard`](#keyboard-and-clipboard) in place of `--scripts` for host IME support.
 
 ```bash
@@ -41,7 +41,7 @@ samples/Rulidot.Samples.Android/run.sh --api34 --live-test
 The [Android kernel](../../../kernel/android/) and its matching saved CPU are in the checkout.
 No Linux build is needed. Leave `RULIDOT_KERNEL` unset to use this verified pair. You only need
 the guest files in `artifacts/android/demo`. Extract them from the matching test bundle or build
-them using JDK 17 or 21 and Zig 0.13.0. For the offline modes use a Linux JDK with JNI headers.
+them using JDK 17 or 21 and Zig 0.13.0. For offline modes use a Linux or macOS JDK with JNI headers.
 Set `JNI_INCLUDE_DIR` to its `include` directory if it is outside `JAVA_HOME`.
 The sample targets API 23 at compile time so the same DEX works on both images.
 The keyboard APK build also uses `keytool` and `zip`.
@@ -159,14 +159,14 @@ is needed in the guest.
   Rendered windows are saved under
   `artifacts/android/screenshots/live-test.XXXXXX/`.
 
-[LiveDisplay.java](../LiveDisplay.java) runs under Android's app_process. A non-secure SurfaceControl
+[LiveDisplay.java](../common/LiveDisplay.java) runs under Android's app_process. A non-secure SurfaceControl
 virtual display mirrors the default layer stack into an ImageReader. It copies the latest RGBA
 image to a single file in guest tmpfs, handling row padding. The [host](../AndroidSession.cs)
 pins that file with kwshm. A message on stdout tells Avalonia to copy the frame, then
 the host sends a credit on stdin so the guest can reuse the frame. This avoids launching
 screencap or encoding PNGs in the display loop. Touch, wheel and hardware key
 events go through InputManagerGlobal.
-The [platform adapter](DisplayPlatform.java) uses private APIs of this exact SDK build. The Canvas demo still uses Wayland.
+The [platform adapter](../framework/api34/DisplayPlatform.java) uses private APIs of this exact SDK build. The Canvas demo still uses Wayland.
 
 The boot probes and live mode enable Android's USB host service with the SDK example
 USB HAL and an empty bus. No host device is connected. This allows Settings to query
@@ -220,7 +220,7 @@ adb disconnect "$device"
   Set `RULIDOT_ANDROID_ADB_KEY` to select another public key used by your ADB
   server. The private key stays on the host. Android runs the shell as UID 2000.
   Only use trusted apps and test data in this permissive SELinux guest.
-* [adb-init.c](adb-init.c) supplies the Android init sockets for `adbd` and
+* [adb-init.c](../framework/api34/adb-init.c) supplies the Android init sockets for `adbd` and
   `logd`. The boot checks read startup events from `logd` while `adb logcat`
   can access the Android log buffers. For transfers use `/data/local/tmp`
   or `/sdcard`. The latter maps to a shell-only directory under `/data/local`
@@ -444,7 +444,7 @@ keeping a suspended session intact.
 
 This experimental mode targets only the pinned API 34 arm64 image and its
 720 × 1280 non-secure mirror. SurfaceFlinger uses its GLES render engine
-with [a small interposer](layers.c). It recognizes an unscaled opaque app
+with [a small interposer](../framework/api34/layers.c). It recognizes an unscaled opaque app
 surface and, when present, a full-size premultiplied UI layer over it.
 It copies readable, unprotected buffers in order. Remaining draws still run
 in the guest over transparent black. For a status bar alone only the top
@@ -452,8 +452,8 @@ in the guest over transparent black. For a status bar alone only the top
 the guest sends a complete frame. App shaders, Vulkan and web content
 rasterization still run inside the VM.
 
-[LiveDisplay](../LiveDisplay.java) holds the matching output buffer until
-the host copies the frame and returns its credit. A single shared file
+[LiveDisplay](../common/LiveDisplay.java) holds the matching output buffer until
+the host copies the frame and returns its credit. A [single shared file](../common/display-frames.h)
 occupies about 32 MiB and includes four pairs of surface slots and one
 output plane. [AndroidFrame](../AndroidFrame.cs) validates the indices
 and row count. The host receives pixels only. [AndroidScreen](../AndroidScreen.cs)
@@ -479,7 +479,7 @@ The headless tests verify the same composition and input paths in software.
 Start with the [live desktop](#live-desktop) files. Use Zig 0.13.0 plus the
 [Counter build tools](#install-a-test-apk). The build refreshes the guest scripts, DEX and
 networking helpers and signs the [HTTPS APK](../apps/https/HTTPSActivity.java). With the prebuilt
-guest you can skip Linux JNI headers and use the checked-in kernel unchanged.
+guest you can skip JNI headers and use the checked-in kernel unchanged.
 
 On the first build, [build-ethernet.sh](build-ethernet.sh) uses curl and base64 to fetch
 the [API 34 System API stubs](https://android.googlesource.com/platform/prebuilts/sdk/+/refs/heads/android14-release/34/system/framework-connectivity.jar).
@@ -512,17 +512,17 @@ in the body. The test matches both network IDs to the system default and the PID
 the installed package. It checks Rulidot's DNS and TCP counters, clicks the retry button and
 saves `https.png` and `https-again.png` in the reported capture directory.
 
-[EthernetAgent](EthernetAgent.java) runs in a separate guest process. It reads the live
+[EthernetAgent](../framework/api34/EthernetAgent.java) runs in a separate guest process. It reads the live
 interface address and MTU and publishes the existing routes and DNS to ConnectivityService
 through the SDK's NetworkAgent. Android selects the default network and validates it.
-[OfflineNetd](OfflineNetd.java) accepts the registration calls for this single preconfigured
+[OfflineNetd](../framework/api34/OfflineNetd.java) accepts the registration calls for this single preconfigured
 link. The normal offline modes keep returning an empty interface list.
 
 The guest uses `eth0` through Rulidot’s user-mode NAT. The gateway is `10.0.2.2` and
-DNS is `10.0.2.3`. [dnsproxy](dnsproxy.c) handles bionic's `getaddrinfo` requests and
+DNS is `10.0.2.3`. [dnsproxy](../framework/api34/dnsproxy.c) handles bionic's `getaddrinfo` requests and
 the asynchronous `resnsend` queries from NetworkMonitor on `/dev/socket/dnsproxyd`.
 The prebuilt kernel lacks IPv6. When a dual-stack socket fails with `EAFNOSUPPORT`,
-the [library loaded into Zygote](ipv4.c) retries TCP and UDP socket creation with IPv4.
+the [library loaded into Zygote](../framework/api34/ipv4.c) retries TCP and UDP socket creation with IPv4.
 
 **Use trusted test code only.** Network modes enable outbound networking for the whole guest,
 which may reach services on the host's LAN. The gateway's host-loopback alias stays off.
@@ -553,7 +553,7 @@ The build stages both `ChromePublic.apk` (org.chromium.chrome) and `SystemWebVie
 boot in these two modes the guest mounts the provider from temporary storage over
 the SDK's WebView directory before PackageManager scans it. It checks the selected
 version with `dumpsys webviewupdate`. The SDK image stays read-only. The [compatibility
-library](chromium-memfd.c) sets kernel size seals on Chromium's named shared memory
+library](../framework/api34/chromium-memfd.c) sets kernel size seals on Chromium's named shared memory
 regions in the API 34 guest. The kernel and the upstream APKs remain unchanged.
 
 In `--chromium` mode the Android package installer adds the standalone browser for
@@ -566,7 +566,7 @@ to keep the profile on the 4 GiB disk. Both browser tests depend on the live sit
 In this guest, `ro.hardware.egl=angle` selects ANGLE over SwiftShader. Chromium
 tries to use Android native fences to signal when a buffer is ready, but
 `eglCreateSyncKHR` fails. The browser can then show the previous page or mix
-tiles from different scroll positions. [The launch script](check-apps.sh)
+tiles from different scroll positions. [The launch script](../framework/api34/check-apps.sh)
 sets `--disable-android-native-fence-sync-for-testing` for the standalone browser.
 This selects Chromium's [fallback for software GL](https://chromium.googlesource.com/chromium/src/+/137.0.7151.68/ui/gl/gl_switches.cc)
 and keeps it off the [SurfaceControl path that requires working fences](https://chromium.googlesource.com/chromium/src/+/HEAD/gpu/config/gpu_finch_features.cc#743).
@@ -581,7 +581,7 @@ The SDK advertises two [Codec2 stores](https://android.googlesource.com/platform
 that this VM cannot use. Goldfish requires the emulator transport and the guest
 does not load the software codec APEX. Waiting for these services during
 [codec discovery](https://chromium.googlesource.com/chromium/src/+/master/media/base/android/java/src/org/chromium/media/MediaCodecUtil.java)
-can leave a video black without an error. [The guest](offline.sh) masks just
+can leave a video black without an error. [The VINTF overlay](../vendor/vintf.sh) masks just
 those two manifest fragments in its temporary mount namespace. Chromium can
 then use its built-in decoders. Video support depends on the format. This
 sample has no audio output to the host.
@@ -697,10 +697,18 @@ sample=samples/Rulidot.Samples.Android
 RULIDOT_ANDROID_NO_BUILD=1 "$sample/run.sh" --api34 --live
 ```
 
+Check the shared memory layout, slot reuse and plane copies on macOS or Linux
+without booting a guest.
+
+```bash
+cc -std=c11 -Wall -Wextra -Werror "$sample/tests/display-frames.c" -o artifacts/android/check-frames
+artifacts/android/check-frames
+```
+
 The small property test can also run on Linux without booting a guest.
 
 ```bash
-cc -Wall -Wextra -Werror "$sample/api34/tests/properties.c" -o artifacts/android/check-properties
+cc -Wall -Wextra -Werror "$sample/framework/api34/tests/properties.c" -o artifacts/android/check-properties
 artifacts/android/check-properties
 ```
 
@@ -725,9 +733,9 @@ samples/Rulidot.Samples.Android/run.sh --api34 --settings
 
 `--system-server` and `--framework` use 2048 MiB of guest RAM. The other graphics probes use 3072 MiB. The capture probes share a fresh writable directory printed on startup, such as `artifacts/android/screenshots/settings.XXXXXX/`. Diagnostic screens show the service and package counts at capture time. They can vary with startup timing.
 
-[services.sh](services.sh) mounts the Android 13 vendor image just long enough to copy five files into guest RAM. Those supply the software Vulkan driver (SwiftShader), gralloc, the allocator and mapper. The guest overlays the matching gralloc versions in the SDK vendor manifest. Android 14 supplies ANGLE, the ranchu composer in no-op mode, SurfaceFlinger and the rest of the framework. The display is virtual. The sensor HAL has an empty plugin list because there is no emulator sensor transport.
+[graphics.sh](../vendor/graphics.sh) mounts the Android 13 vendor image just long enough to copy five files into guest RAM. Those supply the software Vulkan driver (SwiftShader), gralloc, the allocator and mapper. [vintf.sh](../vendor/vintf.sh) checks for allocator and mapper 3.0 before overlaying versions 2.0 and 2.1 respectively in guest memory. Android 14 supplies ANGLE, the ranchu composer in no-op mode, SurfaceFlinger and the rest of the framework. The display is virtual. The sensor HAL has an empty plugin list because there is no emulator sensor transport.
 
-[check-services.sh](check-services.sh) uses `dumpsys --pid`, `service list` and `cmd package` from the SDK. It checks the paths of the framework, SystemUI and Launcher3 APKs. Finding a package says nothing about whether its UI can start. [SurfaceDemo.java](SurfaceDemo.java) runs in a standalone `app_process64` and posts two Canvas buffers through the private API 34 SurfaceControl and BLASTBufferQueue interfaces. The image's own `screencap` reads the composed display. The probe checks its dimensions and a pixel from each layer before exporting it. This static diagnostic image is independent of the interactive Wayland window.
+[check-services.sh](../framework/api34/check-services.sh) uses `dumpsys --pid`, `service list` and `cmd package` from the SDK. It checks the paths of the framework, SystemUI and Launcher3 APKs. Finding a package says nothing about whether its UI can start. [SurfaceDemo.java](../framework/api34/SurfaceDemo.java) runs in a standalone `app_process64` and posts two Canvas buffers through the private API 34 SurfaceControl and BLASTBufferQueue interfaces. The image's own `screencap` reads the composed display. The probe checks its dimensions and a pixel from each layer before exporting it. This static diagnostic image is independent of the interactive Wayland window.
 
 ### Framework test
 
@@ -739,9 +747,9 @@ Startup reached `StartNetworkManagementService` and waited for `netd`. The probe
 
 `--offline` uses the same Binder kernel and launches the guest with `--no-net`. It is a short startup test. The following changes are local to the disposable guest.
 
-* [OfflineNetd.java](OfflineNetd.java) publishes two Binder endpoints, `netd` and `dnsresolver`. They accept listener registration, and `INetd.interfaceGetList` returns an empty list. They send no events and implement no routing, DNS lookups or policy changes. The transaction IDs and private interfaces are specific to this image.
-* [offline.sh](offline.sh) overlays two tethering JNI libraries in the guest. [offline.c](offline.c) keeps a small table of settings in system_server memory for the lifetime of the cached map descriptors. Traffic counters are zero. No kernel BPF program is loaded and no firewall policy is enforced. The host-only map test runs with `samples/Rulidot.Samples.Android/api34/tests/offline-map.sh` on Linux with a C compiler and the JDK.
-* The guest marks radios, Ethernet, facial recognition and fingerprint hardware as unavailable. The guest starts the SDK's mock thermal HAL, legacy audio HAL with the default primary driver, mediametrics and audioserver. Starting mediametrics before audioserver avoids repeated five-second Binder timeouts while audio policy starts. The test checks that media.metrics, AudioFlinger and audio policy are registered. It does not play sound.
+* [OfflineNetd.java](../framework/api34/OfflineNetd.java) publishes two Binder endpoints, `netd` and `dnsresolver`. They accept listener registration, and `INetd.interfaceGetList` returns an empty list. They send no events and implement no routing, DNS lookups or policy changes. The transaction IDs and private interfaces are specific to this image.
+* [offline.sh](../framework/api34/offline.sh) overlays two tethering JNI libraries in the guest. [offline.c](../framework/api34/offline.c) keeps a small table of settings in system_server memory for the lifetime of the cached map descriptors. Traffic counters are zero. No kernel BPF program is loaded and no firewall policy is enforced. The host-only map test runs with `samples/Rulidot.Samples.Android/framework/api34/tests/offline-map.sh` on Linux or macOS with a C compiler and the JDK.
+* [hardware.sh](../vendor/hardware.sh) marks radios, Ethernet, facial recognition and fingerprint hardware as unavailable. [media.sh](../vendor/media.sh) starts the SDK's mock thermal HAL and the legacy audio HAL with the default primary driver. The framework starts mediametrics and audioserver. Starting mediametrics before audioserver avoids repeated five-second Binder timeouts while audio policy starts. The test checks that media.metrics, AudioFlinger and audio policy are registered. It does not play sound.
 
 The probe verifies that system_server itself requested the interface list and registered a listener. A second process queries the SDK's ConnectivityService through Binder and requires an empty network list and no active network. The probe checks Launcher3 against a MAIN/HOME query that includes both direct-boot-aware and unaware components for user 0. This includes activities that might be unavailable until unlock. The captured screen shows the two diagnostic layers. No launcher activity is started.
 
@@ -751,9 +759,9 @@ A verified run listed 199 Binder services in total, checked the system_server PI
 
 The app probes extend the temporary offline guest. They are isolated startup checks for the pinned SDK image. Use trusted code only. The guest kernel has no SELinux enforcement. It has no safe place for credentials or sensitive data. Each test exits and discards application state.
 
-* [apps.sh](apps.sh) sets the SDK's directory labels as extended attributes in tmpfs. Zygote needs them when building its per-app mount namespaces. The script creates the primary user's data mirror, external storage and vendor paths. It bind-mounts /data/data at /data/user/0 because vold needs a directory there. The app probes let guest APK UIDs open both Binder devices, including hardware Binder for the gralloc mapper.
-* The guest starts the image's example AuthSecret service, software Gatekeeper, gatekeeperd, KeyMint and keystore2. KeyMint waits for the vendor security patch property even though the SDK ships an empty value. [zygote.c](zygote.c) uses full preloading in these modes. It connects the child's standard streams to /dev/null to avoid inherited CLI pipes that fail Zygote's descriptor checks.
-* [bootlog.c](bootlog.c) receives selected guest startup messages from the Android logging socket. [check-apps.sh](check-apps.sh) cross-checks the processes and windows using /proc, Android shell commands and Binder. The test does not start ADB.
+* [apps.sh](../framework/api34/apps.sh) sets the SDK's directory labels as extended attributes in tmpfs. Zygote needs them when building its per-app mount namespaces. The script creates the primary user's data mirror, external storage and vendor paths. It bind-mounts /data/data at /data/user/0 because vold needs a directory there. The app probes let guest APK UIDs open both Binder devices, including hardware Binder for the gralloc mapper.
+* The guest starts the image's example AuthSecret service, software Gatekeeper, gatekeeperd, KeyMint and keystore2. KeyMint waits for the vendor security patch property even though the SDK ships an empty value. [zygote.c](../framework/api34/zygote.c) uses full preloading in these modes. It connects the child's standard streams to /dev/null to avoid inherited CLI pipes that fail Zygote's descriptor checks.
+* [bootlog.c](../framework/api34/bootlog.c) receives selected guest startup messages from the Android logging socket. [check-apps.sh](../framework/api34/check-apps.sh) cross-checks the processes and windows using /proc, Android shell commands and Binder. The test does not start ADB.
 * `--settings` requests `android.settings.SETTINGS` when the permission controller starts for user 0. The probe checks the foreground activity, window draw state, Settings process and SurfaceFlinger layer. The guest's `screencap` saves the actual display as `settings.png`. The verification process checks that the image is 720 by 1280 and has contrast. It creates no diagnostic layers in this mode. This test uses a hardware timeout multiplier of 4 and legacy window transitions to accommodate the single emulated CPU.
 * `--apps` waits for entry into phase 600. It verifies the SystemUI wallpaper and PermissionController services and the SystemUI drag target in both WindowManager and SurfaceFlinger. The drag target is normally hidden. The test also checks the PID of each APK again after capturing the two diagnostic layers in `surfaceflinger.png`. One run returned 219 Binder services and 169 packages.
 
@@ -782,9 +790,9 @@ The image above is a screencap from an offline diagnostic run. During startup th
 
 * The [single-CPU Binder kernel](../../../kernel/patches/android/) supplies separate `/dev/binder` and `/dev/hwbinder` devices. Android 14 opens the latter even at `app_process64` shutdown. The Java RPC uses /dev/binder and the sender label test uses /dev/hwbinder.
 * The [CPU patch](tbi.patch) implements AArch64 Top Byte Ignore for user data accesses. The software CPU keeps tagged addresses in its TLB and walks untagged pages. The patch also updates fault addresses, cross-page accesses, invalidation and address-space history. On Apple silicon it sets TBI0 and TBID0 for user data and removes the tag from data fault addresses before looking up shadow mappings or reporting a Linux fault. It provides no MTE or tagged syscall ABI. [kernel.sh](kernel.sh) works on a copy and embeds the CPU in the experimental saved kernel assembly. The host uses a separate build with `RulidotKernelCpuBeside=false` so the regular CPU cannot replace it. Re-run that script when the Binder kernel or runtime changes.
-* [guest.sh](guest.sh) mounts the four logical partitions read-only, extracts selected APEX payloads in guest tmpfs, configures linker namespaces and runs Android's `derive_classpath`. The Zygote tests also mount the adbd APEX for its client library. Only live sessions with [`--adb`](#android-debug-bridge) start the daemon.
-* [properties.c](properties.c) builds a short-value bionic property area. The system_server probes run a single writer on the v2 property socket. It checks the peer UID and a per-UID key list, publishes serial changes and wakes readers. All properties live in guest memory. In framework mode, the writer can start the two fixed binaries `idmap2d` and `artd` on specific requests from the system and root UIDs respectively. For vold, requests from UID 0 to relabel a fixed list of user 0 directories run the SDK restorecon recursively before publishing the completed path. Other init control requests are rejected. Warnings for boot animation and unavailable services are expected. Other probes use a static property area. [zygote.c](zygote.c) supplies the inherited sockets, verifies the ABI and PID and keeps Zygote alive for the service checks.
-* In the single-use base VM, [selinux.sh](selinux.sh) verifies the pinned vendor policy and its platform mapping digest, mounts selinuxfs and loads the SDK's precompiled policy. The service-launch shell enters the init domain. The SDK executable labels and policy select the domains of Zygote, both service managers and keystore2. Zygote makes the transition to system_server. The probes check these domains in /proc. The kernel runs in permissive mode. Denials are logged, with no SELinux enforcement. Only run the trusted SDK image in this guest.
-* In `--binder`, [binder-context.c](binder-context.c) uses the otherwise idle /dev/hwbinder. It requests a sender context with BINDER_SET_CONTEXT_MGR_EXT, sends a one-way call from a separate process in the shell domain and checks the returned BR_TRANSACTION_SEC_CTX before the Java RPC test.
-* The Wayland Canvas demo shares a Debian kernel with other guest processes. It does not load an Android policy. Only this demo uses [manager.c](manager.c) for placeholder labels and legacy Binder manager registration.
+* [guest.sh](../common/guest.sh) sequences the boot. The [SDK image script](../images/sdk/api34/image.sh) mounts four logical partitions read-only. [runtime.sh](../framework/api34/runtime.sh) extracts APEX payloads in guest tmpfs, configures linker namespaces and runs Android's `derive_classpath`. The Zygote tests also mount the adbd APEX for its client library. Only live sessions with [`--adb`](#android-debug-bridge) start the daemon.
+* [properties.c](../framework/api34/properties.c) builds a short-value bionic property area. The system_server probes run a single writer on the v2 property socket. It checks the peer UID and a per-UID key list, publishes serial changes and wakes readers. All properties live in guest memory. In framework mode, the writer can start the two fixed binaries `idmap2d` and `artd` on specific requests from the system and root UIDs respectively. For vold, requests from UID 0 to relabel a fixed list of user 0 directories run the SDK restorecon recursively before publishing the completed path. Other init control requests are rejected. Warnings for boot animation and unavailable services are expected. Other probes use a static property area. [zygote.c](../framework/api34/zygote.c) supplies the inherited sockets, verifies the ABI and PID and keeps Zygote alive for the service checks.
+* In the single-use base VM, [selinux.sh](../framework/api34/selinux.sh) verifies the pinned vendor policy and its platform mapping digest, mounts selinuxfs and loads the SDK's precompiled policy. The service-launch shell enters the init domain. The SDK executable labels and policy select the domains of Zygote, both service managers and keystore2. Zygote makes the transition to system_server. The probes check these domains in /proc. The kernel runs in permissive mode. Denials are logged, with no SELinux enforcement. Only run the trusted SDK image in this guest.
+* In `--binder`, [binder-context.c](../framework/api34/binder-context.c) uses the otherwise idle /dev/hwbinder. It requests a sender context with BINDER_SET_CONTEXT_MGR_EXT, sends a one-way call from a separate process in the shell domain and checks the returned BR_TRANSACTION_SEC_CTX before the Java RPC test.
+* The Wayland Canvas demo shares a Debian kernel with other guest processes. It does not load an Android policy. Only this demo uses [manager.c](../framework/api34/manager.c) for placeholder labels and legacy Binder manager registration.
 * The desktop launches the program directly, initializes Android's preinstalled font map and passes its software bitmap to the [Wayland client](../Wayland.java). The window uses the Debian relay and Avalonia compositor. It is independent of the Zygote probes.

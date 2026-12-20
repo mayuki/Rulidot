@@ -17,7 +17,7 @@ if [[ ! -f $stubs ]]; then
 fi
 echo "$sha256  $stubs" | sha256sum -c -
 java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -source 8 -target 8 -Xlint:-options \
-    -bootclasspath "$stubs:$platform" -d "$temp" EthernetAgent.java
+    -bootclasspath "$stubs:$platform" -d "$temp" "../framework/api$android_api/EthernetAgent.java"
 "$ANDROID_HOME/build-tools/${BUILD_TOOLS:-30.0.3}/d8" --min-api "$android_api" --lib "$platform" \
     --output "$temp" "$temp/EthernetAgent.class"
 cp "$temp/classes.dex" "$out/demo/api$android_api/ethernet.dex"

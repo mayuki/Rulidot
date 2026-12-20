@@ -1,3 +1,12 @@
+adb_properties() {
+    # Only the VM transport, no guest TCP or USB debugging. Keep key
+    # authentication and the SDK's normal drop to the shell UID.
+    echo ro.adb.secure=1
+    echo service.adb.listen_addrs=vsock:5555
+    echo ro.logd.kernel=false
+    echo ro.logd.auditd=false
+}
+
 # Sourced by the attached display process, including after a resume.
 start_adb() {
     test "$(/system/bin/getprop ro.secure)" = 1
@@ -10,7 +19,7 @@ start_adb() {
     chmod 0771 /data/local/tmp
     (
         unset LD_PRELOAD CLASSPATH
-        export PATH=/system/bin:/system/xbin:/vendor/bin:/apex/com.android.art/bin
+        export PATH=/system/bin:/system/xbin:/vendor/bin:$ANDROID_ART_ROOT/bin
         export EXTERNAL_STORAGE=/sdcard
         exec /run/android/adb/adb-init adbd
     ) </dev/null >/run/android/adb/adbd.log 2>&1 &

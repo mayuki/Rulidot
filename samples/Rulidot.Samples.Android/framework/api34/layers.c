@@ -3,13 +3,8 @@
 // all other draws, including the status bar, effects and transitions.
 #define _GNU_SOURCE
 #include <dlfcn.h>
-#include <fcntl.h>
 #include <pthread.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <string.h>
-#include <sys/mman.h>
-#include <unistd.h>
+#include "display-frames.h"
 
 // NDK ABI. As in ipv4.c, imports resolve against the pinned image.
 typedef struct {
@@ -36,7 +31,6 @@ extern void glGetUniformfv(unsigned, int, float *);
 extern void glGetProgramiv(unsigned, unsigned, int *);
 extern void glGetFramebufferAttachmentParameteriv(unsigned, unsigned, unsigned, int *);
 
-enum { WIDTH = 720, HEIGHT = 1280, BYTES = WIDTH * HEIGHT * 4, SLOTS = 4 };
 enum { EGL_NATIVE_BUFFER_ANDROID = 0x3140, GL_TEXTURE_2D = 0xde1, GL_TEXTURE_EXTERNAL_OES = 0x8d65,
        GL_TRIANGLE_FAN = 6, GL_COLOR_BUFFER_BIT = 0x4000, GL_BLEND = 0xbe2, GL_SCISSOR_TEST = 0xc11,
        GL_FRAMEBUFFER = 0x8d40, GL_COLOR_ATTACHMENT0 = 0x8ce0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME = 0x8cd1 };
@@ -64,43 +58,12 @@ enum {
 };
 enum { RGBA = 1, RGBX = 2, PROTECTED = 0x4000, LIVE_DISPLAY = 0x10000000 };
 
-// Each slot belongs to one ImageReader buffer until that reader closes.
-// Android's buffer queue prevents reuse until LiveDisplay receives NEXT.
-// Offset zero is reserved for the normal image or transparent overlay.
-struct slot { uint64_t id; int32_t split, rows; };
-struct frames {
-    uint8_t image[BYTES], base[SLOTS][BYTES], ui[SLOTS][BYTES];
-    struct slot slots[SLOTS];
-};
-
-_Static_assert(sizeof(struct slot) == 16 && sizeof(struct frames) == (2 * SLOTS + 1) * BYTES + SLOTS * 16,
-               "Layout must match LiveDisplay and AndroidFrame");
-static struct frames *frames;
-
 static struct slot *destination(void *buffer, const Description *desc)
 {
     uint64_t id;
     if (desc->usage != (LIVE_DISPLAY | 0x303) || desc->width != WIDTH || desc->height != HEIGHT ||
-        desc->format != RGBA || AHardwareBuffer_getId(buffer, &id) || !id) return NULL;
-    if (!frames) {
-        int fd = open("/dev/shm/android.rgba", O_RDWR | O_CLOEXEC);
-        if (fd < 0) return NULL;
-        void *ptr = MAP_FAILED;
-        if (lseek(fd, 0, SEEK_END) == sizeof(*frames))
-            ptr = mmap(NULL, sizeof(*frames), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        close(fd);
-        if (ptr == MAP_FAILED) return NULL;
-        frames = ptr;
-    }
-    for (int i = 0; i < SLOTS; ++i) {
-        struct slot *slot = &frames->slots[i];
-        if (!slot->id || slot->id == id) {
-            slot->split = 0;
-            slot->id = id;
-            return slot;
-        }
-    }
-    return NULL;
+        desc->format != RGBA || AHardwareBuffer_getId(buffer, &id)) return NULL;
+    return frame_slot(id);
 }
 
 // Image creation also occurs on the cache worker. Retain a source under
@@ -281,12 +244,7 @@ static bool transfer(bool ui)
     }
     void *data = NULL;
     if (AHardwareBuffer_lock(source, 3, -1, NULL, &data)) return false;
-    int index = output - frames->slots;
-    uint8_t *dest = ui ? frames->ui[index] : frames->base[index];
-    // A browser SurfaceView may start immediately below the status bar.
-    size_t offset = top * WIDTH * 4;
-    if (offset) memset(dest, 0, offset);
-    memcpy(dest + offset, data, BYTES - offset);
+    copy_plane(output, ui, top, data);
     if (AHardwareBuffer_unlock(source, NULL)) return false;
     output->rows = 0;
     output->split = ui ? 2 : 1;

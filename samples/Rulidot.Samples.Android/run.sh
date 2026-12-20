@@ -27,7 +27,9 @@ if [[ -n $legacy ]]; then
     guest=/demo/guest.sh
     required=("$out/demo"/{bridge.so,guest.sh})
 else
-    . "$sample/$target/image.sh"
+    . "$sample/bundle.sh"
+    . "$image_dir/image.sh"
+    . "$sample/vendor/graphics.sh"
     api=$android_api
     guest=/demo/$target/guest.sh
     unset RULIDOT_ANDROID_COUNTER RULIDOT_ANDROID_NETWORK RULIDOT_ANDROID_HTTPS RULIDOT_ANDROID_WEBVIEW RULIDOT_ANDROID_CHROMIUM
@@ -46,14 +48,16 @@ else
             export RULIDOT_HYPERVISOR="${RULIDOT_HYPERVISOR:-auto}"
         fi
     fi
-    # Old handoff bundles are self-contained. Once refreshed, refuse to
-    # combine a stale staged image layout with different host checks.
-    if [[ -f "$bundle/target.properties" || -f "$bundle/image.sh" ]] && {
-        ! cmp -s "$sample/target.properties" "$bundle/target.properties" ||
-        ! cmp -s "$sample/$target/image.sh" "$bundle/image.sh"
-    }; then
-        echo "Guest target changed. Run $sample/build.sh --scripts." >&2
-        exit 1
+    # The original handoff predates the split and has a self-contained guest.
+    # After the first refresh keep every sourced module in sync, including
+    # the ones used only on resume. Never source guest artifacts on the host.
+    if [[ -f "$bundle/target.properties" || -f "$bundle/image.sh" || -f "$bundle/runtime.sh" ]]; then
+        for src in "${guest_sources[@]}"; do
+            if ! cmp -s "$src" "$bundle/${src##*/}"; then
+                echo "Guest target changed ($src). Run $sample/build.sh --scripts." >&2
+                exit 1
+            fi
+        done
     fi
     required=("$RULIDOT_KERNEL" "${RULIDOT_KERNEL%.wasm}.cil.dll" "$bundle"/{properties,guest.sh})
     if [[ ${1:-} == --live || ${1:-} == --live-test ]]; then
@@ -177,8 +181,7 @@ for file in "$RULIDOT_ANDROID_IMAGE_DIR/system.img" "$out/demo/classes.dex" "${r
 done
 
 if [[ -z $legacy ]]; then
-    actual=$(sha256sum "$RULIDOT_ANDROID_IMAGE_DIR/system.img")
-    [[ ${actual%% *} == "$system_sha256" ]] || { echo "Expected the $system_archive system image" >&2; exit 1; }
+    verify_system_image "$RULIDOT_ANDROID_IMAGE_DIR/system.img"
 fi
 
 # The Android saved assembly contains the matching CPU. The normal build
@@ -217,8 +220,7 @@ case "${1:-}" in
         if [[ $1 == --system-server || $1 == --framework ]]; then memory=2048; fi
         if [[ -n $framework ]]; then
             if [[ -n $offline ]]; then memory=3072; fi
-            actual=$(sha256sum "$vendor/vendor.img")
-            [[ ${actual%% *} == "$vendor_sha256" ]] || { echo "Expected $vendor_description vendor.img" >&2; exit 1; }
+            verify_graphics_image "$vendor/vendor.img"
             if [[ $1 == --live ]]; then
                 launch samples/Rulidot.Samples.Android
             fi

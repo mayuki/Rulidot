@@ -63,26 +63,41 @@ to use the current image instead.
   two assignments. Keep them as plain, unquoted values. The API determines
   the source directory, staged guest paths and host build output. The release
   determines the window label and user disk name.
-* [image.sh](api34/image.sh) pairs the system and vendor digests with the
-  partition layout, build ID, SELinux policy digest, VNDK and APEX list.
-  Update these together for a new SDK image. The [guest boot code](api34/guest.sh),
-  service probes, HAL setup, Binder and JNI helpers live beside it.
-* [LiveDisplay](LiveDisplay.java) handles frame credits, shared memory and input
-  commands. [DisplayPlatform](api34/DisplayPlatform.java) supplies the private
-  display, buffer, input, power and font calls. Recheck [layers.c](api34/layers.c)
-  against the exact SurfaceFlinger build before enabling host composition.
+* [images/sdk/api34/](images/sdk/api34/image.sh) verifies the SDK disk, mounts
+  its logical partitions and handles image-specific defaults, SdkSetup and
+  the WebView provider. Review the build ID, extents and policy digest together.
+* [framework/api34/](framework/api34/) owns [APEX and ART](framework/api34/runtime.sh),
+  [Zygote](framework/api34/zygote.sh), system services, JNI and private Android APIs.
+  [DisplayPlatform](framework/api34/DisplayPlatform.java) adapts the display and
+  input methods. Recheck [layers.c](framework/api34/layers.c) against the exact
+  SurfaceFlinger build before enabling host composition.
+* [vendor/](vendor/) configures the HALs and [VINTF overlays](vendor/vintf.sh)
+  for the virtual device. [graphics.sh](vendor/graphics.sh) pins the external
+  driver image. Verify the available HAL binaries, versions and VNDK against
+  the system image on upgrades. This setup still needs the SDK vendor partition.
+* [common/guest.sh](common/guest.sh) selects the boot stages and owns the guest
+  processes. [LiveDisplay](common/LiveDisplay.java) handles frame credits and
+  input commands. The [shared memory layout](common/display-frames.h),
+  [display attachment](common/display.sh) and [ADB session](common/adb.sh)
+  are shared across cold boots and resumes.
 * The [apps](apps/) use public SDKs. Their manifest targets and the API 23
   compilation baseline are independent of the OS image. The privileged
   [Ethernet helper](api34/build-ethernet.sh) needs matching System API stubs.
 
-For an OS upgrade, prepare the matching `api<level>/` implementation and update
-the target together. Rebuild the guest and host, including the shared DEX.
+[bundle.sh](bundle.sh) lists the scripts staged in `/demo/api<level>/`.
+Keep their filenames unique. After editing any module, run `build.sh --scripts`
+to refresh the bundle. The launcher checks the staged copies before booting.
+
+For an OS upgrade, update the image, framework, vendor configuration and target
+together. Rebuild the guest and host, including the shared DEX.
 Use a fresh disk and start with Binder, framework and live tests. Check
 `--live-test --adb --gpu --snapshot` on a disposable disk before using
 persistence. Never reuse a memory snapshot across OS builds.
 
 Run `bash samples/Rulidot.Samples.Android/tests/launcher.sh` to check command
-routing, output paths and image rejection with a synthetic target and no VM.
+routing, script packaging, output paths and image rejection with a synthetic
+target and no VM. Run `sh samples/Rulidot.Samples.Android/tests/vintf.sh` to
+check the allocator and mapper version changes on a small manifest.
 
 ## Canvas demo
 

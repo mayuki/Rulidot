@@ -98,22 +98,16 @@ start_apps_support() {
     # Let the bounded app test inspect the live APKs at phase 600.
     # Starting GNSS lets LocationManager proceed to the home intent.
     if [ -n "$trace" ]; then
-        # SDK setup assumes a Wi-Fi service, which the offline guest lacks.
-        # Exclude this one emulator package from the temporary scan so the
-        # regular HOME resolution can select Launcher3 after user unlock.
-        mkdir /run/android/no-sdksetup
-        mount --bind /run/android/no-sdksetup /system_ext/priv-app/SdkSetup
+        skip_image_setup
         start /data/zygote --lmkd
         export lmkd=$!
-        start /vendor/bin/hw/android.hardware.gnss-service.ranchu
-        start /vendor/bin/hw/android.hardware.usb-service.example
+        start_boot_hals
     fi
     chown 1017:1017 /data/misc/keystore
-    start /vendor/bin/hw/android.hardware.security.keymint-service
+    start_keymint_hal
     start /system/bin/keystore2 /data/misc/keystore
     export keystore=$!
     echo "Started keystore2 PID=$keystore"
-    start /vendor/bin/hw/android.hardware.authsecret-service.example
-    start /vendor/bin/hw/android.hardware.gatekeeper@1.0-service.software
+    start_auth_hals
     start /system/bin/gatekeeperd /data/misc/gatekeeper
 }
