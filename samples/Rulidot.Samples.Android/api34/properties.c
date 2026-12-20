@@ -133,11 +133,14 @@ static int permitted(uid_t uid, const char *key)
         "service.bootanim.exit",  // WindowManager enables the display after the boot animation.
         "sys.boot_completed", "dev.bootcomplete", "sys.user.0.ce_available", "sys.system_server.start_count", "sys.system_server.start_elapsed",
         "sys.system_server.start_uptime", "sys.system_server.crash_java",
+        // StorageManagerService publishes this after querying the HEVC codecs.
+        "sys.fuse.transcode_enabled",
         "sys.sysctl.extra_free_kbytes", "sys.rescue_boot_count", "sys.rescue_boot_start", "persist.sys.dalvik.vm.lib.2",
         "persist.sys.theme", "persist.sys.timezone", "persist.sys.locale", "persist.sys.language",
         "persist.sys.country", "persist.sys.localevar", "debug.tracing.battery_status", "debug.tracing.device_state",
         "debug.tracing.battery_stats.charging", "debug.tracing.plug_type",
         "debug.tracing.battery_stats.running", "debug.tracing.battery_stats.plugged",
+        "debug.tracing.battery_stats.audio",
         "sys.retaildemo.enabled", "persist.sys.device_provisioned", "ro.organization_owned",
         "debug.tracing.battery_stats.wake_lock", "debug.tracing.battery_stats.brightness",
         "debug.tracing.battery_stats.screen", "debug.tracing.screen_brightness", "debug.tracing.screen_state",

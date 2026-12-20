@@ -342,9 +342,32 @@ tiles from different scroll positions. [The launch script](check-apps.sh)
 sets `--disable-android-native-fence-sync-for-testing` for the standalone browser.
 This selects Chromium's [fallback for software GL](https://chromium.googlesource.com/chromium/src/+/137.0.7151.68/ui/gl/gl_switches.cc)
 and keeps it off the [SurfaceControl path that requires working fences](https://chromium.googlesource.com/chromium/src/+/HEAD/gpu/config/gpu_finch_features.cc#743).
-The host's Metal presentation and the WebView APK are unchanged. For an
-existing browser bundle, run `"$sample/build.sh" --scripts` and restart the
-VM. The full `--chromium` build also refreshes the diagnostic log filter.
+The host's Metal presentation and the WebView APK are unchanged.
+
+When updating an existing guest, run `"$sample/build.sh" --chromium` (or
+`--webview` for the WebView demo alone) and restart the VM. The property
+service binary must be updated along with the scripts.
+
+Both browser modes start the SDK's media player, extractor and ClearKey service.
+The SDK advertises two [Codec2 stores](https://android.googlesource.com/platform/frameworks/av/+/aa71b5c2c1/media/codec2/hal/client/client.cpp)
+that this VM cannot use. Goldfish requires the emulator transport and the guest
+does not load the software codec APEX. Waiting for these services during
+[codec discovery](https://chromium.googlesource.com/chromium/src/+/master/media/base/android/java/src/org/chromium/media/MediaCodecUtil.java)
+can leave a video black without an error. [The guest](offline.sh) masks just
+those two manifest fragments in its temporary mount namespace. Chromium can
+then use its built-in decoders. Video support depends on the format. This
+sample has no audio output to the host.
+
+Before launching either app, the guest checks the player and extractor
+Binder services and verifies that system_server finished the codec query
+and published `sys.fuse.transcode_enabled=false`. The property service also
+lets the system UID update `debug.tracing.battery_stats.audio` when playback
+starts or stops. Rejecting that write terminates system_server.
+
+To check playback manually, open [Big Buck Bunny](https://www.youtube.com/watch?v=aqz-KE-bpKQ)
+in Chromium. Tap the video to unmute it, pause and resume, then check that
+the picture advances while scrolling the recommendations. Press Escape to
+return to the previous page.
 
 The Chromium test types Latin and Japanese text into the address bar and
 checks the edited selection using Avalonia Headless's in-memory clipboard.

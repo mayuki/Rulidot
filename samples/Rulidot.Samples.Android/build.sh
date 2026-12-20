@@ -35,6 +35,7 @@ case "${1:-}" in
         build_library api34/ipv4
         build_helpers bootlog dnsproxy
         if [[ $1 == --https ]]; then exec bash api34/build-apk.sh https; fi
+        build_helpers properties
         build_library api34/chromium-memfd
         bash api34/chromium.sh "$1"
         exec bash api34/build-apk.sh webview ;;

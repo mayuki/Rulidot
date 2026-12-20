@@ -25,6 +25,18 @@ prepare_offline() {
     # The ranchu implementation normally expects the emulator transport.
     cp /data/hw/android.hardware.audio.legacy@7.1-impl.ranchu.so /data/hw/android.hardware.audio@7.1-impl.ranchu.so
 
+    if [ -n "$webview" ]; then
+        # MediaCodecList waits indefinitely for every declared Codec2 store.
+        # There is no Goldfish transport, and this guest does not mount the
+        # media.swcodec APEX. Leave Chromium's built-in decoders available.
+        echo '<manifest version="1.0" type="device"/>' > /data/no-goldfish-codecs.xml
+        mount --bind /data/no-goldfish-codecs.xml \
+            /vendor/etc/vintf/manifest/android.hardware.media.c2@1.0-service-goldfish.xml
+        echo '<manifest version="1.0" type="framework"/>' > /data/no-software-codecs.xml
+        mount --bind /data/no-software-codecs.xml \
+            /system/etc/vintf/manifest/manifest_media_c2_software.xml
+    fi
+
     mkdir -p /data/misc/apexdata/com.android.tethering/netstats /data/misc/netstats /data/misc/net
     chown -R 1000:1000 /data/misc/apexdata/com.android.tethering /data/misc/netstats /data/misc/net
     # Android 14 loads these JNI libraries through the tethering APEX.
@@ -44,6 +56,12 @@ start_offline() {
     # service each Binder lookup blocks for five seconds, even offline.
     start env LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/apex/com.android.media/lib64" /system/bin/mediametrics
     start env LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/apex/com.android.media/lib64" /system/bin/audioserver
+    if [ -n "$webview" ]; then
+        # Resolve media capability queries before starting the browser.
+        start /vendor/bin/hw/android.hardware.drm-service-lazy.clearkey
+        start env LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/apex/com.android.media/lib64" /system/bin/mediaserver
+        start env LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/apex/com.android.media/lib64" /system/bin/mediaextractor
+    fi
     net_classpath="$CLASSPATH:$SYSTEMSERVERCLASSPATH:/apex/com.android.tethering/javalib/service-connectivity.jar"
     CLASSPATH="$net_classpath" /system/bin/app_process64 -Xnorelocate $art_options \
         /system/bin OfflineNetd >/data/netd.log 2>&1 &

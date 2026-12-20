@@ -8,7 +8,8 @@
 int main(void)
 {
     const char *keys[] = { "sys.boot_completed", "sys.user.0.ce_available", "debug.tracing.screen_state",
-                           "persist.sys.device_provisioned", "ro.organization_owned" };
+                           "persist.sys.device_provisioned", "ro.organization_owned", "sys.fuse.transcode_enabled",
+                           "debug.tracing.battery_stats.audio" };
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         assert(permitted(1000, keys[i]));
         assert(!permitted(0, keys[i]));
@@ -16,6 +17,8 @@ int main(void)
     }
     assert(!permitted(1000, "ro.organization_owned.extra"));
     assert(!permitted(1000, "persist.sys.device_provisioned.extra"));
+    assert(!permitted(1000, "sys.fuse.transcode_enabled.extra"));
+    assert(!permitted(1000, "debug.tracing.battery_stats.audio.extra"));
     assert(!permitted(1000, "ro.boot.verifiedbootstate"));
     assert(permitted(1000, "cache_key.system_server.accounts_data"));
     assert(!permitted(1000, "cache_key.system_server."));
