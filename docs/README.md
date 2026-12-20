@@ -20,6 +20,7 @@ Deep-dive technical notes, design rationale, and performance studies:
 |---|---|
 | [Architecture & Design Decisions](architecture.md) | Wasm-to-CIL compiler, task switching, host devices, SMP, snapshots, Wayland desktop, and overall runtime design |
 | [Guest CPU Engine](guest-cpu-engine.md) | The AArch64-to-x64/ARM64/CIL translation engine (`kernel/cpu`), interpreter, benchmarks, and macOS/Windows notes |
+| [Guest Interpreter Performance](interpreter-performance.md) | Decoded dispatch and code pages, allocation measurements, JIT and Native AOT workloads, and database benchmarks |
 | [Containers: Research & Design](containers.md) | Micro-VM-per-container architecture, shared erofs layers, guest agent, networking, and Docker Engine API design |
 | [Host Commands](host-commands.md) | Exposing C# methods as guest executables via `kwcmd` over vsock |
 | [Managed File Systems](managed-file-systems.md) | Serving Plan 9-style C# file trees to the guest over 9P2000.L |
