@@ -4,8 +4,10 @@ using Avalonia;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
+using Avalonia.Input.Raw;
 using Avalonia.Input.TextInput;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
 using Rulidot.Samples.Android;
 
 namespace Rulidot.Desktop.Avalonia.Test;
@@ -32,7 +34,8 @@ public class AndroidLiveTests
         Assert.SkipUnless(!string.IsNullOrEmpty(dir), "Run samples/Rulidot.Samples.Android/run.sh --api34 --live-test");
         bool persistent = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DATA"));
         await RunSession(dir, persistent, restoring: false);
-        if (persistent && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1")
+        if (persistent && (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1" ||
+            Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DROP_TEST") == "1"))
             await RunSession(dir, persistent, restoring: true);
     }
 
@@ -122,7 +125,17 @@ public class AndroidLiveTests
                 }
                 window.MouseUp(At(360, 240), MouseButton.Left);
             }
-            async Task OpenDrawer(string name)
+            async Task Drop(string path)
+            {
+                using var file = await window.StorageProvider.TryGetFileFromPathAsync(path);
+                Assert.NotNull(file);
+                using var transfer = new DataTransfer();
+                transfer.Add(DataTransferItem.CreateFile(file));
+                foreach (var type in new[] { RawDragEventType.DragEnter, RawDragEventType.DragOver, RawDragEventType.Drop })
+                    window.DragDrop(At(360, 640), type, transfer, DragDropEffects.Copy, RawInputModifiers.None);
+                Desk.Pump();
+            }
+            async Task OpenDrawer(string name, Func<bool>? opened = null)
             {
                 for (int attempt = 0; attempt < 2; attempt++)
                 {
@@ -137,7 +150,7 @@ public class AndroidLiveTests
                         Capture("workspace-returned");
                         continue;
                     }
-                    await Wait(name, () => FindSettings() != null &&
+                    await Wait(name, () => (opened?.Invoke() ?? FindSettings() != null) &&
                         events.Skip(before).Contains("Android input 1 360 240"), 120);
                     Assert.Contains("Android input 0 360 1080", events.Skip(before));
                     return;
@@ -400,6 +413,62 @@ public class AndroidLiveTests
                     await Task.Delay(500, timeout.Token);
                     Desk.Pump();
                     Assert.True(Ready());
+                    return;
+                }
+                if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DROP_TEST") == "1")
+                {
+                    // Counter uses the SDK's default white Android glyph on a blue grid.
+                    bool CounterIcon(int x, int y) => Pixel(x, y) >> 16 > 225 &&
+                        Pixel(x, y - 20) >> 16 is > 50 and < 120 && (Pixel(x, y - 20) & 255) > 125;
+                    bool Shortcut() => Launcher() && CounterIcon(360, 740);
+                    await Wait(restoring ? "home-again" : "home", restoring ? Shortcut : Launcher, 480);
+                    Assert.DoesNotContain("Installing Counter into user 0", events);
+                    Assert.DoesNotContain("Reusing Counter for user 0", events);
+                    if (!restoring)
+                    {
+                        var demo = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DEMO_DIR")!;
+                        await Drop(Path.Combine(demo, "api34", "guest.sh"));
+                        Assert.Equal("Drop one local .apk file at a time.", window.ApkNotice);
+                        var bad = Path.Combine(dir, "invalid.apk");
+                        await File.WriteAllTextAsync(bad, "Invalid APK", timeout.Token);
+                        await Drop(bad);
+                        await Wait("rejected", () => window.ApkNotice?.StartsWith("Install failed.") == true, 30);
+                        Assert.Contains("valid APK", window.ApkNotice);
+                        var apk = Path.Combine(dir, "テスト ' app.APK");
+                        File.Copy(Path.Combine(demo, "api34", "counter.apk"), apk);
+                        await Drop(apk);
+                        await Wait("dropped", () => window.ApkNotice?.StartsWith("Installing ") == false, 120);
+                        Assert.StartsWith("Installed.", window.ApkNotice);
+                        Assert.Contains("Dropped APK installed for user 0", events);
+                        await Task.Delay(1000, timeout.Token);
+                        await OpenDrawer("installed-drawer", () => Pixel(60, 992) >> 16 > 185 && CounterIcon(80, 380));
+                        // Long-press the new app and drag it onto the first workspace.
+                        window.MouseDown(At(80, 380), MouseButton.Left);
+                        await Task.Delay(800, timeout.Token);
+                        for (int i = 1; i <= 14; i++)
+                        {
+                            window.MouseMove(At(80 + i * 20, 380 + i * 26));
+                            await Task.Delay(80, timeout.Token);
+                        }
+                        await Task.Delay(600, timeout.Token);
+                        Desk.Pump();
+                        Capture("drag");
+                        window.MouseUp(At(360, 744), MouseButton.Left);
+                        await Wait("shortcut", Shortcut, 30);
+                        // Allow Launcher3's asynchronous workspace update to reach disk.
+                        await Task.Delay(1000, timeout.Token);
+                    }
+                    else
+                    {
+                        Assert.DoesNotContain("Dropped APK installed for user 0", events);
+                        Click(360, 744);
+                        await Wait("launched", () => Pixel(170, 1030) == 0x7de8c3 && Pixel(30, 740) == 0x10202a &&
+                            events.Any(s => s.StartsWith("ActivityTaskManager START u0 ") &&
+                                s.Contains("android.intent.category.LAUNCHER") &&
+                                s.Contains("cmp=org.rulidot.counter/.CounterActivity")), 60);
+                        Click(360, 1030);
+                        await Wait("increment", () => Pixel(170, 1030) == 0xffbc84, 30);
+                    }
                     return;
                 }
                 await Wait("home", Launcher, 480);

@@ -1,6 +1,6 @@
 # Android on Rulidot
 
-The [Android 14 live desktop](api34/README.md#live-desktop) starts Launcher3 in a disposable
+The [Android 14 live desktop](api34/README.md#live-desktop) starts Launcher3 in a
 Rulidot VM. An Avalonia window shows the Android display and sends touch and keyboard
 events to the guest. The sample uses the Binder-enabled kernel and matching CPU in
 [`kernel/android`](../../kernel/android/). No Linux build is required.
@@ -16,7 +16,10 @@ Click a text field and type using the [host keyboard and IME](api34/README.md#ke
 To add Unicode input and clipboard shortcuts to an older guest bundle, run
 `samples/Rulidot.Samples.Android/build.sh --keyboard` once before starting the VM.
 
-To install and run a [standalone test APK](api34/README.md#install-a-test-apk) in the
+After Android starts, [drop a standalone APK](api34/README.md#drop-an-apk) onto the
+window. Swipe up on Home to find the app. Use `--live --persist` to keep it across boots.
+
+To install and run the [Counter sample](api34/README.md#install-a-test-apk) in the
 guest, build it once with `samples/Rulidot.Samples.Android/build.sh --counter` and
 append `--counter` to the live command.
 

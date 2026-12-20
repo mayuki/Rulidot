@@ -87,6 +87,7 @@ demo=samples/Rulidot.Samples.Android/run.sh
 | `--live` | Open an Avalonia window on the Android display. |
 | `--live --persist` | Boot Launcher3 with a saved user data disk. Append `--persist` last to use this disk with any live app. |
 | `--live-test --counter --persist` | Start two VMs on an isolated test disk and check that Counter remembers the first click. |
+| `--live-test --drop-apk --persist` | Drop an APK, place its launcher icon on Home and open it from there after a reboot. |
 | `--live-test` | Check Launcher3, Gallery, Home, the app drawer, Settings, Back and keyboard input in Avalonia Headless. |
 | `--live --network` | Start Launcher3 with the VM's Ethernet link as Android's default IPv4 network. |
 | `--live --https` | Install a signed APK, query ConnectivityManager and fetch a public page over HTTPS. |
@@ -196,6 +197,39 @@ Refresh older guest scripts with `"$sample/build.sh" --scripts`. Build the
 window, boots again, checks the restored value before sending any input and
 then holds to reset. Each `--live-test --persist` invocation keeps its own
 disk with the screenshots, separate from the interactive user.
+
+### Drop an APK
+
+Start the desktop with the [saved user disk](#saving-user-data) to keep installed apps.
+For an app that needs Internet access, use `--live --network --persist` instead.
+
+```bash
+samples/Rulidot.Samples.Android/run.sh --api34 --live --persist
+```
+
+1. Wait for the Android screen. Drag one trusted, signed local `.apk` file from
+   your file manager onto the window. A banner shows the result.
+2. Swipe up on Home to open the app drawer. Tap the app to launch it, or press
+   and hold its icon and drag it to an empty spot on Home.
+3. Close the window normally. Start again with `--persist` and tap the saved
+   shortcut or find the app in the drawer. Dropping the file again requests
+   an update, subject to Android's signature and version checks.
+
+This works in all live modes. Without `--persist`, installations last only
+until the window closes. The host streams the file to Android's package
+installer for user 0 over a separate pipe. Its containing directory is never
+shared by the drop. Android handles package validation. Use single APKs
+compatible with this ARM64 Android 14 image. Split bundles (`.apks`, `.xapk`)
+are unsupported. Only apps with a launcher activity appear in the drawer.
+
+With the [Counter APK](#install-a-test-apk) built, run the following test.
+It uses Avalonia Headless drag events and a separate user disk. It rejects
+a non-APK and a corrupt file, then drops a renamed Counter APK, pins its icon
+on Home, reboots and checks the launcher intent and a tap in Counter.
+
+```bash
+samples/Rulidot.Samples.Android/run.sh --api34 --live-test --drop-apk --persist
+```
 
 ### Keyboard and clipboard
 

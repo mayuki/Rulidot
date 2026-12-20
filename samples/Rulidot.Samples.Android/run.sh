@@ -12,7 +12,7 @@ if [[ ${1:-} == --api34 ]]; then
     shift
     api=34
     unset RULIDOT_ANDROID_COUNTER RULIDOT_ANDROID_NETWORK RULIDOT_ANDROID_HTTPS RULIDOT_ANDROID_WEBVIEW RULIDOT_ANDROID_CHROMIUM
-    unset RULIDOT_ANDROID_DATA
+    unset RULIDOT_ANDROID_DATA RULIDOT_ANDROID_DROP_TEST
     persist=
     guest=/demo/api34/guest.sh
     if [[ -z ${RULIDOT_ANDROID_IMAGE_DIR:-} && -f "$out/arm64-v8a/system.img" ]]; then
@@ -36,7 +36,10 @@ if [[ ${1:-} == --api34 ]]; then
                 export RULIDOT_ANDROID_DATA="$out/userdata/android14.img"
             fi
         fi
-        if [[ $# == 2 && $2 == --counter ]]; then
+        if [[ $# == 2 && $1 == --live-test && $2 == --drop-apk && -n $persist ]]; then
+            export RULIDOT_ANDROID_DROP_TEST=1
+            required+=("$out/demo/api34/counter.apk")
+        elif [[ $# == 2 && $2 == --counter ]]; then
             export RULIDOT_ANDROID_COUNTER=1
             required+=("$out/demo/api34/counter.apk")
         elif [[ $# == 2 && ( $2 == --network || $2 == --https || $2 == --webview || $2 == --chromium ) ]]; then
@@ -60,6 +63,7 @@ if [[ ${1:-} == --api34 ]]; then
             fi
         elif [[ $# != 1 ]]; then
             echo "Usage: $0 --api34 $1 [--counter|--network|--https|--webview|--chromium] [--persist]" >&2
+            if [[ $1 == --live-test ]]; then echo "       $0 --api34 --live-test --drop-apk --persist" >&2; fi
             exit 2
         fi
     fi

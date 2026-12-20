@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Rulidot.Devices;
 
@@ -33,6 +34,19 @@ internal sealed class AndroidWindow : Window
     private PixelPoint _last;
     private long _lastMove;
     private bool _closing;
+    private bool _installing;
+    private readonly DispatcherTimer _dismiss = new() { Interval = TimeSpan.FromSeconds(6) };
+    private readonly TextBlock _apkMessage = new()
+    {
+        TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 4,
+        FontSize = 14, FontWeight = FontWeight.Medium
+    };
+    private readonly Border _apkNotice = new()
+    {
+        IsHitTestVisible = false, IsVisible = false, VerticalAlignment = VerticalAlignment.Top,
+        Margin = new Thickness(10), Padding = new Thickness(14, 10), Background = Chrome, CornerRadius = new(8)
+    };
+    internal string? ApkNotice => _apkNotice.IsVisible ? _apkMessage.Text : null;
 
     internal AndroidScreen ScreenImage { get; } = new() { Focusable = true };
     internal int Frames { get; private set; }
@@ -104,6 +118,14 @@ internal sealed class AndroidWindow : Window
             }
         };
         panel.Children.Add(_loading);
+        _apkNotice.Child = _apkMessage;
+        panel.Children.Add(_apkNotice);
+        _dismiss.Tick += (_, _) => HideNotice();
+        DragDrop.SetAllowDrop(this, true);
+        DragDrop.AddDragEnterHandler(this, DragApk);
+        DragDrop.AddDragOverHandler(this, DragApk);
+        DragDrop.AddDragLeaveHandler(this, (_, _) => { if (!_installing) HideNotice(); });
+        DragDrop.AddDropHandler(this, DropApk);
 
         Grid.SetRow(_navigation, 2);
         grid.Children.Add(_navigation);
@@ -156,9 +178,71 @@ internal sealed class AndroidWindow : Window
         };
         Closed += (_, _) =>
         {
+            _dismiss.Stop();
             ScreenImage.Dispose();
             _stop.Dispose();
         };
+    }
+
+    private void HideNotice()
+    {
+        _dismiss.Stop();
+        _apkNotice.IsVisible = false;
+    }
+
+    private void Notice(string text, bool error = false, bool dismiss = false)
+    {
+        _dismiss.Stop();
+        _apkMessage.Text = text;
+        _apkMessage.Foreground = error ? Brushes.LightSalmon : Accent;
+        _apkNotice.IsVisible = true;
+        if (dismiss) _dismiss.Start();
+    }
+
+    private string? DroppedPath(DragEventArgs e)
+    {
+        e.Handled = true;
+        bool copy = e.DragEffects.HasFlag(DragDropEffects.Copy);
+        e.DragEffects = DragDropEffects.None;
+        if (_closing || Failure != null || _installing) return null;
+        if (Frames == 0)
+        {
+            Notice("Wait for Android to finish starting.", dismiss: true);
+            return null;
+        }
+        if (!copy || e.DataTransfer.TryGetFiles() is not [IStorageFile file] ||
+            file.TryGetLocalPath() is not { } path || !path.EndsWith(".apk", StringComparison.OrdinalIgnoreCase))
+        {
+            Notice("Drop one local .apk file at a time.", error: true, dismiss: true);
+            return null;
+        }
+        e.DragEffects = DragDropEffects.Copy;
+        return path;
+    }
+
+    private void DragApk(object? sender, DragEventArgs e)
+    {
+        if (DroppedPath(e) != null)
+            Notice(_session.Persistent ? "Drop to install APK" : "Drop to install APK for this session only");
+    }
+
+    private async void DropApk(object? sender, DragEventArgs e)
+    {
+        if (DroppedPath(e) is not { } path) return;
+        _installing = true;
+        Notice($"Installing {Path.GetFileName(path)}…");
+        try
+        {
+            await _session.InstallApkAsync(path);
+            if (!_closing)
+                Notice(_session.Persistent ? "Installed. Swipe up on Home to see apps."
+                    : "Installed for this session only. Swipe up on Home to see apps.", dismiss: true);
+        }
+        catch (Exception ex)
+        {
+            if (!_closing) Notice($"Install failed. {ex.Message}", error: true, dismiss: true);
+        }
+        finally { _installing = false; }
     }
 
     private void AddButton(int column, string label, string shortcut, int code, string icon)
@@ -261,6 +345,7 @@ internal sealed class AndroidWindow : Window
     {
         if (_pointer != null || !_navigation.IsEnabled ||
             MapPoint(e.GetPosition(ScreenImage), ScreenImage.Bounds.Size, false) is not { } p) return;
+        if (!_installing) HideNotice();
         if (e.GetCurrentPoint(ScreenImage).Properties.IsRightButtonPressed)
         {
             _session.Send("KEY 4");

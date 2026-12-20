@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Threading.Channels;
 using Rulidot.Devices;
@@ -10,6 +11,8 @@ internal sealed class AndroidSession
 {
     public const int Width = 720, Height = 1280;
     private readonly Channel<string> _commands = Channel.CreateBounded<string>(128);
+    private readonly Channel<(string Path, TaskCompletionSource Done)> _installs =
+        Channel.CreateBounded<(string, TaskCompletionSource)>(1);
 
     public bool NetworkEnabled { get; } = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_NETWORK") == "1";
     private readonly string? _data = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DATA");
@@ -25,6 +28,74 @@ internal sealed class AndroidSession
     {
         if (!_commands.Writer.TryWrite(command))
             _commands.Writer.TryComplete(new IOException("Android input queue stalled"));
+    }
+
+    public Task InstallApkAsync(string path)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_installs.Writer.TryWrite((path, done)))
+            done.SetException(new IOException("Android is unavailable or busy."));
+        return done.Task;
+    }
+
+    // A separate guest process keeps display credits and touch input moving
+    // during installs. Only the APK bytes and length cross into the guest.
+    private async Task InstallLoopAsync(LinuxMachine machine, CancellationToken stop)
+    {
+        await foreach (var (path, done) in _installs.Reader.ReadAllAsync())
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
+            try
+            {
+                await InstallAsync(machine, path, timeout.Token);
+                Report("Dropped APK installed for user 0");
+                done.SetResult();
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { done.SetCanceled(stop); }
+            catch (OperationCanceledException) { done.SetException(new TimeoutException("APK installation timed out.")); }
+            catch (Exception ex) { done.SetException(ex); }
+        }
+    }
+
+    private static async Task InstallAsync(LinuxMachine machine, string path, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        await using var apk = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        if (apk.Length == 0) throw new InvalidDataException("The APK is empty.");
+        await using var installer = await machine.SpawnAsync("/system/bin/cmd",
+            ["package", "install", "-r", "--user", "0", "-S", apk.Length.ToString(CultureInfo.InvariantCulture)],
+            new GuestProcessOptions { WorkingDirectory = "/" }, token);
+        using var output = new StreamReader(installer.StandardOutput);
+        using var errors = new StreamReader(installer.StandardError);
+        var stdout = output.ReadToEndAsync(token);
+        var stderr = errors.ReadToEndAsync(token);
+        await using (installer.StandardInput)
+            await apk.CopyToAsync(installer.StandardInput, token);
+        var status = await installer.Exited.WaitAsync(token);
+        var result = (await stdout).Trim();
+        var error = (await stderr).Trim();
+        if (status.ExitCode == 0 && result == "Success") return;
+        var detail = string.IsNullOrEmpty(result) ? error : result;
+        Console.Error.WriteLine($"Android installer exited with status {status.ShellExitCode}: {detail}");
+        // PackageManager diagnostics can include a long staging path or Java stack.
+        // Keep the full diagnostic in the console and show a short reason on screen.
+        if (detail.StartsWith("Failure [", StringComparison.Ordinal))
+        {
+            var code = detail[9..].Split([':', ']'], 2)[0];
+            detail = code switch
+            {
+                "INSTALL_FAILED_INVALID_APK" or "INSTALL_PARSE_FAILED_NOT_APK" => "This file is not a valid APK.",
+                "INSTALL_FAILED_NO_MATCHING_ABIS" => "This APK does not support ARM64.",
+                "INSTALL_FAILED_UPDATE_INCOMPATIBLE" => "The installed app has a different signature.",
+                "INSTALL_FAILED_VERSION_DOWNGRADE" => "A newer version is already installed.",
+                "INSTALL_FAILED_INSUFFICIENT_STORAGE" => "Android is out of storage.",
+                "INSTALL_FAILED_MISSING_SPLIT" => "This app requires additional APKs.",
+                _ => code
+            };
+        }
+        throw new IOException(detail.Length == 0 ? $"Android installer exited with status {status.ShellExitCode}." : detail);
     }
 
     private static string DirectoryFrom(string key) =>
@@ -152,6 +223,7 @@ internal sealed class AndroidSession
         var output = ReadAsync(process.StandardOutput, true);
         var errors = ReadAsync(process.StandardError, false);
         var input = WriteAsync();
+        var installs = InstallLoopAsync(machine, token);
         try
         {
             var done = await Task.WhenAny(output, errors, input, process.Exited);
@@ -164,7 +236,8 @@ internal sealed class AndroidSession
         {
             session.Cancel();
             _commands.Writer.TryComplete();
-            try { await Task.WhenAll(output, errors, input); }
+            _installs.Writer.TryComplete();
+            try { await Task.WhenAll(output, errors, input, installs); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             finally
             {
