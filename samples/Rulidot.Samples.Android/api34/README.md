@@ -1,6 +1,6 @@
 # Android 14 on Rulidot
 
-On Linux x64, the Android 14 ARM64 system image can run the [Canvas demo](../AndroidDemo.java) and [Binder test](../BinderDemo.java) under its own ART and `app_process64`. The headless probes also start Zygote, system_server and Binder services. With an extra software graphics driver image, the framework test queries PackageManager, checks WindowManager and captures two Android surfaces through SurfaceFlinger. The app probes run the preinstalled SystemUI, PermissionController and Settings APKs. The guest stops after verification. The offline boot probes can reach the unlocked primary user and bring Launcher3 to the foreground. The [live desktop](#live-desktop) mirrors that display to Avalonia and feeds touches and key presses back to Android. There is no general application installer.
+On Linux x64, the Android 14 ARM64 system image can run the [Canvas demo](../AndroidDemo.java) and [Binder test](../BinderDemo.java) under its own ART and `app_process64`. The headless probes also start Zygote, system_server and Binder services. With an extra software graphics driver image, the framework test queries PackageManager, checks WindowManager and captures two Android surfaces through SurfaceFlinger. The app probes run the preinstalled SystemUI, PermissionController and Settings APKs. The guest stops after verification. The offline boot probes can reach the unlocked primary user and bring Launcher3 to the foreground. The [live desktop](#live-desktop) mirrors that display to Avalonia and feeds touches and key presses back to Android. The [Counter sample](#install-a-test-apk) exercises the Android package installer with a locally built APK.
 
 ![Rendered Android 14 window](../../../docs/images/android14-canvas.png)
 
@@ -112,6 +112,39 @@ The SDK setup APK would normally do this. WindowManager ignores Home until that
 step. The guest starts without a lock screen and uses a 30-minute screen timeout.
 Press F2 to wake it after inactivity. Window animations are disabled to reduce
 the work on the software CPU. These settings are lost at shutdown.
+
+### Install a test APK
+
+<img src="../../../docs/images/android14-counter.png" width="360" alt="Counter after one tap in the Android 14 guest">
+
+[Counter](counter/CounterActivity.java) is a standalone Java Activity with no Rulidot
+dependencies. Its [manifest](counter/AndroidManifest.xml) targets API 34 and requests
+no permissions. It uses a software Canvas. Rotated paths showed rendering artifacts
+with the SDK graphics stack in this guest. Use the same SDK tools as for the DEX build, plus `keytool` and `zip`.
+The build uses a fresh throwaway signing key in a temporary directory.
+
+```bash
+sample=samples/Rulidot.Samples.Android
+"$sample/build.sh" --counter
+"$sample/run.sh" --api34 --live --counter
+```
+
+Tap to increment the counter. Press and hold to reset it. Home returns to Launcher3.
+Run `"$sample/run.sh" --api34 --live-test --counter` for the headless test.
+The normal live mode skips installation, even if the APK has already been built.
+
+The command streams `artifacts/android/demo/api34/counter.apk` into Android's
+`cmd package install` for the unlocked user 0. The app is installed under
+`/data/app`. The guest checks its resumed activity and displayed window, the UID
+assigned by PackageManager and its Zygote parent. Zygote starts from `/` so the
+relative path components in PackageManager resolve to the Android data tree.
+The live guest reads `ro.zygote` and `dalvik.vm.dex2oat64.enabled` from the SDK
+vendor properties. The ART APEX contains only the 64-bit compiler. Look for
+`ArtService Dexopt result` and `status=PERFORMED` in the log for a fresh install.
+The host checks the button
+color on the actual rendered display before and after a click and a long press.
+The APK and app data disappear from the guest when the window closes.
+Use the provided demo only. The guest is unsuitable for untrusted code.
 
 ### Short development cycle
 

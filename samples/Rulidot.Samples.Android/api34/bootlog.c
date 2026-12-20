@@ -26,6 +26,10 @@ static int interesting(const char *tag, const char *msg)
                !strncmp(msg, "Process com.android.", 20);
     if (!strcmp(tag, "ActivityTaskManager"))
         return !strncmp(msg, "START ", 6) || !strncmp(msg, "Displayed ", 10);
+    if (!strcmp(tag, "ArtService") && strstr(msg, "packageName = org.rulidot.counter"))
+        return 1;
+    if (!strcmp(tag, "PackageManager"))
+        return strstr(msg, "Failed to rename") || strstr(msg, "Failed to restorecon");
     if (!strcmp(tag, "PowerManagerService"))
         return strstr(msg, "sleep") || strstr(msg, "Waking up");
     if (!strcmp(tag, "WindowManager"))

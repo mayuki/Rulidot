@@ -170,6 +170,7 @@ check_boot() {
         test -f /dev/shm/android.rgba
         tail -n +1 -f /data/boot-events &
         watcher=$!
+        if [ -n "$counter" ]; then start_counter; fi
         /system/bin/app_process64 -Xnorelocate $art_options /system/bin LiveDisplay
         kill "$watcher" 2>/dev/null || true
         return
@@ -203,4 +204,28 @@ check_tap() {
     done
     echo "No Gallery activity after tap" >&2
     return 1
+}
+
+# Signed sample APK installed into the disposable guest after user unlock.
+start_counter() {
+    echo "Installing Counter into user 0"
+    apk=/demo/api34/counter.apk
+    /system/bin/restorecon /data/app
+    /system/bin/cmd package install --user 0 -S "$(wc -c <"$apk")" <"$apk"
+    package=org.rulidot.counter
+    component=$package/.CounterActivity
+    /system/bin/cmd package path "$package" | grep -F 'package:/data/app/'
+    /system/bin/cmd activity start-activity --user 0 -n "$component"
+    until "$dumpsys" activity activities >/data/activities &&
+        grep -F 'topResumedActivity=' /data/activities | grep -Fq "$component" &&
+        grep -F 'ActivityTaskManager Displayed ' /data/boot-events | grep -Fq "$component"; do
+        kill -0 "$server"
+        sleep 1
+    done
+    pid=$(/system/bin/pidof "$package")
+    uid=$(/system/bin/cmd package list packages -U "$package" | sed -n 's/^package:org[.]rulidot[.]counter uid://p')
+    test "$uid" -ge 10000 && test "$uid" -lt 20000 || return 1
+    grep -Eq "^Uid:[[:space:]]+$uid[[:space:]]+$uid[[:space:]]" "/proc/$pid/status"
+    grep -Eq "^PPid:[[:space:]]+$zygote$" "/proc/$pid/status"
+    echo "Counter APK PID=$pid UID=$uid parent=$zygote"
 }

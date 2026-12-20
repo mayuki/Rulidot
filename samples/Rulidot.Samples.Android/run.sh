@@ -11,6 +11,7 @@ guest=/demo/guest.sh
 if [[ ${1:-} == --api34 ]]; then
     shift
     api=34
+    unset RULIDOT_ANDROID_COUNTER
     guest=/demo/api34/guest.sh
     # The Android guest needs the matching saved CPU with TBI. Do not pick
     # up a stale local Binder build or change the default Debian kernel.
@@ -19,6 +20,15 @@ if [[ ${1:-} == --api34 ]]; then
         export RULIDOT_KERNEL="$PWD/kernel/android/unkernel.wasm"
     fi
     required=("$RULIDOT_KERNEL" "${RULIDOT_KERNEL%.wasm}.cil.dll" "$out/demo/api34"/{properties,guest.sh})
+    if [[ ${1:-} == --live || ${1:-} == --live-test ]]; then
+        if [[ $# == 2 && $2 == --counter ]]; then
+            export RULIDOT_ANDROID_COUNTER=1
+            required+=("$out/demo/api34/counter.apk")
+        elif [[ $# != 1 ]]; then
+            echo "Usage: $0 --api34 $1 [--counter]" >&2
+            exit 2
+        fi
+    fi
     if [[ -z ${1:-} || ${1:-} == --test ]]; then
         required+=("$out/demo/api34/manager.so")
     else
@@ -129,5 +139,5 @@ case "${1:-}" in
             --mount-ro "$RULIDOT_ANDROID_IMAGE_DIR" /images --mount-ro "$out/demo" /demo \
             --run-root "unshare -m sh $guest"
         ;;
-    *) echo "Usage: $0 [--api34] [--test|--binder|--zygote|--system-server|--framework|--offline|--apps|--settings|--boot|--boot-trace|--live|--live-test]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--api34] [--test|--binder|--zygote|--system-server|--framework|--offline|--apps|--settings|--boot|--boot-trace|--live [--counter]|--live-test [--counter]]" >&2; exit 2 ;;
 esac

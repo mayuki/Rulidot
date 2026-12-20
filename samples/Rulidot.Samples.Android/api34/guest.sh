@@ -16,6 +16,9 @@ mkdir -p /data/dalvik-cache/arm64 /data/local/tmp /data/misc/zoneinfo /data/syst
 cp /demo/classes.dex /demo/api34/properties /data/
 chmod +x /data/properties
 manager=
+counter=
+if [ "${1:-}" = --live ] && [ "${2:-}" = --counter ]; then counter=1; fi
+export counter
 props=
 services=
 cleanup() {
@@ -165,7 +168,13 @@ fi
                 fi
                 # Use the emulator lock screen default on the fresh tmpfs
                 # user. There is no physical power button or saved credential.
-                if [ "$trace" = --live ]; then echo ro.lockscreen.disable.default=true; fi
+                if [ "$trace" = --live ]; then
+                    echo ro.lockscreen.disable.default=true
+                    # Use the SDK's ABI settings. Its ART APEX ships only
+                    # dex2oat64 and artd defaults to the 32-bit executable.
+                    grep '^ro[.]zygote=' /vendor/build.prop
+                    grep '^dalvik[.]vm[.]dex2oat64[.]enabled=' /vendor/build.prop
+                fi
                 echo persist.wm.debug.shell_transit=false
             fi
         fi
@@ -225,6 +234,10 @@ elif [ -n "$probe" ]; then
     fi
     if [ -n "$apps" ]; then
         if [ "$trace" = --live ]; then
+            # As with Android init, start Zygote at /. PackageManager
+            # builds install directories from relative path components.
+            # The base VM shell normally starts in /root.
+            cd /
             # The desktop bounds startup and owns the lifetime of the VM.
             if ! /data/zygote --apps; then
                 tail -40 /data/boot-events >&2

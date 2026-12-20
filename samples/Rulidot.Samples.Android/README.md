@@ -12,6 +12,10 @@ Follow the [image and guest setup instructions](api34/README.md#run), including 
 samples/Rulidot.Samples.Android/run.sh --api34 --live
 ```
 
+To install and run a [standalone test APK](api34/README.md#install-a-test-apk) in the
+guest, build it once with `samples/Rulidot.Samples.Android/build.sh --counter` and
+append `--counter` to the live command.
+
 Use only trusted test images. The guest runs with permissive SELinux and partial hardware
 services. Its data is discarded when the window closes.
 

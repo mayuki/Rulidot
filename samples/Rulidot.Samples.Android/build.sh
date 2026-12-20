@@ -10,8 +10,9 @@ copy_scripts() {
 }
 case "${1:-}" in
     --scripts) copy_scripts; exit 0 ;;
+    --counter) exec bash api34/counter/build.sh ;;
     ""|--dex) ;;
-    *) echo "Usage: $0 [--scripts|--dex]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--scripts|--dex|--counter]" >&2; exit 2 ;;
 esac
 
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}"

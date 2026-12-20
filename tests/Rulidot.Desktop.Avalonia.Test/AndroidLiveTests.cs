@@ -24,7 +24,7 @@ public class AndroidLiveTests
     }
 
     [Fact]
-    public Task LauncherReceivesMouseAndKeys()
+    public Task AndroidReceivesMouseAndKeys()
     {
         var dir = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_LIVE_TEST");
         Assert.SkipUnless(!string.IsNullOrEmpty(dir), "Run samples/Rulidot.Samples.Android/run.sh --api34 --live-test");
@@ -100,6 +100,26 @@ public class AndroidLiveTests
             }
             try
             {
+                if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1")
+                {
+                    // Require both the app UID check in the guest and a
+                    // change to the rendered button after an Avalonia click.
+                    bool Ready() => Pixel(170, 1030) == 0x7de8c3 && Pixel(30, 740) == 0x10202a;
+                    await Wait("counter", Ready, 480);
+                    Assert.Contains(events, s => s.StartsWith("Counter APK PID="));
+                    Click(360, 1030);
+                    await Wait("increment", () => Pixel(170, 1030) == 0xffbc84, 60);
+                    Assert.Contains("Android input 0 360 1030", events);
+                    Assert.Contains("Android input 1 360 1030", events);
+                    var button = At(360, 1030);
+                    window.MouseDown(button, MouseButton.Left);
+                    await Wait("reset", Ready, 60);
+                    window.MouseUp(button, MouseButton.Left);
+                    await Task.Delay(500, timeout.Token);
+                    Desk.Pump();
+                    Assert.True(Ready());
+                    return;
+                }
                 await Wait("home", Launcher, 480);
                 Click(220, 945);
                 await Wait("gallery", () => Blue(268, 552) && Pixel(60, 300) == 0, 75);
@@ -136,11 +156,11 @@ public class AndroidLiveTests
                 Assert.NotNull(settings);
                 int beforeSettings = events.Count;
                 Click(settings.Value.X, settings.Value.Y);
-                // The launcher uses the Settings alias. A direct SETTINGS
-                // intent can be reported with the homepage class instead.
+                // A warm Settings launch can omit the Displayed timing log.
+                // Require a successful launch from the drawer and actual UI.
                 await Wait("settings", () => Settings() && events.Skip(beforeSettings).Any(s =>
-                    s.Contains("Displayed com.android.settings/.Settings ") ||
-                    s.Contains("Displayed com.android.settings/.homepage.SettingsHomepageActivity ")), 90);
+                    s.Contains("ActivityTaskManager START u0") && s.Contains("android.intent.category.LAUNCHER") &&
+                    s.Contains("cmp=com.android.settings/.Settings ") && s.Contains("result code=0")), 90);
                 await Task.Delay(5000, timeout.Token);
                 Desk.Pump();
                 Assert.True(Settings());
