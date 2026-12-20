@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Device definitions and host protocol from unkernel's kwinput.c (Copyright 2026 Pooya Parsa).
+// Device capabilities and host protocol derived from unkernel's drivers/input/kwinput.c.
+// Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 namespace Rulidot.Kernel.Modules;
 
 /// <summary>The standard keyboard, relative mouse and absolute pointer for Linux evdev.</summary>
-internal sealed class KwInput : IInputDriver
+internal sealed class RulidotInputDriver : IInputDriver
 {
     private const ushort Vendor = 0x6b77;
     private const int BtnLeft = 0x110, BtnRight = 0x111, BtnMiddle = 0x112;
@@ -11,16 +12,16 @@ internal sealed class KwInput : IInputDriver
 
     public void Configure(InputSetup devices)
     {
-        var keyboard = devices.Create(0, "kwinput keyboard", "kwinput/input0", Vendor, 1);
+        var keyboard = devices.Create(0, "Rulidot keyboard", "rulidot-input/input0", Vendor, 1);
         for (int key = 1; key < 0x100; key++) keyboard.Key(key); // KEY_ESC .. BTN_MISC - 1
 
-        var mouse = devices.Create(1, "kwinput mouse", "kwinput/input1", Vendor, 2);
+        var mouse = devices.Create(1, "Rulidot mouse", "rulidot-input/input1", Vendor, 2);
         mouse.Relative(0);
         mouse.Relative(1);
         Buttons(mouse);
 
         // No BTN_TOUCH or INPUT_PROP_DIRECT. libinput sees an absolute pointer.
-        var tablet = devices.Create(2, "kwinput tablet", "kwinput/input2", Vendor, 3);
+        var tablet = devices.Create(2, "Rulidot tablet", "rulidot-input/input2", Vendor, 3);
         tablet.Absolute(0, 0, 32767);
         tablet.Absolute(1, 0, 32767);
         Buttons(tablet);

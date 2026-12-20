@@ -88,9 +88,10 @@ Pooya Parsa) and the Wayland protocols, and copies no code of wland's compositor
 commit pinned in [upstream/manifest.json](upstream/manifest.json) with the patches in `kernel/patches/` applied, without kwemu (unkernel's emulator of the
 guest's CPU). The kernel imports the CPU through `rulidot_cpu` and the input driver through
 `rulidot_input` ([kernel/SOURCE.md](kernel/SOURCE.md)). It is bundled with
-the base initramfs, the command line and the data disk template of the upstream release pinned there (taken as they
-are from `dist/unkernel.wasm` of the npm package [`unkernel`](https://www.npmjs.com/package/unkernel)) and, as a
-patch to the kernel, the SMP build of the same source. It holds, of what upstream's own THIRD-PARTY.md lists for
+the base initramfs, command line and data disk template from `dist/unkernel.wasm` of the pinned
+npm package [`unkernel`](https://www.npmjs.com/package/unkernel) and, as a patch to the kernel, the SMP
+build of the same source. Rulidot updates the three input identifiers in the initramfs X.Org configuration
+(`20-kw-input.conf`, © 2026 Pooya Parsa, GPL-2.0-or-later). It holds, of what upstream's own THIRD-PARTY.md lists for
 its kernel:
 
 - **Linux** 7.3.8, GPL-2.0-only, with unkernel's patches (`kernel/patches/linux`, GPL-2.0-only; `arch/wasm` grew

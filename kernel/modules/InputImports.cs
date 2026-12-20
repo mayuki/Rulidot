@@ -11,7 +11,7 @@ public static partial class InputProvider
     public const string ImportModule = "rulidot_input";
     public static bool IsSupported => true;
     public static string Unsupported => "";
-    public static InputImports Open() => new(new KwInput());
+    public static InputImports Open() => new(new RulidotInputDriver());
 }
 
 /// <summary>
@@ -87,18 +87,18 @@ public sealed class InputImports(IInputDriver driver)
     }
 }
 
-/// <summary>The typed exports in drivers/input/rl_input.c, bound to this Wasm instance.</summary>
+/// <summary>The typed exports in drivers/input/rulidot_input.c, bound to this Wasm instance.</summary>
 internal sealed class InputBindings(Func<string, Delegate> export, nint memory, ulong size)
 {
     internal const int Slots = 3;
-    private readonly Func<int, int> _irq = (Func<int, int>)export("rl_input_irq");
-    private readonly Func<int, int, int, long> _create = (Func<int, int, int, long>)export("rl_input_create");
-    internal readonly Action<int, int, int> Capability = (Action<int, int, int>)export("rl_input_capability");
-    internal readonly Action<int, int, int, int> Absolute = (Action<int, int, int, int>)export("rl_input_absolute");
-    private readonly Func<int, int> _register = (Func<int, int>)export("rl_input_register");
-    private readonly Action<int, int> _drop = (Action<int, int>)export("rl_input_drop");
-    internal readonly Func<long> Read = (Func<long>)export("rl_input_read");
-    internal readonly Action<int, int, int, int> Report = (Action<int, int, int, int>)export("rl_input_report");
+    private readonly Func<int, int> _irq = (Func<int, int>)export("rulidot_input_irq");
+    private readonly Func<int, int, int, long> _create = (Func<int, int, int, long>)export("rulidot_input_create");
+    internal readonly Action<int, int, int> Capability = (Action<int, int, int>)export("rulidot_input_capability");
+    internal readonly Action<int, int, int, int> Absolute = (Action<int, int, int, int>)export("rulidot_input_absolute");
+    private readonly Func<int, int> _register = (Func<int, int>)export("rulidot_input_register");
+    private readonly Action<int, int> _drop = (Action<int, int>)export("rulidot_input_drop");
+    internal readonly Func<long> Read = (Func<long>)export("rulidot_input_read");
+    internal readonly Action<int, int, int, int> Report = (Action<int, int, int, int>)export("rulidot_input_report");
 
     internal unsafe Span<byte> Buffer(long address, int length)
     {

@@ -28,7 +28,7 @@ The host can also compile the Wasm at startup using the same module beside the a
 
 ## Input (`modules/`)
 
-[KwInput](modules/KwInput.cs) provides the keyboard, relative mouse and absolute pointer.
+[RulidotInputDriver](modules/RulidotInputDriver.cs) provides the keyboard, relative mouse and absolute pointer.
 [InputImports](modules/InputImports.cs) connects the managed driver to Linux. The saved
 assemblies include both. Startup compilation uses `Rulidot.Kernel.Modules.dll`.
 See [the module API](../docs/kernel-modules.md) for device configuration and replacement.
@@ -113,11 +113,13 @@ for one CPU is built without atomics and has nothing for it, as before.
 
 Rulidot's CPU implements the latest version of this contract.
 
-`0013` replaces the upstream Linux patch for `kwinput.c`. It retains the existing
-`CONFIG_INPUT_KWINPUT` selection and builds `rl_input.c`. That file owns the Linux
+`0013` replaces the upstream Linux patch for `kwinput.c` by Pooya Parsa.
+It selects `CONFIG_INPUT_RULIDOT` in the Wasm defconfig and builds
+`drivers/input/rulidot_input.c`. That file owns the Linux
 objects and exposes typed operations to the C# input module. Device configuration,
 registration, the open mask transitions and interrupt processing are in C#.
-The host wire protocol, IRQ number and the base initramfs stay unchanged.
+The host wire protocol and IRQ number stay unchanged. The standard driver uses
+`Rulidot` device names and `rulidot-input/inputN` physical paths.
 
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next
@@ -138,11 +140,15 @@ The complete corresponding source of `unkernel.wasm` is:
 - [Rulidot's patches](patches/), [the CPU ABI generator and module linker](../eng/kernel-modules/),
   [the CPU module](cpu/), [the input module](modules/) and [the build script](../eng/build-kernel.sh).
 - **Linux** 7.3.8, the stable release from <https://www.kernel.org/>, to which unkernel's patches apply.
-- For the base initramfs, the command line and the data disk template, which are taken as they are from
-  `dist/unkernel.wasm` of the upstream release `release` of the manifest (the npm package `unkernel`): **unkernel** at
+- For the base initramfs, command line and data disk template from `dist/unkernel.wasm`
+  of the pinned npm package `unkernel`, see **unkernel** at
   that release's commit (`release.commit`; the guest tools and the base initramfs are in `guest/`), and **BusyBox**
   1.37.0 as packaged by Alpine Linux (`busybox-static`, pinned in unkernel's `guest/base/pins.sh`):
   <https://busybox.net/> and Alpine's [aports](https://gitlab.alpinelinux.org/alpine/aports/-/tree/master/main/busybox).
+
+During bundling, `eng/build-kernel.sh` changes only the three X.Org device identifiers
+in the initramfs file `kw/layer/etc/X11/xorg.conf.d/20-kw-input.conf`. The evdev paths,
+command line and data disk template are unchanged.
 
 The corresponding source of `unkernel.cil.dll` and `unkernel.smp.cil.dll` is the source of `unkernel.wasm` above
 together with this repository at the same commit: they are built from `unkernel.wasm` (the SMP kernel is the same

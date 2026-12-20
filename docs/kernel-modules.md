@@ -44,9 +44,15 @@ Console input continues to use the tty. No host keyboard or mouse is captured.
 
 | Device | Open flag | Methods | Values |
 |---|---|---|---|
-| `kwinput keyboard` | `KeyboardOpen` | `Key` | Linux key codes 1–255 |
-| `kwinput mouse` | `MouseOpen` | `Move`, `Button`, `Wheel` | Signed relative deltas |
-| `kwinput tablet` | `TabletOpen` | `MoveTo`, `TabletButton`, `TabletWheel` | Normalized coordinates from the top left, mapped to 0–32767 |
+| `Rulidot keyboard` | `KeyboardOpen` | `Key` | Linux key codes 1–255 |
+| `Rulidot mouse` | `MouseOpen` | `Move`, `Button`, `Wheel` | Signed relative deltas |
+| `Rulidot tablet` | `TabletOpen` | `MoveTo`, `TabletButton`, `TabletWheel` | Normalized coordinates from the top left, mapped to 0–32767 |
+
+The standard driver registers the keyboard, mouse and tablet in that order. Their
+physical paths are `rulidot-input/input0`, `rulidot-input/input1` and `rulidot-input/input2`.
+The bundled X.Org configuration opens `/dev/input/event0` through `event2` in the same order.
+Guest udev rules or scripts matching upstream `kwinput` names or physical paths must
+use the new values.
 
 A guest program must open the corresponding evdev device first. For example, on a standard
 machine the first device is the keyboard. The following reads a press and release of `KEY_A`,
@@ -278,10 +284,10 @@ public sealed class MyInput : IInputDriver
 }
 ```
 
-The linker selects one driver for both UP and SMP. [KwInput](../kernel/modules/KwInput.cs)
-is the standard implementation. Its device names, physical paths, IDs, capabilities and
-event codes match upstream. Linux patch `0013` replaces the upstream `kwinput.c` patch with
-`rl_input.c`, which owns Linux objects, routes calls to CPU 0 and exports typed operations.
+The linker selects one driver for both UP and SMP. [RulidotInputDriver](../kernel/modules/RulidotInputDriver.cs)
+is the standard implementation. It keeps the device IDs, capabilities and event codes of
+unkernel's `kwinput.c` by Pooya Parsa. Linux patch `0013` selects `CONFIG_INPUT_RULIDOT`
+and builds `rulidot_input.c`, which owns Linux objects, routes calls to CPU 0 and exports typed operations.
 The C# module handles registration, cleanup on failure, the open mask and IRQ 5 processing.
 It calls Linux through delegates bound to the current kernel instance.
 

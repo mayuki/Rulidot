@@ -39,14 +39,14 @@ internal sealed record KernelModule(string Name, Type Provider)
         {
             // BindExports is lazy. Check these at link time even for hosts without input.
             const ValType i32 = ValType.I32, i64 = ValType.I64;
-            Export("rl_input_create", new([i32, i32, i32], [i64]));
-            Export("rl_input_capability", new([i32, i32, i32], []));
-            Export("rl_input_absolute", new([i32, i32, i32, i32], []));
-            Export("rl_input_register", new([i32], [i32]));
-            Export("rl_input_drop", new([i32, i32], []));
-            Export("rl_input_irq", new([i32], [i32]));
-            Export("rl_input_read", new([], [i64]));
-            Export("rl_input_report", new([i32, i32, i32, i32], []));
+            Export("rulidot_input_create", new([i32, i32, i32], [i64]));
+            Export("rulidot_input_capability", new([i32, i32, i32], []));
+            Export("rulidot_input_absolute", new([i32, i32, i32, i32], []));
+            Export("rulidot_input_register", new([i32], [i32]));
+            Export("rulidot_input_drop", new([i32, i32], []));
+            Export("rulidot_input_irq", new([i32], [i32]));
+            Export("rulidot_input_read", new([], [i64]));
+            Export("rulidot_input_report", new([i32, i32, i32, i32], []));
         }
         Check("words", new([], [ValType.I64]));
         Check("option", new([], [ValType.I32]));

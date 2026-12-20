@@ -23,9 +23,9 @@ public class InputTests
         var input = Assert.IsType<VirtualInput>(machine.Input);
         var devices = await machine.ExecuteAsync("cat", ["/proc/bus/input/devices"], cancellationToken: Token);
         Assert.Equal(0, devices.ExitCode);
-        Assert.Contains("kwinput keyboard", devices.StandardOutput);
-        Assert.Contains("kwinput mouse", devices.StandardOutput);
-        Assert.Contains("kwinput tablet", devices.StandardOutput);
+        string[] names = ["Rulidot keyboard", "Rulidot mouse", "Rulidot tablet"];
+        for (int slot = 0; slot < names.Length; slot++)
+            Assert.Contains($"N: Name=\"{names[slot]}\"\nP: Phys=rulidot-input/input{slot}\n", devices.StandardOutput);
         Assert.False(input.Key(30, true));
 
         await ReadAsync(machine, 0, () => input.KeyboardOpen, () =>

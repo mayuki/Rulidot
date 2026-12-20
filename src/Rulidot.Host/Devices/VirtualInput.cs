@@ -1,4 +1,4 @@
-// Host protocol from unkernel's js/core/input.ts (MIT, Copyright 2026 Pooya Parsa).
+// Based on unkernel's kwinput host implementation in js/core/input.ts (MIT, Copyright 2026 Pooya Parsa).
 using System.Buffers.Binary;
 using Rulidot.Host;
 using Rulidot.Runtime.Execution;

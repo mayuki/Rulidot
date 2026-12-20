@@ -44,6 +44,11 @@ public class KernelModuleTests
         Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kwinput_", StringComparison.Ordinal));
         foreach (string call in new[] { "Init", "Change", "Interrupt" })
             Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_input" && f.Name == call);
+        var initrd = KernelHost.GetBundledBoot(kernel).Initrd;
+        Assert.NotNull(initrd);
+        Assert.True(initrd.AsSpan().Contains("Identifier \"Rulidot keyboard\""u8));
+        Assert.True(initrd.AsSpan().Contains("Identifier \"Rulidot mouse\""u8));
+        Assert.True(initrd.AsSpan().Contains("Identifier \"Rulidot tablet\""u8));
         Assert.Equal(proc, kernel.FunctionImports.Any(f => f.Module == "rulidot_modules"));
         foreach (string suffix in new[] { "words", "option", "text", "close" })
             Assert.Contains(kernel.Exports, e => e.Name == $"rulidot_cpu_{suffix}");
@@ -54,7 +59,7 @@ public class KernelModuleTests
         Assert.Contains("KernelCpu", types);
         Assert.DoesNotContain("KwEmu", types);
         Assert.Contains("InputImports", types);
-        Assert.Contains("KwInput", types);
+        Assert.Contains("RulidotInputDriver", types);
         Assert.Equal(proc, types.Contains("Hooks"));
         Assert.Equal(proc, types.Contains("Example"));
         Assert.DoesNotContain(md.AssemblyReferences, h => md.GetString(md.GetAssemblyReference(h).Name)

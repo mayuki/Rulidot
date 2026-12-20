@@ -47,18 +47,18 @@ public class InputTests
 
         public Delegate Export(string name) => name switch
         {
-            "rl_input_create" => new Func<int, int, int, long>((slot, vendor, product) =>
+            "rulidot_input_create" => new Func<int, int, int, long>((slot, vendor, product) =>
             {
                 Calls.Add($"create {slot} {vendor:x} {product}");
                 return 128 * (slot + 1);
             }),
-            "rl_input_irq" => new Func<int, int>(on => { Calls.Add($"irq {on}"); return 0; }),
-            "rl_input_capability" => new Action<int, int, int>((s, t, c) => Capabilities.Add((s, t, c))),
-            "rl_input_absolute" => new Action<int, int, int, int>((s, a, l, h) => Axes.Add((s, a, l, h))),
-            "rl_input_register" => new Func<int, int>(slot => { Calls.Add($"register {slot}"); return FailSlot == slot ? -16 : 0; }),
-            "rl_input_drop" => new Action<int, int>((s, registered) => Calls.Add($"drop {s} {registered}")),
-            "rl_input_read" => new Func<long>(() => Counts.Dequeue()),
-            "rl_input_report" => new Action<int, int, int, int>((s, t, c, v) => Events.Add((s, t, c, v))),
+            "rulidot_input_irq" => new Func<int, int>(on => { Calls.Add($"irq {on}"); return 0; }),
+            "rulidot_input_capability" => new Action<int, int, int>((s, t, c) => Capabilities.Add((s, t, c))),
+            "rulidot_input_absolute" => new Action<int, int, int, int>((s, a, l, h) => Axes.Add((s, a, l, h))),
+            "rulidot_input_register" => new Func<int, int>(slot => { Calls.Add($"register {slot}"); return FailSlot == slot ? -16 : 0; }),
+            "rulidot_input_drop" => new Action<int, int>((s, registered) => Calls.Add($"drop {s} {registered}")),
+            "rulidot_input_read" => new Func<long>(() => Counts.Dequeue()),
+            "rulidot_input_report" => new Action<int, int, int, int>((s, t, c, v) => Events.Add((s, t, c, v))),
             _ => throw new ArgumentException(name),
         };
     }
@@ -82,9 +82,11 @@ public class InputTests
         Assert.Equal(0, input.Init(0));
         Assert.Equal(["create 0 6b77 1", "create 1 6b77 2", "create 2 6b77 3", "irq 1",
             "register 0", "register 1", "register 2"], linux.Calls);
-        Assert.Equal("kwinput keyboard", Marshal.PtrToStringUTF8((nint)(memory + 128)));
-        Assert.Equal("kwinput/input1", Marshal.PtrToStringUTF8((nint)(memory + 320)));
-        Assert.Equal("kwinput tablet", Marshal.PtrToStringUTF8((nint)(memory + 384)));
+        Assert.Equal("Rulidot keyboard", Marshal.PtrToStringUTF8((nint)(memory + 128)));
+        Assert.Equal("Rulidot mouse", Marshal.PtrToStringUTF8((nint)(memory + 256)));
+        Assert.Equal("Rulidot tablet", Marshal.PtrToStringUTF8((nint)(memory + 384)));
+        for (int slot = 0; slot < 3; slot++)
+            Assert.Equal($"rulidot-input/input{slot}", Marshal.PtrToStringUTF8((nint)(memory + 192 + slot * 128)));
         Assert.Equal(255, linux.Capabilities.Count(x => x.Slot == 0));
         Assert.Contains((0, 1, 1), linux.Capabilities);
         Assert.Contains((0, 1, 255), linux.Capabilities);

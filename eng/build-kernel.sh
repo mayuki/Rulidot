@@ -2,8 +2,8 @@
 # Builds the repository's kernel, kernel/unkernel.wasm, from source: upstream unkernel at the commit pinned in
 # upstream/manifest.json (kernel.commit) with kernel/patches/*.patch applied, built by upstream's own
 # kernel/build.sh (the UP kernel and the SMP kernel, lowered to a 32-bit memory and table), and bundled by
-# upstream's own bundler with the base initramfs, the command line and the data disk template of the pinned
-# upstream release (release.bundle, fetched by eng/fetch-unkernel.sh) and the patch that turns the UP kernel into
+# upstream's bundler with the base initramfs (X.Org labels updated), command line and data disk template of the
+# pinned release (release.bundle, fetched by eng/fetch-unkernel.sh) and the patch that turns the UP kernel into
 # the SMP one, which several CPUs run. It then records the file's SHA-256 and the kernel's banner in
 # upstream/manifest.json. Run eng/update-kernel.sh after it (kernel/unkernel.cil.dll and unkernel.smp.cil.dll) and
 # commit kernel/ and upstream/manifest.json.
@@ -157,11 +157,27 @@ bundle, out = sys.argv[1:3]
 found = dict(custom_sections(open(bundle, "rb").read()))
 for name in ("initrd", "cmdline", "datadisk"):
     if "unkernel." + name not in found: sys.exit(f"{bundle}: no unkernel.{name} section")
-    open(f"{out}/{name}", "wb").write(found["unkernel." + name])
+    data = found["unkernel." + name]
+    if name == "initrd":
+        # The pinned initramfs is a newc archive. Keep the X.Org identifiers in sync with
+        # evdev without changing file sizes, archive offsets or the /dev/input/eventN paths.
+        path = b"kw/layer/etc/X11/xorg.conf.d/20-kw-input.conf\0"
+        pos = data.index(path)
+        header = data[pos - 110:pos]
+        if not header.startswith(b"070701"): sys.exit("unexpected X.Org config header in initramfs")
+        size = int(header[54:62], 16)  # c_filesize
+        start = (pos + len(path) + 3) & ~3
+        config = data[start:start + size]
+        for device in (b"keyboard", b"mouse", b"tablet"):
+            old = b'Identifier "kwinput ' + device + b'"'
+            if config.count(old) != 1: sys.exit(f"unexpected X.Org input configuration for {device!r}")
+            config = config.replace(old, b'Identifier "Rulidot ' + device + b'"')
+        if len(config) != size: sys.exit("X.Org input configuration changed size")
+        data = data[:start] + config + data[start + size:]
+    open(f"{out}/{name}", "wb").write(data)
 EOF
 
-# Upstream's bundler puts them into the new kernel as they are (the initramfs and the template are gzipped
-# already), and adds the patch that turns the UP kernel into the SMP kernel (unkernel.kernel.smp.kwpatch, which
+# Upstream's bundler adds the patch that turns the UP kernel into the SMP kernel (unkernel.kernel.smp.kwpatch, which
 # Rulidot applies for several CPUs). It refuses kernels that are not the two builds of one tree. The release
 # bundle's own patch is left out: it fits only the kernel it was made from.
 node "$src/kernel/tools/bundle.mjs" "$vmlinux" "$parts/initrd" -o "$out" --no-gzip --cmdline "$(cat "$parts/cmdline")" \
