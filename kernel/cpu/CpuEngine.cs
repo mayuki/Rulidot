@@ -1125,7 +1125,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         Translator? x64 = Arm ? null : new Translator(this);
         _translator = Arm ? new Arm64Translator(this) : x64!;
         _classes = x64;
-        if (il) _il = new IlTranslator(this, x64!);
+        if (il) { _il = new IlTranslator(this, x64!); StartIl(); }
         StartOwn();
         *(uint*)(_state + SMxcsrClean) = 0x1F80; // every exception masked, round to nearest, no flags
         EmptyAtZero();
@@ -2262,7 +2262,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         return TranslateResult.Native;
     }
 
-    private bool CacheFull => !_alone && (_il is not null ? _ilBlocks >= IlBlocksMost : _hotEnd - HotP < 1 << 16 || _codeEnd - ColdP < 1 << 16 || (Arm && !RoomArm64));
+    private bool CacheFull => !_alone && (_il is not null ? IlFull : _hotEnd - HotP < 1 << 16 || _codeEnd - ColdP < 1 << 16 || (Arm && !RoomArm64));
 
     private byte* _hotCommitted, _coldCommitted;
 
@@ -2324,7 +2324,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (block.Entry == 0 && !block.Pending) return block;
         _translatedBlocks++;
         _translatedInsns += block.Count;
-        if (_il is not null) _ilBlocks++;
+        if (_il is not null) IlHolds(_il.LastCost);
         if (Opt.AdaptRegisters && form == Form.Grouped && _il is null)
         {
             History seen = _lives;
