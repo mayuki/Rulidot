@@ -46,9 +46,11 @@ public class KernelModuleTests
             Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_input" && f.Name == call);
         var initrd = KernelHost.GetBundledBoot(kernel).Initrd;
         Assert.NotNull(initrd);
-        Assert.True(initrd.AsSpan().Contains("Identifier \"Rulidot keyboard\""u8));
-        Assert.True(initrd.AsSpan().Contains("Identifier \"Rulidot mouse\""u8));
-        Assert.True(initrd.AsSpan().Contains("Identifier \"Rulidot tablet\""u8));
+        foreach (string name in new[] { "Rulidot keyboard", "Rulidot mouse", "Rulidot tablet" })
+        {
+            byte[] label = System.Text.Encoding.UTF8.GetBytes($"Identifier \"{name}\"");
+            Assert.True(initrd.AsSpan().IndexOf(label) >= 0, $"Missing X.Org identifier for {name}");
+        }
         Assert.Equal(proc, kernel.FunctionImports.Any(f => f.Module == "rulidot_modules"));
         foreach (string suffix in new[] { "words", "option", "text", "close" })
             Assert.Contains(kernel.Exports, e => e.Name == $"rulidot_cpu_{suffix}");

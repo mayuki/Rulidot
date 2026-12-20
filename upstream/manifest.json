@@ -2,13 +2,13 @@
   "upstream": "https://github.com/pithings/unkernel",
   "kernel": {
     "file": "kernel/unkernel.wasm",
-    "sha256": "e52111a4722f81228ec28c7021706d5de29703517a4998c910cb305f43620dc6",
-    "description": "UP and SMP Linux kernels built from the pinned source with kernel/patches and linked to the rulidot_cpu and rulidot_input modules. Includes the release initramfs, command line, disk template and an SMP patch.",
+    "sha256": "dc4060b25666834fa8468ab8da639655fa504aa6c53a269c135f7fefff8569e9",
+    "description": "UP and SMP Linux kernels built from the pinned source with kernel/patches and linked to the rulidot_cpu and rulidot_input modules. Includes the release initramfs with Rulidot X.Org input identifiers, the command line, disk template and an SMP patch.",
     "commit": "8a09fc177abc18a8b5b92dba0ddb2f1ee2a0ae2f",
     "patches": "kernel/patches",
     "cpu": "kernel/cpu",
     "modules": "kernel/modules",
-    "linuxBanner": "Linux version 7.3.8-rulidot-g3d21e62b2e1a (unkernel@unkernel) (Debian clang version 22.1.8 (++20260613092233+e80beda6e255-1~exp1~20260613092250.77), Debian LLD 22.1.8) #098b60fe0b43 Sun Dec 20 14:53:50 UTC 2026",
+    "linuxBanner": "Linux version 7.3.8-rulidot-g6650f79cc4f7 (unkernel@unkernel) (Debian clang version 22.1.8 (++20260613092233+e80beda6e255-1~exp1~20260613092250.77), Debian LLD 22.1.8) #44055713c107 Sun Dec 20 16:32:00 UTC 2026",
     "kwAbiVersion": 7,
     "targetFeatures": ["mutable-globals", "nontrapping-fptoint", "bulk-memory", "sign-ext", "reference-types", "multivalue", "bulk-memory-opt", "call-indirect-overlong"]
   },

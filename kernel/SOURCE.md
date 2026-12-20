@@ -33,13 +33,14 @@ The host can also compile the Wasm at startup using the same module beside the a
 assemblies include both. Startup compilation uses `Rulidot.Kernel.Modules.dll`.
 See [the module API](../docs/kernel-modules.md) for device configuration and replacement.
 
-## Provenance of build 098b60fe0b43
+## Provenance of build 44055713c107
 
 Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` at Rulidot commit
-`3d21e62b2e1a`. The Linux link used the generated CPU archives for UP and SMP.
+`6650f79cc4f7`. The Linux link used the generated CPU archives for UP and SMP.
 The module linker added CPU and input control exports to each lowered kernel before the upstream
-bundler computed the SMP patch. Only the initramfs, command line and disk template
-came from the pinned upstream release bundle.
+bundler computed the SMP patch. The initramfs, command line and disk template came
+from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers as
+described below.
 
 ## What is changed of upstream (`patches/`)
 
