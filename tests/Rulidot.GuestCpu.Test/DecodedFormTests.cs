@@ -29,6 +29,272 @@ public unsafe class DecodedFormTests
 
     private static void Put(TestMachine m, int page, int at, params uint[] words) => words.CopyTo(new Span<uint>(m.Page(page) + at, words.Length));
 
+    // Exercise PCs near the top of the 48-bit guest address space, including the final page.
+    [Theory]
+    [InlineData(0x0000_8000_0050_0000UL, false)]
+    [InlineData(0x0000_FFFF_FFFF_D000UL, false)]
+    [InlineData(0x0000_8000_0050_0000UL, true)]
+    [InlineData(0x0000_4000_0050_0000UL, false)]
+    public void CallsPreserveTheHighBitsOfThePc(ulong start, bool noChain)
+    {
+        Assert.SkipUnless(CpuEngine.AloneSupported, "the guest CPU engine needs a 64-bit process");
+        using var m = new TestMachine(new CpuEngineOptions
+        {
+            Backend = CpuBackend.None, Complete = true, SvcExits = true, NoChain = noChain,
+            OwnJumps = true, Threaded = true,
+        });
+        const int Distance = 8192;
+        const uint AdrX2 = 0x10000002, AdrpX3 = 0x90000003;
+        Put(m, TestMachine.SparePage, 0, MovZ(0, 0), Bl((Distance - 4) / 4), Udf);
+        Put(m, TestMachine.SparePage + 1, 0, AddImm(0, 0, 1), AdrX2, AdrpX3, Ret);
+        m.Map(start, TestMachine.SparePage, execute: true);
+        m.Map(start + Distance, TestMachine.SparePage + 1, execute: true);
+        CpuExit Run(long budget, out long used)
+        {
+            CpuExit exit;
+            used = 0;
+            do
+            {
+                exit = m.Run(out long ran, budget - used);
+                used += ran;
+                if (exit == CpuExit.Block) Assert.True(noChain && ran > 0);
+            } while (exit == CpuExit.Block && used < budget);
+            return exit;
+        }
+
+        for (int i = 0; i < 2; i++)
+        {
+            m.Pc = start;
+            Assert.Equal(CpuExit.Illegal, Run(100, out long used));
+            Assert.Equal(6, used);
+            Assert.Equal(start + 8, m.Pc);
+            Assert.Equal(start + 8, m.X(30));
+            Assert.Equal(start + Distance + 4, m.X(2));
+            Assert.Equal(start + Distance, m.X(3));
+            Assert.Equal(1UL, m.X(0));
+        }
+        m.Pc = start;
+        Assert.Equal(noChain ? CpuExit.Block : CpuExit.Stop, Run(3, out long retired));
+        Assert.Equal(3, retired);
+        Assert.Equal(start + Distance + 4, m.Pc);
+    }
+
+    [Fact]
+    public void ReturningToAnAddressOutsideTheGuestAddressSpaceFaultsThere()
+    {
+        Assert.SkipUnless(CpuEngine.AloneSupported, "the guest CPU engine needs a 64-bit process");
+        using var m = NewMachine(CpuBackend.None, -1);
+        Put(m, TestMachine.SparePage, 0, Ret, Udf);
+        m.Map(At, TestMachine.SparePage, execute: true);
+        const ulong Target = (1UL << 62) + At + 4;
+        m.Pc = At;
+        m.X(30) = Target;
+        Assert.Equal(CpuExit.Fault, m.Run(out long used));
+        Assert.Equal(1, used);
+        Assert.Equal(Target, m.Pc);
+    }
+
+    [Theory]
+    [InlineData(true, true, -1)]
+    [InlineData(true, false, -1)]
+    [InlineData(false, false, -1)]
+    [InlineData(true, true, 1)]
+    [InlineData(true, true, 0)]
+    public void ALoadAtTheEndOfAPageFaultsAndResumesAtTheRightOp(bool ownJumps, bool threaded, int pages)
+    {
+        Assert.SkipUnless(CpuEngine.AloneSupported, "the guest CPU engine needs a 64-bit process");
+        using var m = new TestMachine(new CpuEngineOptions
+        {
+            Backend = CpuBackend.None, Complete = true, SvcExits = true, DecodedPages = pages,
+            OwnJumps = ownJumps, Threaded = threaded,
+        });
+        const ulong Data = At + 0x6000;
+        Put(m, TestMachine.SparePage, 0xFFC, 0xF9400020); // LDR X0, [X1]
+        Put(m, TestMachine.SparePage + 1, 0, AddImm(0, 0, 1), Udf);
+        m.Map(At, TestMachine.SparePage, execute: true);
+        m.Map(At + 0x1000, TestMachine.SparePage + 1, execute: true);
+        m.Pc = At + 0xFFC;
+        m.X(0) = 99;
+        m.X(1) = Data;
+        Assert.Equal(CpuExit.Fault, m.Run(out long used));
+        Assert.Equal(0, used);
+        Assert.Equal(At + 0xFFC, m.Pc);
+        Assert.Equal(Data, m.Engine.FaultAddress);
+        Assert.Equal(99UL, m.X(0));
+
+        *(ulong*)m.Page(TestMachine.SparePage + 2) = 41;
+        m.Map(Data, TestMachine.SparePage + 2);
+        m.Engine.FlushRange(Data, Data + 4096);
+        Assert.Equal(CpuExit.Stop, m.Run(out used, 1));
+        Assert.Equal(1, used);
+        Assert.Equal(At + 0x1000, m.Pc);
+        Assert.Equal(41UL, m.X(0));
+
+        m.Pc = At + 0xFFC;
+        Assert.Equal(CpuExit.Illegal, m.Run(out used));
+        Assert.Equal(2, used);
+        Assert.Equal(At + 0x1004, m.Pc);
+        Assert.Equal(42UL, m.X(0));
+    }
+
+    [Theory]
+    [InlineData(true, true, -1)]
+    [InlineData(true, false, -1)]
+    [InlineData(false, false, -1)]
+    [InlineData(true, true, 0)]
+    public void AVectorFormKeepsFlagsAndTheOtherRegisterFileIntact(bool ownJumps, bool threaded, int pages)
+    {
+        Assert.SkipUnless(CpuEngine.AloneSupported, "the guest CPU engine needs a 64-bit process");
+        using var m = new TestMachine(new CpuEngineOptions
+        {
+            Backend = CpuBackend.None, Complete = true, SvcExits = true, DecodedPages = pages,
+            OwnJumps = ownJumps, Threaded = threaded,
+        });
+        // FMUL D2,D0,D1 / FCMP D0,D1 / UMOV X11,V0.D[1] / MOVI V6.2D,#0 / FDIV D2,D0,D1
+        // The last word is a reserved precision for scalar multiplication.
+        Put(m, TestMachine.SparePage, 0, 0x1E610802, 0x1E612000, 0x4E183C0B, 0x6F00E406, 0x1E611802, 0x1EA10802);
+        m.Map(At, TestMachine.SparePage, execute: true);
+        foreach (ulong isa in new[] { CpuEngine.IsaAll, 0UL, CpuEngine.IsaAll })
+        {
+            m.Engine.SetIsa(isa);
+            m.Pc = At;
+            m.D(0) = 2.0;
+            m.D(1) = 3.0;
+            m.Fpsr = 0;
+            m.V(0, 1) = 123;
+            m.V(11) = 456;
+            m.V(11, 1) = 789;
+            m.V(6) = m.V(6, 1) = ulong.MaxValue;
+            Assert.Equal(CpuExit.Stop, m.Run(out long used, 4));
+            Assert.Equal(4, used);
+            Assert.Equal(At + 16, m.Pc);
+            Assert.Equal(6.0, m.D(2));
+            Assert.Equal(8u, m.Nzcv);
+            Assert.Equal(123UL, m.X(11));
+            Assert.Equal(456UL, m.V(11));
+            Assert.Equal(789UL, m.V(11, 1));
+            Assert.Equal(0UL, m.V(6) | m.V(6, 1));
+            m.D(1) = 0.0;
+            Assert.Equal(CpuExit.Illegal, m.Run(out used));
+            Assert.Equal(1, used);
+            Assert.Equal(At + 20, m.Pc);
+            Assert.Equal(double.PositiveInfinity, m.D(2));
+            Assert.Equal(2u, m.Fpsr & 2u);
+            Assert.Equal(8u, m.Nzcv);
+        }
+    }
+
+    [Fact]
+    public void APageOfFloatingPointOperationsRunsAcrossSeveralSlices()
+    {
+        Assert.SkipUnless(CpuEngine.AloneSupported, "the guest CPU engine needs a 64-bit process");
+        using var m = NewMachine(CpuBackend.None, -1);
+        uint* words = (uint*)m.Page(TestMachine.SparePage);
+        for (int i = 0; i < 1023; i++) words[i] = 0x1E612800; // FADD D0, D0, D1
+        words[1023] = 0x17FFFC01; // B back to the first op
+        m.Map(At, TestMachine.SparePage, execute: true);
+        m.Pc = At;
+        m.D(0) = 0;
+        m.D(1) = 1;
+        Assert.Equal(CpuExit.Stop, m.Run(out long used, 64 * 1024));
+        Assert.Equal(64 * 1024, used);
+        Assert.Equal(At, m.Pc);
+        Assert.Equal(64.0 * 1023, m.D(0));
+    }
+
+
+    // Reached indexes a page by the low bits of its virtual page number. The caller and the
+    // callee below have the same low bits. Neither the second entry nor its ops may outlive a remap.
+    [Theory]
+    [InlineData(true, true, -1)]
+    [InlineData(true, false, -1)]
+    [InlineData(false, false, -1)]
+    [InlineData(true, true, 1)]
+    [InlineData(true, true, 2)]
+    [InlineData(true, true, 0)]
+    public void ACallAcrossCollidingCodePagesSeesTheCurrentMapping(bool ownJumps, bool threaded, int pages)
+    {
+        Assert.SkipUnless(CpuEngine.AloneSupported, "the guest CPU engine needs a 64-bit process");
+        using var m = new TestMachine(new CpuEngineOptions
+        {
+            Backend = CpuBackend.None, Complete = true, SvcExits = true, DecodedPages = pages,
+            OwnJumps = ownJumps, Threaded = threaded,
+        });
+        const int Distance = 16 * 1024 * 1024;
+        const ulong Function = At + Distance;
+        const int Calls = 300;
+        Put(m, TestMachine.SparePage, 0, MovZ(0, 0), MovZ(1, Calls), Bl((Distance - 8) / 4), SubsImm(1, 1, 1), BNe(-2), Udf);
+        m.Map(At, TestMachine.SparePage, execute: true);
+        Put(m, TestMachine.SparePage + 1, 0, AddImm(0, 0, 1), Ret);
+        Put(m, TestMachine.SparePage + 2, 0, AddImm(0, 0, 2), Ret);
+        m.Map(Function, TestMachine.SparePage + 1, execute: true);
+
+        void Run(int result)
+        {
+            m.Pc = At;
+            long stretches = m.Engine.Statistics.OwnStretches;
+            Assert.Equal(CpuExit.Illegal, m.Run(out long used));
+            Assert.Equal(2 + 5 * Calls, used);
+            Assert.Equal(At + 20, m.Pc);
+            Assert.Equal((ulong)(result * Calls), m.X(0));
+            if (pages == -1)
+                Assert.True(m.Engine.Statistics.OwnStretches - stretches < Calls, "the colliding pages keep displacing each other");
+        }
+
+        Run(1);
+        m.Map(Function, TestMachine.SparePage + 2, execute: true);
+        m.Engine.FlushRange(Function, Function + 4096);
+        Run(2);
+        Put(m, TestMachine.SparePage + 2, 0, AddImm(0, 0, 3), Ret);
+        m.Engine.FlushRange(Function, Function + 4096);
+        Run(3);
+    }
+    [Theory]
+    [InlineData(true, true, -1, 16, 2)]
+    [InlineData(true, true, -1, -16, 2)]
+    [InlineData(true, false, -1, 255, 2)]
+    [InlineData(false, false, -1, -256, 2)]
+    [InlineData(true, true, 0, 16, 2)]
+    [InlineData(true, true, -1, 16, 31)]
+    public void APostIndexedQStoreWritesBackOnlyAfterBothHalvesSucceed(bool ownJumps, bool threaded, int pages, int by, int rn)
+    {
+        Assert.SkipUnless(CpuEngine.AloneSupported, "the guest CPU engine needs a 64-bit process");
+        using var m = new TestMachine(new CpuEngineOptions
+        {
+            Backend = CpuBackend.None, Complete = true, SvcExits = true, DecodedPages = pages,
+            OwnJumps = ownJumps, Threaded = threaded,
+        });
+        const ulong Low = 0x1122334455667788, High = 0xFFEEDDCCBBAA9988;
+        const ulong Other = TestMachine.DataAt + 4096;
+        Put(m, TestMachine.SparePage, 0, 0x3C800400U | ((uint)by & 511) << 12 | (uint)rn << 5 | 30);
+        m.Map(At, TestMachine.SparePage, execute: true);
+        m.V(30) = Low;
+        m.V(30, 1) = High;
+        foreach (ulong address in new[] { Other - 64, Other - 16, Other - 8 })
+        {
+            m.Pc = At;
+            m.X(rn) = address;
+            *(ulong*)m.At(address) = 0;
+            if (address == Other - 8)
+            {
+                Assert.Equal(CpuExit.Fault, m.Run(out long used, 1));
+                Assert.Equal(0, used);
+                Assert.True(m.Engine.FaultWrite);
+                Assert.Equal(Other, m.Engine.FaultAddress);
+                Assert.Equal(0UL, *(ulong*)m.At(address));
+                Assert.Equal(At, m.Pc);
+                Assert.Equal(address, m.X(rn));
+                m.Map(Other, TestMachine.SparePage + 1, write: true);
+            }
+            Assert.Equal(CpuExit.Stop, m.Run(out long cost, 1));
+            Assert.Equal(1, cost);
+            Assert.Equal(At + 4, m.Pc);
+            Assert.Equal(unchecked(address + (ulong)by), m.X(rn));
+            Assert.Equal(Low, *(ulong*)m.At(address));
+            Assert.Equal(High, *(ulong*)m.At(address + 8));
+        }
+    }
+
     /// <summary>
     /// Random instructions of every kind, and random words: the interpreter with its decoded forms leaves what it
     /// leaves when it runs each from its word, in registers, flags and memory, and stops where that stops.
