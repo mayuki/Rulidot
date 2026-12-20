@@ -177,7 +177,11 @@ widening again (`conv.u`), which the JIT folds into a 32-bit load or a move that
 That `and` is what the memory64 kernel costs. Measured against the lowered kernel of the same build (one x64 host,
 saved assemblies of both, the third to sixth of six rounds in a boot), process starts and a pipe's throughput, which
 are the kernel's code more than anything, took about 5% longer (by the lower quartiles and the minimums; the spread
-from boot to boot is larger than that). The same memory64 kernel compiled with its addresses wrapped to 32 bits as
+from boot to boot is larger than that). In containers, the workloads of [perf/README.md](perf/README.md) (the shell
+script, Node.js, the .NET SDK's new, restore and builds, PostgreSQL's pgbench and redis-benchmark through a port
+forward), each repeated in its container and the best warm run taken, in four rounds of either order, differed by
+no more than they did from round to round (from 20 to 40% on that host), but for the loop that reads `/proc/uptime`,
+which is system calls and nothing else: 4% longer, in every round. The same memory64 kernel compiled with its addresses wrapped to 32 bits as
 the lowered kernel's are was as fast as the lowered one, and a mask read from the state at each access in place of
 a local was no faster. A machine of up to 4 GiB could run code of that kind, which a 32-bit index never leaves the
 reservation of, but it would be a second saved assembly of each kernel and a choice by the memory's size, and the
