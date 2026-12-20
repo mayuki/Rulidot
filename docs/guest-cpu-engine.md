@@ -2758,6 +2758,13 @@ for `shell-work.sh`. The three `bench.js` runs together took 10.5% longer in the
 In four more rounds running only its first five steps, those same three runs took 2.0% less time.
 These small samples leave the effect on Node.js uncertain.
 
+### Subsequent interpreter measurements
+
+[Guest interpreter performance](interpreter-performance.md) covers the later changes to decoded
+dispatch, code page lookups, FP and SIMD handling, and slot bookkeeping. It compares five full guest
+scripts on the JIT and Native AOT, reports Redis and PostgreSQL separately, and revisits combining
+a compare with its branch. Its baseline already includes the allocation and dispatch changes above.
+
 ## The guest's clocks without a system call
 
 The kernel had no vDSO, so every `clock_gettime()`, `gettimeofday()` and `time()` of a C library was a system call:

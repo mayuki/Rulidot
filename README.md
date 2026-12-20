@@ -229,6 +229,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 |---|---|
 | [Architecture & Design Decisions](docs/architecture.md) | Wasm-to-CIL compiler, task switching, host devices, SMP, snapshots, and Wayland desktop |
 | [Guest CPU Engine](docs/guest-cpu-engine.md) | The AArch64-to-x64/ARM64/CIL engine (`kernel/cpu`), interpreter, benchmarks, and macOS/Windows notes |
+| [Guest Interpreter Performance](docs/interpreter-performance.md) | Decoded dispatch and code pages, allocation measurements, JIT and Native AOT workloads, and database benchmarks |
 | [Containers: Research & Design](docs/containers.md) | Micro-VM-per-container design, erofs layers, guest agent, networking, and Engine API |
 | [Host Commands](docs/host-commands.md) | Exposing C# methods as guest programs (`kwcmd` over vsock) |
 | [Managed File Systems](docs/managed-file-systems.md) | Serving Plan 9-style C# file trees over 9P2000.L |

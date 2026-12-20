@@ -210,7 +210,7 @@ public sealed unsafe partial class CpuEngine
         };
     }
 
-    private Left Simd(ulong* x, uint w)
+    private static Left Simd(ulong* x, uint w)
     {
         byte* regs = (byte*)x;
         // (the lanes' integer arithmetic that is met most, by the host's vectors)
@@ -227,13 +227,13 @@ public sealed unsafe partial class CpuEngine
         ref uint fpsr = ref *(uint*)(regs + KFpsr);
         Vec n = *(Vec*)V(x, rn), m = *(Vec*)V(x, rm), d = *(Vec*)V(x, rd), r = default;
         byte* pn = (byte*)&n, pm = (byte*)&m, pd = (byte*)&d, pr = (byte*)&r;
-        bool sat = false;
+        bool sat = false, toGeneral = false;
         Left left;
         if ((w & 1 << 24) == 0)
         {
             if ((w & 1 << 21) == 0)
             {
-                if ((w & 1 << 10) != 0) left = (w & 0x00E08000) == 0 ? Copy(x, w, scalar, pn, pd, pr) : Left.Illegal; // (the rest: halves, SQRDMLAH and its kin)
+                if ((w & 1 << 10) != 0) left = (w & 0x00E08000) == 0 ? Copy(x, w, scalar, pn, pd, pr, ref toGeneral) : Left.Illegal; // (the rest: halves, SQRDMLAH and its kin)
                 else if (scalar || (w & 1 << 15) != 0) return Left.Illegal;
                 else if (u) left = Extract(w, q, pn, pm, pr);
                 else if ((w & 1 << 11) == 0) left = Table(x, w, q, pm, pd, pr);
@@ -252,16 +252,13 @@ public sealed unsafe partial class CpuEngine
         if (left != Left.Done) return left;
         if (sat) fpsr |= FpsrQc;
         // (integer results into general registers were written where they were made: UMOV, SMOV)
-        if (_toGeneral) _toGeneral = false;
-        else *(Vec*)V(x, rd) = r;
+        if (!toGeneral) *(Vec*)V(x, rd) = r;
         return Left.Done;
     }
 
-    private bool _toGeneral;
-
     // ---- copies between elements and registers ----
 
-    private Left Copy(ulong* x, uint w, bool scalar, byte* pn, byte* pd, byte* pr)
+    private static Left Copy(ulong* x, uint w, bool scalar, byte* pn, byte* pd, byte* pr, ref bool toGeneral)
     {
         bool q = (w & 1 << 30) != 0, op = (w & 1 << 29) != 0;
         int imm5 = (int)(w >> 16) & 31, imm4 = (int)(w >> 11) & 15, rn = (int)(w >> 5) & 31, rd = (int)w & 31;
@@ -309,14 +306,14 @@ public sealed unsafe partial class CpuEngine
                     if (size > (q ? 2 : 1)) return Left.Illegal;
                     ulong v = (ulong)(long)Wide(El(pn, size, index), size, false);
                     if (rd != 31) x[rd] = q ? v : (uint)v;
-                    _toGeneral = true;
+                    toGeneral = true;
                     return Left.Done;
                 }
             case 7:
                 // UMOV: to W of bytes, halves and words, to X of a doubleword
                 if (q ? size != 3 : size == 3) return Left.Illegal;
                 if (rd != 31) x[rd] = El(pn, size, index);
-                _toGeneral = true;
+                toGeneral = true;
                 return Left.Done;
             default:
                 return Left.Illegal;
