@@ -13,6 +13,8 @@ internal sealed class ModuleCatalog
     internal sealed record Entry(string? Name, MethodInfo Method);
     public IReadOnlyList<Entry> Entries { get; }
 
+    public Type? InputDriver { get; }
+
     public ModuleCatalog(IEnumerable<Assembly> assemblies)
     {
         var entries = new List<Entry>();
@@ -23,18 +25,30 @@ internal sealed class ModuleCatalog
             if (!seen.Add(assembly.GetName().Name!))
                 throw new InvalidDataException($"Duplicate module assembly: {assembly.GetName().Name}");
             int before = entries.Count;
+            var previousInput = InputDriver;
             const BindingFlags flags = BindingFlags.DeclaredOnly | BindingFlags.Static | BindingFlags.Instance
                 | BindingFlags.Public | BindingFlags.NonPublic;
             foreach (var type in assembly.GetTypes().OrderBy(t => t.FullName, StringComparer.Ordinal))
-            foreach (var method in type.GetMethods(flags).OrderBy(m => m.MetadataToken))
             {
-                if (Read(method) is not { } entry) continue;
-                if (entry.Name is { } name && !files.Add(name))
-                    throw new InvalidDataException($"Duplicate procfs name: {name}");
-                entries.Add(entry);
+                if (type.IsDefined(typeof(KernelInputAttribute), inherit: false))
+                {
+                    if (!type.IsVisible || !type.IsClass || type.IsAbstract || type.ContainsGenericParameters
+                        || !typeof(IInputDriver).IsAssignableFrom(type) || type.GetConstructor(Type.EmptyTypes) is null)
+                        throw new InvalidDataException($"Expected a public IInputDriver class with a public parameterless constructor on {type.FullName}");
+                    if (InputDriver is not null)
+                        throw new InvalidDataException($"Multiple input drivers: {InputDriver.FullName} and {type.FullName}");
+                    InputDriver = type;
+                }
+                foreach (var method in type.GetMethods(flags).OrderBy(m => m.MetadataToken))
+                {
+                    if (Read(method) is not { } entry) continue;
+                    if (entry.Name is { } name && !files.Add(name))
+                        throw new InvalidDataException($"Duplicate procfs name: {name}");
+                    entries.Add(entry);
+                }
             }
-            if (entries.Count == before)
-                throw new InvalidDataException($"No [ProcFile] or [KernelInit] hooks in {assembly.GetName().Name}");
+            if (entries.Count == before && previousInput == InputDriver)
+                throw new InvalidDataException($"No [ProcFile], [KernelInit] or [KernelInput] hooks in {assembly.GetName().Name}");
         }
         Entries = entries;
     }
@@ -61,21 +75,17 @@ internal sealed class ModuleCatalog
 
     // Generate Open() with direct method references. The linker merges this small factory, the
     // hooks and the shared bridge into the kernel. Native AOT needs no runtime discovery or JIT.
-    public KernelModule EmitProvider(string path)
-    {
-        const string provider = "Rulidot.Kernel.Generated.Hooks";
-        var assembly = new PersistedAssemblyBuilder(new AssemblyName("Rulidot.Kernel.Hooks"), typeof(object).Assembly);
-        var type = assembly.DefineDynamicModule("Hooks").DefineType(provider,
-            TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
-        const MethodAttributes flags = MethodAttributes.Public | MethodAttributes.Static;
-        var supported = Getter("IsSupported", typeof(bool));
-        supported.Emit(OpCodes.Ldc_I4_1);
-        supported.Emit(OpCodes.Ret);
-        var reason = Getter("Unsupported", typeof(string));
-        reason.Emit(OpCodes.Ldstr, "");
-        reason.Emit(OpCodes.Ret);
+    public KernelModule EmitInputProvider(string path)
+        => Emit(path, "InputFactory", InputProvider.ImportModule, typeof(InputImports), il =>
+        {
+            il.Emit(OpCodes.Newobj, InputDriver!.GetConstructor(Type.EmptyTypes)!);
+            il.Emit(OpCodes.Newobj, typeof(InputImports).GetConstructor([typeof(IInputDriver)])!);
+        });
 
-        var il = type.DefineMethod("Open", flags, typeof(ModuleImports), Type.EmptyTypes).GetILGenerator();
+    public KernelModule EmitProvider(string path) => Emit(path, "Hooks", "rulidot_modules", typeof(ModuleImports), EmitHooks);
+
+    private void EmitHooks(ILGenerator il)
+    {
         il.Emit(OpCodes.Ldc_I4, Entries.Count);
         il.Emit(OpCodes.Newarr, typeof(string));
         for (int i = 0; i < Entries.Count; i++)
@@ -99,12 +109,33 @@ internal sealed class ModuleCatalog
             il.Emit(OpCodes.Stelem_Ref);
         }
         il.Emit(OpCodes.Newobj, typeof(ModuleImports).GetConstructor([typeof(string[]), typeof(KernelCallback[])])!);
+    }
+
+    private static KernelModule Emit(string path, string name, string module, Type imports, Action<ILGenerator> open)
+    {
+        string provider = "Rulidot.Kernel.Generated." + name;
+        var assembly = new PersistedAssemblyBuilder(new AssemblyName("Rulidot.Kernel." + name), typeof(object).Assembly);
+        var type = assembly.DefineDynamicModule(name).DefineType(provider,
+            TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
+        if (module == InputProvider.ImportModule)
+            type.DefineField("SourceHash", typeof(string), FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal)
+                .SetConstant(InputProvider.SourceHash);
+        const MethodAttributes flags = MethodAttributes.Public | MethodAttributes.Static;
+        var supported = Getter("IsSupported", typeof(bool));
+        supported.Emit(OpCodes.Ldc_I4_1);
+        supported.Emit(OpCodes.Ret);
+        var reason = Getter("Unsupported", typeof(string));
+        reason.Emit(OpCodes.Ldstr, "");
+        reason.Emit(OpCodes.Ret);
+
+        var il = type.DefineMethod("Open", flags, imports, Type.EmptyTypes).GetILGenerator();
+        open(il);
         il.Emit(OpCodes.Ret);
         type.CreateType();
         assembly.Save(path);
         using var file = File.OpenRead(path);
         var loaded = AssemblyLoadContext.Default.LoadFromStream(file);
-        return new("rulidot_modules", loaded.GetType(provider, throwOnError: true)!);
+        return new(module, loaded.GetType(provider, throwOnError: true)!);
 
         ILGenerator Getter(string name, Type result)
         {

@@ -1,9 +1,9 @@
 # Built-in C# kernel modules
 
-The standard Rulidot kernel uses a built-in C# module for its AArch64 CPU engine. Optional C#
-libraries can register Linux initialization callbacks and read-only files in procfs. The modules
-share the same per-CPU setup, memory attachment and shutdown protocol. The guest needs no .NET
-installation.
+The standard Rulidot kernel includes two C# modules, the AArch64 CPU engine and the Linux input
+driver. The CPU keeps its dedicated call path. A library can use the public module API to
+replace the input driver, run Linux initialization callbacks or register read-only procfs files.
+Modules share per-CPU setup, memory attachment and shutdown. The guest needs no .NET installation.
 
 The set of modules is fixed at build time. There is no `insmod` interface for DLLs or Linux
 `.ko` files. A module runs with the privileges of the **host process**. Build only trusted code.
@@ -19,19 +19,59 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 Expect `2`, `aarch64` and the Linux build number. Use `--cpus 1` for the uniprocessor kernel.
 Add `--cpu-engine interpreter` before `--exec` to disable translation of guest instructions into
-host code. The shipped assemblies already contain the CPU module. Setting
+host code. The shipped assemblies already contain both modules. Setting
 `LinuxMachineOptions.UseKernelAssembly = false` compiles Wasm at startup and uses
-`Rulidot.Kernel.Cpu.dll` beside the application.
+`Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll` beside the application.
 
 `eng/update-kernel.sh` and `eng/update-kernel.ps1` refresh the checked-in assemblies and
 Native AOT profile. To build a separate pair for local tests, run
 
 ```sh
 dotnet tool restore
-dotnet run --project eng/kernel-modules -c Release -- --cpu-only
-dotnet run --project src/Rulidot.Cli -c Release -p:RulidotKernelModules=cpu-only -- \
-  --kernel artifacts/kernel-modules/cpu-only/unkernel --cpus 2 --distro none --exec 'nproc; uname -m'
+dotnet run --project eng/kernel-modules -c Release -- --standard
+dotnet run --project src/Rulidot.Cli -c Release -p:RulidotKernelModules=standard -- \
+  --kernel artifacts/kernel-modules/standard/unkernel --cpus 2 --distro none --exec 'nproc; uname -m'
 ```
+
+The old `--cpu-only` option and `RulidotKernelModules=cpu-only` still work with their original
+output directory. They also include the standard input driver.
+
+## Use virtual input
+
+Set `LinuxMachineOptions.EnableInput = true` to offer the virtual devices. By default
+`LinuxMachine.Input` is null and Linux registers none. The host application supplies all events.
+Console input continues to use the tty. No host keyboard or mouse is captured.
+
+| Device | Open flag | Methods | Values |
+|---|---|---|---|
+| `kwinput keyboard` | `KeyboardOpen` | `Key` | Linux key codes 1–255 |
+| `kwinput mouse` | `MouseOpen` | `Move`, `Button`, `Wheel` | Signed relative deltas |
+| `kwinput tablet` | `TabletOpen` | `MoveTo`, `TabletButton`, `TabletWheel` | Normalized coordinates from the top left, mapped to 0–32767 |
+
+A guest program must open the corresponding evdev device first. For example, on a standard
+machine the first device is the keyboard. The following reads a press and release of `KEY_A`,
+each followed by `SYN_REPORT`, as four 24-byte AArch64 `input_event` records.
+
+```csharp
+using Rulidot;
+
+using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+var token = timeout.Token;
+await using var machine = LinuxMachine.Create(new LinuxMachineOptions { EnableInput = true });
+await machine.StartAsync(token);
+var input = machine.Input!;
+var read = machine.ExecuteAsync("dd", ["if=/dev/input/event0", "bs=24", "count=4"],
+    cancellationToken: token);
+while (!input.KeyboardOpen && !read.IsCompleted) await Task.Delay(5, token);
+if (!input.Key(30, true) || !input.Key(30, false)) throw new IOException("Keyboard unavailable");
+byte[] records = (await read).StandardOutputBytes;
+```
+
+Button codes are `0x110` (left), `0x111` (right) and `0x112` (middle). Positive wheel steps
+scroll up. Calls return false when the device is closed or a queue limit prevents delivery.
+Use `ReleaseAll()` when a window loses focus. The queue reserves room for releases. Snapshots
+preserve the open mask and queued reports, then release held keys and buttons on restore.
+Set the same `EnableInput` value on both machines.
 
 ## Include the example module
 
@@ -57,8 +97,8 @@ selected modules and base initramfs. Use the
 default guarded memory and kernel function splitting. Rebuild after changes to the runtime,
 kernel, linker, CPU or modules. The files under `kernel/` stay unchanged.
 
-The CLI build property `RulidotKernelModules` skips the stock kernel package and the standalone
-`Rulidot.Kernel.Cpu.dll`. On CoreCLR the path selects the kernel, so an ordinary CLI build
+The CLI build property `RulidotKernelModules` skips the stock kernel package and both standalone
+providers. On CoreCLR the path selects the kernel, so an ordinary CLI build
 can also run either set of assemblies. Omit the property for stock builds and packaging.
 
 ## Native AOT
@@ -77,8 +117,8 @@ For the separate builds, generate the desired pair of assemblies above before pu
 
 ```sh
 dotnet publish src/Rulidot.Cli -c Release -r linux-x64 -p:RulidotAot=true \
-  -p:RulidotKernelModules=cpu-only -p:RulidotAotPgo=false -o artifacts/kernel-modules/cpu-only/native
-artifacts/kernel-modules/cpu-only/native/Rulidot.Cli --kernel artifacts/kernel-modules/cpu-only/unkernel \
+  -p:RulidotKernelModules=standard -p:RulidotAotPgo=false -o artifacts/kernel-modules/standard/native
+artifacts/kernel-modules/standard/native/Rulidot.Cli --kernel artifacts/kernel-modules/standard/unkernel \
   --cpus 2 --distro none --exec 'nproc; uname -m'
 
 dotnet publish src/Rulidot.Cli -c Release -r linux-x64 -p:RulidotAot=true \
@@ -100,8 +140,8 @@ can still translate AArch64 user code at runtime independently of .NET's JIT.
    declarations. For example, the kernel's `kw_run` calls `rulidot_cpu.Run`.
    The Linux layouts, the ABI version check, the profiler stub and a 4 KiB message page remain.
    The upstream build variables `KWEMU` and `KWEMU_SMP` select the generated archives.
-2. After lowering, `--link-cpu` runs [KernelLinker](../eng/kernel-modules/KernelLinker.cs)
-   on each kernel. It adds the three control calls and generates the exports for options,
+2. After lowering, `--link-builtins` runs [KernelLinker](../eng/kernel-modules/KernelLinker.cs)
+   on each kernel. It adds three control calls per built-in module and generates the exports for options,
    reporting and shutdown. [KernelPart](../src/Rulidot.Host/KernelPart.cs) uses these and the
    page address exported by Linux. It serializes access to the page across CPUs and modules.
    The upstream bundler then computes the SMP patch.
@@ -113,9 +153,9 @@ can still translate AArch64 user code at runtime independently of .NET's JIT.
    memory. The generated CIL calls
    methods such as `Seat.Run` directly. ILRepack combines the kernel and module implementations.
 4. Compiling the Wasm at startup uses the same `KernelCpu.Open()` and `Seat.Imports`. This
-   path needs the standalone CPU assembly. Old Wasm files importing `kw_emu` need relinking.
+   path needs both standalone providers. Old Wasm files importing `kw_emu` need relinking.
 
-The standard assemblies keep the pinned kernel's identity and the CPU's source hash. Adding
+The standard assemblies keep the pinned kernel's identity and both providers' source hashes. Adding
 callback imports shifts Wasm function indices while preserving the original table slots. The custom
 kernel identity includes the selected assemblies' hashes. Its Linux build number changes so that
 a snapshot from another build cannot silently reuse a different callback table. Recheck symbols
@@ -159,7 +199,8 @@ public static class GuestInfoHooks
 ```
 
 Build the library and pass its DLL to the linker. With explicit `--module` arguments only the
-listed libraries are included alongside the CPU. Repeat the argument to combine libraries.
+listed libraries supply optional hooks. The standard input driver stays in use unless a library
+declares a replacement. Repeat the argument to combine libraries.
 Use a distinct output directory for each configuration.
 
 ```sh
@@ -203,18 +244,70 @@ runs the init hooks and registers the files with `proc_create_single_data`. A fi
 string passes init messages to `_printk`. Each procfs callback gets a Linux table slot and uses
 `seq_write` for the returned bytes. Module code never needs the layout of a Linux structure.
 
+### Replace the input driver
+
+Use the same library project and `--module` command as above. Mark one public class with
+`[KernelInput]`. It must implement [IInputDriver](../kernel/modules/InputDriver.cs) and have
+a public parameterless constructor. A library may contain just the driver. For example, this
+keyboard registers a single key and maps host `KEY_A` to guest `KEY_B`.
+
+```csharp
+using Rulidot.Kernel.Modules;
+
+[KernelInput]
+public sealed class MyInput : IInputDriver
+{
+    public void Configure(InputSetup devices)
+    {
+        var keys = devices.Create(0, "Custom keyboard", "custom/input0", 123, 456);
+        keys.Key(48);
+    }
+
+    public int Change(int mask, int slot, bool open) => open ? 1 : 0;
+
+    public void Interrupt(InputEvents events)
+    {
+        while (true)
+        {
+            var batch = events.Read();
+            foreach (var e in batch)
+                events.Report(e.Type == 1 && e.Code == 30 ? new InputEvent(e.Slot, e.Type, 48, e.Value) : e);
+            if (batch.Length < InputEvents.BatchSize) break;
+        }
+    }
+}
+```
+
+The linker selects one driver for both UP and SMP. [KwInput](../kernel/modules/KwInput.cs)
+is the standard implementation. Its device names, physical paths, IDs, capabilities and
+event codes match upstream. Linux patch `0013` replaces the upstream `kwinput.c` patch with
+`rl_input.c`, which owns Linux objects, routes calls to CPU 0 and exports typed operations.
+The C# module handles registration, cleanup on failure, the open mask and IRQ 5 processing.
+It calls Linux through delegates bound to the current kernel instance.
+
+- `Configure` declares slots 0 (keyboard), 1 (mouse) and 2 (tablet) or a subset. Each name
+  and physical path must fit in 63 UTF-8 bytes. Linux registers the devices after setup.
+- `Change` receives the current mask, slot and first open or last close. Return the next
+  mask with one bit per device the host should accept input for.
+- `Interrupt` runs synchronously in interrupt context. Avoid blocking. Read up to 64 host
+  records per call, forward synchronization events, and drain until a short batch. The
+  span is valid until the next read or the callback returns.
+- Keep callbacks stateless. Restore creates a fresh driver and binds it to the restored
+  Linux memory. The kernel resumes with the existing devices without calling `Configure`.
+
 ## Tests
 
 Run `dotnet test --project tests/Rulidot.Kernel.Modules.Test -c Release` for registration
 and buffer checks. The [integration tests](../tests/Rulidot.Test/KernelModuleTests.cs) run the
-standard CPU module both from the saved assemblies and from Wasm. Build the example above
-to enable the optional tests.
+built-in modules from both the saved assemblies and Wasm. [Input tests](../tests/Rulidot.Test/InputTests.cs)
+read real evdev records and exercise snapshot restore. Build the example above to enable the
+optional procfs tests.
 
 ```sh
-dotnet test --project tests/Rulidot.Test -c Release -- --filter-class Rulidot.Test.KernelModuleTests
+dotnet test --project tests/Rulidot.Test -c Release -- --filter-class Rulidot.Test.KernelModuleTests --filter-class Rulidot.Test.InputTests
 ```
 
-## Startup measurements
+## Startup measurements before the input module
 
 This comparison covers the **standard CPU-only kernels** before the module link (`a9930ab`)
 and after restoring static UP state (`4d22e09`). Both revisions run the C# CPU engine.

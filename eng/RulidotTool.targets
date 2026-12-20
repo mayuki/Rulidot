@@ -46,7 +46,7 @@
   <Target Name="RulidotPrecompileKernelCpu" BeforeTargets="_PrepareForReadyToRunCompilation"
           Condition="'$(RulidotSingleFile)' == 'true' and '$(PublishReadyToRun)' == 'true'">
     <ItemGroup>
-      <ResolvedFileToPublish Condition="'%(Filename)%(Extension)' == 'Rulidot.Kernel.Cpu.dll'">
+      <ResolvedFileToPublish Condition="'%(Filename)%(Extension)' == 'Rulidot.Kernel.Cpu.dll' or '%(Filename)%(Extension)' == 'Rulidot.Kernel.Modules.dll'">
         <PostprocessAssembly>true</PostprocessAssembly>
       </ResolvedFileToPublish>
     </ItemGroup>
@@ -101,7 +101,7 @@
        the application, for a kernel compiled at start-up, which this one cannot do) nor the libraries' symbols -->
   <Target Name="RulidotAotPublishFiles" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(_RulidotAotExecutable)' == 'true'">
     <ItemGroup>
-      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Filename)%(Extension)' == 'Rulidot.Kernel.Cpu.dll' or '%(Extension)' == '.pdb'" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Filename)%(Extension)' == 'Rulidot.Kernel.Cpu.dll' or '%(Filename)%(Extension)' == 'Rulidot.Kernel.Modules.dll' or '%(Extension)' == '.pdb'" />
     </ItemGroup>
   </Target>
 

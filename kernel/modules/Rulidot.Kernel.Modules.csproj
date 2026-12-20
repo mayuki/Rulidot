@@ -4,4 +4,22 @@
     <PackageLicenseExpression>GPL-2.0-only</PackageLicenseExpression>
     <DefaultItemExcludes>$(DefaultItemExcludes);cpu/**</DefaultItemExcludes>
   </PropertyGroup>
+  <Import Project="../SourceHash.targets" />
+
+  <Target Name="AddInputProviderSourceHash" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <_InputProviderHashedSource Include="**/*.cs" Exclude="$(DefaultItemExcludes);$(DefaultExcludesInProjectFolder)" />
+      <_InputProviderHashedSource Include="$(MSBuildProjectFullPath)" />
+    </ItemGroup>
+    <ComputeRulidotSourceHash Root="$(MSBuildProjectDirectory)" Files="@(_InputProviderHashedSource)">
+      <Output TaskParameter="Hash" PropertyName="InputProviderSourceHash" />
+    </ComputeRulidotSourceHash>
+    <WriteLinesToFile File="$(IntermediateOutputPath)InputProvider.SourceHash.g.cs" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="namespace Rulidot.Kernel.Modules%3B;public static partial class InputProvider { public const string SourceHash = &quot;$(InputProviderSourceHash)&quot;%3B }" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)InputProvider.SourceHash.g.cs" />
+      <FileWrites Include="$(IntermediateOutputPath)InputProvider.SourceHash.g.cs" />
+    </ItemGroup>
+  </Target>
+
 </Project>

@@ -9,8 +9,7 @@ namespace Rulidot.Host;
 /// A part of a kernel that is not in the kernel's module and not the host's either: the kernel's side brings it,
 /// and it answers one of the kernel's import modules. The host knows nothing of what such a part does, and no
 /// name of one: it finds a part by what the kernel's files say, and speaks with it through the kernel, by exports
-/// of the kernel that go with the import module. (The repository's kernel has one, its CPU for guest code:
-/// kernel/cpu, docs/guest-cpu-engine.md.)
+/// of the kernel that go with the import module. The standard kernel has a CPU and an input driver.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -20,7 +19,8 @@ namespace Rulidot.Host;
 /// type in its metadata (<see cref="ProviderMetadata"/>: "module=Namespace.Type"); the host then binds the
 /// kernel's imports to it and tells it where the instance's memory is, as it does with any imports of a kernel
 /// compiled when it starts (<c>static object Open()</c>, which gives <c>IReadOnlyDictionary&lt;string,
-/// Delegate&gt; Imports</c> and <c>void Attach(nint memory, ulong size)</c>).
+/// Delegate&gt; Imports</c> and <c>void Attach(nint memory, ulong size)</c>). An instance can also provide
+/// <c>void BindExports(Func&lt;string, Delegate&gt; exports)</c> to call back into its Linux instance.
 /// </para>
 /// <para>
 /// What the host must know of a part before it loads a kernel it asks the part's type, by name: the static
@@ -123,7 +123,7 @@ internal sealed class KernelPart
     public bool InTheKernelsAssembly { get; }
 
     /// <summary>It in a few words, for the log, as the part says it once its instance of the kernel is there.</summary>
-    public string Description { get; private set; } = "a part of the kernel's side";
+    public string? Description { get; private set; }
 
     /// <summary>What the log should say of it when it starts.</summary>
     public string[] Notes { get; private set; } = [];
@@ -148,6 +148,10 @@ internal sealed class KernelPart
         // bindings find the memory in the kernel's own fields and have no object to attach.
         object? told = _beside ?? instance.GetStaticImports(Module);
         told?.GetType().GetMethod("Attach")!.Invoke(told, [(nint)instance.Memory.Pointer, instance.Memory.Size]);
+        // A driver can call typed Linux bindings in its own instance. A restored machine gets
+        // fresh delegates here too, before resuming at kw_resume instead of its initcalls.
+        if (told?.GetType().GetMethod("BindExports", [typeof(Func<string, Delegate>)]) is { } bind)
+            bind.Invoke(told, [new Func<string, Delegate>(instance.GetFunction<Delegate>)]);
         foreach (string export in (string[])["words", "option", "text", "close"])
         {
             if (!instance.HasExport($"{Module}_{export}"))
@@ -167,7 +171,8 @@ internal sealed class KernelPart
             // (from here on it is asked for its lines, which makes it what it was asked to be)
             _instance = instance;
         }
-        Description = (Lines(TextDescription) is [string said, ..] ? said : Description) + (InTheKernelsAssembly ? ", in the kernel's own assembly" : "");
+        if (Lines(TextDescription) is [string said, ..])
+            Description = said + (InTheKernelsAssembly ? ", in the kernel's own assembly" : "");
         Notes = Lines(TextNotes);
     }
 

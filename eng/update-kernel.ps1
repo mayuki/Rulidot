@@ -1,8 +1,8 @@
 # Saves kernel/unkernel.cil.dll and kernel/unkernel.smp.cil.dll again: the repository's kernel (kernel/unkernel.wasm,
 # built by eng/build-kernel.sh) and the SMP kernel that file carries as a patch, which several CPUs run, each
 # compiled to CIL by this checkout's Rulidot.Runtime, for a guarded memory, and with the kernel's CPU for guest
-# code (kernel/cpu, as this checkout builds it) put into the same assembly: the kernel and its CPU are one file.
-# Run it after eng/build-kernel.sh, or when Rulidot.Runtime or kernel/cpu has changed and the saved assemblies
+# code (kernel/cpu) and its input driver (kernel/modules) in the same assembly.
+# Run it after eng/build-kernel.sh, or when the runtime or a built-in module has changed and the saved assemblies
 # should be current again (the integration tests TheRepositorysKernelAssemblyIsCurrent,
 # TheRepositorysSmpKernelAssemblyIsCurrent and TheRepositorysKernelAssembliesHoldTheKernelsCpu report stale ones). It refuses
 # a kernel file that is not the one upstream/manifest.json names (kernel.sha256), and puts nothing into kernel/ that is
@@ -36,7 +36,7 @@ try {
     try {
         dotnet tool restore
         if ($LASTEXITCODE -ne 0) { throw "restoring ILRepack failed ($LASTEXITCODE)" }
-        dotnet run --project eng/kernel-modules -c Release -- --cpu-only --output $saved
+        dotnet run --project eng/kernel-modules -c Release -- --standard --output $saved
         if ($LASTEXITCODE -ne 0) { throw "linking the CPU module failed ($LASTEXITCODE)" }
     }
     finally { Pop-Location }

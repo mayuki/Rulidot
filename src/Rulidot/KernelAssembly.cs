@@ -85,21 +85,23 @@ public static class KernelAssembly
 
     // What a saved assembly's metadata says, by the file as it is (its path, length and time): a machine's start
     // asks three times over, and a process starts machine after machine of one file
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (SavedAssemblyInfo? Info, string? CpuSources)> s_read = new();
+    private readonly record struct Metadata(SavedAssemblyInfo? Info, string? CpuSources, string? InputSources);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Metadata> s_read = new();
 
-    private static (SavedAssemblyInfo? Info, string? CpuSources) Read(string assemblyPath)
+    private static Metadata Read(string assemblyPath)
     {
         var file = new FileInfo(assemblyPath);
-        if (!file.Exists) return (null, null);
+        if (!file.Exists) return default;
         string key = KeyOf(file);
         if (s_read.TryGetValue(key, out var read)) return read;
-        read = (WasmCompiler.ReadSavedAssemblyInfo(assemblyPath), ReadCpuSources(assemblyPath));
+        var (cpu, input) = ReadSources(assemblyPath);
+        read = new Metadata(WasmCompiler.ReadSavedAssemblyInfo(assemblyPath), cpu, input);
         return Remember(key, read);
     }
 
     private static string KeyOf(FileInfo file) => $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}";
 
-    private static (SavedAssemblyInfo? Info, string? CpuSources) Remember(string key, (SavedAssemblyInfo? Info, string? CpuSources) read)
+    private static Metadata Remember(string key, Metadata read)
     {
         if (s_read.Count >= 16) s_read.Clear();
         return s_read[key] = read;
@@ -109,8 +111,8 @@ public static class KernelAssembly
     /// What the saved assembly's metadata says, taken from a note in <paramref name="directory"/> where an earlier
     /// process left one for the file as it is (its path, length and time), and left there for the next process where
     /// it has to be read. A process that runs the precompiled kernel asks what the saved assembly says only to
-    /// name the image (is it this kernel's, which CPU is in it), and reading that from a 12 MB assembly's metadata is
-    /// the first use of the metadata reader in the process: 25 to 40 ms of a start that takes 250, for four values.
+    /// name the image (is it this kernel's, which modules are in it), and reading that from a 12 MB assembly's metadata is
+    /// the first use of the metadata reader in the process: 25 to 40 ms of a start that takes 250, for a few values.
     /// The note is trusted as the process's own memory of the file is: by the file's path, length and time. An
     /// image that was found by a note that is wrong is still not loaded for another kernel: it carries the ID it
     /// was compiled with (<see cref="WasmCompiler.Load"/>).
@@ -124,10 +126,11 @@ public static class KernelAssembly
         string note = Path.Combine(directory, $"saved-{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..32]}.txt");
         try
         {
-            // The key in full, then the ID, the memory, the split and the CPU's sources ("" for none)
-            if (File.Exists(note) && File.ReadAllLines(note) is [NoteVersion, var noted, { Length: > 0 } id, var guarded and ("0" or "1"), var split and ("0" or "1"), var cpu] && noted == key)
+            // The key in full, then the ID, the memory, the split and the providers' sources ("" for none)
+            if (File.Exists(note) && File.ReadAllLines(note) is [NoteVersion, var noted, { Length: > 0 } id, var guarded and ("0" or "1"), var split and ("0" or "1"), var cpu, var input] && noted == key)
             {
-                Remember(key, (new SavedAssemblyInfo(id, guarded == "1", split == "1"), cpu.Length > 0 ? cpu : null));
+                Remember(key, new Metadata(new SavedAssemblyInfo(id, guarded == "1", split == "1"),
+                    cpu.Length > 0 ? cpu : null, input.Length > 0 ? input : null));
                 return;
             }
         }
@@ -140,7 +143,7 @@ public static class KernelAssembly
         {
             Directory.CreateDirectory(directory);
             string temp = $"{note}.{Environment.ProcessId}.tmp";
-            File.WriteAllLines(temp, [NoteVersion, key, info.CompilationId, info.GuardedMemory ? "1" : "0", info.SplitFunctions ? "1" : "0", read.CpuSources ?? ""]);
+            File.WriteAllLines(temp, [NoteVersion, key, info.CompilationId, info.GuardedMemory ? "1" : "0", info.SplitFunctions ? "1" : "0", read.CpuSources ?? "", read.InputSources ?? ""]);
             File.Move(temp, note, overwrite: true);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -148,7 +151,7 @@ public static class KernelAssembly
         }
     }
 
-    private const string NoteVersion = "rulidot saved assembly 1";
+    private const string NoteVersion = "rulidot saved assembly 2";
 
     /// <summary>
     /// The kernel's CPU for guest code in a saved assembly, where the two are one file (eng/update-kernel puts the
@@ -158,30 +161,38 @@ public static class KernelAssembly
     /// </summary>
     public static string? CpuSources(string assemblyPath) => Read(assemblyPath).CpuSources;
 
-    private static string? ReadCpuSources(string assemblyPath)
+    internal static string? InputSources(string assemblyPath) => Read(assemblyPath).InputSources;
+
+    private static (string? Cpu, string? Input) ReadSources(string assemblyPath)
     {
         try
         {
             using var file = File.OpenRead(assemblyPath);
             using var pe = new System.Reflection.PortableExecutable.PEReader(file);
-            if (!pe.HasMetadata) return null;
+            if (!pe.HasMetadata) return default;
             var md = System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader(pe);
+            string? cpu = null, input = null;
             foreach (var handle in md.TypeDefinitions)
             {
                 var type = md.GetTypeDefinition(handle);
+                bool isCpu = md.StringComparer.Equals(type.Name, "KernelCpu") && md.StringComparer.Equals(type.Namespace, "Rulidot.GuestCpu");
+                if (!isCpu && !(md.StringComparer.Equals(type.Name, "InputProvider") && md.StringComparer.Equals(type.Namespace, "Rulidot.Kernel.Modules")))
+                    continue;
                 foreach (var fieldHandle in type.GetFields())
                 {
                     var field = md.GetFieldDefinition(fieldHandle);
                     if (!md.StringComparer.Equals(field.Name, "SourceHash") || field.GetDefaultValue().IsNil) continue;
                     var blob = md.GetBlobReader(md.GetConstant(field.GetDefaultValue()).Value);
-                    return blob.ReadUTF16(blob.Length);
+                    if (isCpu) cpu = blob.ReadUTF16(blob.Length);
+                    else input = blob.ReadUTF16(blob.Length);
+                    break;
                 }
             }
-            return null;
+            return (cpu, input);
         }
         catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException)
         {
-            return null;
+            return default;
         }
     }
 

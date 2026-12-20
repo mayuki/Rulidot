@@ -6,7 +6,7 @@ using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Test;
 
-/// <summary>The standard CPU module and the optional procfs module.</summary>
+/// <summary>The standard CPU and input modules and the optional procfs module.</summary>
 public class KernelModuleTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -30,6 +30,10 @@ public class KernelModuleTests
     private static void CheckBindings(string path, int cpus, bool proc)
     {
         string assembly = cpus == 1 ? KernelAssembly.GetPath(path) : KernelAssembly.GetSmpPath(path);
+        string? input = KernelAssembly.InputSources(Path.Combine(AppContext.BaseDirectory, "Rulidot.Kernel.Modules.dll"));
+        Assert.NotNull(input);
+        Assert.Equal(input, KernelAssembly.InputSources(assembly));
+        Assert.NotEqual(input, KernelAssembly.CpuSources(assembly));
         var kernel = KernelHost.KeptModule(assembly);
         Assert.NotNull(kernel);
         Assert.DoesNotContain(kernel.FunctionImports, f => f.Module == "kw_emu");
@@ -37,6 +41,9 @@ public class KernelModuleTests
         Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kw_emu_", StringComparison.Ordinal));
         Assert.Equal(15, kernel.FunctionImports.Count(f => f.Module == "rulidot_cpu"));
         Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_cpu" && f.Name == "Run");
+        Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kwinput_", StringComparison.Ordinal));
+        foreach (string call in new[] { "Init", "Change", "Interrupt" })
+            Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_input" && f.Name == call);
         Assert.Equal(proc, kernel.FunctionImports.Any(f => f.Module == "rulidot_modules"));
         foreach (string suffix in new[] { "words", "option", "text", "close" })
             Assert.Contains(kernel.Exports, e => e.Name == $"rulidot_cpu_{suffix}");
@@ -46,7 +53,9 @@ public class KernelModuleTests
         string[] types = [.. md.TypeDefinitions.Select(h => md.GetString(md.GetTypeDefinition(h).Name))];
         Assert.Contains("KernelCpu", types);
         Assert.DoesNotContain("KwEmu", types);
-        Assert.Equal(proc, types.Contains("ModuleImports"));
+        Assert.Contains("InputImports", types);
+        Assert.Contains("KwInput", types);
+        Assert.Equal(proc, types.Contains("Hooks"));
         Assert.Equal(proc, types.Contains("Example"));
         Assert.DoesNotContain(md.AssemblyReferences, h => md.GetString(md.GetAssemblyReference(h).Name)
             is "KernelBindings" or "Rulidot.Kernel.Cpu" or "Rulidot.Kernel.CpuModule" or "Rulidot.Kernel.Modules"
@@ -87,6 +96,8 @@ public class KernelModuleTests
             "test ! -e /proc/rulidot_clock && uname -m && seq 1 1000 | awk '{ s += $1 } END { print s }'"));
         Assert.Equal(cpus, machine.CpusStarted);
         Assert.Equal(saved, machine.GuestCpuIsOfTheKernelsAssembly);
+        Assert.Null(machine.Input);
+        Assert.Equal("", await ReadAsync(machine, "test ! -e /dev/input/event0"));
         Assert.Contains("interpreter alone", machine.GuestCodeRunner);
         var counters = machine.GuestCpuCounters!;
         Assert.True(counters["runs"] > 0);

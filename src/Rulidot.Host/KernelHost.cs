@@ -126,6 +126,8 @@ public sealed record KernelOptions
     /// place. The guest's Wayland relay hands its apps' buffers to the host through it.
     /// </summary>
     public bool EnableShm { get; init; }
+    /// <summary>Offer a keyboard, relative mouse and absolute pointer through Linux evdev.</summary>
+    public bool EnableInput { get; init; }
     /// <summary>
     /// Offer a virtio-gpu device over kwvirtio (<see cref="VirtioGpu"/>; /dev/dri/card0 and renderD128 in the guest),
     /// with this display and, when asked for and the host can, 3D; null for none, and the kernel then registers
@@ -286,6 +288,7 @@ public sealed class KernelHost : IDisposable
         _block = new BlockHost(options.Disks, () => Memory, RaiseIrq, Log);
         _vsockDevice = new VsockDevice(options.EnableVsock, () => Memory, RaiseIrq);
         _net = new NetDevice(options.Network, () => Memory, RaiseIrq);
+        if (options.EnableInput) Input = new VirtualInput(() => Memory, RaiseIrq);
         _shm = new ShmDevice(options.EnableShm, () => Memory, RaiseIrq);
         if (options.Sound is { } sound) _sound = new SoundDevice(sound, () => Memory, Log);
         _virtio = new VirtioHost(() => Memory, RaiseIrq, Log);
@@ -348,7 +351,7 @@ public sealed class KernelHost : IDisposable
     }
 
     /// <summary>What runs the guest's code, in a few words: the kernel's CPU engine and the instruction set of its code. Known once the kernel is loaded.</summary>
-    public string GuestCodeRunner => _parts.Count > 0 ? string.Join("; ", _parts.Select(p => p.Description)) : "nothing (the kernel has no CPU for guest code)";
+    public string GuestCodeRunner => _parts.Count > 0 ? string.Join("; ", _parts.Select(p => p.Description).OfType<string>()) : "nothing (the kernel has no CPU for guest code)";
 
     /// <summary>Whether a kernel is an SMP kernel: one that starts other CPUs (it imports unkernel.wasm_cpu_start), each an instance of it on the one memory.</summary>
     public static bool IsSmpKernel(WasmModule kernel) => kernel.Imports.Any(i => i.Module == "unkernel" && i.Name == "wasm_cpu_start");
@@ -470,6 +473,9 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>The host's end of kwshm, or null when the device is disabled (<see cref="KernelOptions.EnableShm"/>).</summary>
     public ShmDevice? Shm => _shm.Enabled ? _shm : null;
+
+    /// <summary>Virtual evdev input, or null when disabled.</summary>
+    public VirtualInput? Input { get; }
 
     /// <summary>The virtio-gpu device, or null when the kernel is offered none (<see cref="KernelOptions.Gpu"/>).</summary>
     public VirtioGpu? Gpu { get; }
@@ -783,6 +789,7 @@ public sealed class KernelHost : IDisposable
         Vsock?.Shutdown();
         ManagedDevices?.Stop(result.Reason);
         _net.Close();
+        Input?.Close();
         _shm.Close();
         _sound?.Close();
         _wake.Set();
@@ -1099,6 +1106,7 @@ public sealed class KernelHost : IDisposable
                     ? vsock with { Mounts = mounts ? fileServer!.Save() : vsock.Mounts, Commands = CommandSnapshots?.Invoke() ?? [] }
                     : null,
                 Network = _net.SaveState(),
+                Input = Input?.SaveState(),
                 Shm = _shm.SaveState(),
                 Balloon = _balloon is not null ? new BalloonSnapshot(_virtio.SaveState(_balloonIndex), _balloon.Actual) : null,
                 Sound = _sound?.SaveState(),
@@ -1180,7 +1188,7 @@ public sealed class KernelHost : IDisposable
         if (DiskSnapshots.Mismatch(snapshot.Disks, _options.Disks) is { } disks) throw new SnapshotException($"snapshot: {disks}");
         var network = _options.Network;
         if (snapshot.Devices.Mismatch(_options.EnableVsock, network is not null, network is not null ? network.MacAddress : default, _options.EnableShm,
-            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true) is { } devices)
+            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true, input: Input is not null) is { } devices)
             throw new SnapshotException($"snapshot: {devices}");
         if (_options.Gpu is not null) throw new SnapshotException("snapshot: the snapshot has no graphics card, but this machine is given one");
         if (_options.ManagedDevices is not null) throw new SnapshotException("snapshot: the snapshot has no managed devices, but this machine is given some");
@@ -1231,6 +1239,7 @@ public sealed class KernelHost : IDisposable
             _vsockDevice.KeepConnections(vsock.Mounts.Select(m => (m.Connection.RemotePort, m.Connection.LocalPort)));
         }
         if (snapshot.Devices.Network is { } network) _net.RestoreState(network);
+        if (snapshot.Devices.Input is { } input) Input!.RestoreState(input);
         _sound?.RestoreState(snapshot.Devices.Sound, snapshot.Devices.SoundIn);
         if (snapshot.Devices.Shm is { } shm) _shm.RestoreState(shm);
         if (snapshot.Devices.Balloon is { } balloon && _balloon is not null)
@@ -1276,6 +1285,14 @@ public sealed class KernelHost : IDisposable
         imports.AddFunction(M, "wasm_driver_vsock_rx_len", new Func<int>(_vsockDevice.RxLength));
         imports.AddFunction(M, "wasm_driver_vsock_recv", new Func<long, int, int>(_vsockDevice.Receive));
         imports.AddFunction(M, "wasm_driver_vsock_keep", new Func<int, int, int>(_vsockDevice.Keep));
+
+        // Only CPU 0 serves device imports. With no input, StubMissingImports supplies -ENODEV.
+        if (Input is { } input)
+        {
+            imports.AddFunction(M, "wasm_driver_input_init", new Func<long>(static () => 0));
+            imports.AddFunction(M, "wasm_driver_input_read", new Func<long, long, long>(input.Read));
+            imports.AddFunction(M, "wasm_driver_input_state", new Action<int>(input.State));
+        }
 
         // kwnet
         imports.AddFunction(M, "wasm_driver_net_init", new Func<long, long>(_net.Init));

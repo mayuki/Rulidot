@@ -2,12 +2,12 @@
 
 | File | What | License |
 |---|---|---|
-| `unkernel.wasm` | Linux with the `rulidot_cpu` imports, base initramfs, command line, disk template and SMP patch. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
-| `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the kernel's CPU of `cpu/` in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
+| `unkernel.wasm` | Linux with the `rulidot_cpu` and `rulidot_input` imports, base initramfs, command line, disk template and SMP patch. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
+| `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU and input modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
 | `unkernel.smp.cil.dll` | The SMP kernel that `unkernel.wasm` carries as a patch (its custom section `unkernel.kernel.smp.kwpatch`, applied by `KernelPatch`), compiled to CIL the same way | GPL-2.0-only |
 | `cpu/` | The AArch64 CPU engine built into both saved kernels and available as `Rulidot.Kernel.Cpu.dll` for startup compilation. | GPL-2.0-or-later |
-| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
-| `modules/`, `samples/` | C# callback API and example library for Linux initialization and procfs, linked into optional kernels by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
+| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, input) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
+| `modules/`, `samples/` | Standard evdev driver, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
 | `COPYING` | The text of the GNU General Public License, version 2 | |
 
 The binaries are covered by the GNU General Public License, version 2 ([COPYING](COPYING)). See
@@ -26,6 +26,13 @@ The host sends options and receives reports through a shared page. The exports a
 `rulidot_cpu_words`, `rulidot_cpu_option`, `rulidot_cpu_text` and `rulidot_cpu_close`.
 The host can also compile the Wasm at startup using the same module beside the application.
 
+## Input (`modules/`)
+
+[KwInput](modules/KwInput.cs) provides the keyboard, relative mouse and absolute pointer.
+[InputImports](modules/InputImports.cs) connects the managed driver to Linux. The saved
+assemblies include both. Startup compilation uses `Rulidot.Kernel.Modules.dll`.
+See [the module API](../docs/kernel-modules.md) for device configuration and replacement.
+
 ### Provenance of build a5608cba0a75
 
 Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` at Rulidot commit
@@ -36,7 +43,7 @@ came from the pinned upstream release bundle.
 
 ## What is changed of upstream (`patches/`)
 
-Seven things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
+In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
 memory for each CPU) one page where upstream has 9 MiB. kwemu keeps its TLBs, its decoded blocks and its JIT's
 tables there; this kernel's CPU keeps its own outside the kernel's memory and uses 144 bytes of the block (the
 public fields of `struct kw_cpu`, and the optional parts of the instruction set that the kernel left on, for a
@@ -104,8 +111,13 @@ then. A barrier is now an atomic read-modify-write of a word of the stack, as x8
 the optimizer keeps it, and it is a full barrier on every host (`Interlocked.Or` in the kernel's CIL). The kernel
 for one CPU is built without atomics and has nothing for it, as before.
 
-kwemu answers none of these versions; Rulidot's CPU answers no other than the last. Linux but those six, the
-base initramfs and everything else are as upstream has them.
+Rulidot's CPU implements the latest version of this contract.
+
+`0013` replaces the upstream Linux patch for `kwinput.c`. It retains the existing
+`CONFIG_INPUT_KWINPUT` selection and builds `rl_input.c`. That file owns the Linux
+objects and exposes typed operations to the C# input module. Device configuration,
+registration, the open mask transitions and interrupt processing are in C#.
+The host wire protocol, IRQ number and the base initramfs stay unchanged.
 
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next
@@ -124,7 +136,7 @@ The complete corresponding source of `unkernel.wasm` is:
   `kernel/tools`) and the scripts that build the kernel (`kernel/build.sh`). (kwemu, in its `src/`, is no part of
   this kernel.)
 - [Rulidot's patches](patches/), [the CPU ABI generator and module linker](../eng/kernel-modules/),
-  [the CPU module](cpu/) and [the build script](../eng/build-kernel.sh).
+  [the CPU module](cpu/), [the input module](modules/) and [the build script](../eng/build-kernel.sh).
 - **Linux** 7.3.8, the stable release from <https://www.kernel.org/>, to which unkernel's patches apply.
 - For the base initramfs, the command line and the data disk template, which are taken as they are from
   `dist/unkernel.wasm` of the upstream release `release` of the manifest (the npm package `unkernel`): **unkernel** at
@@ -143,7 +155,7 @@ The Linux source build requires the .NET 10 SDK. `eng/build-kernel.sh` checks ou
 `kernel.commit`, applies `patches/*.patch` and generates the Linux CPU imports from
 `include/kw_emu.h`. Clang compiles this code into UP and SMP archives. The upstream
 `KWEMU` and `KWEMU_SMP` variables select those archives for `kernel/build.sh kernel` and
-`kernel/build.sh smp`. The linker adds the CPU control exports to the two lowered Wasm files
+`kernel/build.sh smp`. The linker adds the CPU and input control exports to both lowered Wasm files
 before upstream's `kernel/tools/bundle.mjs` generates the SMP patch. The script records the
 bundle hash and Linux banner in the manifest.
 

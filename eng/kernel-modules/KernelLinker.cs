@@ -19,7 +19,7 @@ internal sealed class KernelLinker
     private readonly List<(string Name, int Index)> _exports = [];
     private readonly List<int> _table;
 
-    public KernelLinker(WasmModule kernel, KernelModule module, long words)
+    public KernelLinker(WasmModule kernel, long words, params KernelModule[] modules)
     {
         _kernel = kernel;
         _imports = [.. kernel.FunctionImports];
@@ -33,9 +33,9 @@ internal sealed class KernelLinker
             || kernel.Imports.Count != _imports.Count + 1 || kernel.Imports[0].Memory is null)
             throw new InvalidDataException("Expected the unmodified Rulidot kernel with one fixed function table");
         // Resolve all imports before emitting code so every use has its final index.
-        Bind(module);
+        foreach (var module in modules) Bind(module);
         _table = [.. entries.Select(e => Move(e.Index))];
-        Lifecycle(module, words);
+        foreach (var module in modules) Lifecycle(module, words);
     }
 
     private int TypeIndex(FuncType type)
@@ -55,8 +55,8 @@ internal sealed class KernelLinker
             int index = _imports.FindIndex(f => f.Module == module.Name && f.Name == method);
             if (index < 0)
             {
-                if (module == KernelModule.Cpu && method is not ("Option" or "Text" or "Close"))
-                    throw new InvalidDataException($"Missing CPU operation {method}");
+                if ((module == KernelModule.Cpu || module == KernelModule.Input) && method is not ("Option" or "Text" or "Close"))
+                    throw new InvalidDataException($"Missing Linux binding for {module.Name}.{method}");
                 index = _imports.Count;
                 _imports.Add(new Import(module.Name, method, ExternalKind.Function) { TypeIndex = TypeIndex(signature) });
             }

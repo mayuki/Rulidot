@@ -21,12 +21,14 @@ if (args is ["--emit-cpu", var header, var c])
     CpuContract.Generate(header, c);
     return;
 }
-if (args is ["--link-cpu", var wasm, var destination])
+if (args is ["--link-builtins", var wasm, var destination])
 {
     var raw = WasmModule.Parse(File.ReadAllBytes(wasm));
-    var linker = new KernelLinker(raw, KernelModule.Cpu, MessagePage(raw));
+    var linker = new KernelLinker(raw, MessagePage(raw), KernelModule.Cpu, KernelModule.Input);
     byte[] linked = linker.Finish([]);
-    KernelModule.Cpu.Validate(WasmModule.Parse(linked));
+    var built = WasmModule.Parse(linked);
+    KernelModule.Cpu.Validate(built);
+    KernelModule.Input.Validate(built);
     File.WriteAllBytes(destination, linked);
     return;
 }
@@ -47,12 +49,8 @@ catch (Exception e) when (e is ArgumentException or InvalidDataException or IOEx
     return;
 }
 Directory.CreateDirectory(output);
-var implementations = new List<string> { typeof(KernelCpu).Assembly.Location };
-if (catalog is not null)
-{
-    implementations.Add(typeof(ModuleImports).Assembly.Location);
-    implementations.AddRange(libraries.Select(library => library.Location));
-}
+var implementations = new List<string> { typeof(KernelCpu).Assembly.Location, typeof(InputProvider).Assembly.Location };
+implementations.AddRange(libraries.Select(library => library.Location));
 using var identity = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 foreach (string path in implementations) identity.AppendData(SHA256.HashData(File.ReadAllBytes(path)));
 byte[] hash = identity.GetHashAndReset();
@@ -70,8 +68,15 @@ var stage = Directory.CreateDirectory(Path.Combine(output, Guid.NewGuid().ToStri
 try
 {
     string factory = Path.Combine(stage.FullName, "Rulidot.Kernel.Hooks.dll");
-    var hooks = catalog?.EmitProvider(factory);
-    KernelModule[] modules = hooks is null ? [KernelModule.Cpu] : [KernelModule.Cpu, hooks];
+    var hooks = catalog is { Entries.Count: > 0 } ? catalog.EmitProvider(factory) : null;
+    var input = KernelModule.Input;
+    if (catalog?.InputDriver is not null)
+    {
+        string inputFactory = Path.Combine(stage.FullName, "Rulidot.Kernel.InputFactory.dll");
+        input = catalog.EmitInputProvider(inputFactory);
+        implementations.Add(inputFactory);
+    }
+    KernelModule[] modules = hooks is null ? [KernelModule.Cpu, input] : [KernelModule.Cpu, input, hooks];
     var providers = modules.ToDictionary(m => m.Name, m => m.Provider);
     // The factory is derived from the inputs. Its generated MVID must not change snapshot identity.
     if (hooks is not null) implementations.Add(factory);
@@ -85,10 +90,10 @@ try
         Console.WriteLine($"Linking {name}.cil.dll...");
         var kernel = WasmModule.Parse(source);
         long words = MessagePage(kernel);
-        if (hooks is not null)
+        if (catalog is not null)
         {
-            var linker = new KernelLinker(kernel, hooks, words);
-            HookLinker.Link(linker, kernel, hooks.Name, catalog!.Entries);
+            var linker = new KernelLinker(kernel, words, hooks is null ? [] : [hooks]);
+            if (hooks is not null) HookLinker.Link(linker, kernel, hooks.Name, catalog.Entries);
             kernel = WithBuildNumber(linker.Finish(hash));
         }
         foreach (var module in modules) module.Validate(kernel);
@@ -172,18 +177,18 @@ static long Constant(WasmModule kernel, string name, byte opcode)
 
 static (string Output, List<Assembly> Libraries) ReadOptions(string[] args)
 {
-    const string usage = "Usage: KernelModules [--cpu-only | --module FILE.dll ...] [--output DIR]";
-    bool cpuOnly = false;
+    const string usage = "Usage: KernelModules [--standard | --module FILE.dll ...] [--output DIR]";
+    string? standard = null;
     string? directory = null;
     var libraries = new List<Assembly>();
     for (int i = 0; i < args.Length; i++)
     {
         switch (args[i])
         {
-            case "--cpu-only" when !cpuOnly && libraries.Count == 0:
-                cpuOnly = true;
+            case "--standard" or "--cpu-only" when standard is null && libraries.Count == 0:
+                standard = args[i][2..];
                 break;
-            case "--module" when !cpuOnly && i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal):
+            case "--module" when standard is null && i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal):
                 libraries.Add(AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath(args[++i])));
                 break;
             case "--output" when directory is null && i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal):
@@ -193,7 +198,7 @@ static (string Output, List<Assembly> Libraries) ReadOptions(string[] args)
                 throw new ArgumentException(usage);
         }
     }
-    if (!cpuOnly && libraries.Count == 0) libraries.Add(typeof(Example).Assembly);
-    string output = Path.GetFullPath(directory ?? (cpuOnly ? "artifacts/kernel-modules/cpu-only" : "artifacts/kernel-modules"));
+    if (standard is null && libraries.Count == 0) libraries.Add(typeof(Example).Assembly);
+    string output = Path.GetFullPath(directory ?? Path.Combine("artifacts/kernel-modules", standard ?? ""));
     return (output, libraries);
 }

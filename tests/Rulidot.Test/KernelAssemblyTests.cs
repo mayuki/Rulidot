@@ -338,17 +338,18 @@ public class KernelAssemblyTests
             KernelAssembly.Prime(first, notes);
             string note = Assert.Single(Directory.GetFiles(notes, "saved-*.txt"));
             string[] lines = File.ReadAllLines(note);
-            Assert.Equal(6, lines.Length);
+            Assert.Equal(7, lines.Length);
             Assert.StartsWith(first + "|", lines[1]);
             Assert.Equal(expected, KernelAssembly.Check(kernel, first));
             Assert.Equal(KernelAssembly.CpuSources(saved) ?? "", lines[5]);
+            Assert.Equal(KernelAssembly.InputSources(saved) ?? "", lines[6]);
 
             // A note of the file as it is stands for the file: here one that says another kernel's ID
             string second = Copy("second.cil.dll");
             var file = new FileInfo(second);
             string key = $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}";
             string noteOfSecond = Path.Combine(notes, $"saved-{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..32]}.txt");
-            File.WriteAllLines(noteOfSecond, [lines[0], key, new string('0', 64), lines[3], lines[4], lines[5]]);
+            File.WriteAllLines(noteOfSecond, [lines[0], key, new string('0', 64), lines[3], lines[4], lines[5], lines[6]]);
             KernelAssembly.Prime(second, notes);
             Assert.Equal(KernelAssemblyStatus.Stale, KernelAssembly.Check(kernel, second));
 
@@ -357,7 +358,7 @@ public class KernelAssemblyTests
             file = new FileInfo(third);
             key = $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}";
             string noteOfThird = Path.Combine(notes, $"saved-{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..32]}.txt");
-            File.WriteAllLines(noteOfThird, [lines[0], $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks - 1}", new string('0', 64), lines[3], lines[4], lines[5]]);
+            File.WriteAllLines(noteOfThird, [lines[0], $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks - 1}", new string('0', 64), lines[3], lines[4], lines[5], lines[6]]);
             KernelAssembly.Prime(third, notes);
             Assert.Equal(expected, KernelAssembly.Check(kernel, third));
             Assert.Equal(key, File.ReadAllLines(noteOfThird)[1]);

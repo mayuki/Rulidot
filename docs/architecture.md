@@ -426,18 +426,24 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_driver_shm_*` | kwshm: `ShmDevice` (below; offered with `EnableShm`) |
 | `wasm_driver_virtio_*` | kwvirtio: `VirtioHost` (below; its one device is the graphics card of `Gpu`) |
 | `wasm_driver_sound_*` | kwsnd, with `Sound`: `SoundDevice` ([sound.md](sound.md)); without it the probe answers `-ENODEV` |
-| Other `wasm_driver_*_init` | No device (`-ENODEV`): display, input, camera, serial, USB, Bluetooth |
+| `wasm_driver_input_*` | [VirtualInput](kernel-modules.md#use-virtual-input) with `EnableInput`. The managed `rulidot_input` driver registers Linux evdev devices. |
+| Other `wasm_driver_*_init` | No device (`-ENODEV`): display, camera, serial, USB, Bluetooth |
 | Everything else | Stubs that trap when called (none is called during boot) |
 
 ### IRQs and console input
 
-The kernel takes pending IRQs from a 32-bit word at `wasm_host_irqs` (bit 1 console, 2 net, 3 block, 4 sync, 6 vsock, 7 shm, 8 snapshot, 10 virtio, 11 drop caches).
+The kernel takes pending IRQs from a 32-bit word at `wasm_host_irqs` (bit 1 console, 2 net, 3 block, 4 sync, 5 input, 6 vsock, 7 shm, 8 snapshot, 10 virtio, 11 drop caches).
 The UP kernel reads and writes the word non-atomically, so writing it from a host thread could lose updates.
 The host keeps its own pending bits instead and copies them into the word when a kernel thread enters the host (`clock_time_get`, `sched_yield`, `poll_oneoff`).
 New input wakes a waiting `poll_oneoff` through an `AutoResetEvent`.
 
 Console input is a byte queue; the guest tty echoes and edits lines. The interactive CLI translates keys to terminal sequences
 (Enter is `\r`, Backspace is `0x7f`, arrow keys are `ESC [ A` and so on).
+
+Virtual evdev input has its own queue. Each 12-byte host record carries the device number,
+event type, code, a reserved word and a signed value. IRQ 5 runs the managed input driver on
+CPU 0. It drains batches of 64 records and calls Linux `input_event` for each, including
+`SYN_REPORT`. See [the driver API](kernel-modules.md#replace-the-input-driver).
 
 ### Exit
 
@@ -998,8 +1004,9 @@ Departures from upstream: guest programs, port forwards and the guest's TCP conn
 Network frames, and without a mount vsock packets, queued for the guest do not make a snapshot fail as upstream's
 do: the restored machine starts without them, which is a frame lost on the network and nothing on vsock, whose
 other connections are reset. Upstream's detachable terminal sessions (`tty.ts`) and the devices
-Rulidot has no host side for (display, input, camera, serial, USB, Bluetooth) are not there either. The sound card's
-streams are, as upstream's ([sound.md](sound.md), Snapshots).
+Rulidot has no host side for (display, camera, serial, USB, Bluetooth) are not there either. The sound card's
+streams are, as upstream's ([sound.md](sound.md), Snapshots). Virtual input saves its open mask,
+pending events and held keys and buttons. Restore delivers the queued events and releases the held codes.
 
 Measured on the 4-core container that runs the tests (Release, the precompiled kernel): a snapshot of Alpine with
 the network and vsock, 256 MiB, stores 26.6 MiB (209 MiB of free pages left out), parked and copied in 27 ms and

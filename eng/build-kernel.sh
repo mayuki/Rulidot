@@ -11,7 +11,7 @@
 #   eng/build-kernel.sh [WORK]    WORK: where upstream is cloned and built (default: artifacts/kernel-build)
 #
 # The .NET 10 module linker generates the Linux ABI from the patched include/kw_emu.h, then adds
-# the module's control exports to each lowered kernel. Upstream's KWEMU and KWEMU_SMP select
+# the CPU and input control exports to each lowered kernel. Upstream's KWEMU and KWEMU_SMP select
 # those generated archives. No emulator or Zig build is needed.
 #
 # Linux only. It needs what upstream's ./setup.sh --check asks of a kernel build but Zig: clang >= 21 with clang++,
@@ -99,16 +99,17 @@ export KBUILD_BUILD_VERSION="${KBUILD_BUILD_VERSION:-$({
   clang --version | head -1
   sha256sum < "$abi/imports.c"
   cat "$root"/eng/kernel-modules/*.cs | sha256sum
+  cat "$root"/kernel/modules/*.cs | sha256sum
 } | sha256sum | cut -c1-12)}"
 # The kernel's release (uname -r, and the banner's "Linux version ...") names the commit of this repository it was
 # built from: 7.3.8-rulidot-g<12 hex digits of HEAD>, with -dirty when the kernel's sources here (kernel/patches,
-# eng/kernel-modules, this script) differ from HEAD. Not Rulidot's version: that is decided when a release is
+# kernel/modules, eng/kernel-modules, this script) differ from HEAD. Not Rulidot's version: that is decided when a release is
 # made, after the kernel was built and committed, and a kernel goes into several releases unchanged. Linux appends
 # it to its version in place of the "+" it appends without one (CONFIG_LOCALVERSION_AUTO is off). LOCALVERSION in
 # the environment takes precedence, even empty (for 7.3.8 alone).
 if [[ -z "${LOCALVERSION+set}" ]]; then
   LOCALVERSION="-rulidot-g$(git -C "$root" rev-parse --short=12 HEAD)"
-  git -C "$root" diff --quiet HEAD -- kernel/patches eng/kernel-modules eng/build-kernel.sh || LOCALVERSION+="-dirty"
+  git -C "$root" diff --quiet HEAD -- kernel/patches kernel/modules eng/kernel-modules eng/build-kernel.sh || LOCALVERSION+="-dirty"
 fi
 export LOCALVERSION
 echo "kernel release: <Linux version>$LOCALVERSION"
@@ -117,8 +118,8 @@ echo "kernel release: <Linux version>$LOCALVERSION"
 git -C "$ksrc" config rulidot.series "$series"
 vmlinux="$abi/up/kernel.wasm"
 smp="$abi/smp/kernel.wasm"
-"${linker[@]}" --link-cpu "$src/vendor/build/kernel/vmlinux32.wasm" "$vmlinux"
-"${linker[@]}" --link-cpu "$src/vendor/build/kernel-smp/vmlinux32.wasm" "$smp"
+"${linker[@]}" --link-builtins "$src/vendor/build/kernel/vmlinux32.wasm" "$vmlinux"
+"${linker[@]}" --link-builtins "$src/vendor/build/kernel-smp/vmlinux32.wasm" "$smp"
 
 # The pinned release's bundle, for the parts of it that go with the distro images of that release
 bundle="$work/upstream-unkernel.wasm"

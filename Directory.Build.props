@@ -14,11 +14,11 @@
     <Copyright>Mayuki Sawatari</Copyright>
   </PropertyGroup>
 
-  <!-- The optional module kernels carry their CPU. A CLI built for them needs neither the
-       standalone provider nor the stock kernel package. See docs/kernel-modules.md. -->
-  <PropertyGroup Condition="'$(RulidotKernelModules)' == 'true' or '$(RulidotKernelModules)' == 'cpu-only'">
+  <!-- Module kernels include both providers. The CLI can omit their standalone assemblies
+       and the stock kernel package. Keep cpu-only for older build scripts. -->
+  <PropertyGroup Condition="'$(RulidotKernelModules)' == 'true' or '$(RulidotKernelModules)' == 'standard' or '$(RulidotKernelModules)' == 'cpu-only'">
     <_RulidotModuleDirectory>kernel-modules</_RulidotModuleDirectory>
-    <_RulidotModuleDirectory Condition="'$(RulidotKernelModules)' == 'cpu-only'">kernel-modules/cpu-only</_RulidotModuleDirectory>
+    <_RulidotModuleDirectory Condition="'$(RulidotKernelModules)' != 'true'">kernel-modules/$(RulidotKernelModules)</_RulidotModuleDirectory>
     <RulidotKernelCpuBeside>false</RulidotKernelCpuBeside>
   </PropertyGroup>
 
