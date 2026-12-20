@@ -399,6 +399,10 @@ public sealed unsafe partial class CpuEngine
     // What the engines have let go of that the collector has not had yet; the engines with blocks made as CIL (not
     // kept alive by this: one that is collected without being disposed of goes from the list, its methods with it)
     private static long s_ilReleasing;
+    // What the engines hold, all of them, as they count it: read where a block is looked for (every stretch of the
+    // interpreter's, millions a second), so without a lock; made right by IlEngines where it says the limit is reached
+    // (an engine collected without being disposed of leaves its count here till then)
+    private static long s_ilHeldAll;
     private static readonly List<WeakReference<CpuEngine>> s_ilEngines = [];
     private static int s_ilCollecting;
 
@@ -422,6 +426,7 @@ public sealed unsafe partial class CpuEngine
         long held = 0;
         count = 0;
         lock (s_ilEngines)
+        {
             for (int i = s_ilEngines.Count - 1; i >= 0; i--)
             {
                 if (!s_ilEngines[i].TryGetTarget(out CpuEngine? e)) { s_ilEngines.RemoveAt(i); continue; }
@@ -430,6 +435,10 @@ public sealed unsafe partial class CpuEngine
                 count++;
                 if (asker is not null && e != asker && h >= share) e._ilFlushAsked = true;
             }
+            // (the count as the engines have it now: an engine adds to both its own and this, without the lock, so
+            // what one adds meanwhile may be in neither, or in both, until the next time)
+            Volatile.Write(ref s_ilHeldAll, held);
+        }
         return held;
     }
 
@@ -443,8 +452,9 @@ public sealed unsafe partial class CpuEngine
         get
         {
             if (_ilFlushAsked) return true;
-            long most = IlCacheBytes;
-            if (IlEngines(null, 0, out int count) + Volatile.Read(ref s_ilReleasing) < most) return false;
+            long most = IlCacheBytes, releasing = Volatile.Read(ref s_ilReleasing);
+            if (Volatile.Read(ref s_ilHeldAll) + releasing < most) return false;
+            if (IlEngines(null, 0, out int count) + releasing < most) return false;
             long share = most / Math.Max(1, count);
             IlEngines(this, share);
             return _ilHeld >= share;
@@ -452,21 +462,32 @@ public sealed unsafe partial class CpuEngine
     }
 
     /// <summary>A method made: what it costs the host, counted.</summary>
-    private void IlHolds(long bytes) => Volatile.Write(ref _ilHeld, _ilHeld + bytes);
+    private void IlHolds(long bytes)
+    {
+        Volatile.Write(ref _ilHeld, _ilHeld + bytes);
+        Interlocked.Add(ref s_ilHeldAll, bytes);
+    }
 
     /// <summary>
     /// The engine's methods let go of: counted until the collector has had them, since the runtime frees a method's
     /// code only when its resolver has been finalized and then a scout of its, which takes collections of its own;
-    /// those asked for here, where it is a sixteenth of the limit or more (less is the collector's own business: an
-    /// engine disposed of, or whose CPU's parts changed, early on).
+    /// those asked for here, where it is a sixteenth of the limit or more and the engine goes on (less, or an engine
+    /// disposed of, is the collector's own business: three full collections at the end of a process held its exit
+    /// up by more than a second, Node.js's script on four CPUs 1.7 s).
     /// </summary>
-    private void IlLetGo()
+    private void IlLetGo(bool disposing = false)
     {
         long held = _ilHeld;
         if (held == 0) return;
-        if (held < IlCacheBytes / 16) { Volatile.Write(ref _ilHeld, 0); return; }
+        if (disposing || held < IlCacheBytes / 16)
+        {
+            Volatile.Write(ref _ilHeld, 0);
+            Interlocked.Add(ref s_ilHeldAll, -held);
+            return;
+        }
         Interlocked.Add(ref s_ilReleasing, held);
         Volatile.Write(ref _ilHeld, 0);
+        Interlocked.Add(ref s_ilHeldAll, -held);
         if (Interlocked.Exchange(ref s_ilCollecting, 1) == 0)
             new Thread(Collect) { IsBackground = true, Name = "CIL blocks let go of" }.Start();
 
@@ -520,7 +541,7 @@ public sealed unsafe partial class CpuEngine
         if (_il is not null)
         {
             lock (s_ilEngines) s_ilEngines.RemoveAll(w => !w.TryGetTarget(out CpuEngine? e) || e == this);
-            IlLetGo();
+            IlLetGo(disposing: true);
         }
         foreach (nint chunk in _cellChunks) NativeMemory.Free((void*)chunk);
         _cellChunks.Clear();

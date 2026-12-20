@@ -96,18 +96,40 @@ public unsafe class IlCacheTests
     {
         const int pages = 4;
         Settled();
-        var m = RunsMachine(pages);
-        for (int p = 0; p < pages; p++)
-            for (int run = 0; run < 16; run++) m.Engine.Translate(Runs + (ulong)(p * 4096 + run * RunBytes));
+        using var m = RunsMachine(pages);
+        Translated(m, pages);
         long held = m.Engine.IlHeld;
         Assert.True(held > 0);
         // (a sixteenth of the limit or more: the collector is asked for)
         Limited(held * 8, () =>
         {
-            m.Dispose();
-            // Disposed of: its methods let go of, counted still, and collected in the background
+            // The cache emptied: its methods let go of, counted still, and collected in the background
+            m.Engine.ForgetCode();
+            Assert.Equal(0, m.Engine.IlHeld);
             Assert.InRange(CpuEngine.IlReleasing, 0, held);
             Settled();
         });
+    }
+
+    [Fact]
+    public void AnEngineDisposedOfLeavesItsMethodsToTheCollector()
+    {
+        const int pages = 4;
+        Settled();
+        var m = RunsMachine(pages);
+        Translated(m, pages);
+        long held = m.Engine.IlHeld;
+        Limited(held * 8, () =>
+        {
+            // (no collections asked for, which would hold the process's exit up)
+            m.Dispose();
+            Assert.Equal(0, CpuEngine.IlReleasing);
+        });
+    }
+
+    private static void Translated(TestMachine m, int pages)
+    {
+        for (int p = 0; p < pages; p++)
+            for (int run = 0; run < 16; run++) m.Engine.Translate(Runs + (ulong)(p * 4096 + run * RunBytes));
     }
 }

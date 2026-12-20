@@ -144,10 +144,11 @@ internal sealed unsafe partial class IlTranslator
     private long _ilInstructions;
 
     /// <summary>
-    /// What the last method made costs the host, about, until it is collected: its bytes of CIL twice (its
-    /// generator's until it is compiled, then the resolver's copy) and the JIT's code, some four times as much, with
-    /// the runtime's for a method of its own and the managed objects around it (as measured, 3 KiB + 5 bytes a byte
-    /// of CIL once its generator was let go of).
+    /// What the last method made costs the host, about, until it is collected: its CIL (the resolver's copy, and the
+    /// generator's until it is compiled), the JIT's code, the runtime's for a method of its own and the managed
+    /// objects around it. 3 KiB and three bytes a byte of CIL, as the process's peak grew with the methods made: 4.6
+    /// KiB each for 106,000 of 600 bytes of CIL (eng/a64x's cold), 8.6 KiB for 61,000 of 2.1 KiB (Node.js's script on
+    /// Debian, against its peak with the engine's interpreter alone).
     /// </summary>
     public long LastCost { get; private set; }
 
@@ -763,7 +764,7 @@ internal sealed unsafe partial class IlTranslator
         }
         IlBytes += il.ILOffset;
         _ilInstructions += instructions;
-        LastCost = 3072 + 6L * il.ILOffset;
+        LastCost = 3072 + 3L * il.ILOffset;
         EmitTicks += Stopwatch.GetTimestamp() - t0;
         RegionBodies += _bodies.Count;
 

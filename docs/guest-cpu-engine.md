@@ -1451,12 +1451,17 @@ checks of code, the run loop and its ways out are the engine's own; what a block
 - **What the methods may cost the host.** A method is some KiB of the host's that the managed heap and the
   runtime hold until it is collected: its CIL (the generator's while it waits for the JIT, which is let go of once
   it is compiled, and the resolver's copy), the runtime's for a method of its own and the JIT's code. The limit is
-  bytes, about (`IlTranslator.LastCost`: 3 KiB and six bytes a byte of CIL), for every engine of the process
+  bytes, about (`IlTranslator.LastCost`: 3 KiB and three bytes a byte of CIL, as the process's peak grew with
+  the methods made), for every engine of the process
   together: an eighth of the memory the runtime may use, 256 MiB to 4 GiB (`RULIDOT_CPU_IL_CACHE_MB`). Where all of
   them reach it an engine empties its cache before it makes another block if it holds its share (the limit by the
   number of engines), and asks the others that hold theirs to; what it unlinked counts till then, and what it let
   go of till three collections have had it (the runtime frees a method's code once its resolver and then a scout
-  of its have been finalized), on a thread of their own. It was 2^18 blocks for each CPU: in a stress test's 14
+  of its have been finalized), on a thread of their own; not an engine disposed of, whose collections held the
+  process's exit up by more than a second. With the limit not reached, Node.js's script on Debian took as long
+  as before, 29.4 s for 31.0 on one CPU and 44.2 for 45.5 on four (five runs each in turns), at a peak of 1.0 GB
+  for 1.3 and 1.6 for 2.0; limited to 512 and 256 MiB it took 30.9 and 34.4 s on one CPU (one and three caches
+  emptied), 53.6 and 66.3 on four (five and twelve). It was 2^18 blocks for each CPU: in a stress test's 14
   minutes 420,000 methods held 3.9 GB of the managed heap, 2.7 GB of it the generators' bytes, and more than as
   much again of the runtime's, for a guest that used 1.5 GB.
 - **Regions as a second tier.** A block made when it is hot (below) is a method of its own, without a region but
