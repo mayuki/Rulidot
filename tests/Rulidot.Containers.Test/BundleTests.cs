@@ -289,6 +289,37 @@ public sealed class BundleSettingsTests
     }
 
     [Fact]
+    public void WhatTheBundleTakesOfTheHostIsItsOwnBindsAndVariables()
+    {
+        var manifest = Manifest(BundleRuntimeOptions.All, null, "-v", "..:/data", "-v", "./foo:/foo", "-v", "kept:/kept", "--tmpfs", "/t",
+            "--mount", "type=bind,source=conf,target=/conf,readonly,relative-to=exe", "-e", "AWS_*", "-e", "TOKEN", "-e", "A=1");
+        var settings = BundleSettings.Resolve(manifest, [], Environment(), createMissing: false);
+        Assert.Equal(["..:/data", "./foo:/foo", "type=bind,source=conf,target=/conf,readonly,relative-to=exe", "AWS_*", "TOKEN"], settings.HostAccess.Select(a => a.Written));
+        Assert.Equal(Path.GetFullPath(".."), settings.HostAccess[0].Mount!.Source);
+        // (nothing was made: ./foo is to be made only once it is allowed)
+        Assert.False(Directory.Exists("foo"));
+        Assert.Contains("going up out of it", settings.HostAccess[0].Describe(atRun: true));
+        Assert.Contains("made, as it is not there", settings.HostAccess[1].Describe(atRun: true));
+        Assert.Contains("beside the program", settings.HostAccess[2].Describe(atRun: true));
+        Assert.EndsWith("read-only", settings.HostAccess[2].Describe(atRun: true));
+        Assert.Equal(".. (from the directory it is run in, going up out of it) on /data, read and written", settings.HostAccess[0].Describe(atRun: false));
+        Assert.False(settings.AllowHostAccess);
+    }
+
+    [Fact]
+    public void WhatTheRunGivesIsNotTheBundlesToAskFor()
+    {
+        var manifest = Manifest(BundleRuntimeOptions.All, null, "-v", "..:/data", "-v", "./foo:/foo", "-e", "TOKEN", "--allow-host-access");
+        // The run's own binds and variables are its own; one on the bundle's target, or a value for its variable, replaces the bundle's
+        var settings = BundleSettings.Resolve(manifest, ["--rulidot", "-v", ".:/mine", "-v", "vol:/data", "-e", "TOKEN=given"], Environment(), createMissing: false);
+        Assert.Equal(["./foo:/foo"], settings.HostAccess.Select(a => a.Written));
+        // A bundle cannot allow itself; the run can
+        Assert.False(settings.AllowHostAccess);
+        Assert.True(BundleSettings.Resolve(manifest, ["--rulidot", "--allow-host-access"], Environment(), createMissing: false).AllowHostAccess);
+        Assert.True(BundleSettings.Resolve(manifest, [], Environment(("RULIDOT_BUNDLE_OPTIONS", "--allow-host-access")), createMissing: false).AllowHostAccess);
+    }
+
+    [Fact]
     public void PortsCanBeWhatTheContainerListensOn()
     {
         var settings = BundleSettings.Resolve(Manifest(BundleRuntimeOptions.All, null, "-p", "auto", "-p", "8080:80"), [], Environment());
@@ -542,5 +573,101 @@ public sealed class BundleTests : IAsyncLifetime
         await Assert.ThrowsAsync<VolumeInUseException>(() => bundle.StartAsync(spec, Run, Token));
         // The failed start left nothing behind but the running one's directory
         Assert.Single(Directory.EnumerateDirectories(Path.Combine(Cache, "runs")));
+    }
+}
+
+/// <summary>A run's consent to what the bundle takes of the host (docs/bundles.md, Mounts), without a machine.</summary>
+public sealed class BundleConsentTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("rulidot-bundle-consent-").FullName;
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    private string Users => Path.Combine(_directory, "user");
+
+    /// <summary>A bundle's file of a stub that is no program and a layer that is no image, with these options: enough to be opened.</summary>
+    private ContainerBundle Make(string name, params string[] options)
+    {
+        byte[] stub = [0x7F, (byte)'E', (byte)'L', (byte)'F', .. new byte[60]];
+        byte[] layer = new byte[4096];
+        var manifest = new BundleManifest
+        {
+            Name = name,
+            Image = new BundleImage { Reference = "registry.test/x:1", Id = "sha256:" + new string('0', 64) },
+            Layers = [new BundleSection(stub.Length, layer.Length, "")],
+            Options = options,
+        };
+        byte[] json = BundleJson.Write(manifest);
+        int manifestAt = stub.Length + layer.Length;
+        byte[] file = [.. stub, .. layer, .. json, .. new byte[(16 - json.Length % 16) % 16], .. BundleFile.WriteFooter(new BundleFooter(BundleFile.Format, stub.Length, manifestAt, json.Length))];
+        string path = Path.Combine(_directory, name + ".exe");
+        File.WriteAllBytes(path, file);
+        return ContainerBundle.Open(path);
+    }
+
+    private static BundleSettings Settings(ContainerBundle bundle, params string[] args)
+        => BundleSettings.Resolve(bundle.Manifest, args, _ => null, createMissing: false);
+
+    private bool Check(ContainerBundle bundle, BundleSettings settings, string? answer, out string told, Func<string, string?>? environment = null)
+    {
+        var output = new StringWriter();
+        bool allowed = BundleConsent.Check(bundle, settings, environment ?? (_ => null), answer is null ? null : new StringReader(answer + "\n"), output, Users);
+        told = output.ToString();
+        return allowed;
+    }
+
+    [Fact]
+    public void ABundleThatTakesNothingOfTheHostIsNotAskedAbout()
+    {
+        var bundle = Make("quiet", "-v", "kept:/data", "-e", "A=1");
+        Assert.True(Check(bundle, Settings(bundle), answer: null, out string told));
+        Assert.Empty(told);
+    }
+
+    [Fact]
+    public void WithoutATerminalItIsRefusedAndToldHowToAllowIt()
+    {
+        var bundle = Make("tool", "-v", "..:/data");
+        Assert.False(Check(bundle, Settings(bundle), answer: null, out string told));
+        Assert.Contains("tool asks for this computer's files", told);
+        Assert.Contains("on /data, read and written", told);
+        Assert.Contains("--rulidot --allow-host-access", told);
+        Assert.Contains("RULIDOT_BUNDLE_ALLOW_HOST_ACCESS=1", told);
+        Assert.False(File.Exists(BundleConsent.RecordPath(bundle, Users)));
+        // Allowed by the run, without asking
+        Assert.True(Check(bundle, Settings(bundle, "--rulidot", "--allow-host-access"), answer: null, out _));
+        Assert.True(Check(bundle, Settings(bundle), answer: null, out _, name => name == "RULIDOT_BUNDLE_ALLOW_HOST_ACCESS" ? "1" : null));
+    }
+
+    [Fact]
+    public void ATerminalsAnswerAllowsItOnceOrForGood()
+    {
+        var bundle = Make("tool", "-v", "..:/data", "-e", "TOKEN");
+        Assert.False(Check(bundle, Settings(bundle), answer: "", out string told));
+        Assert.Contains("Allow it?", told);
+        Assert.Contains("not allowed: nothing was mounted", told);
+        Assert.False(Check(bundle, Settings(bundle), answer: "n", out _));
+
+        Assert.True(Check(bundle, Settings(bundle), answer: "y", out _));
+        Assert.False(File.Exists(BundleConsent.RecordPath(bundle, Users)));
+
+        Assert.True(Check(bundle, Settings(bundle), answer: "always", out _));
+        Assert.True(File.Exists(BundleConsent.RecordPath(bundle, Users)));
+        // Remembered: no question, even without a terminal
+        Assert.True(Check(bundle, Settings(bundle), answer: null, out told));
+        Assert.Empty(told);
+        // A bundle of the same name that asks for something else is another bundle
+        var other = Make("tool", "-v", "/:/host");
+        Assert.NotEqual(bundle.ManifestDigest, other.ManifestDigest);
+        Assert.False(Check(other, Settings(other), answer: null, out _));
+    }
+
+    [Fact]
+    public void WhatIsRememberedIsInTheUsersDirectoryNotTheBundles()
+    {
+        var bundle = Make("tool", "-v", ".:/work");
+        string record = BundleConsent.RecordPath(bundle, Users);
+        Assert.StartsWith(Path.Combine(Users, ".allowed") + Path.DirectorySeparatorChar, record);
+        Assert.DoesNotContain(Path.GetDirectoryName(bundle.FilePath)! + Path.DirectorySeparatorChar + "tool.data", record);
     }
 }

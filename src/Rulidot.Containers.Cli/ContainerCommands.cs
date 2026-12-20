@@ -59,6 +59,9 @@ internal sealed class ContainerFlags
     /// <summary>The options are only checked, as a bundle is made: host paths are kept as written, nothing is made.</summary>
     public bool Validating { get; init; }
 
+    /// <summary>Make a bind's host directory that is missing, as Docker does (false: host paths are resolved, and nothing is made).</summary>
+    public bool CreateMissing { get; init; } = true;
+
     /// <summary>The options a bundle cannot take (there is no store, no second container, no restart).</summary>
     public IEnumerable<Option> NotInBundles => [Detach, DetachKeys, Label, NetworkAlias, Ip, Restart, HealthCmd, HealthInterval,
         HealthTimeout, HealthRetries, HealthStartPeriod, HealthStartInterval, NoHealthcheck];
@@ -213,7 +216,7 @@ internal sealed class ContainerFlags
             Ports = ports,
             Mounts =
             [
-                .. (parse.GetValue(Volume) ?? []).Select(v => DockerSpecs.ParseBind(v, resolve: !Validating)),
+                .. (parse.GetValue(Volume) ?? []).Select(v => DockerSpecs.ParseBind(v, resolve: !Validating, create: CreateMissing)),
                 .. (parse.GetValue(Mount) ?? []).Select(m => StorageCommands.ParseMount(m, resolve: !Validating, Bundle)),
                 .. (parse.GetValue(Tmpfs) ?? []).Select(StorageCommands.ParseTmpfs),
             ],

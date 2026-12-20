@@ -201,7 +201,8 @@ public static class DockerSpecs
     /// Resolve a host path (<c>.</c>, <c>~</c>) and make its directory when it is missing, as Docker does; false keeps
     /// it as written, to be resolved later (a bundle's options, read when it runs).
     /// </param>
-    public static ContainerMount ParseBind(string text, bool resolve = true)
+    /// <param name="create">With <paramref name="resolve"/>: make a host directory that is missing (false: resolve it alone, as a bundle does to tell what it would mount).</param>
+    public static ContainerMount ParseBind(string text, bool resolve = true, bool create = true)
     {
         string source = "", rest = text;
         // C:\dir:/target on Windows
@@ -230,7 +231,7 @@ public static class DockerSpecs
         {
             if (!resolve) return ContainerMount.Bind(source, target, readOnly);
             string hostPath = Path.GetFullPath(source.StartsWith('~') ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), source.TrimStart('~', '/', '\\')) : source);
-            if (!File.Exists(hostPath)) Directory.CreateDirectory(hostPath);
+            if (create && !File.Exists(hostPath)) Directory.CreateDirectory(hostPath);
             return ContainerMount.Bind(hostPath, target, readOnly);
         }
         return ContainerMount.Volume(source, target, readOnly);

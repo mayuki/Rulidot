@@ -460,6 +460,22 @@ runs is read there, and a run can add to both (`--rulidot -v ... -e ...`) unless
 - **A command on the current directory** is `-v .:/work -w /work`: `python.exe script.py`, `busybox.exe ls`. Paths
   in arguments are not rewritten: `tool.exe C:\data\in.txt` passes that text. A bundle that mounts `/` can be
   given `/host/c/data/in.txt`.
+- **Consent.** What the bundle's own options take of the host (its binds: `-v` or `--mount` of a host path, whatever
+  path, `.` and `..` too; and the host variables it names, `-e NAME` and `-e 'AWS_*'`) is asked for before the run
+  mounts or passes any of it, and before a missing directory of it is made. The run's own options (the
+  environment's, `--rulidot`'s) are the runner's doing and are not asked about, and one of them on the same target
+  or for the same variable takes the bundle's place. On a terminal (its standard input and error both one) the run
+  lists each with what it is now (`/home/u (.., from the directory it is run in, going up out of it) on /data, read
+  and written`; the variables by name, never their values) and asks: `y` this time, `a` always for this bundle,
+  anything else no (exit code 125, nothing mounted or made). Without a terminal it refuses, saying how to allow it:
+  `--rulidot --allow-host-access` or `RULIDOT_BUNDLE_OPTIONS=--allow-host-access` (which a bundle's own options
+  cannot carry: there they are ignored), `RULIDOT_BUNDLE_ALLOW_HOST_ACCESS=1` (any bundle, also one made with
+  `--runtime-options none`), or `a` once on a terminal. "Always" is a file in the user's own directory
+  (`.allowed/DIGEST.json` under `~/.local/share/rulidot/bundles/`), named by the digest of the bundle's manifest,
+  never in the bundle's data directory, which may be beside the bundle and go with it; a bundle made again, or
+  another of the same name, is asked anew, and deleting the file asks again (`--info` names it). `rulic bundle`
+  lists what the bundle will take where it runs (host paths are resolved there, at each run) and says that a run
+  asks for it.
 - **Bind mounts are 9P**, with its limits (containers.md: every file shows as uid 1000, `chown` is ignored, no hard
   links), and a database's data belongs in a volume, which is a disk.
 - **Volumes and `VOLUME`.** An image's `VOLUME` paths get nothing by themselves: with `--rm` Docker's anonymous
@@ -521,6 +537,12 @@ the program a bundle is).
   named with `HostRandom`, so a run loads no OpenSSL; and the container's main process, which now syncs the disks
   after its command, is waited for as `rulic` waits for it (its command's end is the container's for a stop, and
   the process has `Sandbox.SyncTimeout` after it).
+- **Consent to the host** (Mounts, volumes and the environment: Consent) is `BundleConsent` and
+  `BundleSettings.HostAccess` in `rulic`: the options are resolved first with nothing made
+  (`ContainerFlags.CreateMissing`, `DockerSpecs.ParseBind(create: false)`), what of them is the bundle's own (by the
+  layer it came from) is asked for, and only then are they resolved again, missing directories made, and the
+  machine started. `--info`, `--help` and the like make nothing either. `ContainerBundle.ManifestDigest` (the
+  manifest's SHA-256, by main's `ManagedSha256`: no OpenSSL) and `ContainerBundle.UserDirectory` name the record.
 - **The stub must have the kernel linked in.** A `rulic` published with `-p:PublishAot=true` alone had none (the
   kernel was linked only with `-p:RulidotAot=true` and a runtime identifier), made bundles of itself that failed
   as they ran (`unkernel.wasm was not found`), and could not run a container itself either: such a publish now
@@ -631,6 +653,11 @@ Taken as the design proposed them:
    exe` or a path.
 5. **The stub is `rulic` whole.**
 6. **A bundle is not seen by `rulic`** (`ps`, `exec`, `logs`, `stop`): not in these milestones.
+8. **What a bundle takes of the host is asked for at its run** (decided after the first build, where a bundle made
+   with `-v ..:/data` mounted the parent of wherever it was run, read and written, without a word): a run asks on
+   the terminal before it mounts a host path of the bundle's own options or passes a host variable they name, once
+   or for good; without a terminal it refuses unless the run allows it. The maker is told what the bundle will
+   take, as it is made (Mounts, volumes and the environment: Consent).
 7. **Templates are off by default** (decided after the first build, which had them on as `rulic`'s containers do):
    a bundle's machine boots, and `--templates` asks for a template in the cache, when the bundle is made (its
    default) or when it runs (`--rulidot --templates`, `--rulidot --templates=false`, or

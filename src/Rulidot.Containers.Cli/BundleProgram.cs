@@ -16,11 +16,11 @@ namespace Rulidot.Containers.Cli;
 /// </summary>
 internal sealed class BundleRunFlags
 {
-    public BundleRunFlags(bool validating = false)
+    public BundleRunFlags(bool validating = false, bool createMissing = true)
     {
-        Flags = new ContainerFlags { Bundle = true, Validating = validating };
+        Flags = new ContainerFlags { Bundle = true, Validating = validating, CreateMissing = createMissing };
         Command = Flags.AddOptionsTo(new Command("bundle"), detachable: true);
-        foreach (Option option in (Option[])[Hypervisor, HypervisorMode, Templates, DataDirectory, Info, Help, Version, Licenses, Verify, Verbose])
+        foreach (Option option in (Option[])[Hypervisor, HypervisorMode, Templates, DataDirectory, AllowHostAccess, Info, Help, Version, Licenses, Verify, Verbose])
             Command.Options.Add(option);
     }
 
@@ -46,6 +46,10 @@ internal sealed class BundleRunFlags
     {
         Description = "Resume its machine from a template kept in the cache (made by the first run: some 35 MB) instead of booting it; "
             + "--templates=false: boot it (the default)",
+    };
+    public readonly Option<bool> AllowHostAccess = new("--allow-host-access")
+    {
+        Description = "Let it mount the host's files and pass the host's variables that the bundle itself asks for, without asking (a run's own: a bundle cannot give it itself)",
     };
     public readonly Option<bool> Info = new("--info") { Description = "Tell what the bundle is and what it runs" };
     public readonly Option<bool> Help = new("--help") { Description = "Show this" };
@@ -89,6 +93,12 @@ internal sealed record BundleSettings
     public bool Verify { get; init; }
     public bool Verbose { get; init; }
 
+    /// <summary>What the bundle's own options take of the host (not the run's), which a run asks before it mounts or passes (<see cref="BundleConsent"/>).</summary>
+    public IReadOnlyList<BundleHostAccess> HostAccess { get; init; } = [];
+
+    /// <summary>The run allows <see cref="HostAccess"/> without asking: <c>--allow-host-access</c> of the environment or the command line, never of the bundle.</summary>
+    public bool AllowHostAccess { get; init; }
+
     /// <summary>The words the first argument is to be for the runtime's options to be read from the command line.</summary>
     public const string Reserved = "--rulidot";
 
@@ -101,12 +111,14 @@ internal sealed record BundleSettings
     /// argument is <see cref="Reserved"/> (options up to <c>--</c>, the container's arguments after it), as
     /// <see cref="BundleManifest.RuntimeOptions"/> allows. Every other argument is the container's command's.
     /// </summary>
-    public static BundleSettings Resolve(BundleManifest manifest, IReadOnlyList<string> args, Func<string, string?> environment, bool validating = false)
+    /// <param name="validating">Check the options alone, as a bundle is made: host paths kept as written.</param>
+    /// <param name="createMissing">Make a bind's host directory that is missing; false resolves host paths and makes nothing (what a run would mount, to be asked first).</param>
+    public static BundleSettings Resolve(BundleManifest manifest, IReadOnlyList<string> args, Func<string, string?> environment, bool validating = false, bool createMissing = true)
     {
         var layers = new List<(BundleRunFlags Flags, ParseResult Parse)>();
         void Add(IReadOnlyList<string> options, string where)
         {
-            var flags = new BundleRunFlags(validating);
+            var flags = new BundleRunFlags(validating, createMissing);
             layers.Add((flags, flags.Parse(options, where)));
         }
         Add(manifest.Options, "the bundle's options");
@@ -139,7 +151,10 @@ internal sealed record BundleSettings
     {
         var environment = new Dictionary<string, string>(StringComparer.Ordinal);
         var ports = new List<PortBinding>();
-        var mounts = new List<ContainerMount>();
+        // (with the bundle's own words for a bind of its own: what a run is to ask for)
+        var mounts = new List<(ContainerMount Mount, string? Written)>();
+        var variables = new List<(string Written, List<string> Present)>();
+        bool allowHostAccess = false;
         var hosts = new List<string>();
         IReadOnlyList<string>? entrypoint = null;
         string? workdir = null, user = null, hostname = null, stopSignal = null, network = null, dataDirectory = null;
@@ -151,19 +166,42 @@ internal sealed record BundleSettings
         bool publishAll = false, info = false, help = false, version = false, licenses = false, verify = false, verbose = false;
         var hypervisor = GuestCpuHypervisor.Default;
         var hypervisorMode = GuestCpuHypervisorMode.Default;
-        foreach (var (flags, parse) in layers)
+        for (int layer = 0; layer < layers.Count; layer++)
         {
+            var (flags, parse) = layers[layer];
             var spec = flags.Flags.ToSpec(null, parse);
+            string[] envWords = parse.GetValue(flags.Flags.Env) ?? [];
+            if (layer == 0)
+            {
+                // The host's variables the bundle passes by name or pattern (-e NAME, -e 'AWS_*'), and those of them there are now
+                var given = envWords.Where(w => w.Contains('=')).Select(w => w[..w.IndexOf('=')]).ToHashSet(StringComparer.Ordinal);
+                foreach (string word in envWords.Where(w => !w.Contains('=')).Distinct())
+                    variables.Add((word, [.. spec.Environment.Keys.Where(k => !given.Contains(k) && ContainerFlags.MatchesPattern(k, word)).Order(StringComparer.Ordinal)]));
+            }
+            else
+            {
+                // (a variable the run gives a value of is not the host's)
+                foreach (string word in envWords.Where(w => w.Contains('=')))
+                {
+                    string name = word[..word.IndexOf('=')];
+                    foreach (var (_, present) in variables) present.Remove(name);
+                    variables.RemoveAll(v => v.Written == name);
+                }
+                allowHostAccess |= parse.GetValue(flags.AllowHostAccess);
+            }
             foreach (var (key, value) in spec.Environment) environment[key] = value;
             foreach (var port in spec.Ports)
             {
                 ports.RemoveAll(p => p.ContainerPort == port.ContainerPort && p.Protocol == port.Protocol);
                 ports.Add(port);
             }
-            foreach (var mount in spec.Mounts)
+            // (spec.Mounts are -v's, then --mount's, then --tmpfs's, each in its order)
+            string[] written = [.. parse.GetValue(flags.Flags.Volume) ?? [], .. parse.GetValue(flags.Flags.Mount) ?? [], .. parse.GetValue(flags.Flags.Tmpfs) ?? []];
+            for (int i = 0; i < spec.Mounts.Count; i++)
             {
-                mounts.RemoveAll(m => Target(m) == Target(mount));
-                mounts.Add(mount);
+                var mount = spec.Mounts[i];
+                mounts.RemoveAll(m => Target(m.Mount) == Target(mount));
+                mounts.Add((mount, layer == 0 && mount.Type == ContainerMountType.Bind && i < written.Length ? written[i] : null));
             }
             foreach (string host in spec.ExtraHosts) if (!hosts.Contains(host)) hosts.Add(host);
             if (parse.GetResult(flags.Flags.Entrypoint) is { Implicit: false }) entrypoint = spec.Entrypoint;
@@ -204,7 +242,7 @@ internal sealed record BundleSettings
                 Hostname = hostname,
                 ExtraHosts = hosts,
                 Ports = ports,
-                Mounts = mounts,
+                Mounts = [.. mounts.Select(m => m.Mount)],
                 StopSignal = stopSignal,
                 StopTimeout = stopTimeout,
                 MemoryMiB = memory,
@@ -225,6 +263,12 @@ internal sealed record BundleSettings
             Licenses = licenses,
             Verify = verify,
             Verbose = verbose,
+            HostAccess =
+            [
+                .. mounts.Where(m => m.Written is not null).Select(m => new BundleHostAccess(m.Written!, m.Mount, [])),
+                .. variables.Select(v => new BundleHostAccess(v.Written, null, v.Present)),
+            ],
+            AllowHostAccess = allowHostAccess,
         };
 
         static string Target(ContainerMount mount) => mount.Target.Length > 1 ? mount.Target.TrimEnd('/') : mount.Target;
@@ -306,7 +350,8 @@ internal static class BundleProgram
         string name = bundle.Manifest.Name;
         try
         {
-            var settings = BundleSettings.Resolve(bundle.Manifest, args, Environment.GetEnvironmentVariable);
+            // First what the run would do, with nothing made (a bind's missing directory is made only once it is allowed)
+            var settings = BundleSettings.Resolve(bundle.Manifest, args, Environment.GetEnvironmentVariable, createMissing: false);
             if (settings.Help)
             {
                 WriteHelp(bundle);
@@ -339,6 +384,10 @@ internal static class BundleProgram
                 Console.Error.WriteLine($"{name}: layers {string.Join(", ", wrong.Select(i => i + 1))} of {bundle.Manifest.Layers.Count} are not as they were bundled");
                 return 1;
             }
+            // What the bundle itself takes of the host, asked for before anything of it is mounted or made
+            var terminal = !Console.IsInputRedirected && !Console.IsErrorRedirected ? Console.In : null;
+            if (!BundleConsent.Check(bundle, settings, Environment.GetEnvironmentVariable, terminal, Console.Error)) return Failed;
+            settings = BundleSettings.Resolve(bundle.Manifest, args, Environment.GetEnvironmentVariable);
             return await RunContainerAsync(bundle, settings);
         }
         catch (Exception e) when (e is FormatException or NotSupportedException or ContainerException or VolumeInUseException or IOException
@@ -528,6 +577,13 @@ internal static class BundleProgram
         Line("Mounts", string.Join(", ", settings.Spec.Mounts.Select(m => $"{m.Type.ToString().ToLowerInvariant()} {m.Source ?? ""}{(m.Source is null ? "" : " ")}on {m.Target}{(m.ReadOnly ? " (ro)" : "")}")));
         Line("Image volumes", string.Join(", ", config.Volumes?.Keys ?? []));
         Line("Data", settings.DataDirectory ?? bundle.GetDataDirectory());
+        if (settings.HostAccess.Count > 0)
+        {
+            Line("Host access", BundleConsent.RememberedAt(bundle) is { } at
+                ? $"allowed always on {at.ToString("u", CultureInfo.InvariantCulture)} ({BundleConsent.RecordPath(bundle)}: delete it to be asked again)"
+                : $"asked at its first run unless allowed ({BundleSettings.Reserved} --allow-host-access, {BundleConsent.Variable}=1)");
+            foreach (var access in settings.HostAccess) text.AppendLine(CultureInfo.InvariantCulture, $"{"",-17} {access.Describe(atRun: true)}");
+        }
         Line("Templates", settings.Templates
             ? "on: its machine is resumed from a template in the cache, which the first run makes"
             : "off: its machine boots (--templates resumes one from the cache instead)");

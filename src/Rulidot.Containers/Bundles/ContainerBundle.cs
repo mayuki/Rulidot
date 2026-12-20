@@ -104,13 +104,28 @@ public sealed class ContainerBundle
 
     private readonly BundleFooter _footer;
 
-    private ContainerBundle(string path, BundleFooter footer, BundleManifest manifest, long length)
+    private ContainerBundle(string path, BundleFooter footer, BundleManifest manifest, long length, string manifestDigest)
     {
         FilePath = path;
         _footer = footer;
         Manifest = manifest;
         Length = length;
+        ManifestDigest = manifestDigest;
     }
+
+    /// <summary>
+    /// The SHA-256 of the bundle's manifest as it is in the file (hexadecimal): what tells this bundle from another, its
+    /// options and its image's layers (by their digests) included, for what is remembered of it (a run's consent to
+    /// what it takes from the host).
+    /// </summary>
+    public string ManifestDigest { get; }
+
+    /// <summary>
+    /// The user's directory of bundles' things (<c>%LOCALAPPDATA%\Rulidot\bundles</c>, <c>~/.local/share/rulidot/bundles</c>):
+    /// each bundle's data directory by its name (by default), and what is remembered of bundles, which is never where a
+    /// bundle says (its data directory may be beside it).
+    /// </summary>
+    public static string UserDirectory => BundleNames.UserDirectory;
 
     /// <summary>The bundle's file.</summary>
     public string FilePath { get; }
@@ -169,7 +184,7 @@ public sealed class ContainerBundle
             if (layer.Offset < footer.PayloadOffset || layer.Length <= 0 || layer.Offset + layer.Length > footer.ManifestOffset)
                 throw new InvalidDataException($"{path}: a layer of the bundle is not in its payload");
         if (manifest.Layers.Count == 0) throw new InvalidDataException($"{path}: the bundle has no layers");
-        return new ContainerBundle(Path.GetFullPath(path), footer, manifest, RandomAccess.GetLength(file));
+        return new ContainerBundle(Path.GetFullPath(path), footer, manifest, RandomAccess.GetLength(file), Convert.ToHexStringLower(ManagedSha256.HashData(json)));
     }
 
     /// <summary>The bundle in <paramref name="path"/>.</summary>
@@ -797,6 +812,20 @@ internal static partial class BundleNames
 
     public static bool IsValid(string name) => name.Length is > 0 and <= 128 && NamePattern().IsMatch(name);
 
+    /// <summary>The user's directory of bundles' things (<see cref="ContainerBundle.UserDirectory"/>).</summary>
+    public static string UserDirectory
+    {
+        get
+        {
+            if (OperatingSystem.IsWindows())
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Rulidot", "bundles");
+            string data = Environment.GetEnvironmentVariable("XDG_DATA_HOME") is { Length: > 0 } xdg && Path.IsPathRooted(xdg)
+                ? xdg
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
+            return Path.Combine(data, "rulidot", "bundles");
+        }
+    }
+
     /// <summary>A hostname of the bundle's name: lower case, letters, digits and hyphens, at most 63.</summary>
     public static string Hostname(string name)
     {
@@ -819,12 +848,7 @@ internal static partial class BundleNames
         switch (setting)
         {
             case "user" or "":
-                if (OperatingSystem.IsWindows())
-                    return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Rulidot", "bundles", manifest.Name);
-                string data = Environment.GetEnvironmentVariable("XDG_DATA_HOME") is { Length: > 0 } xdg && Path.IsPathRooted(xdg)
-                    ? xdg
-                    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
-                return Path.Combine(data, "rulidot", "bundles", manifest.Name);
+                return Path.Combine(UserDirectory, manifest.Name);
             case "exe":
                 return Path.Combine(beside, manifest.Name + ".data");
             default:
