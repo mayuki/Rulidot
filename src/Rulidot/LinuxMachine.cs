@@ -28,9 +28,12 @@ public enum LinuxMachineState
 
 public sealed record LinuxMachineOptions
 {
-    /// <summary>The kernel (unkernel.wasm or vmlinux32.wasm). When null, <see cref="LinuxMachine.FindKernel"/> looks for one.</summary>
+    /// <summary>The kernel (unkernel.wasm, vmlinux, or vmlinux32.wasm of at most 4 GiB of memory). When null, <see cref="LinuxMachine.FindKernel"/> looks for one.</summary>
     public string? KernelPath { get; init; }
-    /// <summary>Guest memory in MiB.</summary>
+    /// <summary>
+    /// Guest memory in MiB: up to 1 TiB with the bundled kernel, whose memory is a memory64 one, and 4 GiB with a
+    /// kernel lowered to a 32-bit memory (vmlinux32.wasm). The host's memory is taken as the guest touches it.
+    /// </summary>
     public int MemoryMiB { get; init; } = 256;
     /// <summary>The kernel command line. When null, the bundled one is used.</summary>
     public string? CommandLine { get; init; }

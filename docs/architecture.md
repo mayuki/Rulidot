@@ -41,8 +41,10 @@ to. `kernel/patches/` has the one change of upstream that this needs: a CPU's bl
 kwemu fills with its tables (9 MiB), is one page. What this document says of kwemu (its interpreter, the kernel's
 functions that were too large because of it, its JIT) was written and measured when the kernel had kwemu in it and
 the host served its JIT: Performance and Next steps above all, which are left as they were measured. `kernel/SOURCE.md` says where the GPL source is and how
-the file is built. It has the layout of upstream's `dist/unkernel.wasm`: the UP `vmlinux32.wasm` (32-bit memory and
-table, i64 pointers in the code) with these custom sections:
+the file is built. It has the layout of upstream's `dist/unkernel.wasm`, but where upstream's has the UP
+`vmlinux32.wasm` (the kernel lowered to a 32-bit memory and table, i64 pointers in the code) it has the UP `vmlinux`
+as upstream builds it, a wasm64 module of a memory64 and a table64, which can be given more than 4 GiB (up to 1 TiB,
+`kernel/patches/0014`; see Guarded memory for what its addresses cost), with these custom sections:
 
 | Custom section | Contents |
 |---|---|
@@ -170,7 +172,16 @@ memory runs either kind of code. An address past the memory's size and inside th
 the span wraps around inside it, as upstream's lowering to a 32-bit memory wraps every address of the kernel to 32
 bits (an offset past 32 bits, which no compiler makes of a field or an array, is added before the mask). The mask
 is one `and` per access where the lowered kernel had the truncation of its i64 address (`i32.wrap_i64`) and its
-widening again (`conv.u`).
+widening again (`conv.u`), which the JIT folds into a 32-bit load or a move that costs nothing.
+
+That `and` is what the memory64 kernel costs. Measured against the lowered kernel of the same build (one x64 host,
+saved assemblies of both, the third to sixth of six rounds in a boot), process starts and a pipe's throughput, which
+are the kernel's code more than anything, took about 5% longer (by the lower quartiles and the minimums; the spread
+from boot to boot is larger than that). The same memory64 kernel compiled with its addresses wrapped to 32 bits as
+the lowered kernel's are was as fast as the lowered one, and a mask read from the state at each access in place of
+a local was no faster. A machine of up to 4 GiB could run code of that kind, which a 32-bit index never leaves the
+reservation of, but it would be a second saved assembly of each kernel and a choice by the memory's size, and the
+repository keeps one: every machine runs the masked code.
 
 The price is how a bug shows: a fault in generated code is an access violation, which the runtime does not let
 managed code catch, so the process ends there ("Fatal error. System.AccessViolationException", with the stack) instead
@@ -2319,7 +2330,6 @@ Features:
   hosts it needs GL contexts that are not WGL's (EGL on Linux). The KMS scanout has no window of its own yet (the
   API gives its picture), and the cursor queue is ignored.
 - Disks over HTTP (range requests) and persistent copy-on-write overlays.
-- The memory64 kernel.
 - Guest programs and port forwards across a snapshot's restore (upstream keeps its detachable terminal sessions: see
   Snapshots).
 - Windows x64 / Arm64 testing and CI.

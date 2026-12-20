@@ -38,7 +38,7 @@ assembly to be in.
 
 ## What is changed of upstream (`patches/`)
 
-Eight things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
+Nine things. In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
 memory for each CPU) one page where upstream has 9 MiB. kwemu keeps its TLBs, its decoded blocks and its JIT's
 tables there; this kernel's CPU keeps its own outside the kernel's memory and uses 144 bytes of the block (the
 public fields of `struct kw_cpu`, and the optional parts of the instruction set that the kernel left on, for a
@@ -98,7 +98,8 @@ them much ([../docs/guest-cpu-engine.md](../docs/guest-cpu-engine.md), The kerne
 
 And `0012` gives the kernel its memory barriers again, by a patch added to unkernel's Linux series. They were
 `__atomic_thread_fence()`, which is `atomic.fence` in Wasm, and upstream's build lowers the kernel to a 32-bit
-memory with `wasm-opt -O2`, whose optimizer takes every `atomic.fence` out: the kernel for several CPUs had 6,869
+memory with `wasm-opt -O2` (as this one optimizes the kernel with it, without the lowering), whose optimizer takes
+every `atomic.fence` out: the kernel for several CPUs had 6,869
 before the lowering and none after it. `smp_mb()` then did nothing on any host, and on a host that does not order
 stores (arm64) `smp_wmb()` and `smp_rmb()` did nothing either, so a seqcount's reader could see new data under the
 old count: on four CPUs of a Mac a clock that the guest reads from the vDSO went back by a tick's 10 ms now and
@@ -115,6 +116,13 @@ time made every loopback segment and every vsock packet of a bulk transfer 4 KiB
 the other direction open. Once the host closes both directions, the relay gives a stalled TCP receiver up to
 eight seconds to drain the remaining data. The Wasm export `kw_tcp_relay_v1` identifies kernels that support this
 protocol so the host can still use kwtty with older kernels.
+
+And `0014` lets the kernel have more than 16 GiB. The kernel as upstream builds it is a wasm64 module, whose memory
+is a memory64 (and whose table is a table64); upstream lowers it to a 32-bit memory and table for the engines
+without memory64, and this repository runs it as it is built, since only a memory64 can be larger than 4 GiB (see
+Building). Upstream's linker wrapper (`kernel/tools/fake-llvm`) gives a wasm64 module's memory a maximum of 16 GiB,
+the usual limit of a JavaScript engine; the patch makes it 1 TiB. The maximum is all it changes: the kernel takes the
+memory's size for its RAM, and Rulidot's host gives it the memory a machine is given.
 
 kwemu answers none of these versions of the CPU contract. Rulidot's CPU answers only the last. Apart from the
 seven Linux patches above, the Linux sources and the base initramfs are as upstream has them.
@@ -156,8 +164,10 @@ source tree built with `CONFIG_SMP`, carried in the file as a patch) by `src/Rul
 `eng/build-kernel.sh` (Linux) builds `unkernel.wasm` from the above: it fetches unkernel at `kernel.commit`, applies
 `patches/*.patch`, compiles `cpu/kw_emu.c` for the kernel (once for the UP kernel and once, with the features a shared memory asks
 of every object, for the SMP kernel), runs unkernel's own `kernel/build.sh kernel` and `kernel/build.sh smp` with
-those objects in kwemu's place (`KWEMU=`, `KWEMU_SMP=`: the UP kernel and the SMP kernel, each lowered to a 32-bit
-memory and table), and has unkernel's own bundler (`kernel/tools/bundle.mjs`) put the UP kernel together with the
+those objects in kwemu's place (`KWEMU=`, `KWEMU_SMP=`: the UP kernel and the SMP kernel, `vmlinux` of each build),
+optimizes each with Binaryen's `wasm-opt -g -O2` as upstream's lowering to a 32-bit memory and table does
+(`vmlinux32.wasm`, which upstream's script makes too and which is not used), without the lowering: the kernel keeps
+its memory64 and its table64, and can have more than 4 GiB of memory. Then it has unkernel's own bundler (`kernel/tools/bundle.mjs`) put the UP kernel together with the
 release bundle's base initramfs, command line and data disk template (the contents of its `unkernel.initrd`,
 `unkernel.cmdline` and `unkernel.datadisk` custom sections) and the patch that turns the UP kernel into the SMP one
 (`unkernel.kernel.smp.kwpatch`); then it records the file's SHA-256 and the kernel's banner in the manifest. It
@@ -170,8 +180,8 @@ builds unkernel's patched wasm-ld, about 20 minutes on 4 cores; a run after that
 unkernel's kernels are reproducible: the same sources built with the same toolchain give the same file. The
 toolchain names itself in the kernel's banner (`kernel.linuxBanner`), so a build with another clang, or with
 another build of the patched wasm-ld, differs from the committed file in that string and in what follows from its
-length. The committed kernel was built with Debian clang 22.1.8, the patched wasm-ld built against Debian
-LLVM and LLD 22.1.8, and Binaryen 133.
+length. The committed kernel was built with Ubuntu clang 22.1.8 (LLVM's packages for Ubuntu 24.04, apt.llvm.org), the
+patched wasm-ld built with it from llvm-project at `llvmorg-22.1.8`, and Binaryen 133.
 The banner's build number, which upstream makes of the kernel tree and of kwemu's sources, is made here of
 upstream's commit, `patches/`, its Linux patch series, its wasm-ld patches, the compiler's version and
 `cpu/kw_emu.c`: it is

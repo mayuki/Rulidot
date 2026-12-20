@@ -173,8 +173,8 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 
 | Category | Feature | Status | Details |
 |---|---|---|---|
-| **Kernel & CPU** | Linux 7.3 Wasm kernel (32-bit) | ✅ Supported | Bundled `unkernel.wasm`, saved CIL assemblies (`unkernel.cil.dll`), and ReadyToRun precompilation (`--precompile`) |
-| | 64-bit Wasm kernel (`memory64`) | ❌ Not supported | Only 32-bit linear memory (`vmlinux32.wasm`) is supported |
+| **Kernel & CPU** | Linux 7.3 Wasm kernel (`memory64`) | ✅ Supported | Bundled `unkernel.wasm` (wasm64: 64-bit linear memory and table), saved CIL assemblies (`unkernel.cil.dll`), and ReadyToRun precompilation (`--precompile`); kernels lowered to a 32-bit memory (`vmlinux32.wasm`) still run, up to 4 GiB |
+| | More than 4 GiB of guest memory | ✅ Supported | `--mem` / `MemoryMiB` up to 1 TiB; the host hypervisor modes are limited by the host's physical address width |
 | | Guest AArch64 CPU engine | ✅ Supported | Direct AArch64→x64 (Linux, Windows) and AArch64→ARM64 (Linux, Windows, macOS) JIT, CIL backend, and interpreter |
 | | Optional host hypervisor (`--hypervisor`) | ✅ Supported | Off by default; opt-in Windows x64 WHP, Linux x64 KVM, and, with unchanged AArch64 guest code, Windows Arm64 WHP and macOS Apple silicon Hypervisor.framework, with `latency` / `efficiency` modes |
 | | Multi-CPU (SMP) | ✅ Supported | Up to 16 guest CPUs (`--cpus N`) via the bundled SMP kernel patch |

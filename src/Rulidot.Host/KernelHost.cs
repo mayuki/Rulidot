@@ -504,7 +504,7 @@ public sealed class KernelHost : IDisposable
     /// <summary>The kernel has kwvirtio and asked for the host's virtio devices.</summary>
     internal bool VirtioProbed => _virtio.Probed;
 
-    /// <summary>Loads a kernel Wasm (unkernel.wasm or vmlinux32.wasm).</summary>
+    /// <summary>Loads a kernel Wasm (unkernel.wasm, vmlinux, or the vmlinux32.wasm that upstream lowers it to).</summary>
     public static KernelHost Load(string path, KernelOptions options)
         => new(WasmModule.OpenFile(path), options);
 
