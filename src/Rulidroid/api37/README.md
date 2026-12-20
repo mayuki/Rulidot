@@ -47,18 +47,22 @@ The launcher builds a separate host under `bin/api37/`. The guest bundle lives i
   `artifacts/android/api37/userdata/android17.img`. Never reuse an Android 14
   user disk or memory snapshot. Automated tests use disposable disks.
 * Append `--adb` to enable the authenticated, localhost-only [ADB bridge](../api34/README.md#android-debug-bridge).
-* The default desktop is offline. The following builds add an IPv4 Ethernet
-  agent compiled against pinned System API stubs, or a Chromium SystemWebView
-  provider. The builds download any missing dependencies.
+* The default desktop is offline. All three network builds include an IPv4
+  Ethernet agent compiled against pinned System API stubs. The WebView and
+  browser builds use the same [Chromium ARM64 snapshot](../api34/README.md#chromium).
+  The builds download any missing dependencies.
 
 ```bash
 src/Rulidroid/build.sh --api37 --https
 src/Rulidroid/run.sh --api37 --live --https
 src/Rulidroid/build.sh --api37 --webview
 src/Rulidroid/run.sh --api37 --live --webview
+src/Rulidroid/build.sh --api37 --chromium
+src/Rulidroid/run.sh --api37 --live --chromium
 ```
 
-After either network build use `--live --network` for a connected launcher.
+The Chromium build includes both SystemWebView and the standalone browser.
+Use `--live --network` after any network build for a connected launcher.
 The guest uses the existing single IPv4 link and DNS proxy. Packet accounting,
 traffic filtering and network policy enforcement are incomplete.
 
@@ -78,7 +82,12 @@ src/Rulidroid/run.sh --api37 --live-test --drop-apk --persist
 src/Rulidroid/run.sh --api37 --live-test --adb
 src/Rulidroid/run.sh --api37 --live-test --https
 src/Rulidroid/run.sh --api37 --live-test --webview
+src/Rulidroid/run.sh --api37 --live-test --chromium
 ```
+
+The Chromium test checks that Android starts a native isolated renderer service.
+It opens IANA over HTTPS, edits the address bar with the IME and clipboard,
+follows a link, scrolls and navigates back.
 
 ## Compatibility notes
 
@@ -97,8 +106,9 @@ src/Rulidroid/run.sh --api37 --live-test --webview
 * Host layer composition (`--gpu`) depends on the Android 14 SurfaceFlinger ABI.
   Snapshot restore (`--snapshot`) currently lacks virtio-gpu state. The preview
   rejects both modes.
-* The standalone Chromium APK needs Android 17 native isolated services.
-  During testing the SDK native child Zygote failed to poll its server
-  descriptors after a fork. This guest does not start that service. The
-  preview rejects `--chromium`. Use the WebView test above for web content.
-  Other APKs requiring native-only services may also fail.
+* Live sessions start the SDK's `zygote_next` for native isolated services.
+  The [guest launcher](../framework/api34/zygote.c) reserves the lowest free
+  descriptor with `O_CLOEXEC` while opening the server socket. This lets
+  liblog reopen its original descriptor after fork. Otherwise the log socket
+  can reuse the closed listener's slot and the [child FD audit](https://android.googlesource.com/platform/system/zygote/+/refs/heads/android17-release/zygote/src/file_descriptors.rs#797)
+  fails before the child can create its own epoll instance.

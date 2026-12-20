@@ -51,7 +51,7 @@ else
         esac
         for arg in "$@"; do
             case "$arg" in
-                --gpu|--snapshot|--chromium)
+                --gpu|--snapshot)
                     echo "$arg is unavailable in the Android 17 preview. Use the default guest for this mode." >&2
                     exit 2 ;;
             esac

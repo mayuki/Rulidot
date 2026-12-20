@@ -2,6 +2,7 @@
 // Zygote and check the real command protocol, entirely inside the base guest.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,10 +22,12 @@ static int inherited_socket(const char *name, int type)
     // Match init. Both root and system_server (GID 1000) are clients.
     int fd = socket(AF_UNIX, type, 0);
     int pass = 1;
-    if (fd < 0 || (type == SOCK_SEQPACKET &&
-                   setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &pass, sizeof(pass))) ||
+    // Only lmkd requests credentials. zygote_next calls listen() itself.
+    int lmkd = !strcmp(name, "lmkd");
+    if (fd < 0 || (lmkd && setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &pass, sizeof(pass))) ||
         bind(fd, (void *)&addr, sizeof(addr)) ||
-        chown(addr.sun_path, type == SOCK_SEQPACKET ? 1000 : 0, 1000) || chmod(addr.sun_path, 0660) || listen(fd, 8)) {
+        chown(addr.sun_path, lmkd ? 1000 : 0, 1000) || chmod(addr.sun_path, 0660) ||
+        (strcmp(name, "zygote_next") && listen(fd, 8))) {
         perror(name);
         exit(1);
     }
@@ -48,6 +51,23 @@ static int query(int fd, const char *command, const char *expected)
 
 int main(int argc, char **argv)
 {
+#ifdef RULIDROID_API37
+    // Mirror the init service for Android 17 native isolated processes.
+    if (argc == 2 && !strcmp(argv[1], "--native")) {
+        // Let liblog take the lowest free descriptor on exec. Otherwise
+        // it reuses the closed listener in the child and fails the FD audit.
+        if (open("/dev/null", O_RDONLY | O_CLOEXEC) < 0) {
+            perror("reserve native Zygote log descriptor");
+            return 1;
+        }
+        inherited_socket("zygote_next", SOCK_SEQPACKET);
+        execl("/system/bin/zygote_next", "zygote_next", "--name", "zygote_next",
+              "--species", "android-native-app", "--log-level", "INFO",
+              "--arg-buf-padding", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", (char *)NULL);
+        perror("zygote_next");
+        return 1;
+    }
+#endif
     if (argc == 2 && !strcmp(argv[1], "--lmkd")) {
         inherited_socket("lmkd", SOCK_SEQPACKET);
         execl("/system/bin/lmkd", "lmkd", (char *)NULL);

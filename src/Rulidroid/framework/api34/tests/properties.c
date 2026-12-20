@@ -10,10 +10,15 @@ int main(void)
 #ifdef RULIDROID_API37
     assert(permitted(0, "hwservicemanager.disabled"));
     assert(!permitted(1000, "hwservicemanager.disabled"));
+    assert(permitted(0, "zygote.zygote_next.server_ready"));
+    assert(!permitted(1000, "zygote.zygote_next.server_ready"));
+    assert(!permitted(10001, "zygote.zygote_next.server_ready"));
+    assert(!permitted(0, "zygote.other.server_ready"));
     assert(permitted(1000, "crashrecovery.rescue_boot_count"));
     assert(!permitted(10001, "crashrecovery.rescue_boot_count"));
 #else
     assert(!permitted(0, "hwservicemanager.disabled"));
+    assert(!permitted(0, "zygote.zygote_next.server_ready"));
 #endif
     assert(permitted(1036, "logd.ready"));
     assert(!permitted(1036, "ro.adb.secure"));

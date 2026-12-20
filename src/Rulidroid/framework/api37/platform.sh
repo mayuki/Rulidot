@@ -70,7 +70,28 @@ prepare_platform() {
     done
 }
 
-prepare_kernel_config() {
+start_native_zygote() {
+    # The base VM has a real /etc where Android normally aliases /system/etc.
+    ln -s /system/etc/public.libraries.txt /etc/public.libraries.txt
+    # Keep the console pipes and the Java Zygote's preloads out of the
+    # native FD registry. The SDK publishes readiness after listen().
+    start /data/zygote --native </dev/null >/dev/null 2>&1
+    native_zygote=$!
+    for n in $(seq 1 100); do
+        kill -0 "$native_zygote" 2>/dev/null || break
+        if [ "$(/system/bin/getprop zygote.zygote_next.server_ready)" = true ]; then
+            check_domain "$native_zygote" zygote_next
+            echo "Native Zygote ready"
+            return
+        fi
+        sleep 0.05
+    done
+    echo "Native Zygote failed to start" >&2
+    return 1
+}
+
+prepare_platform_zygotes() {
+    if [ "$trace" = --live ]; then start_native_zygote; fi
     cp "$bundle/kernel-config.so" "$bundle/config.gz" /run/android/
     chmod 444 /run/android/config.gz
     export LD_PRELOAD=/run/android/kernel-config.so

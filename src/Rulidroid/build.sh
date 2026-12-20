@@ -7,10 +7,10 @@ if [[ ${1:-} == --api37 ]]; then
     shift
     network=
     case "${1:-}" in
-        --https|--webview) network=$1; shift ;;
+        --https|--webview|--chromium) network=$1; shift ;;
     esac
     if [[ $# != 0 ]]; then
-        echo "Usage: build.sh --api37 [--https|--webview]" >&2
+        echo "Usage: build.sh --api37 [--https|--webview|--chromium]" >&2
         exit 2
     fi
 else

@@ -146,6 +146,6 @@ else
         if [ -n "$offline" ]; then start_offline; fi
         export framework offline apps trace settings
     fi
-    if [ "$probe" = --system-server ] && [ -n "${platform_script:-}" ]; then prepare_kernel_config; fi
+    if [ "$probe" = --system-server ] && [ -n "${platform_script:-}" ]; then prepare_platform_zygotes; fi
     run_zygote
 fi

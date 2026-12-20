@@ -120,7 +120,13 @@ check 'api37/userdata/android17.img' --api37 --live --persist
 check 'src/Rulidroid/bin/api37/Release/net10.0/Rulidroid.dll' --api37 --live
 check '--gpu --exec sh /demo/api37/guest.sh --boot' --api37 --boot
 reject 'unavailable' --api37 --live --gpu
-reject 'unavailable' --api37 --live --chromium
+reject 'build.sh --api37 --chromium' --api37 --live --chromium
+mkdir -p "$rulidroid/api34"
+cat >"$rulidroid/api34/chromium.sh" <<'STUB'
+[[ $* == '--api37 --chromium --verify' ]]
+STUB
+touch "$bundle"/{dnsproxy,ipv4.so,ethernet.dex,chromium-memfd.so}
+check 'src/Rulidroid/bin/api37/Release/net10.0/Rulidroid.dll' --api37 --live --chromium
 reject 'unavailable' --api37 --live --snapshot
 printf stale >"$bundle/platform.sh"
 reject 'framework/api37/platform.sh' --api37 --boot

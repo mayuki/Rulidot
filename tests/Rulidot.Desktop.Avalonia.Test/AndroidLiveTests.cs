@@ -409,7 +409,7 @@ public class AndroidLiveTests
                     {
                         // If Chromium offers notifications, decline only on the
                         // pinned dialog with a blue button and dimmed background.
-                        bool NotificationPrompt() => Pixel(476, 956) == 0x495d92 &&
+                        bool NotificationPrompt() => Pixel(476, 956) == (target.Api == "37" ? 0x4e5e8b : 0x495d92) &&
                             Pixel(100, 950) >> 16 > 230 && Pixel(24, 860) >> 16 < 140;
                         // The IDN table on the linked page has light grey borders
                         // on both sides. After a swipe it spans the screen centre.
@@ -426,7 +426,8 @@ public class AndroidLiveTests
                         if (NotificationPrompt()) Click(370, 958);
                         await Wait("chromium", LinkSettled, 35);
                         Assert.Contains(boot, s => s.Contains("ActivityTaskManager Displayed org.chromium.chrome/"));
-                        Assert.Contains(boot, s => s.Contains("org.chromium.chrome:sandboxed_process"));
+                        Assert.Contains(boot, s => s.Contains("org.chromium.chrome:sandboxed_process") &&
+                            (target.Api != "37" || s.Contains("NativeOnlySandboxedProcessService")));
 
                         Assert.True(events.Contains("Rulidot keyboard ime"), "Refresh the guest with build.sh --keyboard");
                         Assert.NotNull(window.Clipboard);

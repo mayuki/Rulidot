@@ -126,7 +126,7 @@ static int permitted(uid_t uid, const char *key)
     static const char *const root[] = {
         "servicemanager.ready", "hwservicemanager.ready", "debug.rulidot.test",
 #ifdef RULIDROID_API37
-        "hwservicemanager.disabled",
+        "hwservicemanager.disabled", "zygote.zygote_next.server_ready",
 #endif
         "vold.has_adoptable", "vold.has_quota", "vold.has_reserved", "vold.has_compress",
         "sys.lmk.reportkills", "sys.lmk.minfree_levels",
