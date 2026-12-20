@@ -85,6 +85,7 @@ demo=samples/Rulidot.Samples.Android/run.sh
 | `--boot` | Check boot phase 1000, system_server’s boot property, unlocked user 0, live WindowManager and enabled input dispatch. |
 | `--boot-trace` | Start the emulator GNSS service and check Android boot, user unlock and the foreground home activity. |
 | `--live` | Open an Avalonia window on the Android display. |
+| `--live --gpu` | Use experimental host composition for compatible Android display layers. |
 | `--live --persist` | Boot Launcher3 with a saved user data disk. Append `--persist` last to use this disk with any live app. |
 | `--live --snapshot` | Resume the last suspended VM or boot with the saved user disk. Save memory on normal window close. |
 | `--live-test --snapshot` | Suspend inside Settings, resume in a second VM and return to Home. |
@@ -120,6 +121,7 @@ or `off` for software execution. When overriding `RULIDOT_KERNEL`, enable the
 hypervisor only if that kernel's CPU supports tagged addresses on this host.
 The guest still uses software rendering at 720 × 1280. Apple silicon hosts
 can present the resulting frames with [shared Metal textures](#desktop-rendering-and-latency).
+Add [`--gpu`](#host-gpu-layer-composition) to move part of the display composition to the host.
 
 For timing, compare `Live event` and `Live display` lines from fresh runs of the
 same test. They use one host stopwatch, starting before the window opens and
@@ -222,7 +224,7 @@ sample=samples/Rulidot.Samples.Android
 
 There is one suspended session per user disk. A successful start consumes it.
 Force quitting or closing before the first frame can leave only the disk.
-Use the same kernel, images and network mode when resuming. If validation fails,
+Use the same kernel, images, network mode and `--gpu` setting when resuming. If validation fails,
 retry with the original options. To discard suspended memory and cold boot with
 the same app data, run once with `--persist` alone. Do this before changing guest
 files or switching modes. The next `--snapshot` run starts a new session.
@@ -340,6 +342,7 @@ export RULIDOT_ANDROID_BENCHMARK=1 RULIDOT_HYPERVISOR=required
 RULIDOT_ANDROID_TIMING=stock RULIDOT_ANDROID_RENDERER=bitmap "$sample/run.sh" --api34 --live --counter
 RULIDOT_ANDROID_RENDERER=bitmap "$sample/run.sh" --api34 --live --counter
 RULIDOT_ANDROID_RENDERER=metal "$sample/run.sh" --api34 --live --counter
+RULIDOT_ANDROID_RENDERER=metal "$sample/run.sh" --api34 --live --counter --gpu
 RULIDOT_ANDROID_RENDERER=software "$sample/run.sh" --api34 --live --counter
 unset RULIDOT_ANDROID_BENCHMARK RULIDOT_HYPERVISOR
 ```
@@ -356,6 +359,56 @@ It times each touch command until the number changes in the guest buffer
 the host, excluding the wait between the two. The render marker runs on the
 CPU. GPU completion, display scanout and physical input latency are outside
 this measurement. Compare the frame counters to check which path was used.
+
+### Host GPU layer composition
+
+Start with a working live desktop. Use the same Zig, JDK and Android SDK
+as for the guest build. The bundled kernel works unchanged. For example,
+with Chromium already installed in the demo bundle, run
+
+```bash
+sample=samples/Rulidot.Samples.Android
+"$sample/build.sh" --gpu
+"$sample/run.sh" --api34 --live --chromium --gpu
+"$sample/run.sh" --api34 --live-test --chromium --gpu --snapshot
+```
+
+Place `--gpu` after the app option and before `--persist` or `--snapshot`.
+Omit it to return to the default compositor. A saved session requires its
+original display layout. Use a disposable boot to try the other mode while
+keeping a suspended session intact.
+
+This experimental mode targets only the pinned API 34 arm64 image and its
+720 × 1280 non-secure mirror. SurfaceFlinger uses its GLES render engine
+with [a small interposer](layers.c). It recognizes an unscaled opaque app
+surface and, when present, a full-size premultiplied UI layer over it.
+It copies readable, unprotected buffers in order. Remaining draws still run
+in the guest over transparent black. For a status bar alone only the top
+36 rows need to travel with the app. When the first draw does not qualify,
+the guest sends a complete frame. App shaders, Vulkan and web content
+rasterization still run inside the VM.
+
+[LiveDisplay](LiveDisplay.java) holds the matching output buffer until
+the host copies the frame and returns its credit. A single shared file
+occupies about 32 MiB and includes four pairs of surface slots and one
+output plane. [AndroidFrame](../AndroidFrame.cs) validates the indices
+and row count. The host receives pixels only. [AndroidScreen](../AndroidScreen.cs)
+draws the app, browser UI and remaining overlay in order using Avalonia.
+Unchanged overlays reuse the previous bitmap. Copies and uploads can outweigh
+the savings for some scenes.
+
+The same draw operations work on Metal, Windows ANGLE and software Skia.
+On Apple silicon the opaque surface can use the shared textures described
+above. Windows uses bitmap uploads and prefers ANGLE with software fallback.
+On Windows set `RULIDOT_ANDROID_RENDERER=angle` or `software` to force a
+backend for testing. The Windows settings are covered by unit tests, but
+the live GPU path has been exercised on Apple silicon only.
+
+Check `Android desktop renderer` for the active backend and
+`Android layer composition active` for the first split frame. On exit
+`Android layer frames` reports split frames out of all frames presented,
+how many included separate UI and the total number of overlay rows.
+The headless tests verify the same composition and input paths in software.
 
 ### IPv4 and HTTPS
 
@@ -574,6 +627,7 @@ For guest-only changes, update only the affected files, then reuse that host.
 sample=samples/Rulidot.Samples.Android
 "$sample/build.sh" --scripts  # shell files only, no SDK or compiler
 "$sample/build.sh" --dex      # shared DEX only, needs JDK and Android SDK tools
+"$sample/build.sh" --gpu      # layer library, scripts and shared DEX
 "$sample/build.sh" --keyboard # scripts, shared DEX and keyboard APK
 RULIDOT_ANDROID_NO_BUILD=1 "$sample/run.sh" --api34 --live
 ```

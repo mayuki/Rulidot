@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using Rulidot.Devices;
 
 namespace Rulidot.Samples.Android;
 
@@ -15,7 +14,7 @@ internal sealed class DisplayBenchmark
     private long _received, _start, _copied;
     private readonly List<double> _guest = [], _copy = [], _total = [], _draw = [], _work = [];
 
-    public void Receiving(ShmExport frame)
+    public void Receiving(AndroidFrame frame)
     {
         var now = Stopwatch.GetTimestamp();
         if (_painted == null || _received != 0) return;

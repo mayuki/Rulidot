@@ -33,6 +33,11 @@ command. To open the same page in the [standalone Chromium browser](api34/README
 use `--chromium` for both commands. Both modes enable IPv4 and use a pinned Chromium
 development snapshot. The first build downloads about 450 MB.
 
+To try [host GPU layer composition](api34/README.md#host-gpu-layer-composition),
+run `samples/Rulidot.Samples.Android/build.sh --gpu` once, then add `--gpu`
+after the app option and before any storage options. The guest still renders
+the apps. The desktop can combine their surfaces with browser and system UI.
+
 Append [`--persist`](api34/README.md#saving-user-data) to keep installed apps,
 their data and Android settings across boots. To resume the running apps as
 well, append [`--snapshot`](api34/README.md#suspend-and-resume) and use the same

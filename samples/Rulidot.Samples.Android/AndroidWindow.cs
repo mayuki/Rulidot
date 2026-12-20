@@ -7,7 +7,6 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
-using Rulidot.Devices;
 
 namespace Rulidot.Samples.Android;
 
@@ -310,10 +309,10 @@ internal sealed class AndroidWindow : Window
         Close();
     }
 
-    private async Task PresentAsync(ShmExport frame) =>
+    private async Task PresentAsync(AndroidFrame frame) =>
         await Dispatcher.UIThread.InvokeAsync(() => Present(frame));
 
-    private void Present(ShmExport frame)
+    private void Present(AndroidFrame frame)
     {
         if (_closing) return;
         ScreenImage.Present(frame);

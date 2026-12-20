@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -6,8 +5,6 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Rendering.SceneGraph;
 using Avalonia.Skia;
-using Rulidot.Devices;
-using SkiaSharp;
 
 namespace Rulidot.Samples.Android;
 
@@ -15,13 +12,17 @@ internal sealed class AndroidScreen : Control, IDisposable
 {
     private static readonly PixelSize Pixels = new(AndroidSession.Width, AndroidSession.Height);
     private readonly WriteableBitmap _bitmap = new(Pixels, new Vector(96, 96), PixelFormat.Rgba8888, AlphaFormat.Opaque);
+    private readonly AndroidOverlay _ui = new(), _overlay = new();
+    internal int LayerFrames { get; private set; }
+    internal int UiFrames { get; private set; }
+    private long _totalRows;
     private MetalDisplay? _metal;
     private volatile bool _enableMetal;
     private bool _ready, _identified;
     private int _sharedFrames, _bitmapFrames;
     internal DisplayBenchmark? Benchmark { get; set; }
 
-    public unsafe void Present(ShmExport frame)
+    public unsafe void Present(AndroidFrame frame)
     {
         Benchmark?.Receiving(frame);
         if (_enableMetal)
@@ -47,6 +48,11 @@ internal sealed class AndroidScreen : Control, IDisposable
             frame.Read(0, new Span<byte>((void*)pixels.Address, row * AndroidSession.Height));
             _bitmapFrames++;
         }
+        if (frame.Layered) LayerFrames++;
+        if (frame.HasUi) UiFrames++;
+        _ui.Update(frame.Storage, frame.UiOffset, frame.HasUi ? Pixels.Height : 0);
+        _overlay.Update(frame.Storage, 0, frame.OverlayRows);
+        _totalRows += frame.OverlayRows;
         Benchmark?.Copied();
         _ready = true;
         InvalidateVisual();
@@ -62,6 +68,10 @@ internal sealed class AndroidScreen : Control, IDisposable
             context.Custom(draw);
         else
             context.DrawImage(_bitmap, target);
+        // The same source-over draw uses the active Avalonia backend on
+        // every OS, independent of how the opaque image was uploaded.
+        _ui.Draw(context, target);
+        _overlay.Draw(context, target);
         if (!_identified || markers != null)
             context.Custom(new Marker(target, _identified ? null : this, markers?.After));
         _identified = true;
@@ -80,10 +90,7 @@ internal sealed class AndroidScreen : Control, IDisposable
                 using var lease = context.TryGetFeature<ISkiaSharpApiLeaseFeature>()?.Lease();
                 var backend = lease?.GrContext?.Backend;
                 Console.WriteLine($"Android desktop renderer: {backend?.ToString() ?? "software"}");
-                if (backend == GRBackend.Metal && OperatingSystem.IsMacOS() &&
-                    RuntimeInformation.ProcessArchitecture == Architecture.Arm64 &&
-                    Environment.GetEnvironmentVariable("RULIDOT_ANDROID_RENDERER") != "bitmap")
-                    screen._enableMetal = true;
+                screen._enableMetal = MetalDisplay.IsSupported(backend);
             }
             painted?.Invoke();
         }
@@ -93,6 +100,10 @@ internal sealed class AndroidScreen : Control, IDisposable
     {
         if (Benchmark != null)
             Console.WriteLine($"Display frames: shared={_sharedFrames} bitmap={_bitmapFrames}");
+        if (LayerFrames != 0)
+            Console.WriteLine($"Android layer frames: {LayerFrames}/{_sharedFrames + _bitmapFrames}, UI={UiFrames}, overlay rows={_totalRows}");
+        _ui.Dispose();
+        _overlay.Dispose();
         _metal?.Dispose();
         _bitmap.Dispose();
     }

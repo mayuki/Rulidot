@@ -24,6 +24,7 @@ import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 
@@ -42,6 +43,26 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
     private long down;
     private ByteBuffer frame;
     private boolean ready = true;
+    // In layer mode each display buffer has an opaque background and an
+    // optional UI plane. Keep the image acquired until the host copies them.
+    private static final int BYTES = ROW * HEIGHT, SLOTS = 4;
+    private static final int TABLE = (1 + 2 * SLOTS) * BYTES;
+    private Image held;
+    private Method hardwareBuffer, bufferId;
+
+    private int layerSlot(Image image) {
+        if (hardwareBuffer == null) return -1;
+        try (AutoCloseable buffer = (AutoCloseable) hardwareBuffer.invoke(image)) {
+            long id = (long) bufferId.invoke(buffer);
+            for (int i = 0; i < SLOTS; i++) {
+                int offset = TABLE + i * 16;
+                if (frame.getLong(offset) == id && frame.getInt(offset + 8) != 0) return i;
+            }
+            return -1;
+        } catch (Exception e) {
+            throw new IllegalStateException("Cannot identify Android display buffer", e);
+        }
+    }
 
     private final int keyboardUid;
 
@@ -120,26 +141,37 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
     @Override
     public void onImageAvailable(ImageReader reader) {
         if (!ready) return;
-        try (Image image = reader.acquireLatestImage()) {
-            if (image == null) return;
+        Image image = reader.acquireLatestImage();
+        if (image == null) return;
+        try {
             Image.Plane plane = image.getPlanes()[0];
             int stride = plane.getRowStride();
             if (plane.getPixelStride() != 4 || stride < ROW)
                 throw new IllegalStateException("Unexpected pixel layout");
             ByteBuffer src = plane.getBuffer();
+            int slot = layerSlot(image);
+            int rows = slot < 0 ? HEIGHT : frame.getInt(TABLE + slot * 16 + 12);
+            if (rows < 0 || rows > HEIGHT) throw new IllegalStateException("Invalid overlay height");
             frame.clear();
             if (stride == ROW) {
-                src.limit(ROW * HEIGHT);
+                src.limit(ROW * rows);
                 frame.put(src);
             } else {
-                for (int y = 0; y < HEIGHT; y++) {
+                for (int y = 0; y < rows; y++) {
                     src.limit(y * stride + ROW);
                     src.position(y * stride);
                     frame.put(src);
                 }
             }
+            int planes = slot < 0 ? 0 : frame.getInt(TABLE + slot * 16 + 8);
+            if (slot >= 0) {
+                frame.putInt(TABLE + slot * 16 + 8, 0);
+                held = image;
+            }
             ready = false;
-            System.out.println("RULIDOT_FRAME");
+            System.out.println(slot < 0 ? "RULIDOT_FRAME" : "RULIDOT_FRAME " + slot + " " + planes + " " + rows);
+        } finally {
+            if (held != image) image.close();
         }
     }
 
@@ -194,19 +226,36 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
 
     @Override
     public void run() {
+        if (held != null) {
+            held.close();
+            held = null;
+        }
         ready = true;
         onImageAvailable(reader);
     }
 
     private void start() throws Exception {
         try (RandomAccessFile file = new RandomAccessFile("/dev/shm/android.rgba", "rw")) {
-            if (file.length() != ROW * HEIGHT) throw new IllegalStateException("Wrong shared buffer size");
-            frame = file.getChannel().map(FileChannel.MapMode.READ_WRITE, 0, ROW * HEIGHT);
+            if (file.length() != BYTES && file.length() != TABLE + SLOTS * 16)
+                throw new IllegalStateException("Wrong shared buffer size");
+            frame = file.getChannel().map(FileChannel.MapMode.READ_WRITE, 0, file.length())
+                .order(ByteOrder.nativeOrder());
         }
         HandlerThread thread = new HandlerThread("frames");
         thread.start();
         Handler handler = new Handler(thread.getLooper());
-        reader = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBA_8888, 3);
+        if (frame.capacity() > BYTES) {
+            // Newer Android APIs, while retaining the API 23 DEX build.
+            hardwareBuffer = Image.class.getMethod("getHardwareBuffer");
+            bufferId = Class.forName("android.hardware.HardwareBuffer").getMethod("getId");
+            for (int i = TABLE; i < frame.capacity(); i += 8) frame.putLong(i, 0);
+            // Vendor usage bit 0 identifies only this non-secure mirror.
+            reader = (ImageReader) ImageReader.class.getMethod("newInstance",
+                int.class, int.class, int.class, int.class, long.class)
+                .invoke(null, WIDTH, HEIGHT, PixelFormat.RGBA_8888, 3, 0x10000003L);
+        } else {
+            reader = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBA_8888, 3);
+        }
         reader.setOnImageAvailableListener(this, handler);
         IBinder display = mirror(reader.getSurface());
         System.out.println("Rulidot keyboard " + (keyboardUid == 0 ? "keys" : "ime"));
@@ -225,6 +274,7 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
             sc.getMethod("destroyDisplay", IBinder.class).invoke(null, display);
             thread.quitSafely();
             thread.join();
+            if (held != null) held.close();
             reader.close();
         }
     }

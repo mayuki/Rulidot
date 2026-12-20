@@ -17,6 +17,11 @@ build_helpers() {
         zig cc -target aarch64-linux-musl -Os -static -s "api34/$name.c" -o "$out/demo/api34/$name"
     done
 }
+build_layers() {
+    # Keep compiler-rt's libc shims out of SurfaceFlinger's symbol scope.
+    zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector -c api34/layers.c -o "$out/layers.o"
+    zig ld.lld -shared --hash-style=both "$out/layers.o" -o "$out/demo/api34/layers.so"
+}
 copy_scripts() {
     mkdir -p "$out/demo/api34"
     cp guest.sh binder-test.sh "$out/demo/"
@@ -24,6 +29,10 @@ copy_scripts() {
 }
 case "${1:-}" in
     --scripts) copy_scripts; exit 0 ;;
+    --gpu)
+        copy_scripts
+        build_layers
+        exec bash build.sh --dex ;;
     --counter) exec bash api34/build-apk.sh counter ;;
     --keyboard)
         copy_scripts
@@ -40,7 +49,7 @@ case "${1:-}" in
         bash api34/chromium.sh "$1"
         exec bash api34/build-apk.sh webview ;;
     ""|--dex) ;;
-    *) echo "Usage: $0 [--scripts|--dex|--keyboard|--counter|--https|--webview|--chromium]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--scripts|--dex|--gpu|--keyboard|--counter|--https|--webview|--chromium]" >&2; exit 2 ;;
 esac
 
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}"
@@ -61,6 +70,7 @@ bash api34/build-apk.sh keyboard
 build_library bridge
 build_library api34/manager
 build_library api34/ipv4
+build_layers
 build_helpers properties zygote bootlog dnsproxy binder-context
 # The JNI declarations come from the Linux JDK. Use a direct dependency on
 # libc.so for the APEX linker namespace. The guest resolves it to bionic.

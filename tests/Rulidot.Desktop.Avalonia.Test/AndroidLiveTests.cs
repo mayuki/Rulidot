@@ -1,11 +1,13 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Input.Raw;
 using Avalonia.Input.TextInput;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Rulidot.Samples.Android;
@@ -14,6 +16,62 @@ namespace Rulidot.Desktop.Avalonia.Test;
 
 public class AndroidLiveTests
 {
+    [Fact]
+    public void BoundDisplayPlanesAndAcceptSingleFrameFallback()
+    {
+        Assert.Equal((-1, false, 0), AndroidFrame.Parse("RULIDOT_FRAME", false));
+        Assert.Equal((-1, false, 0), AndroidFrame.Parse("RULIDOT_FRAME", true));
+        Assert.Equal((0, false, 36), AndroidFrame.Parse("RULIDOT_FRAME 0 1 36", true));
+        Assert.Equal((3, true, 1280), AndroidFrame.Parse("RULIDOT_FRAME 3 2 1280", true));
+        Assert.Throws<IOException>(() => AndroidFrame.Parse("RULIDOT_FRAME 1 1 0", false));
+        foreach (string bad in new[] { "-1 1 0", "4 1 0", "0 0 36", "0 3 0", "1 2 -1", "3 2 1281", "0 1 0 1" })
+            Assert.Throws<IOException>(() => AndroidFrame.Parse($"RULIDOT_FRAME {bad}", true));
+    }
+
+    [Fact]
+    public void WindowsUsesAngleWithSoftwareFallback()
+    {
+        Assert.Equal(new[] { Win32RenderingMode.AngleEgl, Win32RenderingMode.Software },
+            Samples.Android.App.WindowsRenderingModes(null));
+        Assert.Equal(Win32RenderingMode.AngleEgl, Assert.Single(Samples.Android.App.WindowsRenderingModes("angle")));
+        Assert.Equal(Win32RenderingMode.Software, Assert.Single(Samples.Android.App.WindowsRenderingModes("software")));
+    }
+
+    private sealed class Surface(AndroidOverlay overlay) : Control
+    {
+        public override void Render(DrawingContext context)
+        {
+            var target = new Rect(Bounds.Size);
+            context.FillRectangle(Brushes.Blue, target);
+            overlay.Draw(context, target);
+        }
+    }
+
+    [Fact]
+    public Task BlendPremultipliedRowsAndClearOnFallback() => Desk.RunAsync(() =>
+    {
+        using var overlay = new AndroidOverlay();
+        var surface = new Surface(overlay);
+        var window = new Window { Width = 360, Height = 640, Content = surface };
+        window.Show();
+        try
+        {
+            var pixels = new byte[720 * 36 * 4];
+            for (int i = 0; i < pixels.Length; i += 4) pixels[i] = pixels[i + 3] = 128;
+            overlay.SetImage(pixels, 36);
+            surface.InvalidateVisual();
+            Desk.Pump();
+            Assert.Equal(0xff80007fu, Desk.PixelAt(window, new PixelPoint(100, 5)));
+            Assert.Equal(0xff0000ffu, Desk.PixelAt(window, new PixelPoint(100, 30)));
+            overlay.SetImage([], 0);
+            surface.InvalidateVisual();
+            Desk.Pump();
+            Assert.Equal(0xff0000ffu, Desk.PixelAt(window, new PixelPoint(100, 5)));
+        }
+        finally { window.Close(); }
+        return Task.CompletedTask;
+    });
+
     [Fact]
     public void ScaleTouchAndIgnoreBars()
     {
@@ -77,6 +135,25 @@ public class AndroidLiveTests
             {
                 uint rgb = Pixel(x, y);
                 return rgb >> 16 is > 45 and < 135 && (rgb & 255) > 210 && ((rgb >> 8) & 255) is > 100 and < 190;
+            }
+            // Counter's dark background sits under the white system clock.
+            // Missing the small transparent overlay can otherwise go unnoticed.
+            unsafe bool ClockVisible()
+            {
+                using var frame = window.CaptureRenderedFrame();
+                Assert.NotNull(frame);
+                using var locked = frame.Lock();
+                var start = At(8, 4);
+                var end = At(62, 32);
+                Assert.True(start.X >= 0 && start.Y >= 0 && end.X <= locked.Size.Width && end.Y <= locked.Size.Height);
+                int light = 0;
+                for (int y = (int)start.Y; y < end.Y; y++)
+                {
+                    var row = (uint*)((byte*)locked.Address + y * locked.RowBytes);
+                    for (int x = (int)start.X; x < end.X; x++)
+                        if ((row[x] & 0xc0c0c0) == 0xc0c0c0) light++;
+                }
+                return light >= 5;
             }
             // Sample the blue image and camera icons on the pinned SDK workspace.
             bool Launcher() => Blue(196, 920) && Blue(624, 1140);
@@ -189,6 +266,7 @@ public class AndroidLiveTests
             try
             {
                 const string defaultNetwork = "ConnectivityService default network=";
+                bool layers = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_GPU") == "1";
                 bool browser = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CHROMIUM") == "1";
                 if (browser || Environment.GetEnvironmentVariable("RULIDOT_ANDROID_WEBVIEW") == "1")
                 {
@@ -309,6 +387,7 @@ public class AndroidLiveTests
                         await Wait("chromium-back", () => events.Skip(beforeReturn).Contains("Android input KEY 4")
                             && ExampleDomains(), 35);
                         Assert.DoesNotContain(events, s => s.Contains("Failed to create android native fence sync object"));
+                        if (layers) Assert.True(window.ScreenImage.UiFrames > 0, "Expected a separate browser UI.");
                         return;
                     }
 
@@ -424,6 +503,11 @@ public class AndroidLiveTests
                         Assert.Contains("Android input 1 360 1030", events);
                     }
                     Assert.Contains(boot, s => s.StartsWith("Counter APK PID="));
+                    if (layers)
+                    {
+                        Assert.True(window.ScreenImage.LayerFrames > 0, "Expected a separate Counter surface.");
+                        Assert.True(ClockVisible(), "The system clock was missing above Counter.");
+                    }
                     if (persistent && !restoring) return;
                     var button = At(360, 1030);
                     window.MouseDown(button, MouseButton.Left);

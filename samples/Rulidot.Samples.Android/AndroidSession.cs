@@ -12,7 +12,8 @@ namespace Rulidot.Samples.Android;
 internal sealed class AndroidSession
 {
     public const int Width = 720, Height = 1280;
-    private const int FrameBytes = Width * Height * 4;
+    private readonly bool _layers = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_GPU") == "1";
+    private int FrameBytes => _layers ? AndroidFrame.LayerBytes : AndroidFrame.Bytes;
     private readonly Channel<string> _commands = Channel.CreateBounded<string>(128);
     private readonly Channel<(string Path, TaskCompletionSource Done)> _installs =
         Channel.CreateBounded<(string, TaskCompletionSource)>(1);
@@ -132,7 +133,7 @@ internal sealed class AndroidSession
 
     private string SnapshotPath => _data + ".snap";
 
-    public async Task RunAsync(Func<ShmExport, Task> present, CancellationToken stop)
+    public async Task RunAsync(Func<AndroidFrame, Task> present, CancellationToken stop)
     {
         if (SnapshotEnabled && !Persistent) throw new InvalidOperationException("Snapshots require a user data disk.");
         using var dataLock = Persistent ? LockData() : null;
@@ -148,7 +149,7 @@ internal sealed class AndroidSession
         }
     }
 
-    private async Task RunGuestAsync(bool restore, Func<ShmExport, Task> present, CancellationToken stop)
+    private async Task RunGuestAsync(bool restore, Func<AndroidFrame, Task> present, CancellationToken stop)
     {
         var sdk = DirectoryFrom("RULIDOT_ANDROID_IMAGE_DIR");
         var vendor = DirectoryFrom("RULIDOT_ANDROID_WAYDROID_DIR");
@@ -163,8 +164,8 @@ internal sealed class AndroidSession
             saved = await KernelSnapshot.LoadAsync(SnapshotPath, token);
             if ((saved.Devices.Network != null) != NetworkEnabled)
                 throw new IOException("Use the same network mode as the saved session.");
-            if (saved.Devices.Shm?.Exports is not [{ Size: FrameBytes }])
-                throw new IOException("The saved Android display is incompatible.");
+            if (saved.Devices.Shm?.Exports is not [var display] || display.Size != (ulong)FrameBytes)
+                throw new IOException("Use the same --gpu setting as the saved session.");
         }
         using var network = NetworkEnabled ? new NetStack(new NetStackOptions { Log = Report }) : null;
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions
@@ -210,9 +211,10 @@ internal sealed class AndroidSession
         else if (NetworkEnabled)
             args.Add(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_HTTPS") == "1" ? "--https" : "--network");
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_TIMING") == "stock") args.Add("--stock-timing");
+        if (_layers) args.Add("--gpu");
         if (Persistent) args.Add("--persist");
         await using var process = await machine.SpawnAsync("sh", args, cancellationToken: token);
-        bool connected = false;
+        bool connected = false, reportedLayers = false;
 
         async Task ReadAsync(Stream pipe, bool display)
         {
@@ -233,8 +235,15 @@ internal sealed class AndroidSession
                     HasText = true;
                     HasKeyboard = line == "Rulidot keyboard ime";
                 }
-                if (display && line == "RULIDOT_FRAME")
+                if (display && line.StartsWith("RULIDOT_FRAME", StringComparison.Ordinal))
                 {
+                    var (slot, ui, rows) = AndroidFrame.Parse(line, _layers);
+                    var incoming = new AndroidFrame(frame, slot, ui, rows);
+                    if (incoming.Layered && !reportedLayers)
+                    {
+                        Report("Android layer composition active");
+                        reportedLayers = true;
+                    }
                     if (firstFrame)
                     {
                         if (Persistent && !mounted)
@@ -244,7 +253,7 @@ internal sealed class AndroidSession
                         firstFrame = false;
                     }
                     // Do not return the buffer until the UI has copied it.
-                    await present(frame);
+                    await present(incoming);
                     Send("NEXT");
                 }
                 else

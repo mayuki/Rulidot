@@ -60,6 +60,7 @@ service.sf.prime_shader_cache=0
 ro.boot.qemu.vsync=10
 ro.opengles.version=196608
 PROPS
+    if [ "${RULIDOT_LAYERS:-}" = 1 ]; then echo debug.renderengine.backend=gles; fi
     # On the 30 Hz placeholder display the default app and compositor
     # callbacks nearly coincide. Give a UI update a chance to reach the
     # current composition instead of waiting another 33 ms.
@@ -117,6 +118,12 @@ start_services() {
         start /system/bin/storaged
         start /data/allocator
         start /vendor/bin/hw/android.hardware.graphics.composer3-service.ranchu
-        start /system/bin/surfaceflinger
+        if [ "${RULIDOT_LAYERS:-}" = 1 ]; then
+            cp /demo/api34/layers.so /run/android/layers.so
+            chmod 755 /run/android/layers.so
+            start env LD_PRELOAD=/run/android/layers.so /system/bin/surfaceflinger
+        else
+            start /system/bin/surfaceflinger
+        fi
     fi
 }

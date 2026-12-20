@@ -13,6 +13,11 @@ namespace Rulidot.Samples.Android;
 // release their references on other threads, even after the window closes.
 internal sealed class MetalDisplay : IDisposable
 {
+    internal static bool IsSupported(GRBackend? backend) =>
+        backend == GRBackend.Metal && OperatingSystem.IsMacOS() &&
+        RuntimeInformation.ProcessArchitecture == Architecture.Arm64 &&
+        Environment.GetEnvironmentVariable("RULIDOT_ANDROID_RENDERER") != "bitmap";
+
     private const string ObjC = "/usr/lib/libobjc.A.dylib";
     [DllImport("/System/Library/Frameworks/Metal.framework/Metal")]
     private static extern nint MTLCreateSystemDefaultDevice();

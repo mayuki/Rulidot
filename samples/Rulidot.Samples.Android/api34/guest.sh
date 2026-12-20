@@ -30,6 +30,7 @@ persist=
 if [ "${1:-}" = --live ]; then
     for arg in "$@"; do
         if [ "$arg" = --persist ]; then persist=1; fi
+        if [ "$arg" = --gpu ]; then export RULIDOT_LAYERS=1; fi
     done
 fi
 export persist
