@@ -106,7 +106,12 @@ WACS and the other existing compilers were not evaluated. They remain candidates
 - The Wasm operand stack maps onto the CIL evaluation stack. Values are spilled to temporary locals only when a branch must drop extra operands.
 - Memory accesses, checked (`WasmCompilerOptions.GuardedMemory` off, the compiler's default): they compute
   `ea = (ulong)(uint)addr + offset`, compare it with `MemLimitN` and trap when out of bounds; nothing wraps around.
-- Memory accesses on a guarded memory (below): `base + (nuint)(uint)addr + offset`, with no check. A method that
+- A memory64 (the kernel as it is built, before upstream lowers it to a 32-bit memory) has i64 addresses, which are not widened,
+  and a checked access also traps when the address plus the offset wraps around 2^64. memory.size and memory.grow
+  take and give i64 pages, the bulk memory instructions i64 addresses and counts (`WasmOps.MemoryCopy64` and the
+  others), data segments i64 offsets; a table64's `call_indirect` takes an i64 index.
+- Memory accesses on a guarded memory (below): `base + (nuint)(uint)addr + offset`, with no check; a memory64's
+  `base + (addr & mask) + offset` (below). A method that
   accesses memory loads the base from `Wasm.State` into a local once, at its entry.
 - The function table (`FunctionTable`) is an array of 16-byte entries on the pinned object heap, aligned to their
   size: a function's entry point and, beside it, its canonical type ID (structurally equal function types share an ID; an empty entry has
@@ -155,6 +160,17 @@ A 32-bit index plus a 32-bit offset plus the bytes accessed stays inside the res
 never touch anything else: out of bounds, it faults. A module compiled with `WasmCompilerOptions.GuardedMemory` forms
 its addresses that way and can only be instantiated on such a memory (a saved assembly records the mode in a literal
 field of `Wasm.State`; `WasmInstance.Instantiate` refuses a memory without guards).
+
+A memory64's index can reach anywhere, so no reservation holds what it can form. Its code masks the index first,
+`base + (addr & mask) + offset`: the mask is the memory's address span less one (`LinearMemory.AddressSpan`, the
+power of two that holds the memory, and at least 4 GiB), kept in a field of the state (`MemMask`) that a method
+loads into a local with the base, and the reservation is the span, a 32-bit offset past it and a page
+(`LinearMemory.GuardedReservationOf`). Up to 4 GiB that is the 32-bit memory's 8 GiB and a page, so any guarded
+memory runs either kind of code. An address past the memory's size and inside the span faults as before; one past
+the span wraps around inside it, as upstream's lowering to a 32-bit memory wraps every address of the kernel to 32
+bits (an offset past 32 bits, which no compiler makes of a field or an array, is added before the mask). The mask
+is one `and` per access where the lowered kernel had the truncation of its i64 address (`i32.wrap_i64`) and its
+widening again (`conv.u`).
 
 The price is how a bug shows: a fault in generated code is an access violation, which the runtime does not let
 managed code catch, so the process ends there ("Fatal error. System.AccessViolationException", with the stack) instead
