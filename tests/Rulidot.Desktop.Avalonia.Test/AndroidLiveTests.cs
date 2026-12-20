@@ -3,6 +3,8 @@ using System.Diagnostics;
 using Avalonia;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Input.TextInput;
 using Avalonia.Media.Imaging;
 using Rulidot.Samples.Android;
 
@@ -84,6 +86,24 @@ public class AndroidLiveTests
                 window.MouseDown(p, button);
                 window.MouseUp(p, button);
             }
+            void Press(PhysicalKey key, RawInputModifiers mods = RawInputModifiers.None)
+            {
+                window.KeyPressQwerty(key, mods);
+                window.KeyReleaseQwerty(key, mods);
+            }
+            // Only the headless platform's in-memory clipboard is used here.
+            async Task CheckSelection(string expected, PhysicalKey action, RawInputModifiers modifier)
+            {
+                Assert.NotNull(window.Clipboard);
+                Press(PhysicalKey.A, modifier);
+                Press(action, modifier);
+                for (int i = 0; i < 50; i++)
+                {
+                    if (await window.Clipboard.TryGetTextAsync() == expected) return;
+                    await Task.Delay(50, timeout.Token);
+                }
+                Assert.Fail($"Unexpected selection after {action}");
+            }
             async Task SwipeUp()
             {
                 window.MouseDown(At(360, 1080), MouseButton.Left);
@@ -93,6 +113,27 @@ public class AndroidLiveTests
                     window.MouseMove(At(360, 1080 - i * 70));
                 }
                 window.MouseUp(At(360, 240), MouseButton.Left);
+            }
+            async Task OpenDrawer(string name)
+            {
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    int before = events.Count;
+                    await SwipeUp();
+                    // Launcher3 can already have closed the drawer by the time
+                    // the touch release reaches the log. Check the settled UI.
+                    await Task.Delay(1200, timeout.Token);
+                    Desk.Pump();
+                    if (attempt == 0 && Launcher())
+                    {
+                        Capture("workspace-returned");
+                        continue;
+                    }
+                    await Wait(name, () => FindSettings() != null &&
+                        events.Skip(before).Contains("Android input 1 360 240"), 120);
+                    Assert.Contains("Android input 0 360 1080", events.Skip(before));
+                    return;
+                }
             }
             void Capture(string name)
             {
@@ -167,6 +208,26 @@ public class AndroidLiveTests
                         bool Table(int y) => Pixel(38, y) >> 16 is >= 215 and <= 235 &&
                             Pixel(682, y) >> 16 is >= 215 and <= 235 && Pixel(30, y) == 0xffffff;
 
+                        // On repeated visits Chromium sometimes leaves IANA's
+                        // navigation pending. Save the frame and reload once.
+                        // The same page-specific checks must still pass.
+                        Task WaitForPage(string name, Func<bool> rendered)
+                        {
+                            var started = clock.Elapsed;
+                            bool reloaded = false;
+                            return Wait(name, () =>
+                            {
+                                if (rendered()) return true;
+                                if (!reloaded && (clock.Elapsed - started).TotalSeconds >= 10)
+                                {
+                                    Capture(name + "-before-reload");
+                                    Press(PhysicalKey.R, RawInputModifiers.Meta);
+                                    reloaded = true;
+                                }
+                                return false;
+                            }, 35);
+                        }
+
                         await Wait("chromium-start", () => events.Any(s => s.StartsWith("Chromium APK PID="))
                             && (NotificationPrompt() || LinkSettled()), 480);
                         if (NotificationPrompt()) Click(370, 958);
@@ -174,21 +235,66 @@ public class AndroidLiveTests
                         Assert.Contains(events, s => s.Contains("ActivityTaskManager Displayed org.chromium.chrome/"));
                         Assert.Contains(events, s => s.Contains("org.chromium.chrome:sandboxed_process"));
 
+                        Assert.True(events.Contains("Rulidot keyboard ime"), "Refresh the guest with build.sh --keyboard");
+                        Assert.NotNull(window.Clipboard);
+                        Press(PhysicalKey.L, RawInputModifiers.Meta);
+                        await Wait("address", () => events.Contains("Android input KEY 40 4096") &&
+                            Pixel(64, 600) >> 16 < 245, 15);
+                        await Task.Delay(350, timeout.Token);
+                        window.KeyTextInput("Rulidot 123: ");
+                        var request = new TextInputMethodClientRequestedEventArgs
+                        {
+                            RoutedEvent = InputElement.TextInputMethodClientRequestedEvent
+                        };
+                        window.ScreenImage.RaiseEvent(request);
+                        Assert.NotNull(request.Client);
+                        request.Client.SetPreeditText("にほんご", 4);
+                        Press(PhysicalKey.Enter);
+                        request.Client.SetPreeditText(null, 0);
+                        window.KeyTextInput("日本語");
+                        await CheckSelection("Rulidot 123: 日本語", PhysicalKey.C, RawInputModifiers.Meta);
+                        Assert.DoesNotContain("Android input KEY 66", events);
+                        await Task.Delay(250, timeout.Token);
+                        Capture("keyboard");
+                        foreach (char c in "Ab 12: ") window.KeyTextInput(c.ToString());
+                        window.KeyTextInput("日本語12");
+                        Press(PhysicalKey.Backspace);
+                        Press(PhysicalKey.ArrowLeft);
+                        window.KeyTextInput("!");
+                        await CheckSelection("Ab 12: 日本語!1", PhysicalKey.X, RawInputModifiers.Meta);
+                        Assert.DoesNotContain(events, s => s.Contains("日本語") || s.Contains("RULIDOT_SELECTION")
+                            || s.Contains("TEXT "));
+                        await window.Clipboard.SetTextAsync("https://www.iana.org/domains/reserved");
+                        Press(PhysicalKey.V, RawInputModifiers.Meta);
+                        await Task.Delay(500, timeout.Token);
+                        Capture("pasted");
+                        Press(PhysicalKey.Enter);
+                        // The table border can appear before the text and links.
+                        await WaitForPage("navigated", () => Table(1140) && !Table(530) && LinkY() > 0);
+                        await Task.Delay(450, timeout.Token);
+                        window.MouseWheel(At(350, 650), new Vector(0, -6));
+                        await Wait("wheel", () => Table(740), 15);
+                        Press(PhysicalKey.Escape);
+                        linkY = -1;
+                        await WaitForPage("keyboard-back", () => !Table(530) && !Table(740) && !Table(1140)
+                            && events.Contains("Android input KEY 4") && LinkSettled());
+
                         // Give the browser a distinct down and up timestamp.
                         var point = At(200, linkY + 2);
                         window.MouseDown(point, MouseButton.Left);
                         await Task.Delay(130, timeout.Token);
                         window.MouseUp(point, MouseButton.Left);
-                        await Wait("chromium-linked", () => Table(1140) && !Table(530), 35);
+                        await WaitForPage("chromium-linked", () => Table(1140) && !Table(530));
                         Assert.Contains($"Android input 1 200 {linkY + 2}", events);
                         await Task.Delay(400, timeout.Token);
                         await SwipeUp();
                         await Task.Delay(1000, timeout.Token);
                         await Wait("chromium-scroll", () => Table(530), 15);
+                        int beforeReturn = events.Count;
                         Click(360, 240, MouseButton.Right);
                         linkY = -1;
-                        await Wait("chromium-back", () => !Table(530) && !Table(1140)
-                            && events.Contains("Android input KEY 4") && LinkSettled(), 35);
+                        await WaitForPage("chromium-back", () => !Table(530) && !Table(1140)
+                            && events.Skip(beforeReturn).Contains("Android input KEY 4") && LinkSettled());
                         return;
                     }
 
@@ -296,8 +402,7 @@ public class AndroidLiveTests
                 Assert.Contains(events, s => s.Contains("Android input 0 220 945"));
                 Assert.Contains(events, s => s.Contains("Android input 1 220 945"));
                 int beforeHome = events.Count;
-                window.KeyPressQwerty(PhysicalKey.Home, RawInputModifiers.None);
-                window.KeyReleaseQwerty(PhysicalKey.Home, RawInputModifiers.None);
+                Press(PhysicalKey.Home);
                 await Wait("return", () => Launcher() && events.Skip(beforeHome).Any(s =>
                     s.Contains("ActivityTaskManager START") && s.Contains("android.intent.category.HOME") &&
                     s.Contains("com.android.launcher3")), 105);
@@ -307,22 +412,7 @@ public class AndroidLiveTests
                     s.Contains("com.android.gallery3d/.app.GalleryActivity") && s.Contains("result code=0"));
                 // Allow the animation to finish accepting input after returning home.
                 await Task.Delay(1500, timeout.Token);
-                await SwipeUp();
-                await Wait("drawer", () => FindSettings() != null, 120);
-                Assert.Contains("Android input 0 360 1080", events);
-                Assert.Contains("Android input 1 360 240", events);
-                await Task.Delay(1200, timeout.Token);
-                Desk.Pump();
-                // On a fresh boot Launcher3 can return to the workspace
-                // after showing the drawer. Never tap a stale icon position.
-                if (Launcher())
-                {
-                    Capture("workspace-returned");
-                    await SwipeUp();
-                    await Wait("drawer-reopened", () => FindSettings() != null, 120);
-                    await Task.Delay(1200, timeout.Token);
-                    Desk.Pump();
-                }
+                await OpenDrawer("drawer");
                 // The Settings app used to terminate on the missing USB
                 // service when launched after the user had unlocked.
                 var settings = FindSettings();
@@ -341,6 +431,21 @@ public class AndroidLiveTests
                 Click(360, 240, MouseButton.Right);
                 await Wait("back", () => Launcher() || FindSettings() != null, 90);
                 Assert.Contains("Android input KEY 4", events);
+                // Exercise a native Android editor without requiring a browser
+                // or network access. Preserve the older bundle's smoke test.
+                if (events.Contains("Rulidot keyboard ime"))
+                {
+                    await Task.Delay(1000, timeout.Token);
+                    Desk.Pump();
+                    if (Launcher()) await OpenDrawer("search-drawer");
+                    else Assert.NotNull(FindSettings());
+                    Click(360, 104);
+                    await Task.Delay(600, timeout.Token);
+                    window.KeyTextInput("Rulidot 日本語");
+                    await CheckSelection("Rulidot 日本語", PhysicalKey.C, RawInputModifiers.Control);
+                    await Task.Delay(300, timeout.Token);
+                    Capture("search-keyboard");
+                }
             }
             catch
             {

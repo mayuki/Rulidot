@@ -25,9 +25,12 @@ copy_scripts() {
 case "${1:-}" in
     --scripts) copy_scripts; exit 0 ;;
     --counter) exec bash api34/build-apk.sh counter ;;
-    --https|--webview|--chromium)
+    --keyboard)
         copy_scripts
         bash build.sh --dex
+        exec bash api34/build-apk.sh keyboard ;;
+    --https|--webview|--chromium)
+        bash build.sh --keyboard
         bash api34/build-ethernet.sh
         build_library api34/ipv4
         build_helpers bootlog dnsproxy
@@ -36,7 +39,7 @@ case "${1:-}" in
         bash api34/chromium.sh "$1"
         exec bash api34/build-apk.sh webview ;;
     ""|--dex) ;;
-    *) echo "Usage: $0 [--scripts|--dex|--counter|--https|--webview|--chromium]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--scripts|--dex|--keyboard|--counter|--https|--webview|--chromium]" >&2; exit 2 ;;
 esac
 
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}"
@@ -53,6 +56,7 @@ java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -source 8 -target 
 if [[ ${1:-} == --dex ]]; then exit 0; fi
 
 mkdir -p "$out/demo/api34"
+bash api34/build-apk.sh keyboard
 build_library bridge
 build_library api34/manager
 build_library api34/ipv4

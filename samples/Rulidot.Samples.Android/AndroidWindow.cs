@@ -27,6 +27,7 @@ internal sealed class AndroidWindow : Window
     };
     private readonly Grid _navigation = new() { ColumnDefinitions = new("*,*,*"), IsEnabled = false };
     private readonly AndroidSession _session = new();
+    private readonly AndroidKeyboard _keyboard;
     private readonly CancellationTokenSource _stop = new();
     private IPointer? _pointer;
     private PixelPoint _last;
@@ -67,6 +68,32 @@ internal sealed class AndroidWindow : Window
         grid.Children.Add(panel);
         RenderOptions.SetBitmapInterpolationMode(ScreenImage, BitmapInterpolationMode.MediumQuality);
         panel.Children.Add(ScreenImage);
+        var preview = new TextBlock
+        {
+            VerticalAlignment = VerticalAlignment.Bottom, Background = Chrome, Foreground = Accent,
+            Padding = new Thickness(12, 6), FontSize = 16, TextWrapping = TextWrapping.Wrap,
+            IsHitTestVisible = false, IsVisible = false
+        };
+        panel.Children.Add(preview);
+        _keyboard = new AndroidKeyboard(this, _session, preview);
+        InputMethod.SetIsInputMethodEnabled(ScreenImage, true);
+        ScreenImage.TextInputMethodClientRequested += (_, e) => e.Client = _keyboard;
+        ScreenImage.LostFocus += (_, _) => _keyboard.Cancel();
+        ScreenImage.TextInput += (_, e) =>
+        {
+            if (e.Handled || !_navigation.IsEnabled || !_session.HasText || string.IsNullOrEmpty(e.Text)) return;
+            if (e.Text.Length == 1 && char.IsControl(e.Text[0])) return;
+            _keyboard.Commit(e.Text);
+            e.Handled = true;
+        };
+        _session.Selection += value => Dispatcher.UIThread.Post(() => _keyboard.ReceiveSelection(value));
+        ScreenImage.PointerWheelChanged += (_, e) =>
+        {
+            if (!_navigation.IsEnabled || !_session.HasText || _pointer != null ||
+                MapPoint(e.GetPosition(ScreenImage), ScreenImage.Bounds.Size, false) is not { } p) return;
+            _session.Send(FormattableString.Invariant($"WHEEL {p.X} {p.Y} {e.Delta.X} {e.Delta.Y}"));
+            e.Handled = true;
+        };
         _loading = new Border
         {
             Background = Brush.Parse("#0c1119"), Padding = new Thickness(25),
@@ -104,6 +131,7 @@ internal sealed class AndroidWindow : Window
                 "Waiting for Android boot completion" => "Starting system apps",
                 "Waiting for Android user 0 to unlock" => "Unlocking user 0",
                 "Waiting for Launcher3" => "Opening the home screen",
+                "Installing Keyboard into user 0" => "Setting up keyboard input",
                 "Installing HTTPS into user 0" => "Installing HTTPS demo",
                 "Installing Chromium into user 0" => "Installing Chromium",
                 "Installing WebView into user 0" => "Installing WebView demo",
@@ -266,18 +294,7 @@ internal sealed class AndroidWindow : Window
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (e.Handled || !_navigation.IsEnabled || e.KeyModifiers != KeyModifiers.None) return;
-        int code = e.Key switch
-        {
-            Key.Escape => 4, Key.Home => 3, Key.F2 => 224, Key.F3 => 187,
-            Key.Up => 19, Key.Down => 20, Key.Left => 21, Key.Right => 22,
-            Key.Enter => 66, Key.Back => 67, Key.Space => 62, Key.Tab => 61,
-            >= Key.A and <= Key.Z => 29 + (e.Key - Key.A),
-            >= Key.D0 and <= Key.D9 => 7 + (e.Key - Key.D0),
-            _ => 0
-        };
-        if (code == 0) return;
-        _session.Send($"KEY {code}");
-        e.Handled = true;
+        if (!e.Handled && _navigation.IsEnabled && ScreenImage.IsFocused)
+            e.Handled = _keyboard.KeyDown(e.Key, e.KeyModifiers);
     }
 }

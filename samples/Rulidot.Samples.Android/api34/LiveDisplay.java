@@ -2,22 +2,30 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.media.Image;
 import android.media.ImageReader;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.SystemClock;
+import android.util.Base64;
 import android.view.InputDevice;
 import android.view.InputEvent;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 
 import java.io.BufferedReader;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 
 // Runs once in the disposable API 34 guest, with app_process and no Activity.
 // The virtual display mirrors the default display's layer stack. No secure
@@ -35,7 +43,60 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
     private ByteBuffer frame;
     private boolean ready = true;
 
-    private LiveDisplay() throws Exception {}
+    private final int keyboardUid;
+
+    private LiveDisplay(int keyboardUid) throws Exception {
+        this.keyboardUid = keyboardUid;
+    }
+
+    // Only send text after verifying the peer is the keyboard installed by
+    // this guest. A new socket also handles IME process restarts.
+    private String edit(String command, String text) {
+        if (keyboardUid == 0) return "";
+        try (LocalSocket socket = new LocalSocket()) {
+            try {
+                socket.connect(new LocalSocketAddress("rulidot.keyboard"));
+            } catch (IOException noEditor) {
+                return ""; // The IME may not have started yet. Basic hardware keys still work.
+            }
+            if (socket.getPeerCredentials().getUid() != keyboardUid) return null;
+            socket.setSoTimeout(1500);
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            out.writeUTF(command);
+            out.writeUTF(text);
+            return new DataInputStream(socket.getInputStream()).readUTF();
+        } catch (IOException unavailable) {
+            // A missing response is ambiguous. Never replay a possible commit.
+            return null;
+        }
+    }
+
+    private void text(String payload) throws Exception {
+        String value = new String(Base64.decode(payload, Base64.NO_WRAP), StandardCharsets.UTF_8);
+        if (value.isEmpty() || value.length() > 16384) return;
+        String result = edit("TEXT", value);
+        if ("".equals(result) && value.length() <= 2) {
+            // Physical shortcuts and type-to-search can work without an editor.
+            KeyEvent[] keys = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+                    .getEvents(value.toCharArray());
+            if (keys != null) for (KeyEvent event : keys) send(event);
+        }
+    }
+
+    private void scroll(long now, float x, float y, float dx, float dy) throws Exception {
+        MotionEvent.PointerProperties pointer = new MotionEvent.PointerProperties();
+        pointer.id = 0;
+        pointer.toolType = MotionEvent.TOOL_TYPE_MOUSE;
+        MotionEvent.PointerCoords coords = new MotionEvent.PointerCoords();
+        coords.x = x;
+        coords.y = y;
+        coords.setAxisValue(MotionEvent.AXIS_HSCROLL, dx);
+        coords.setAxisValue(MotionEvent.AXIS_VSCROLL, dy);
+        MotionEvent event = MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1,
+                new MotionEvent.PointerProperties[] { pointer }, new MotionEvent.PointerCoords[] { coords },
+                0, 0, 1, 1, -1, 0, InputDevice.SOURCE_MOUSE, 0);
+        try { send(event); } finally { event.recycle(); }
+    }
 
     private IBinder mirror(Surface surface) throws Exception {
         IBinder display = (IBinder) sc.getMethod("createDisplay", String.class, boolean.class)
@@ -83,17 +144,39 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
     }
 
     private void send(InputEvent event) throws Exception {
-        if (!Boolean.TRUE.equals(inject.invoke(manager, event, 0)))
+        if (!Boolean.TRUE.equals(inject.invoke(manager, event, event instanceof KeyEvent ? 2 : 0)))
             throw new IllegalStateException("Input rejected");
     }
 
     private void input(String line) throws Exception {
         String[] args = line.split(" ");
         long now = SystemClock.uptimeMillis();
-        if (args[0].equals("KEY")) {
+        if (args[0].equals("TEXT")) {
+            text(args[1]);
+            return; // Never echo typed text to logs.
+        } else if (args[0].equals("COPY") || args[0].equals("CUT")) {
+            String selected = edit(args[0], "");
+            if (selected != null && !selected.isEmpty())
+                System.out.println("RULIDOT_SELECTION " + args[1] + " " +
+                        Base64.encodeToString(selected.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP));
+            return;
+        } else if (args[0].equals("WHEEL")) {
+            scroll(now, Float.parseFloat(args[1]), Float.parseFloat(args[2]),
+                    Float.parseFloat(args[3]), Float.parseFloat(args[4]));
+            return;
+        } else if (args[0].equals("KEY")) {
             int code = Integer.parseInt(args[1]);
+            int meta = args.length > 2 ? KeyEvent.normalizeMetaState(Integer.parseInt(args[2])) : 0;
+            // Keep edits on the same InputConnection as the preceding text.
+            boolean enter = code == KeyEvent.KEYCODE_ENTER && meta == 0;
+            boolean selectAll = code == KeyEvent.KEYCODE_A && meta == KeyEvent.META_CTRL_ON;
+            if ((enter && "OK".equals(edit("ENTER", ""))) ||
+                    (selectAll && "OK".equals(edit("SELECT_ALL", "")))) {
+                System.out.println("Android input " + line);
+                return;
+            }
             for (int action : new int[] { KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP }) {
-                send(new KeyEvent(now, now, action, code, 0, 0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD));
+                send(new KeyEvent(now, now, action, code, 0, meta, -1, 0, 0, InputDevice.SOURCE_KEYBOARD));
             }
         } else {
             int action = Integer.parseInt(args[0]);
@@ -126,6 +209,7 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
         reader = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBA_8888, 3);
         reader.setOnImageAvailableListener(this, handler);
         IBinder display = mirror(reader.getSurface());
+        System.out.println("Rulidot keyboard " + (keyboardUid == 0 ? "keys" : "ime"));
         System.out.println("Rulidot display connected");
         try {
             BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
@@ -147,7 +231,7 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
 
     public static void main(String[] args) {
         try {
-            new LiveDisplay().start();
+            new LiveDisplay(args.length > 0 ? Integer.parseInt(args[0]) : 0).start();
         } catch (Throwable e) {
             e.printStackTrace();
             System.exit(1);

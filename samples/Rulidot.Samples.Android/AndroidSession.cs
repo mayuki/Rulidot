@@ -13,6 +13,9 @@ internal sealed class AndroidSession
 
     public bool NetworkEnabled { get; } = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_NETWORK") == "1";
     public event Action<string>? Log;
+    public event Action<string>? Selection;
+    public bool HasText { get; private set; }
+    public bool HasKeyboard { get; private set; }
 
     // A full queue must never silently drop a touch release. Cancel a wedged
     // session instead of letting a backlog of clicks play against a later UI.
@@ -77,6 +80,17 @@ internal sealed class AndroidSession
             using var reader = new StreamReader(pipe);
             while (await reader.ReadLineAsync(token) is { } line)
             {
+                const string selection = "RULIDOT_SELECTION ";
+                if (line.StartsWith(selection, StringComparison.Ordinal))
+                {
+                    if (display) Selection?.Invoke(line[selection.Length..]);
+                    continue; // Clipboard replies must never enter the event log.
+                }
+                if (display && line is "Rulidot keyboard keys" or "Rulidot keyboard ime")
+                {
+                    HasText = true;
+                    HasKeyboard = line == "Rulidot keyboard ime";
+                }
                 if (display && line == "RULIDOT_FRAME")
                 {
                     if (firstFrame)

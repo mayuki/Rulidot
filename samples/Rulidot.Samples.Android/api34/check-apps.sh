@@ -168,8 +168,26 @@ check_boot() {
         # The host has pinned this file through kwshm. Keep app_process
         # attached to the host's stdin for touch events and frame credits.
         test -f /dev/shm/android.rgba
-        tail -n +1 -f /data/boot-events &
+        # Keep boot messages separate from frame and clipboard replies.
+        tail -n +1 -f /data/boot-events >&2 &
         watcher=$!
+        # Older prebuilt demos still work without the optional host IME.
+        keyboard_uid=0
+        if [ -f /demo/api34/keyboard.apk ]; then
+            install_apk keyboard Keyboard
+            ime=org.rulidot.keyboard/.HostKeyboard
+            # Package discovery by InputMethodManager is asynchronous.
+            for n in $(seq 1 50); do
+                /system/bin/cmd input_method ime list -a -s --user 0 | grep -Fxq "$ime" && break
+                sleep 0.1
+            done
+            /system/bin/cmd input_method ime enable --user 0 "$ime"
+            /system/bin/cmd input_method ime set --user 0 "$ime"
+            test "$(/system/bin/cmd settings get secure default_input_method)" = "$ime"
+            keyboard_uid=$(/system/bin/cmd package list packages -U org.rulidot.keyboard |
+                sed -n 's/^package:org[.]rulidot[.]keyboard uid://p')
+            test "$keyboard_uid" -ge 10000 && test "$keyboard_uid" -lt 20000 || return 1
+        fi
         if [ -n "$network" ]; then start_ethernet; fi
         if [ -n "$counter" ]; then start_apk counter Counter; fi
         if [ -n "$https" ]; then start_apk https HTTPS; fi
@@ -183,7 +201,7 @@ check_boot() {
                 start_apk webview WebView
             fi
         fi
-        /system/bin/app_process64 -Xnorelocate $art_options /system/bin LiveDisplay
+        /system/bin/app_process64 -Xnorelocate $art_options /system/bin LiveDisplay "$keyboard_uid"
         kill "$watcher" 2>/dev/null || true
         return
     fi
@@ -239,11 +257,15 @@ start_ethernet() {
 }
 
 # Install into the disposable guest after user unlock.
-start_apk() {
+install_apk() {
     echo "Installing $2 into user 0"
     apk="/demo/api34/$1.apk"
     /system/bin/restorecon /data/app
     /system/bin/cmd package install --user 0 -S "$(wc -c <"$apk")" <"$apk"
+}
+
+start_apk() {
+    install_apk "$1" "$2"
     if [ "$1" = ChromePublic ]; then
         package=org.chromium.chrome
         component=$package/.browser.ChromeTabbedActivity

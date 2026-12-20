@@ -30,6 +30,7 @@ artifacts/android/demo/
 
 After unpacking an older guest bundle, refresh its shell scripts from this
 checkout to pick up changes to the boot sequence. This step needs no toolchain.
+Use [`--keyboard`](#keyboard-and-clipboard) in place of `--scripts` for host IME support.
 
 ```bash
 samples/Rulidot.Samples.Android/build.sh --scripts
@@ -43,6 +44,7 @@ the guest files in `artifacts/android/demo`. Extract them from the matching test
 them using JDK 17 or 21 and Zig 0.13.0. For the offline modes use a Linux JDK with JNI headers.
 Set `JNI_INCLUDE_DIR` to its `include` directory if it is outside `JAVA_HOME`.
 The sample targets API 23 at compile time so the same DEX works on both images.
+The keyboard APK build also uses `keytool` and `zip`.
 
 ```bash
 sdkmanager "platforms;android-23" "build-tools;30.0.3"
@@ -83,12 +85,12 @@ demo=samples/Rulidot.Samples.Android/run.sh
 | `--boot` | Check boot phase 1000, system_server’s boot property, unlocked user 0, live WindowManager and enabled input dispatch. |
 | `--boot-trace` | Start the emulator GNSS service and check Android boot, user unlock and the foreground home activity. |
 | `--live` | Open an Avalonia window on the Android display. |
-| `--live-test` | Check the home screen, Gallery launch, Home key, app drawer, Settings and Back in Avalonia Headless. |
+| `--live-test` | Check Launcher3, Gallery, Home, the app drawer, Settings, Back and keyboard input in Avalonia Headless. |
 | `--live --network` | Start Launcher3 with the VM's Ethernet link as Android's default IPv4 network. |
 | `--live --https` | Install a signed APK, query ConnectivityManager and fetch a public page over HTTPS. |
 | `--live-test --https` | Check Android network validation, callbacks and two HTTPS requests from the installed app. |
 | `--live --chromium` | Install Chromium and open IANA's Example Domains page in a browser tab. |
-| `--live-test --chromium` | Follow a link in Chromium, scroll and return using Android Back. |
+| `--live-test --chromium` | Edit Unicode text, check clipboard shortcuts, navigate by URL and link, scroll and go back. |
 | `--live --webview` | Use the pinned Chromium provider in a sample APK and open IANA's Example Domains page over HTTPS. |
 | `--live-test --webview` | Tap a link, scroll the linked page, go back and reload the original page. |
 | `--test` | Headless Avalonia checks the reported API, title, size, day pixel, click, night pixel and clean exit. Frames are in `artifacts/android/screenshots/`. |
@@ -118,8 +120,8 @@ For timing, compare `Live event` and `Live display` lines from fresh runs of the
 same test. They use one host stopwatch, starting before the window opens and
 excluding host builds and image verification. The test samples the rendered
 window every 100 ms. The interval between returning home and detecting the
-drawer includes a 1.5 s pause and the drag itself. The Back check follows a
-five-second pause in Settings.
+drawer includes a 1.5 s pause before the drag and 1.2 s for Launcher3 to settle
+after each swipe. The Back check follows a five-second pause in Settings.
 
 The desktop boots the SDK in a fresh 3072 MiB VM with networking off by default, an empty data partition
 and permissive SELinux. Do not use personal data or credentials. It may take several minutes
@@ -130,15 +132,17 @@ needed in the guest.
 * Click to tap and hold the left mouse button to drag. The guest accepts a single touch.
   The window preserves the 720 × 1280 aspect ratio when resized. Clicks on the margins are ignored.
 * Right-click or Escape goes back. Home and F3 request the home screen and recent apps.
-  The bottom bar sends those same keys. Basic letters, digits, Space, Tab, Enter,
-  Backspace and arrow keys map to Android key codes, without a host IME or clipboard.
+  The bottom bar sends those same keys. Use a mouse wheel or trackpad to scroll
+  in apps that handle Android mouse scroll events.
 * The headless test drives the same window using Avalonia mouse and key events.
   It looks for the launcher's icons, clicks Gallery, checks for its splash screen and
   the activity start event, presses Home and requires a new HOME activity event.
   A drag then opens the app drawer. If Launcher3 returns to the workspace after
   showing the drawer, the test records `workspace-returned` and swipes once more.
   The test clicks Settings, checks its foreground
-  UI and sends Back with the right mouse button. It never responds to permission dialogs.
+  UI and sends Back with the right mouse button. When the keyboard APK is
+  installed, it enters English and Japanese text in Launcher3's app search
+  and checks the selection with Ctrl+A and Ctrl+C. It never responds to permission dialogs.
   Rendered windows are saved under
   `artifacts/android/screenshots/live-test.XXXXXX/`.
 
@@ -147,7 +151,8 @@ virtual display mirrors the default layer stack into an ImageReader. It copies t
 image to a single file in guest tmpfs, handling row padding. The [host](../AndroidSession.cs)
 pins that file with kwshm. A message on stdout tells Avalonia to copy the frame, then
 the host sends a credit on stdin so the guest can reuse the frame. This avoids launching
-screencap or encoding PNGs in the display loop. Input goes through InputManagerGlobal.
+screencap or encoding PNGs in the display loop. Touch, wheel and hardware key
+events go through InputManagerGlobal.
 The protocol uses private APIs of this exact SDK build. The Canvas demo still uses Wayland.
 
 The boot probes and live mode enable Android's USB host service with the SDK example
@@ -158,6 +163,38 @@ The SDK setup APK would normally do this. WindowManager ignores Home until that
 step. The guest starts without a lock screen and uses a 30-minute screen timeout.
 Press F2 to wake it after inactivity. Window animations are disabled to reduce
 the work on the software CPU. These settings are lost at shutdown.
+
+### Keyboard and clipboard
+
+The full build and the `--https`, `--webview` and `--chromium` builds include
+the keyboard. To upgrade just the input support in an existing guest bundle,
+use the JDK and SDK tools listed [above](#run). This refreshes the guest scripts,
+display DEX and locally signed `keyboard.apk`. The kernel and system image stay unchanged.
+
+```bash
+sample=samples/Rulidot.Samples.Android
+"$sample/build.sh" --keyboard
+"$sample/run.sh" --api34 --live
+```
+
+Click an Android text field and type with the desktop keyboard layout. With
+the Japanese IME on macOS, the text being converted appears at the bottom
+of the window. Confirm the conversion to send the resulting text to Android.
+Enter then invokes the field's action, such as Search or Go. Tab, Backspace,
+Delete and the arrow keys work as hardware keys. In Chromium use Cmd+L or
+Ctrl+L to focus the address bar.
+
+Use Cmd or Ctrl with A to select all, C to copy, X to cut and V to paste.
+Copy and cut read only the current selection in an editable Android field.
+The bridge skips fields marked as passwords. Paste reads plain text from
+the desktop clipboard. Each transfer is limited to 16,384 UTF-16 code units.
+The desktop and guest clipboards do not synchronize in the background.
+
+The live session installs [HostKeyboard](keyboard/HostKeyboard.java) for the
+temporary user after unlock. This input method has no network permission or
+on-screen keyboard. It accepts commands from the guest's root display process
+over a local socket. The display checks the installed keyboard UID before
+sending text. With an older bundle that lacks this APK, basic keys still work.
 
 ### Desktop rendering and latency
 
@@ -298,6 +335,16 @@ to draw SVGs, skips the first-run wizard and raises the temporary `/data` limit 
 2 GiB for installation. The VM still has 3 GiB of RAM. Closing the window discards
 the profile. Both browser tests depend on the live site and its layout.
 
+The Chromium test types Latin and Japanese text into the address bar and
+checks the edited selection using Avalonia Headless's in-memory clipboard.
+It pastes the IANA URL, presses Enter, scrolls with the wheel and returns
+with Escape. It also checks touch navigation, dragging and Android Back.
+On repeated visits, the address sometimes changes while the previous page
+remains on screen. If a navigation has not produced the expected page after
+10 seconds, the test saves a `*-before-reload.png` frame, sends Cmd+R once
+and still requires the target page. The live desktop leaves reloading to the user.
+Address bar suggestions can send the test text to the configured search engine.
+
 The [snapshot](https://www.chromium.org/getting-involved/download-chromium/) is for development.
 Use trusted test pages only. The browser can visit other sites and Chromium may also
 make background requests. Never enter personal information or credentials. The
@@ -353,7 +400,7 @@ sample=samples/Rulidot.Samples.Android
 
 Tap to increment the counter. Press and hold to reset it. Home returns to Launcher3.
 Run `"$sample/run.sh" --api34 --live-test --counter` for the headless test.
-The normal live mode skips installation, even if the APK has already been built.
+The normal live mode skips Counter installation, even if its APK has already been built.
 
 The command streams `artifacts/android/demo/api34/counter.apk` into Android's
 `cmd package install` for the unlocked user 0. The app is installed under
@@ -377,7 +424,8 @@ For guest-only changes, update only the affected files, then reuse that host.
 ```bash
 sample=samples/Rulidot.Samples.Android
 "$sample/build.sh" --scripts  # shell files only, no SDK or compiler
-"$sample/build.sh" --dex      # Java only, needs JDK and Android SDK tools
+"$sample/build.sh" --dex      # shared DEX only, needs JDK and Android SDK tools
+"$sample/build.sh" --keyboard # scripts, shared DEX and keyboard APK
 RULIDOT_ANDROID_NO_BUILD=1 "$sample/run.sh" --api34 --live
 ```
 

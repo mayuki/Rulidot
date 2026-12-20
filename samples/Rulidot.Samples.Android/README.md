@@ -12,6 +12,10 @@ Follow the [image and guest setup instructions](api34/README.md#run), including 
 samples/Rulidot.Samples.Android/run.sh --api34 --live
 ```
 
+Click a text field and type using the [host keyboard and IME](api34/README.md#keyboard-and-clipboard).
+To add Unicode input and clipboard shortcuts to an older guest bundle, run
+`samples/Rulidot.Samples.Android/build.sh --keyboard` once before starting the VM.
+
 To install and run a [standalone test APK](api34/README.md#install-a-test-apk) in the
 guest, build it once with `samples/Rulidot.Samples.Android/build.sh --counter` and
 append `--counter` to the live command.
