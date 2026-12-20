@@ -93,8 +93,9 @@ To rebuild `kernel/unkernel.wasm` from upstream `unkernel` + `kernel/patches/` +
 
 ### Built-in C# kernel modules
 
-[Built-in C# kernel modules](kernel-modules.md) describes the standard CPU module, how to add
-experimental read-only procfs files, and how to build UP and SMP kernels for CoreCLR and Native AOT.
+[Built-in C# kernel modules](kernel-modules.md) describes the standard CPU module, how to link
+C# libraries with Linux initialization and procfs callbacks, and how to build UP and SMP kernels
+for CoreCLR and Native AOT.
 
 ## Packaging & Releases
 

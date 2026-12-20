@@ -20,6 +20,7 @@
   </Folder>
   <Folder Name="/kernel-modules/">
     <Project Path="kernel/modules/Rulidot.Kernel.Modules.csproj" />
+    <Project Path="kernel/samples/Rulidot.Kernel.Samples.csproj" />
     <Project Path="eng/kernel-modules/KernelModules.csproj" />
   </Folder>
   <Folder Name="/tests/">
@@ -29,6 +30,7 @@
     <Project Path="tests/Rulidot.Desktop.Avalonia.Test/Rulidot.Desktop.Avalonia.Test.csproj" />
     <Project Path="tests/Rulidot.GuestCpu.Test/Rulidot.GuestCpu.Test.csproj" />
     <Project Path="tests/Rulidot.Host.Test/Rulidot.Host.Test.csproj" />
+    <Project Path="tests/Rulidot.Kernel.Modules.Test/Rulidot.Kernel.Modules.Test.csproj" />
     <Project Path="tests/Rulidot.Runtime.Test/Rulidot.Runtime.Test.csproj" />
     <Project Path="tests/Rulidot.Test/Rulidot.Test.csproj" />
     <Project Path="tests/Rulidot.Testcontainers.Test/Rulidot.Testcontainers.Test.csproj" />

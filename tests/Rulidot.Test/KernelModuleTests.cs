@@ -37,7 +37,7 @@ public class KernelModuleTests
         Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kw_emu_", StringComparison.Ordinal));
         Assert.Equal(15, kernel.FunctionImports.Count(f => f.Module == "rulidot_cpu"));
         Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_cpu" && f.Name == "Run");
-        Assert.Equal(proc, kernel.FunctionImports.Any(f => f.Module == "rulidot_proc"));
+        Assert.Equal(proc, kernel.FunctionImports.Any(f => f.Module == "rulidot_modules"));
         foreach (string suffix in new[] { "words", "option", "text", "close" })
             Assert.Contains(kernel.Exports, e => e.Name == $"rulidot_cpu_{suffix}");
 
@@ -46,9 +46,11 @@ public class KernelModuleTests
         string[] types = [.. md.TypeDefinitions.Select(h => md.GetString(md.GetTypeDefinition(h).Name))];
         Assert.Contains("KernelCpu", types);
         Assert.DoesNotContain("KwEmu", types);
-        Assert.Equal(proc, types.Contains("ProcImports"));
+        Assert.Equal(proc, types.Contains("ModuleImports"));
+        Assert.Equal(proc, types.Contains("Example"));
         Assert.DoesNotContain(md.AssemblyReferences, h => md.GetString(md.GetAssemblyReference(h).Name)
-            is "KernelBindings" or "Rulidot.Kernel.Cpu" or "Rulidot.Kernel.CpuModule" or "Rulidot.Kernel.Modules");
+            is "KernelBindings" or "Rulidot.Kernel.Cpu" or "Rulidot.Kernel.CpuModule" or "Rulidot.Kernel.Modules"
+            or "Rulidot.Kernel.Hooks" or "Rulidot.Kernel.Samples");
     }
 
     private static async Task<string> ReadAsync(LinuxMachine machine, string command)
@@ -109,6 +111,7 @@ public class KernelModuleTests
             Assert.True(machine.GuestCpuIsOfTheKernelsAssembly);
             Assert.StartsWith("Linux version ", await ReadAsync(machine, "cat /proc/version"));
             Assert.Equal(cpus, machine.CpusStarted);
+            Assert.Equal("1\n", await ReadAsync(machine, "dmesg | grep -Fc 'Rulidot C# example initialized'"));
             Assert.Equal("444\n", await ReadAsync(machine, "stat -c %a /proc/rulidot_hello"));
             Assert.Equal(hello, await ReadAsync(machine, "dd if=/proc/rulidot_hello bs=1 2>/dev/null"));
             before = await ClockAsync(machine);
@@ -120,6 +123,7 @@ public class KernelModuleTests
         {
             await restored.StartAsync(Token);
             Assert.True(await ClockAsync(restored) > before);
+            Assert.Equal("1\n", await ReadAsync(restored, "dmesg | grep -Fc 'Rulidot C# example initialized'"));
             Assert.Equal(hello, await ReadAsync(restored, "cat /proc/rulidot_hello"));
         }
 

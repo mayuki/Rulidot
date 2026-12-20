@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- The procfs module has no reference to the CPU or the host. -->
+  <!-- Module authors only reference this API. It has no CPU or host dependency. -->
   <PropertyGroup>
     <PackageLicenseExpression>GPL-2.0-only</PackageLicenseExpression>
     <DefaultItemExcludes>$(DefaultItemExcludes);cpu/**</DefaultItemExcludes>

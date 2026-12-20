@@ -113,11 +113,12 @@ internal sealed class KernelLinker
         return Move(index);
     }
 
-    public WasmBytes Function(string name, FuncType signature, out int index)
+    public WasmBytes Function(string name, FuncType signature, out int index, params ReadOnlySpan<ValType> locals)
     {
         index = Move(_kernel.TotalFunctionCount) + _functions.Count;
         var code = new WasmBytes();
-        code.U(0); // no local declarations
+        code.U(locals.Length);
+        foreach (var type in locals) code.Op(1, (byte)type);
         _functions.Add((name, TypeIndex(signature), code));
         return code;
     }

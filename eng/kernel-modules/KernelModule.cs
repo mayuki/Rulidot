@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 using System.Reflection;
 using Rulidot.GuestCpu;
-using Rulidot.Kernel.Modules;
 using Rulidot.Runtime.Wasm;
 
 /// <summary>
@@ -11,7 +10,6 @@ using Rulidot.Runtime.Wasm;
 internal sealed record KernelModule(string Name, Type Provider)
 {
     public static readonly KernelModule Cpu = new(KernelCpu.ImportModule, typeof(KernelCpu));
-    public static readonly KernelModule Proc = new("rulidot_proc", typeof(ProcImports));
 
     public IReadOnlyDictionary<string, FuncType> Signatures { get; } =
         Provider.GetMethod("Open", BindingFlags.Public | BindingFlags.Static, Type.EmptyTypes)!.ReturnType

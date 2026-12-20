@@ -1,8 +1,9 @@
 # Built-in C# kernel modules
 
-The standard Rulidot kernel uses a built-in C# module for its AArch64 CPU engine. The optional
-procfs module adds read-only files to the guest. The modules share the same per-CPU setup,
-memory attachment and shutdown protocol. The guest needs no .NET installation.
+The standard Rulidot kernel uses a built-in C# module for its AArch64 CPU engine. Optional C#
+libraries can register Linux initialization callbacks and read-only files in procfs. The modules
+share the same per-CPU setup, memory attachment and shutdown protocol. The guest needs no .NET
+installation.
 
 The set of modules is fixed at build time. There is no `insmod` interface for DLLs or Linux
 `.ko` files. A module runs with the privileges of the **host process**. Build only trusted code.
@@ -32,7 +33,7 @@ dotnet run --project src/Rulidot.Cli -c Release -p:RulidotKernelModules=cpu-only
   --kernel artifacts/kernel-modules/cpu-only/unkernel --cpus 2 --distro none --exec 'nproc; uname -m'
 ```
 
-## Include the experimental procfs module
+## Include the example module
 
 ```sh
 dotnet tool restore
@@ -49,8 +50,10 @@ Hello from a C# kernel module!
 monotonic_ns 719930287
 ```
 
-The argument to `--kernel` is the base path. Its saved assemblies, `unkernel.cil.dll` and
-`unkernel.smp.cil.dll`, each contain the kernel, selected modules and base initramfs. Use the
+The [example](../kernel/samples/Example.cs) also logs `Rulidot C# example initialized` once
+per boot. Read it with `dmesg` in the guest. The argument to `--kernel` is the base path. Its
+saved assemblies, `unkernel.cil.dll` and `unkernel.smp.cil.dll`, each contain the kernel,
+selected modules and base initramfs. Use the
 default guarded memory and kernel function splitting. Rebuild after changes to the runtime,
 kernel, linker, CPU or modules. The files under `kernel/` stay unchanged.
 
@@ -113,43 +116,144 @@ can still translate AArch64 user code at runtime independently of .NET's JIT.
    path needs the standalone CPU assembly. Old Wasm files importing `kw_emu` need relinking.
 
 The standard assemblies keep the pinned kernel's identity and the CPU's source hash. Adding
-procfs imports shifts Wasm function indices while preserving the original table slots. The custom
+callback imports shifts Wasm function indices while preserving the original table slots. The custom
 kernel identity includes the selected assemblies' hashes. Its Linux build number changes so that
 a snapshot from another build cannot silently reuse a different callback table. Recheck symbols
 and Wasm layout after a kernel update.
 
-## Add a procfs file
+## Link your own library
 
-In [Builtins.cs](../kernel/modules/Builtins.cs), add an entry to `s_files` and supply its method.
-For example, add `new("rulidot_seconds", Seconds),` and the following method, then rebuild.
+Create a .NET 10 class library. Reference
+[`Rulidot.Kernel.Modules.csproj`](../kernel/modules/Rulidot.Kernel.Modules.csproj). The library
+needs no reference to the linker, CPU, host or Linux headers. For example, from the repository root
+on Linux, create a library in a temporary directory.
 
-```csharp
-private static int Seconds(Span<byte> output, long monotonicNanoseconds)
-    => System.Text.Unicode.Utf8.TryWrite(output, CultureInfo.InvariantCulture,
-        $"{monotonicNanoseconds / 1_000_000_000}\n", out int written) ? written : -28;
+```sh
+work=$(mktemp -d)
+dotnet new classlib --name GuestInfo --output "$work" -f net10.0
+dotnet add "$work/GuestInfo.csproj" reference kernel/modules/Rulidot.Kernel.Modules.csproj
 ```
 
-- Choose an unused name in the root of `/proc`. Use up to 255 ASCII letters, digits, dots, underscores
-  or hyphens. The linker rejects duplicates within the list, numeric names, `.` and `..`.
-- Write at most 512 bytes into the supplied span. Return the byte count or a negative Linux errno.
-  The bridge clears the buffer before each call and maps invalid counts and exceptions to `-EIO`.
-- Use short, synchronous, stateless callbacks. Linux can call them again on a seek or concurrently
-  on different CPUs. The span is valid only during the call. Avoid blocking, host I/O, mutable static
-  fields and allocations. The .NET heap lives outside snapshots and kernel assembly loads can be reused.
-- The time argument is the guest kernel's `ktime_get()` in nanoseconds. Linux handles partial reads,
-  seeking and copying to user memory.
+Save this as `$work/GuestInfo.cs`.
 
-[ProcLinker](../eng/kernel-modules/ProcLinker.cs) wraps Linux's existing `proc_version_init` initcall
-in the function table. After the original initcall registers `/proc/version`, the wrapper calls
-`proc_create_single_data` for each entry with mode 0444 and a new table slot for its show callback.
-Each callback uses a temporary kernel stack buffer, calls [ProcImports](../kernel/modules/ProcImports.cs)
-and passes the resulting bytes to `seq_write`. No Linux structure offsets are needed for the callback.
+```csharp
+using System;
+using System.Globalization;
+using Rulidot.Kernel.Modules;
+
+public static class GuestInfoHooks
+{
+    [KernelInit]
+    public static int Start(Span<byte> output, long monotonicNanoseconds)
+    {
+        ReadOnlySpan<byte> line = "GuestInfo ready"u8;
+        line.CopyTo(output);
+        return line.Length;
+    }
+
+    [ProcFile("rulidot_seconds")]
+    public static int Seconds(Span<byte> output, long monotonicNanoseconds)
+        => System.Text.Unicode.Utf8.TryWrite(output, CultureInfo.InvariantCulture,
+            $"{monotonicNanoseconds / 1_000_000_000}\n", out int written) ? written : -28;
+}
+```
+
+Build the library and pass its DLL to the linker. With explicit `--module` arguments only the
+listed libraries are included alongside the CPU. Repeat the argument to combine libraries.
+Use a distinct output directory for each configuration.
+
+```sh
+dotnet build "$work/GuestInfo.csproj" -c Release
+dotnet tool restore
+dotnet run --project eng/kernel-modules -c Release -- \
+  --module "$work/bin/Release/net10.0/GuestInfo.dll" --output "$work/kernels"
+dotnet run --project src/Rulidot.Cli -c Release -- \
+  --kernel "$work/kernels/unkernel" --cpus 2 --distro none \
+  --exec 'cat /proc/rulidot_seconds; dmesg | grep "GuestInfo ready"'
+```
+
+For the experimental Native AOT command above, use the default output directory by omitting
+`--output`. This replaces the example kernels in `artifacts/kernel-modules`. Rebuild the
+example before running its integration tests. The linker merges the module libraries and the
+shared API. Keep module dependencies to the API and .NET framework libraries. Rebuild the
+kernels after changing a library.
+
+### Callback contract
+
+- Use one attribute per public static method on a public, non-generic type. The linker checks
+  the signature shown above. The time is the guest kernel's `ktime_get()` in nanoseconds.
+- Write UTF-8 into the supplied span and return the byte count or a negative Linux errno.
+  The bridge clears the buffer before every call. Exceptions and invalid counts become `-EIO`.
+- `[KernelInit]` runs during Linux boot after `proc_version_init`, once per machine. It does
+  not run again on snapshot restore. Up to 511 bytes become one kernel log message. Omit the
+  final newline and embedded NUL bytes. Zero produces no message. A negative return ends the
+  initcall before any module files are registered. Linux can continue booting after an error.
+- `[ProcFile("name")]` registers a file under `/proc` with mode 0444 and a 512-byte buffer.
+  Linux handles partial reads, seeks and copying to user memory. Choose an unused root name
+  with up to 255 ASCII letters, digits, dots, underscores or hyphens. Duplicate names within
+  the selected libraries, numeric names, `.` and `..` are rejected at link time.
+- Keep callbacks short, synchronous and stateless. Linux can repeat reads or issue them
+  concurrently on multiple CPUs. The buffer is valid only during the call. The .NET heap
+  lives outside snapshots and the kernel assembly can be reused across machines.
+
+[ModuleCatalog](../eng/kernel-modules/ModuleCatalog.cs) discovers hooks in library order, then
+by type name and method metadata order. It generates a provider with direct references to the
+callbacks. [HookLinker](../eng/kernel-modules/HookLinker.cs) wraps the original initcall,
+runs the init hooks and registers the files with `proc_create_single_data`. A fixed format
+string passes init messages to `_printk`. Each procfs callback gets a Linux table slot and uses
+`seq_write` for the returned bytes. Module code never needs the layout of a Linux structure.
 
 ## Tests
 
-The [integration tests](../tests/Rulidot.Test/KernelModuleTests.cs) run the standard CPU module both
-from the saved assemblies and from Wasm. Build the procfs variant above to enable the optional tests.
+Run `dotnet test --project tests/Rulidot.Kernel.Modules.Test -c Release` for registration
+and buffer checks. The [integration tests](../tests/Rulidot.Test/KernelModuleTests.cs) run the
+standard CPU module both from the saved assemblies and from Wasm. Build the example above
+to enable the optional tests.
 
 ```sh
 dotnet test --project tests/Rulidot.Test -c Release -- --filter-class Rulidot.Test.KernelModuleTests
+```
+
+## Startup measurements
+
+This comparison covers the **standard CPU-only kernels** before the module link (`a9930ab`)
+and after restoring static UP state (`4d22e09`). Both revisions run the C# CPU engine.
+The test host ran Linux x64 on a Xeon Platinum 8573C with a two-CPU quota, .NET 10.0.16
+and Release builds. The guests used 256 MiB, the saved kernels and the base initramfs.
+The runs alternated which revision went first and discarded one warm-up pair. The host
+file cache was warm. CoreCLR used workstation GC with tiered PGO disabled.
+
+| Measurement | Guest CPUs | Pairs | Median ms, before → after | p90 ms, before → after |
+|---|---:|---:|---:|---:|
+| CoreCLR first machine | 1 | 20 | 1436.4 → 1445.3 | 1615.9 → 1612.0 |
+| CoreCLR first machine | 2 | 20 | 2112.5 → 2108.1 | 2243.8 → 2345.7 |
+| CoreCLR repeated boot | 1 | 66 | 176.2 → 168.7 | 279.3 → 215.8 |
+| CoreCLR restore after boot | 1 | 360 | 17.1 → 17.3 | 31.8 → 29.8 |
+| CoreCLR restore after workload | 1 | 66 | 19.0 → 20.6 | 31.9 → 41.6 |
+| Native AOT process | 1 | 80 | 91.8 → 89.6 | 141.3 → 141.4 |
+| Native AOT process | 2 | 80 | 345.1 → 324.5 | 847.3 → 885.0 |
+
+CoreCLR times run from `LinuxMachine.Create` through the result of `/bin/true`. Each
+first-machine sample starts in a fresh .NET process. Native AOT times include launching
+the standalone CLI with `--cpus N --distro none --exec true` and waiting for it to exit.
+Each build used its own checked-in Native AOT profile.
+
+With two CPUs, p90 rose by about 4.5% on both runtimes. The 95% paired bootstrap
+intervals for the change in p90 were −5.0% to +14.6% for CoreCLR and −3.0% to +11.3%
+for Native AOT. The Native AOT median also varied widely (−28.6% to +21.2%). Recheck
+on a dedicated host before drawing conclusions about SMP latency.
+
+The repeated boots and post-workload restores used six process pairs with eleven samples
+per process after the first boot or restore. The last machine in each process ran
+`seq 1 120000 | awk '{sum += $1} END{printf "%.0f\n",sum}'` before taking the snapshot.
+The median command time over 36 pairs after warm-up was 650.0 → 560.2 ms. Variation between
+processes was high for this workload and the subsequent restores. A separate test took
+the snapshot immediately after the first `/bin/true`. Across twelve process pairs with
+thirty restores each after warm-up, the median changed by 0.2 ms.
+
+To check first and repeated CoreCLR starts and snapshot restores locally, run
+
+```sh
+dotnet run --file eng/start-bench.cs -c Release -- machines --cpus 1 --count 11
+dotnet run --file eng/start-bench.cs -c Release -- machines --cpus 2 --count 11
 ```

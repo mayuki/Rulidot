@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Rulidot.GuestCpu;
 using Rulidot.Host;
+using Rulidot.Kernel.Modules;
+using Rulidot.Kernel.Samples;
 using Rulidot.Runtime.Compilation;
 using Rulidot.Runtime.Wasm;
 
@@ -27,18 +31,28 @@ if (args is ["--link-cpu", var wasm, var destination])
     return;
 }
 
-var (proc, directory) = args switch
+string output;
+List<Assembly> libraries;
+ModuleCatalog? catalog;
+try
 {
-    [] => (true, "artifacts/kernel-modules"),
-    ["--cpu-only"] => (false, "artifacts/kernel-modules/cpu-only"),
-    ["--cpu-only", "--output", var path] => (false, path),
-    _ => throw new ArgumentException("Usage: KernelModules [--cpu-only [--output DIR]]"),
-};
-string output = Path.GetFullPath(directory);
+    (output, libraries) = ReadOptions(args);
+    catalog = libraries.Count == 0 ? null : new ModuleCatalog(libraries);
+}
+catch (Exception e) when (e is ArgumentException or InvalidDataException or IOException
+    or BadImageFormatException or ReflectionTypeLoadException or UnauthorizedAccessException)
+{
+    Console.Error.WriteLine($"kernel-modules: {e.Message}");
+    Environment.ExitCode = 1;
+    return;
+}
 Directory.CreateDirectory(output);
-KernelModule[] modules = proc ? [KernelModule.Cpu, KernelModule.Proc] : [KernelModule.Cpu];
-var providers = modules.ToDictionary(m => m.Name, m => m.Provider);
-string[] implementations = [.. modules.Select(m => m.Provider.Assembly.Location).Distinct()];
+var implementations = new List<string> { typeof(KernelCpu).Assembly.Location };
+if (catalog is not null)
+{
+    implementations.Add(typeof(ModuleImports).Assembly.Location);
+    implementations.AddRange(libraries.Select(library => library.Location));
+}
 using var identity = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 foreach (string path in implementations) identity.AppendData(SHA256.HashData(File.ReadAllBytes(path)));
 byte[] hash = identity.GetHashAndReset();
@@ -55,57 +69,63 @@ byte[] original = Encoding.ASCII.GetBytes(build.Value);
 var stage = Directory.CreateDirectory(Path.Combine(output, Guid.NewGuid().ToString("N")));
 try
 {
+    string factory = Path.Combine(stage.FullName, "Rulidot.Kernel.Hooks.dll");
+    var hooks = catalog?.EmitProvider(factory);
+    KernelModule[] modules = hooks is null ? [KernelModule.Cpu] : [KernelModule.Cpu, hooks];
+    var providers = modules.ToDictionary(m => m.Name, m => m.Provider);
+    // The factory is derived from the inputs. Its generated MVID must not change snapshot identity.
+    if (hooks is not null) implementations.Add(factory);
     Build("unkernel", bundle);
     Build("unkernel.smp", KernelPatch.SmpKernelFromBundle(bundle) ?? throw new InvalidDataException("Missing SMP kernel"));
     foreach (string file in new[] { "unkernel.cil.dll", "unkernel.smp.cil.dll" })
         File.Move(Path.Combine(stage.FullName, file + ".tmp"), Path.Combine(output, file), overwrite: true);
+
+    void Build(string name, byte[] source)
+    {
+        Console.WriteLine($"Linking {name}.cil.dll...");
+        var kernel = WasmModule.Parse(source);
+        long words = MessagePage(kernel);
+        if (hooks is not null)
+        {
+            var linker = new KernelLinker(kernel, hooks, words);
+            HookLinker.Link(linker, kernel, hooks.Name, catalog!.Entries);
+            kernel = WithBuildNumber(linker.Finish(hash));
+        }
+        foreach (var module in modules) module.Validate(kernel);
+
+        string path = Path.Combine(stage.FullName, name);
+        string temp = path + ".cil.dll.tmp";
+        string saved = path + ".input.dll";
+        using (var stream = File.Create(saved))
+            WasmCompiler.Save(kernel, stream, new WasmCompilerOptions
+            {
+                AssemblyName = "Rulidot.Kernel",
+                GuardedMemory = true,
+                SplitFunctions = FunctionSplitOptions.OutsideLoops,
+                // UP needs no state argument on each call. Both modes open fresh module objects.
+                StateMode = KernelHost.StateModeOf(kernel),
+                OpenImportProviders = true,
+                KeepModule = true,
+                KeepCustomSection = static name => name != KernelPatch.SmpPatchSection,
+                StaticImports = providers,
+            });
+        var start = new ProcessStartInfo("dotnet")
+        {
+            ArgumentList =
+            {
+                "tool", "run", "ilrepack", $"/out:{temp}", $"/lib:{RuntimeEnvironment.GetRuntimeDirectory()}",
+                $"/lib:{AppContext.BaseDirectory}", saved,
+            },
+        };
+        foreach (string pathToMerge in implementations) start.ArgumentList.Add(pathToMerge);
+        using var merge = Process.Start(start)!;
+        merge.WaitForExit();
+        if (merge.ExitCode != 0) throw new InvalidOperationException("ILRepack failed. Run dotnet tool restore first.");
+    }
 }
 finally
 {
     stage.Delete(recursive: true);
-}
-
-void Build(string name, byte[] source)
-{
-    Console.WriteLine($"Linking {name}.cil.dll...");
-    var kernel = WasmModule.Parse(source);
-    long words = MessagePage(kernel);
-    if (proc)
-    {
-        var linker = new KernelLinker(kernel, KernelModule.Proc, words);
-        ProcLinker.Link(linker, kernel);
-        kernel = WithBuildNumber(linker.Finish(hash));
-    }
-    foreach (var module in modules) module.Validate(kernel);
-
-    string path = Path.Combine(stage.FullName, name);
-    string temp = path + ".cil.dll.tmp";
-    string saved = path + ".input.dll";
-    using (var stream = File.Create(saved))
-        WasmCompiler.Save(kernel, stream, new WasmCompilerOptions
-        {
-            AssemblyName = "Rulidot.Kernel",
-            GuardedMemory = true,
-            SplitFunctions = FunctionSplitOptions.OutsideLoops,
-            // UP needs no state argument on each call. Both modes open fresh module objects.
-            StateMode = KernelHost.StateModeOf(kernel),
-            OpenImportProviders = true,
-            KeepModule = true,
-            KeepCustomSection = static name => name != KernelPatch.SmpPatchSection,
-            StaticImports = providers,
-        });
-    var start = new ProcessStartInfo("dotnet")
-    {
-        ArgumentList =
-        {
-            "tool", "run", "ilrepack", $"/out:{temp}", $"/lib:{RuntimeEnvironment.GetRuntimeDirectory()}",
-            $"/lib:{AppContext.BaseDirectory}", saved,
-        },
-    };
-    foreach (string pathToMerge in implementations) start.ArgumentList.Add(pathToMerge);
-    using var merge = Process.Start(start)!;
-    merge.WaitForExit();
-    if (merge.ExitCode != 0) throw new InvalidOperationException("ILRepack failed. Run dotnet tool restore first.");
 }
 
 WasmModule WithBuildNumber(byte[] linked)
@@ -148,4 +168,32 @@ static long Constant(WasmModule kernel, string name, byte opcode)
     if (!code.Read(out var value) || value.Opcode != opcode || !code.Read(out var end) || end.Opcode != 0x0b || !code.EndOfCode)
         throw new InvalidDataException($"Expected a constant export {name}");
     return value.Imm;
+}
+
+static (string Output, List<Assembly> Libraries) ReadOptions(string[] args)
+{
+    const string usage = "Usage: KernelModules [--cpu-only | --module FILE.dll ...] [--output DIR]";
+    bool cpuOnly = false;
+    string? directory = null;
+    var libraries = new List<Assembly>();
+    for (int i = 0; i < args.Length; i++)
+    {
+        switch (args[i])
+        {
+            case "--cpu-only" when !cpuOnly && libraries.Count == 0:
+                cpuOnly = true;
+                break;
+            case "--module" when !cpuOnly && i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal):
+                libraries.Add(AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath(args[++i])));
+                break;
+            case "--output" when directory is null && i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal):
+                directory = args[++i];
+                break;
+            default:
+                throw new ArgumentException(usage);
+        }
+    }
+    if (!cpuOnly && libraries.Count == 0) libraries.Add(typeof(Example).Assembly);
+    string output = Path.GetFullPath(directory ?? (cpuOnly ? "artifacts/kernel-modules/cpu-only" : "artifacts/kernel-modules"));
+    return (output, libraries);
 }
