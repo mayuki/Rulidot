@@ -26,6 +26,14 @@ lets both sides poll for up to 20 µs before sleeping on these handovers. This t
 some host CPU time for fewer semaphore waits on page faults and Binder calls.
 Set `RULIDOT_CPU_HVF_SPIN_US=0` for immediate sleep on handover.
 
+The [Android counter patch](../api34/counter.patch) handles a trapped
+`MRS CNTVCT_EL0` at EL1, the virtual CPU's exception handler. It converts
+the host counter to nanoseconds, applies the guest clock's current offset
+and resumes the same time slice. Restoring a snapshot updates this offset.
+Rulidroid checks the conversion against .NET's `Stopwatch` at startup.
+If that check fails, a virtual processor cannot use the host timebase, or
+the counter tracks execution time, the CPU engine handles the read as before.
+
 To compare with the previous default, repeat the
 [IPC benchmark](#measuring-binder-round-trips) with
 `RULIDOT_HYPERVISOR_MODE=latency` and leave the two tuning variables unset.
@@ -363,6 +371,14 @@ process. `missing` measures 200 unsuccessful lookups of an unregistered
 authority through ContentResolver, including the framework work. Both report
 mean, p50 and p95 in whole microseconds on the guest's monotonic clock.
 
+For changes to the clock itself, repeat with two timestamps per batch.
+Each result is the median of 11 batch averages in nanoseconds per call.
+Every transaction still checks its reply.
+
+```bash
+adb -s "$serial" shell 'am instrument -w -e batch true org.rulidot.ipc/.IpcTest'
+```
+
 For a short syscall loop, run the following after the IPC and Settings tests.
 Discard the first sample and take the median time of the next five.
 
@@ -399,6 +415,32 @@ reply from the remote service. The read/write loop took 29 ms in both cases.
 | --- | ---: | ---: | ---: | ---: |
 | Every data miss (`8507b4a`) | 30.5 µs | 72.5 µs | 244 µs | 501 µs |
 | Sequential misses | 22 µs | 49.5 µs | 212.5 µs | 336.5 µs |
+
+The next comparison kept sequential prefetching and `efficiency` on the M4.
+It used the same APK on three fresh boots per version, with three sets per
+boot. Each cell is the median of the nine per-set percentiles.
+
+| Clock read | Echo p50 | Echo p95 | Missing authority p50 | Missing authority p95 |
+| --- | ---: | ---: | ---: | ---: |
+| CPU engine (`cbadefa`) | 22 µs | 51 µs | 210 µs | 373 µs |
+| Virtual CPU at EL1 | 21 µs | 57 µs | 193 µs | 338 µs |
+
+For 32 consecutive clock reads followed by a system call, the number of
+virtual CPU entries fell from 33 to one. The median time for this sequence
+fell from 28.4 to 2.0 µs. The effect on IPC was smaller. Echo p95 increased
+and the batch test across two boots per version showed no consistent echo
+speedup (25.6 to 25.9 µs per call). The corresponding batch averages for a
+missing authority fell from 232.4 to 207.7 µs. The read/write loop took
+29 ms in both versions.
+
+In a separate diagnostic build, 16 test intervals on one boot alternated
+between the two clock paths in balanced pairs. During runs of at least 12
+switches between the same two address spaces, virtual CPU entries per
+switch fell from 4.53 to 2.87 (median of the interval means). All eight
+pairs showed fewer entries. Batch echo time improved in only three pairs
+and batch lookup time also varied. These counts include other tasks that
+alternate between two address spaces. The diagnostic switch and counters
+are absent from the bundled assembly.
 
 ### Timing About emulated device
 

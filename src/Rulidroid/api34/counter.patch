@@ -1,0 +1,163 @@
+--- a/AppleHypervisor.cs
++++ b/AppleHypervisor.cs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ // Copyright (C) 2026 Mayuki Sawatari
++using System.Diagnostics;
+ using System.Runtime.InteropServices;
+
+@@ -418,11 +419,35 @@
+     private static partial int mach_timebase_info(uint* info);
+
++    private static readonly (uint Numerator, uint Denominator) s_scale = IsHost ? Timebase() : default;
++
+     /// <summary>The nanoseconds of a tick of <see cref="mach_absolute_time"/>.</summary>
+-    public static double NanosecondsPerTick { get; } = IsHost ? Timebase() : 1;
++    public static double NanosecondsPerTick { get; } = s_scale == default ? 1 : (double)s_scale.Numerator / s_scale.Denominator;
+
+-    private static double Timebase()
++    // GuestClock is defined in Stopwatch ticks. Only use the hardware counter if conversion
++    // to nanoseconds gives the same epoch and rounding as this runtime's Stopwatch.
++    internal static (uint Numerator, uint Denominator) ClockScale { get; } = CounterScale();
++
++    private static (uint, uint) CounterScale()
+     {
++        if (s_scale == default || Stopwatch.Frequency != 1_000_000_000) return default;
++        var (numer, denom) = s_scale;
++
++        int exact = 0;
++        for (int i = 0; i < 64; i++)
++        {
++            ulong before = mach_absolute_time();
++            ulong sample = (ulong)Stopwatch.GetTimestamp();
++            ulong after = mach_absolute_time();
++            if (sample < (UInt128)before * numer / denom ||
++                sample > (UInt128)after * numer / denom) return default;
++            if (before == after) exact++;
++        }
++        return exact != 0 ? s_scale : default;
++    }
++
++    private static (uint, uint) Timebase()
++    {
+         uint* info = stackalloc uint[2];
+-        return mach_timebase_info(info) == 0 && info[1] != 0 ? (double)info[0] / info[1] : 1;
++        return mach_timebase_info(info) == 0 && info[0] != 0 && info[1] != 0 ? (info[0], info[1]) : default;
+     }
+ }
+--- a/AppleProcessor.cs
++++ b/AppleProcessor.cs
+@@ -42,4 +42,5 @@
+     // The box. The words of one writer are in lines of their own (of 128 bytes, which is what two cores hand to each other)
+     private const int BoxGo = 0x00, BoxRegs = 0x08, BoxSpace = 0x10, BoxSlice = 0x18, BoxStop = 0x20, BoxOps = 0x28, BoxSpin = 0x30;
++    private const int BoxClock = 0x38, BoxClockBias = 0x40;
+     private const int BoxDone = 0x80, BoxKind = 0x88, BoxEsr = 0x90, BoxFar = 0x98, BoxEntered = 0xA0, BoxLeft = 0xA8, BoxEnd = 0xB0;
+     private const int BoxProcessorSleeps = 0x100, BoxEngineSleeps = 0x180;
+@@ -450,4 +451,13 @@
+             dispatch_semaphore_signal(_engineWake);
+         }
++    }
++
++    private bool _counterUnavailable;
++
++    // Published with BoxGo. A restored snapshot may change the bias on an existing CPU.
++    public void SetClock(GuestClock? clock)
++    {
++        *(ulong*)(_box + BoxClock) = clock.HasValue && !_counterUnavailable ? 1UL : 0;
++        *(long*)(_box + BoxClockBias) = clock is { } c ? unchecked(c.Offset - c.Start) : 0;
+     }
+
+@@ -472,5 +482,13 @@
+         Set(Tpidr1, High + _ownAt + CodeBytes);
+         Set(Cpacr, 3UL << 20);  // FP and vectors; no SVE, no SME
+-        Set(CntKctl, 0);        // (the guest's counter counts its instructions: reading it is the engine's to answer)
++        // Trap EL0 reads. EL1 needs CNTVCT_EL0 in mach_absolute_time ticks.
++        Set(CntKctl, 0);
++        if (ClockScale != default && hv_vcpu_set_vtimer_offset(processor, 0) != 0)
++        {
++            // One box serves the shared processor and every lane. If any lane cannot
++            // use host ticks, handle all counter reads in the engine as before.
++            _counterUnavailable = true;
++            SetClock(null);
++        }
+         Set(Tpidrro0, 0);
+         Set(CntvCtl, 0);
+--- a/AppleProcessor.Code.cs
++++ b/AppleProcessor.Code.cs
+@@ -57,4 +57,6 @@
+         for (int r = 2; r < 30; r += 2) a.Stp(r, r + 1, Sp, r * 8);
+         a.Str(3, 30, Sp, 240);
++        a.Mrs(1, s_esr);
++        byte* resume = ClockScale != default ? ReadCounter() : null;
+         a.Mrs(2, s_spEl0);
+         a.Mrs(3, s_elr);
+@@ -72,5 +74,4 @@
+         // and what there is to say, to the box
+         a.Mrs(Box, s_tpidr1);
+-        a.Mrs(1, s_esr);
+         a.Mrs(2, s_far);
+         a.Mrs(3, s_counter);
+@@ -168,4 +169,5 @@
+         a.Msr(s_timerEnd, 9);
+         a.Msr(s_timer, 10);
++        if (resume != null) a.Patch(resume, a.P);
+         for (int r = 2; r < 30; r += 2) a.Ldp(r, r + 1, Sp, r * 8);
+         a.Ldr(3, 30, Sp, 240);
+@@ -183,4 +185,49 @@
+         return start;
+
++        // All integer registers have been saved. On a clock read, branch straight to
++        // their restore. Otherwise fall through with x0 (kind) and x1 (ESR) intact.
++        byte* ReadCounter()
++        {
++            // Only a synchronous MRS CNTVCT_EL0, with any Rt. Interrupts can have a stale ESR.
++            byte* interrupt = a.Branch(Arm64Asm.WordCbz(true, 0, nonzero: true));
++            a.AndI(false, 2, 1, 0xFFFFFC1F);
++            a.MovI(3, 0x6234F801);
++            a.CmpRR(false, 2, 3);
++            byte* other = a.Branch(Arm64Asm.WordBCond(Arm64Asm.Ne));
++            a.Mrs(4, s_tpidr1);
++            a.Ldp(2, 3, 4, BoxClock);
++            byte* countInstructions = a.Branch(Arm64Asm.WordCbz(true, 2));
++
++            // floor(ticks * numer / denom) + Offset - Start. Split off the remainder
++            // before multiplying so that even a long host uptime cannot wrap the product.
++            a.Mrs(4, s_counter);
++            a.MovI(5, ClockScale.Denominator);
++            a.MovI(6, ClockScale.Numerator);
++            a.Emit(0x9AC50887); // udiv x7, x4, x5
++            a.Emit(0x9B0590E4); // msub x4, x7, x5, x4
++            a.Emit(0x9B067C84); // mul  x4, x4, x6
++            a.Emit(0x9AC50884); // udiv x4, x4, x5
++            a.Emit(0x9B0610E4); // madd x4, x7, x6, x4
++            a.AddRR(true, 4, 4, 3);
++
++            // Write the saved Rt, except XZR (slot 31 holds SP). Return under the same
++            // slice timer, with EL0's flags, FP state and thread pointer still in place.
++            a.Ubfx(1, 1, 5, 5);
++            a.MovI(2, 31);
++            a.CmpRR(true, 1, 2);
++            byte* discard = a.Branch(Arm64Asm.WordBCond(Arm64Asm.Eq));
++            a.AddRR(true, 1, Zr, 1, 3);
++            a.StrRR(3, 4, Sp, 1);
++            a.Patch(discard, a.P);
++            a.Mrs(2, s_elr);
++            a.AddI(2, 2, 4);
++            a.Msr(s_elr, 2);
++            byte* back = a.Branch(Arm64Asm.WordB);
++            a.Patch(interrupt, a.P);
++            a.Patch(other, a.P);
++            a.Patch(countInstructions, a.P);
++            return back;
++        }
++
+         // A TLBI for each of the operands in the box, as many as the operations' word says
+         void Each(int shift, int width, int list, uint tlbi)
+--- a/CpuEngine.Interpreter.Rare.cs
++++ b/CpuEngine.Interpreter.Rare.cs
+@@ -620,4 +620,5 @@
+             if (_isClock != (value is not null) && !_alone && _pageCodes.Count != 0) FlushCode();
+             _clock = value;
++            _apple?.SetClock(value);
+             _isClock = value is not null;
+             _clockStart = value?.Start ?? 0;

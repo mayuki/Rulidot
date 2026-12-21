@@ -221,6 +221,67 @@ public unsafe class UnchangedTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void CounterReadsFollowTheGuestClockAcrossAReset(bool efficiency)
+    {
+        // MRS Xt, CNTVCT_EL0 for every Rt (including XZR), then SVC.
+        uint[] words = new uint[35];
+        for (int i = 0; i < 32; i++) words[i] = 0xD53BE040u | (uint)i;
+        words[32] = Svc;
+        words[33] = 0xD53BE000; // MRS X0, CNTFRQ_EL0
+        words[34] = Svc;
+        using var m = efficiency ? EfficiencyMachine(0, words) : NewMachine(Options(), words);
+        m.Engine.Flags = CpuEngine.FlagsFromNzcv(0xA0000000);
+        m.V(1) = 123;
+        foreach (long offset in new[] { 100_000_000_000L, 1_000L })
+        {
+            var clock = new GuestClock(System.Diagnostics.Stopwatch.GetTimestamp(), offset);
+            m.Engine.Clock = clock;
+            m.Pc = At;
+            ulong before = (ulong)clock.Now;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            ulong after = (ulong)clock.Now;
+            for (int i = 0; i < 31; i++)
+            {
+                Assert.InRange(m.X(i), before, after);
+                before = m.X(i);
+            }
+            Assert.Equal(At + 132, m.Pc);
+            Assert.Equal(TestMachine.StackTop, m.X(31));
+            Assert.Equal(0b1010u, m.Nzcv);
+            Assert.Equal(123UL, m.V(1));
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            Assert.Equal(1_000_000_000UL, m.X(0));
+        }
+
+        m.Engine.Clock = null;
+        m.Engine.CounterBase = 1_000_000_000_000;
+        m.Pc = At;
+        Assert.Equal(CpuExit.Syscall, m.Run(out long used));
+        Assert.InRange((long)m.X(0), m.Engine.CounterBase, m.Engine.CounterBase + used);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RepeatedClockReadsRespectTheSliceTimer(bool efficiency)
+    {
+        // MRS X0, CNTVCT_EL0; B .-4
+        uint[] words = [0xD53BE040, 0x17FFFFFF];
+        using var m = efficiency ? EfficiencyMachine(0, words) : NewMachine(Options(), words);
+        var clock = new GuestClock(System.Diagnostics.Stopwatch.GetTimestamp(), 1);
+        m.Engine.Clock = clock;
+        for (int i = 0; i < 3; i++)
+        {
+            long before = clock.Now;
+            Assert.Equal(CpuExit.Stop, m.Run(out long used, budget: 1_000_000));
+            Assert.Equal(1_000_000, used);
+            Assert.InRange((long)m.X(0), before, clock.Now);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void AnotherCpusInterruptEndsASlice(bool efficiency)
     {
         using var m = NewMachine(Options(efficiency, peers: new CpuEnginePeers()), Self);

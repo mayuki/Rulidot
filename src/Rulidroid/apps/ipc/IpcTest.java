@@ -20,7 +20,12 @@ import java.util.concurrent.TimeUnit;
 
 // Measure synchronous IPC separately from the framework work performed on a provider miss.
 public final class IpcTest extends Instrumentation {
-    @Override public void onCreate(Bundle args) { start(); }
+    private boolean batch;
+
+    @Override public void onCreate(Bundle args) {
+        batch = args != null && "true".equals(args.getString("batch"));
+        start();
+    }
 
     @Override public void onStart() {
         Bundle result = new Bundle();
@@ -73,8 +78,22 @@ public final class IpcTest extends Instrumentation {
     private interface Operation { void run(int iteration) throws Exception; }
 
     private void measure(Bundle result, String name, int count, Operation operation) throws Exception {
-        long[] times = new long[count];
         for (int i = 0; i < 30; i++) operation.run(i);
+        if (batch) {
+            // Only read the clock at batch boundaries so faster clock reads cannot
+            // account for a per-transaction improvement.
+            long[] averages = new long[11];
+            for (int b = 0; b < averages.length; b++) {
+                long start = System.nanoTime();
+                for (int i = 0; i < count; i++) operation.run(i);
+                averages[b] = (System.nanoTime() - start) / count;
+            }
+            Arrays.sort(averages);
+            result.putString(name + "_batch", "batches=" + averages.length + " n=" + count
+                    + " median_ns_per_call=" + averages[averages.length / 2]);
+            return;
+        }
+        long[] times = new long[count];
         long start = System.nanoTime();
         for (int i = 0; i < count; i++) {
             long before = System.nanoTime();

@@ -64,7 +64,9 @@ calls by mapping isolated data pages on demand and looking ahead for sequential
 reads. It periodically discards cold mappings and rechecks all retained pages
 on return to an address space. The [efficiency patch](efficiency.patch) lets the shared
 processor wait briefly for another run when all thread-local processors
-are in use. The [Android 17 IPC benchmark](../api37/README.md#measuring-binder-round-trips)
+are in use. The [counter patch](counter.patch) handles Android clock reads
+inside the virtual CPU on compatible Apple silicon hosts.
+The [Android 17 IPC benchmark](../api37/README.md#measuring-binder-round-trips)
 exercises both a direct transaction and a framework lookup.
 
 ```bash

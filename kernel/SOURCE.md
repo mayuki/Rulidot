@@ -183,8 +183,9 @@ Rulidroid runs Android 17 and 14 directly with the pair in [android/](android/).
 This build uses the same pinned Linux and unkernel sources, base initramfs, command line and data template
 as above, with the optional Binder patch and [configuration](android/linux.config).
 The saved assembly includes Android CPU patches for [tagged pointers](../src/Rulidroid/api34/tbi.patch),
-[Hypervisor.framework shadow mappings](../src/Rulidroid/api34/shadow.patch) and
-[shared processor handovers](../src/Rulidroid/api34/efficiency.patch).
+[Hypervisor.framework shadow mappings](../src/Rulidroid/api34/shadow.patch),
+[shared processor handovers](../src/Rulidroid/api34/efficiency.patch) and
+[guest clock reads at EL1](../src/Rulidroid/api34/counter.patch).
 The Wasm was built with Debian Clang/LLD 22.1.8, Linux 7.3.8-rulidot-binder,
 build number binder02. The toolchain, timestamps and build paths affect the bytes.
 See [COPYING](COPYING) and the source instructions above.
