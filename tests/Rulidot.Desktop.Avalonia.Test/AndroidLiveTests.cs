@@ -183,10 +183,16 @@ public class AndroidLiveTests
                 }
                 return ink >= 5;
             }
-            // Sample the blue image and camera icons on the pinned SDK workspace.
+            // Sample inside the Gallery and Camera icons, clear of their masks.
             bool Launcher() => target.Api == "37"
-                ? Blue(186, 852) && Blue(606, 1052)
+                ? Blue(220, 848) && Blue(626, 1054)
                 : Blue(196, 920) && Blue(624, 1140);
+            void CheckCameraMask(int x, int y)
+            {
+                if (target.Api != "37") return;
+                // Check the blue fill and a corner inside the SDK's original square.
+                Assert.True(Blue(x - 12, y - 28) && !Blue(x - 32, y - 30), "Expected a round Camera icon.");
+            }
             // Light list, search field and the Network & internet icon.
             bool Settings() => (Pixel(36, 640) >> 16) > 225 && (Pixel(680, 850) >> 16) > 225 &&
                 (target.Api == "37"
@@ -658,6 +664,7 @@ public class AndroidLiveTests
                     int shortcutY = updatedDrawer ? 688 : 744;
                     bool Shortcut() => Launcher() && CounterIcon(360, updatedDrawer ? shortcutY : 740);
                     await Wait(restoring ? "home-again" : "home", restoring ? Shortcut : Launcher, 480);
+                    CheckCameraMask(638, 1082);
                     Assert.DoesNotContain("Installing Counter into user 0", events);
                     Assert.DoesNotContain("Reusing Counter for user 0", events);
                     if (!restoring)
@@ -712,14 +719,16 @@ public class AndroidLiveTests
                     await Wait("settings", Settings, 45);
                     Press(PhysicalKey.Home);
                     await Wait("home", () => Launcher() && events.Contains("Android input KEY 3"), 30);
+                    CheckCameraMask(638, 1082);
                     return;
                 }
                 await Wait("home", Launcher, 480);
+                CheckCameraMask(638, 1082);
                 Assert.Equal(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_NETWORK") == "1",
                     events.Any(s => s.StartsWith(defaultNetwork) && s.Contains("ETHERNET")));
                 int galleryY = target.Api == "37" ? 878 : 945;
                 Click(220, galleryY);
-                await Wait("gallery", () => Blue(268, 552) && Pixel(60, 300) == 0, 75);
+                await Wait("gallery", () => Blue(360, 552) && Pixel(60, 300) == 0, 75);
                 Assert.Contains($"Android input 0 220 {galleryY}", events);
                 Assert.Contains($"Android input 1 220 {galleryY}", events);
                 int beforeHome = events.Count;
@@ -734,6 +743,7 @@ public class AndroidLiveTests
                 // Allow the animation to finish accepting input after returning home.
                 await Task.Delay(1500, timeout.Token);
                 await OpenDrawer("drawer");
+                CheckCameraMask(220, 236);
                 // The Settings app used to terminate on the missing USB
                 // service when launched after the user had unlocked.
                 var settings = FindSettings();

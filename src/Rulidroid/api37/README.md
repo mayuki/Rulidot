@@ -39,6 +39,10 @@ storage when testing a different build against an existing installation.
 
 ## Live desktop
 
+Launcher3 uses round adaptive icons on Home and in the app drawer. Each cold
+boot applies the `android_icon_mask` path from [target.properties](target.properties)
+through Android's overlay service. Resume keeps the shape from the snapshot.
+
 * Use `--live --counter` to install and interact with the example app. Drag a
   standalone APK onto the desktop to install it for user 0.
 * Append `--persist` for a fresh Android 17 user disk at

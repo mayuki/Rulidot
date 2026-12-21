@@ -127,6 +127,14 @@ check_boot() {
         grep -E '^GLES: .*virgl' /data/compositor
     fi
     if [ "$trace" = --live ]; then
+        # Android drops shell overlays on reboot. Apply the target's adaptive
+        # icon mask (TYPE_STRING) on each cold boot, including restored /data.
+        if [ -n "${android_icon_mask:-}" ]; then
+            /system/bin/cmd overlay fabricate --target android --name RulidroidIcons \
+                android:string/config_icon_mask 0x03 "$android_icon_mask" &&
+                /system/bin/cmd overlay enable --user 0 com.android.shell:RulidroidIcons ||
+                echo "Could not apply the icon mask, keeping the system default" >&2
+        fi
         # SdkSetup normally finishes the initial setup of this empty emulator.
         # Without that step WindowManager ignores HOME and Recents. The boot
         # flag and user unlock above must come from Android before this runs.
