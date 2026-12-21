@@ -152,9 +152,13 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
     {
         Console.WriteLine($"{AndroidTarget.Current.Name} · {assets.SystemImage}");
         Environment.SetEnvironmentVariable("RULIDOT_KERNEL", assets.Kernel);
-        if (OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64 &&
-            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RULIDOT_HYPERVISOR")))
-            Environment.SetEnvironmentVariable("RULIDOT_HYPERVISOR", "auto");
+        if (OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
+        {
+            SetDefault("RULIDOT_HYPERVISOR", "auto");
+            SetDefault("RULIDOT_HYPERVISOR_MODE", "efficiency");
+            // Keep short syscall loops in the JIT and return longer Android code to HVF.
+            SetDefault("RULIDOT_CPU_HVF_STRETCH", "256");
+        }
 
         if (!Live) return;
         if (web != WebComponents.None) assets.VerifyWebSupport();
@@ -163,6 +167,12 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         foreach (var (name, value) in SessionEnvironment(assets, captures, key, web))
             Environment.SetEnvironmentVariable("RULIDOT_ANDROID_" + name, value);
         if (assets.CanvasBenchmark) Environment.SetEnvironmentVariable("RULIDOT_ANDROID_BENCHMARK", "1");
+
+        static void SetDefault(string name, string value)
+        {
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name)))
+                Environment.SetEnvironmentVariable(name, value);
+        }
     }
 
     private void PrepareImages(AndroidImage[] images)

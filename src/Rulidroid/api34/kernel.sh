@@ -19,6 +19,7 @@ mkdir -p "$cpu"
 cp kernel/cpu/*.{cs,csproj} "$cpu/"
 patch --batch -d "$cpu" -p1 < "$sample/tbi.patch"
 patch --batch -d "$cpu" -p1 < "$sample/shadow.patch"
+patch --batch -d "$cpu" -p1 < "$sample/efficiency.patch"
 dotnet build "$cpu" -c Release -m:1
 dotnet build src/Rulidot.Cli -c Release -m:1
 dotnet tool restore

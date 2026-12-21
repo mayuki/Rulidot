@@ -68,6 +68,8 @@ else
         export RULIDOT_KERNEL="$PWD/kernel/android/unkernel.wasm"
         if [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]]; then
             export RULIDOT_HYPERVISOR="${RULIDOT_HYPERVISOR:-auto}"
+            export RULIDOT_HYPERVISOR_MODE="${RULIDOT_HYPERVISOR_MODE:-efficiency}"
+            export RULIDOT_CPU_HVF_STRETCH="${RULIDOT_CPU_HVF_STRETCH:-256}"
         fi
     fi
     refresh=--scripts

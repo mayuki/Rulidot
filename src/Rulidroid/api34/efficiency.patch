@@ -1,0 +1,43 @@
+--- a/AppleProcessor.cs
++++ b/AppleProcessor.cs
+@@ -24,7 +24,7 @@
+ /// <para>
+ /// Each side waits by spinning at first, and then sleeps: it says so in the box, looks once more, and the other wakes
+-/// it, the engine by a semaphore and the processor by an HVC, which its thread answers. The efficiency mode does
+-/// not spin (<see cref="CpuEngineOptions.HypervisorEfficiency"/>), and there a thread that runs the guest's code runs a
+-/// processor of its own instead, its lane, as far as the process has them (AppleProcessor.Lanes.cs).
++/// it, the engine by a semaphore and the processor by an HVC, which its thread answers. In efficiency mode a
++/// thread's own processor (AppleProcessor.Lanes.cs) parks immediately. Android has more long-lived threads
++/// than available processors, so allow a short spin on the shared processor when lanes run out.
+ /// </para>
+ /// </remarks>
+@@ -57,4 +57,6 @@
+     // (RULIDOT_CPU_HVF_POLL_US), in ticks of the host's clock
+     private static readonly ulong s_spin = Ticks("RULIDOT_CPU_HVF_SPIN_US", 50), s_early = Ticks("RULIDOT_CPU_HVF_EARLY_US", 15), s_poll = Ticks("RULIDOT_CPU_HVF_POLL_US", 30);
++
++    private static readonly ulong s_overflowSpin = Ticks("RULIDOT_CPU_HVF_SPIN_US", 20);
+
+     private static ulong Ticks(string name, int otherwise)
+@@ -295,4 +297,7 @@
+         _ops = 0;
+         box[BoxOps / 8] = (uint)ops;
++        // ProcessorParked has fenced the last handover before a lane can post.
++        // Publish zero for a lane so its HVC returns to the caller immediately.
++        if (_laned) box[BoxSpin / 8] = handOver ? s_overflowSpin : 0;
+         ulong turn = ++_turn;
+         if (handOver) Volatile.Write(ref _handedOver, turn);
+@@ -311,5 +316,6 @@
+         ref ulong done = ref *(ulong*)(_box + BoxDone);
+         ref ulong sleeps = ref *(ulong*)(_box + BoxEngineSleeps);
+-        ulong turn = _turn, until = mach_absolute_time() + _spin;
++        ulong spin = _laned ? s_overflowSpin : _spin;
++        ulong turn = _turn, until = mach_absolute_time() + spin;
+         bool kicked = false;
+         for (int n = 1; Volatile.Read(ref done) != turn; n++)
+@@ -332,5 +338,5 @@
+             Volatile.Write(ref sleeps, 0);
+             // (woken ahead of the end of a slice, it spins until it is there)
+-            until = mach_absolute_time() + _spin;
++            until = mach_absolute_time() + spin;
+         }
+         if (_failure is { } failure) throw new InvalidOperationException($"the guest's code in a virtual machine: {failure}");

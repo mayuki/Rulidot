@@ -10,6 +10,33 @@ the system image digest for build 16571990. No API 34 system image is needed.
 On Apple silicon set `RULIDOT_HYPERVISOR=required` to require Hypervisor.framework.
 Use trusted apps and test data. SELinux is permissive.
 
+### Hypervisor.framework on Apple silicon
+
+Rulidroid defaults to `efficiency`. Short runs after a system call or fault
+can execute in the JIT for up to 256 instructions. This keeps tight read/write
+loops in the JIT and limits compilation during Android startup. Override
+the limit with `RULIDOT_CPU_HVF_STRETCH` (0 disables this path).
+
+The single-CPU Android guest can use up to 47 thread-local virtual processors.
+Rulidot reserves 16 of the process's 64 slots and uses one for the shared
+processor. Android fills the remaining slots early in boot. A thread with a
+slot runs directly and returns via HVC. Other threads hand their runs to
+the shared processor. The [Android CPU patch](../api34/efficiency.patch)
+lets both sides poll for up to 20 µs before sleeping on these handovers. This trades
+some host CPU time for fewer semaphore waits on page faults and Binder calls.
+Set `RULIDOT_CPU_HVF_SPIN_US=0` for immediate sleep on handover.
+
+To compare with the previous default, repeat the
+[IPC benchmark](#measuring-binder-round-trips) with
+`RULIDOT_HYPERVISOR_MODE=latency` and leave the two tuning variables unset.
+The defaults of the regular Rulidot CLI and other host platforms are unchanged.
+
+On one Apple M4, a diagnostic run with the original efficiency settings
+handed over 11.8 million of 12.1 million virtual processor runs before the
+display connected. The engine slept on 99.97% of handovers. With the new
+settings it slept on 0.78%. This matters especially during boot, when page
+faults in the virtual machine outnumber system calls.
+
 ## Rebuilding the guest
 
 Only guest developers need Bash, JDK 17 or 21, Zig 0.13.0, zip, gzip and Android
@@ -335,6 +362,23 @@ Check for `INSTRUMENTATION_CODE: -1` each time. After 30 warmups per operation,
 process. `missing` measures 200 unsuccessful lookups of an unregistered
 authority through ContentResolver, including the framework work. Both report
 mean, p50 and p95 in whole microseconds on the guest's monotonic clock.
+
+For a short syscall loop, run the following after the IPC and Settings tests.
+Discard the first sample and take the median time of the next five.
+
+```bash
+adb -s "$serial" shell 'for i in 0 1 2 3 4 5; do dd if=/dev/zero of=/dev/null bs=512 count=100000; done'
+```
+
+One pair of clean boots on the same Apple M4 gave these results. Display
+time runs from process start until the display connects, sampled at
+one-second intervals. The IPC columns use the median of three p50s. Small
+differences can vary from run to run. These timings do not measure power use.
+
+| Mode | Display | Read/write loop | Echo | Missing authority | Device info (direct) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| latency | 32 s | 47 ms | 31 µs | 234 µs | 597 ms |
+| efficiency (Android defaults) | 32 s | 29 ms | 32 µs | 270 µs | 593 ms |
 
 On Apple silicon the [Android CPU patch](../api34/shadow.patch) discards
 a process's shadow mappings on the next switch after

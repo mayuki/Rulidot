@@ -33,11 +33,16 @@ Allow 4 GiB of free space, plus space for user data and snapshots.
 3. Select **Download and start**. Rulidroid verifies and extracts the files,
    mounts the selected provider before Android scans system apps and installs
    Chromium if selected. Android opens on the home screen. Later launches
-   reuse the verified files. Apple silicon tries Hypervisor.framework automatically.
+   reuse the verified files.
 
 **Cancel** stops setup and removes partial files. Completed images remain
 in the cache. If setup fails, fix the problem or supply a [local ZIP](#use-existing-images-or-zips),
 then select **Try again** to recheck the files.
+
+On Apple silicon, Rulidroid tries [Hypervisor.framework](api37/README.md#hypervisorframework-on-apple-silicon)
+in `efficiency` mode by default. Set `RULIDOT_HYPERVISOR_MODE=latency` to use
+the previous mode. Set `RULIDOT_HYPERVISOR=required` to fail if hardware
+virtualization is unavailable.
 
 ### WebView and Chromium
 

@@ -767,8 +767,10 @@ public unsafe class UnchangedTests
         Assert.Equal(0, apple.EngineSleeps);
     }
 
-    [Fact]
-    public void AThreadWithNoProcessorOfItsOwnHandsItsRunsOverBetweenALanesRuns()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(16)]
+    public void AThreadWithNoProcessorOfItsOwnHandsItsRunsOverBetweenALanesRuns(int handovers)
     {
         Assert.SkipUnless(AppleHypervisor.IsHost && AppleProcessor.LanesOn, "lanes are macOS's, and RULIDOT_CPU_HVF_LANES=0 has none");
         // As a thread that the process had no processor left for: its runs and a lane's by turns, on one box
@@ -786,7 +788,8 @@ public unsafe class UnchangedTests
                 go.Wait();
                 try
                 {
-                    Assert.Equal(CpuExit.Syscall, m.Run(out _));
+                    for (int j = 0; j < handovers; j++)
+                        Assert.Equal(CpuExit.Syscall, m.Run(out _));
                 }
                 catch (Exception e)
                 {
@@ -804,8 +807,8 @@ public unsafe class UnchangedTests
         }
         other.Join();
         Assert.Null(failed);
-        Assert.Equal(2UL * Turns, m.X(0));
-        Assert.InRange(apple.LaneRuns, Turns, apple.Entries - Turns);
+        Assert.Equal((1UL + (ulong)handovers) * Turns, m.X(0));
+        Assert.InRange(apple.LaneRuns, Turns, apple.Entries - Turns * handovers);
     }
 
     [Fact]

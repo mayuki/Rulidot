@@ -182,8 +182,9 @@ Rulidroid runs Android 17 and 14 directly with the pair in [android/](android/).
 `(cd kernel/android && sha256sum -c SHA256SUMS)`. The stock kernel and NuGet package do not use them.
 This build uses the same pinned Linux and unkernel sources, base initramfs, command line and data template
 as above, with the optional Binder patch and [configuration](android/linux.config).
-The saved assembly includes Android CPU patches for [tagged pointers](../src/Rulidroid/api34/tbi.patch)
-and [Hypervisor.framework shadow mappings](../src/Rulidroid/api34/shadow.patch).
+The saved assembly includes Android CPU patches for [tagged pointers](../src/Rulidroid/api34/tbi.patch),
+[Hypervisor.framework shadow mappings](../src/Rulidroid/api34/shadow.patch) and
+[shared processor handovers](../src/Rulidroid/api34/efficiency.patch).
 The Wasm was built with Debian Clang/LLD 22.1.8, Linux 7.3.8-rulidot-binder,
 build number binder02. The toolchain, timestamps and build paths affect the bytes.
 See [COPYING](COPYING) and the source instructions above.

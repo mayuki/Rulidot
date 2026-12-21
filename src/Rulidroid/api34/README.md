@@ -61,7 +61,9 @@ It uses a local kernel in `artifacts/android/kernel/` if present. Otherwise it c
 The [shadow mapping patch](shadow.patch) applies only to the Android CPU's
 Hypervisor.framework path. It limits repeated page-table walks during Binder
 calls by periodically invalidating a process's shadow mappings and refilling
-them on demand. The [Android 17 IPC benchmark](../api37/README.md#measuring-binder-round-trips)
+them on demand. The [efficiency patch](efficiency.patch) lets the shared
+processor wait briefly for another run when all thread-local processors
+are in use. The [Android 17 IPC benchmark](../api37/README.md#measuring-binder-round-trips)
 exercises both a direct transaction and a framework lookup.
 
 ```bash
