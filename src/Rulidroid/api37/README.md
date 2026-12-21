@@ -502,6 +502,44 @@ p50s fell from 220 µs with `f1d1397` to 31 µs with `4415ddb`. Median direct
 launch time was 751 ms and 797 ms respectively. Faster IPC alone does not
 predict the time to display this screen.
 
+#### Splitting a Settings launch into phases
+
+Use a disposable guest for this test. The example clears its log buffers.
+Open Settings first and wait for the list to settle. Capture one new
+activity per file pair, before pressing Back. For the UI path, replace
+the `am start` line with a tap on the visible list item.
+
+```bash
+adb -s "$serial" logcat -b events -b main -b system -c
+adb -s "$serial" shell am start -W -a android.settings.DEVICE_INFO_SETTINGS
+sleep 2
+adb -s "$serial" logcat -b events -b main -b system -v monotonic -v usec -d > about.log
+adb -s "$serial" shell dumpsys gfxinfo com.android.settings framestats > about.gfx
+python3 src/Rulidroid/tests/settings_launch.py about.log > about.csv
+```
+
+The optional Python 3 script accepts multiple log paths. It matches the
+activity token and window, including the first HWUI frame even when its
+flags exclude it from jank statistics. Check the `fragment` column for
+`MyDeviceInfoFragment`. The ten intervals from `to_restart_ms` through
+`to_launch_event_ms` add up to `observed_ms`, the log timestamps from
+`wm_create_activity` to `wm_activity_launch_time`. Android reports its own
+duration in `android_ms`. The estimated start of `performCreate` uses the
+integer duration in `wm_on_create_called`. Optional input, focus, fragment
+and second-frame measurements can overlap these intervals. Missing
+landmarks leave empty cells. Focus indicates delivery of a window focus
+event to the app. It does not measure when a subsequent tap is handled.
+
+On an Apple M4 at `0d6bc90` in efficiency mode, eight taps on one boot and
+six on a second boot gave median Android launch times of 394 and 382 ms.
+Across the 14 taps, the mean log interval was 395 ms. Activity creation
+(`performCreate`) took 157 ms and the first traversal up to `DrawStart`
+took 96 ms on average. Only 9 ms elapsed from there to `FrameCompleted`.
+The second traversal had already begun at the launch event on every tap.
+Its median duration was 129 ms. The main thread logged 475–478 failed
+Setup Wizard theme lookups before the first frame completed and another
+48 during the second traversal. The counts alone do not give IPC time.
+
 ### Measuring input to draw
 
 Use the [Counter benchmark](../DisplayBenchmark.cs) with a real desktop
