@@ -7,7 +7,7 @@ namespace Rulidroid;
 
 // The desktop, disposable tests and boot probes all select the same Android guest.
 internal sealed record AndroidLauncher(string Mode, string? App, string? Renderer, bool Adb,
-    bool Persistent, bool Snapshot, bool Check)
+    bool Persistent, bool Snapshot, bool Check, bool Setup, bool AcceptSdkLicense)
 {
     public const string Usage = """
         dotnet run --project src/Rulidroid -c Release -- [options]
@@ -18,7 +18,9 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
           --persist                Keep the user disk, discard any suspended session
           --snapshot               Keep the disk and suspend on close (except VirGL)
           --drop-apk               Test an APK drop with --live-test and persistent storage
-          --check                  Validate the kernel, guest and images without booting
+          --setup                  Fetch and verify missing images without booting
+          --accept-sdk-license     Accept https://developer.android.com/studio/terms for this download
+          --check                  Verify local files only, without downloading or booting
         """;
 
     public bool Live => Mode is "--live" or "--live-test";
@@ -29,7 +31,7 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
     public static AndroidLauncher Parse(string[] args)
     {
         string? mode = null, app = null, renderer = null;
-        bool adb = false, persist = false, snapshot = false, check = false;
+        bool adb = false, persist = false, snapshot = false, check = false, setup = false, accept = false;
         foreach (var arg in args)
         {
             switch (arg)
@@ -45,10 +47,14 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
                 case "--persist": persist = true; break;
                 case "--snapshot": snapshot = true; break;
                 case "--check": check = true; break;
+                case "--setup": setup = true; break;
+                case "--accept-sdk-license": accept = true; break;
                 default: throw new ArgumentException($"Unknown option '{arg}'. See --help.");
             }
         }
-        var request = new AndroidLauncher(mode ?? "--live", app, renderer, adb, persist || snapshot, snapshot, check);
+        var request = new AndroidLauncher(mode ?? "--live", app, renderer, adb, persist || snapshot, snapshot, check, setup, accept);
+        if (check && (setup || accept))
+            throw new ArgumentException("--check is offline. Use --setup separately to download images.");
         if (!request.Live && (app != null || renderer != null || adb || request.Persistent))
             throw new ArgumentException($"{mode} cannot use desktop options.");
         if (app == "--drop-apk" && !(request.Test && request.Persistent))
@@ -67,10 +73,12 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         if (File.Exists(Path.Combine(AppContext.BaseDirectory, "Rulidot.Kernel.Cpu.dll")))
             throw new IOException("An incompatible CPU is beside Rulidroid. Clean the project and rebuild with the default settings.");
         var assets = AndroidAssets.Resolve(this);
-        assets.Verify(this);
+        assets.VerifyBundle(this);
+        PrepareImages(assets.RequiredImages(this));
         Console.WriteLine($"{AndroidTarget.Current.Name} · {assets.SystemImage}");
-        if (Check)
+        if (Check || Setup)
         {
+            if (Live || Mode == "--boot") Console.WriteLine($"Vendor image at {assets.Vendor}");
             Console.WriteLine($"Verified kernel and guest at {assets.Guest}");
             return 0;
         }
@@ -93,6 +101,64 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
             "Rulidot.Desktop.Avalonia.Test.AndroidLiveTests" })
             start.ArgumentList.Add(arg);
         return Run(start);
+    }
+
+    private void PrepareImages(AndroidImage[] images)
+    {
+        using var http = new HttpClient();
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("Rulidroid/1.0");
+        using var stop = new CancellationTokenSource();
+        void Cancel(object? sender, ConsoleCancelEventArgs args)
+        {
+            args.Cancel = true;
+            stop.Cancel();
+        }
+
+        bool Confirm(AndroidImageSource[] downloads)
+        {
+            // A blocking console read cannot observe the transfer token. Keep
+            // normal Ctrl+C behavior at the prompt before any files are opened.
+            Console.CancelKeyPress -= Cancel;
+            try { return ConfirmDownloads(downloads, Console.IsInputRedirected ? null : Console.In, Console.Out); }
+            finally { Console.CancelKeyPress += Cancel; }
+        }
+
+        Console.CancelKeyPress += Cancel;
+        try
+        {
+            var cache = new AndroidImageCache(http, Console.WriteLine);
+            cache.PrepareAsync(images, Check, Confirm, stop.Token).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException ex)
+        {
+            throw new IOException(stop.IsCancellationRequested ? "Image setup cancelled." : "Image setup timed out.", ex);
+        }
+        finally { Console.CancelKeyPress -= Cancel; }
+    }
+
+    internal bool ConfirmDownloads(AndroidImageSource[] downloads, TextReader? input, TextWriter output)
+    {
+        output.WriteLine("Rulidroid needs the following downloads for this guest.");
+        foreach (var source in downloads)
+            output.WriteLine($"  {source.Url} ({source.ArchiveSize / 1048576.0:F1} MiB)");
+        var terms = downloads.Select(source => source.SdkTerms).FirstOrDefault(url => url != null);
+        if (terms != null)
+        {
+            output.WriteLine($"Review the Android SDK License Agreement at {terms}");
+            if (AcceptSdkLicense) return true;
+            if (input == null)
+                throw new IOException("Run --setup interactively to review the SDK terms. For unattended setup, " +
+                    "use --setup --accept-sdk-license only if you agree to them.");
+            output.Write("Do you accept the Android SDK License Agreement and want to download these files? [y/N] ");
+        }
+        else
+        {
+            if (Setup) return true;
+            if (input == null) throw new IOException("Run with --setup to download the missing vendor image.");
+            output.Write("Download the missing vendor image? [y/N] ");
+        }
+        output.Flush();
+        return input.ReadLine()?.Trim().ToLowerInvariant() is "yes" or "y";
     }
 
     // AndroidSession and the headless test runner consume the same environment.

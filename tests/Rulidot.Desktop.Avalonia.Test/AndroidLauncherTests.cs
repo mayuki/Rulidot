@@ -8,11 +8,14 @@ public sealed class AndroidLauncherTests
     public void DefaultLaunchUsesPackagedAndroid17AndTemporaryStorage()
     {
         var launch = AndroidLauncher.Parse([]);
-        var assets = AndroidAssets.Resolve(launch, AppContext.BaseDirectory, _ => null);
+        var assets = AndroidAssets.Resolve(launch, AppContext.BaseDirectory, _ => null, AppContext.BaseDirectory);
         Assert.Equal("37", AndroidTarget.Current.Api);
         Assert.Equal("--live", launch.Mode);
         Assert.Equal(Path.Combine(AppContext.BaseDirectory, "guest"), assets.Guest);
-        Assert.Equal(Path.Combine(assets.Output, "arm64-v8a", "system.img"), assets.SystemImage);
+        Assert.Equal(Path.Combine(AppContext.BaseDirectory, "android", "api37", Api37Images.System.Hash, "system.img"), assets.SystemImage);
+        Assert.NotEqual(Path.GetDirectoryName(assets.SystemImage), assets.Vendor);
+        Assert.Equal(2, assets.RequiredImages(launch).Length);
+        Assert.Equal(assets.SystemDisk, Assert.Single(assets.RequiredImages(AndroidLauncher.Parse(["--binder"]))));
         Assert.Equal(Path.Combine(AppContext.BaseDirectory, "kernel", "android", "unkernel.wasm"), assets.Kernel);
         assets.VerifyGuest(launch);
         var session = launch.SessionEnvironment(assets, null, null);
@@ -22,6 +25,8 @@ public sealed class AndroidLauncherTests
 
     [Theory]
     [InlineData("--api../")]
+    [InlineData("--check --setup")]
+    [InlineData("--accept-sdk-license --check")]
     [InlineData("--virgl --snapshot")]
     [InlineData("--virgl --gpu")]
     [InlineData("--gpu-canvas --virgl")]
@@ -37,7 +42,7 @@ public sealed class AndroidLauncherTests
     public void GraphicsAndNetworkModesAreIndependentOfArgumentOrder()
     {
         var launch = AndroidLauncher.Parse(["--persist", "--virgl", "--gles", "--adb"]);
-        var assets = AndroidAssets.Resolve(launch, AppContext.BaseDirectory, _ => null);
+        var assets = AndroidAssets.Resolve(launch, AppContext.BaseDirectory, _ => null, AppContext.BaseDirectory);
         var session = launch.SessionEnvironment(assets, null, "adbkey.pub");
         Assert.Equal("1", session["VIRGL"]);
         Assert.Equal("1", session["GLES"]);
@@ -58,7 +63,7 @@ public sealed class AndroidLauncherTests
     public void ATestNeverOpensTheInteractiveDisk()
     {
         var app = AndroidLauncher.Parse(["--snapshot", "--gpu-canvas", "--counter"]);
-        var assets = AndroidAssets.Resolve(app, AppContext.BaseDirectory, _ => null);
+        var assets = AndroidAssets.Resolve(app, AppContext.BaseDirectory, _ => null, AppContext.BaseDirectory);
         var normal = app.SessionEnvironment(assets, null, null);
         Assert.Equal(Path.Combine(assets.Output, "userdata", "android17.img"), normal["DATA"]);
         Assert.Equal("1", normal["GPU"]);
@@ -80,10 +85,15 @@ public sealed class AndroidLauncherTests
         {
             var launch = AndroidLauncher.Parse(["--api37", "--live", "--network"]);
             var env = new Dictionary<string, string?> { ["ANDROID_HOME"] = Path.Combine(dir.FullName, "sdk") };
-            AndroidAssets Resolve() => AndroidAssets.Resolve(launch, dir.FullName, name => env.GetValueOrDefault(name));
+            AndroidAssets Resolve() => AndroidAssets.Resolve(launch, dir.FullName, name => env.GetValueOrDefault(name), dir.FullName);
+            Assert.NotNull(Resolve().SystemDisk.Cache);
+            var installed = Directory.CreateDirectory(Path.Combine(env["ANDROID_HOME"]!, "system-images",
+                "android-37.0", "default", "arm64-v8a"));
+            var installedImage = Path.Combine(installed.FullName, "system.img");
+            File.WriteAllText(installedImage, "fixture");
             var sdk = Resolve();
-            Assert.Equal(Path.Combine(env["ANDROID_HOME"]!, "system-images", "android-37.0", "default", "arm64-v8a",
-                "system.img"), sdk.SystemImage);
+            Assert.Equal(installedImage, sdk.SystemImage);
+            Assert.Null(sdk.SystemDisk.Cache);
             string local = Directory.CreateDirectory(Path.Combine(sdk.Output, "arm64-v8a")).FullName;
             var image = Path.Combine(local, "system.img");
             Assert.Throws<FileNotFoundException>(() => AndroidAssets.VerifyFile(image, "bad", "fixture"));

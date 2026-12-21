@@ -14,27 +14,64 @@ no Bash, Zig, JDK, Android build tools or kernel build. Linux needs the usual
 The Android 17 desktop has been tested on Apple silicon. Windows and Linux
 still need end-to-end validation.
 
-Obtain these two archives under their respective terms and extract just the
-listed files. Paths are relative to the checkout. The launcher checks SHA-256
-before booting. It does not download images or accept licenses.
-
-| Archive | File in archive | Destination |
-| --- | --- | --- |
-| [Android SDK default ARM64 revision 6](https://dl.google.com/android/repository/sys-img/android/arm64-v8a-37.0_r06.zip) ([SDK terms](https://developer.android.com/studio/terms)) | `arm64-v8a/system.img` | `artifacts/android/api37/arm64-v8a/system.img` |
-| [Waydroid ARM64 MAINLINE 20261022](https://sourceforge.net/projects/waydroid/files/images/vendor/waydroid_arm64/lineage-20.0-20261022-MAINLINE-waydroid_arm64-vendor.zip/download) | `vendor.img` | `artifacts/android/waydroid/vendor.img` |
-
 From the repository root on Windows, macOS or Linux, run
 
 ```sh
 dotnet run --project src/Rulidroid -c Release
 ```
 
-The launcher also looks for the pinned system image under
-`ANDROID_HOME/system-images/android-37.0/default/arm64-v8a` if the local image
-is absent. To override either directory, set `RULIDOT_ANDROID_IMAGE_DIR` or
-`RULIDOT_ANDROID_WAYDROID_DIR`. Keep the vendor image in a dedicated directory.
-The guest can read the entire directory. Unset any old `RULIDOT_KERNEL` override.
-Apple silicon tries Hypervisor.framework automatically.
+On first launch the terminal lists any missing downloads. Review the
+[Android SDK License Agreement](https://developer.android.com/studio/terms)
+before answering the prompt. Rulidroid fetches the pinned archives from Google
+and Waydroid's SourceForge project, verifies and extracts the two images, then
+starts Android. Allow about 966 MiB of downloads and 3 GiB of free space for
+setup, plus space for any user data and snapshots. Apple silicon tries
+Hypervisor.framework automatically.
+
+### Prepare or check without booting
+
+```sh
+dotnet run --project src/Rulidroid -c Release -- --setup
+dotnet run --project src/Rulidroid -c Release -- --check
+```
+
+* `--setup` prepares just the missing or damaged cache entries and exits.
+  For unattended setup, add `--accept-sdk-license` only if you agree to the
+  SDK terms. This flag applies to the current invocation. Rulidroid does
+  not change Android SDK license files. If only the vendor image is missing,
+  `--setup` downloads it directly.
+* `--check` verifies the kernel, guest and images without downloading,
+  extracting or modifying the image cache. The .NET SDK may still need to
+  restore NuGet packages when building from source.
+* The launcher verifies the size and SHA-256 of each archive and image.
+  Downloads are temporary. Only complete images enter the cache. After an
+  interruption, rerun the command. Completed images are reused.
+* Multiple checkouts share the [Rulidot cache](../Rulidot/DistroImages.cs)
+  under `android/api37/<image-sha256>/`. The default root is
+  `%LOCALAPPDATA%\Rulidot\cache` on Windows and `$XDG_CACHE_HOME/rulidot`
+  or `~/.cache/rulidot` on macOS and Linux. Set `RULIDOT_CACHE_DIR` to an
+  absolute path to choose a different root. User disks stay in the checkout.
+
+### Use existing images or ZIPs
+
+Rulidroid uses images from explicit `RULIDOT_ANDROID_IMAGE_DIR` and
+`RULIDOT_ANDROID_WAYDROID_DIR` overrides first, then the following local files.
+It also checks `ANDROID_HOME/system-images/android-37.0/default/arm64-v8a` for
+the SDK image. A missing explicit override or a mismatched local image stops
+setup. The launcher never overwrites these files.
+
+| Pinned archive | ZIP entry | Optional local image path |
+| --- | --- | --- |
+| [Android SDK default ARM64 revision 6](https://dl.google.com/android/repository/sys-img/android/arm64-v8a-37.0_r06.zip) | `arm64-v8a/system.img` | `artifacts/android/api37/arm64-v8a/system.img` |
+| [Waydroid ARM64 MAINLINE 20261022](https://sourceforge.net/projects/waydroid/files/images/vendor/waydroid_arm64/lineage-20.0-20261022-MAINLINE-waydroid_arm64-vendor.zip/download) ([OTA manifest](https://ota.waydro.id/vendor/waydroid_arm64/MAINLINE.json)) | `vendor.img` | `artifacts/android/waydroid/vendor.img` |
+
+For offline setup, obtain the archives under their applicable terms and place
+`arm64-v8a-37.0_r06.zip` in `artifacts/android/api37/` and
+`lineage-20.0-20261022-MAINLINE-waydroid_arm64-vendor.zip` in
+`artifacts/android/waydroid/`. Run `--setup`. Each ZIP is used only when its
+image is missing from the local directories and the cache needs filling.
+Use a dedicated directory for a manually extracted vendor image since the
+guest can read its entire directory. Unset any old `RULIDOT_KERNEL` override.
 
 ## Run an app
 
@@ -43,13 +80,11 @@ By default the desktop is offline and uses temporary storage. Append options
 after `--` in any order.
 
 ```sh
-dotnet run --project src/Rulidroid -c Release -- --check
 dotnet run --project src/Rulidroid -c Release -- --counter
 dotnet run --project src/Rulidroid -c Release -- --network --gpu --snapshot
 dotnet run --project src/Rulidroid -c Release -- --help
 ```
 
-* `--check` verifies the kernel, guest and images without opening a window.
 * `--counter`, `--gles` and `--https` run individual test APKs. `--https`
   enables networking. Use `--network` for a connected home screen.
 * `--persist` keeps apps and data on `artifacts/android/api37/userdata/android17.img`
@@ -65,7 +100,8 @@ dotnet run --project src/Rulidroid -c Release -- --help
 
 The desktop builds for one release at a time. [AndroidLauncher.cs](AndroidLauncher.cs)
 handles the desktop, test runner and boot probes. [AndroidAssets.cs](AndroidAssets.cs)
-resolves local files and verifies the pinned images, kernel and guest. The shell
+selects the images and verifies the kernel and guest. [AndroidImageCache.cs](AndroidImageCache.cs)
+checks and prepares the [pinned archives](api37/Images.cs). The shell
 wrapper uses the same .NET launcher for Android 17. Use `run.sh --api34 --live`
 for the [Android 14 developer setup](api34/README.md). Its disk and memory
 snapshots are incompatible with Android 17.

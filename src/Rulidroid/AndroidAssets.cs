@@ -1,11 +1,14 @@
 using System.Security.Cryptography;
+using Rulidot;
 
 namespace Rulidroid;
 
 // Resolve only local files. A checkout, its build output and its mutable data
 // directory have different lifetimes. Never mount the checkout as /demo.
-internal sealed record AndroidAssets(string Root, string SystemImage, string Vendor, string Guest, bool CanvasBenchmark)
+internal sealed record AndroidAssets(string Root, AndroidImage SystemDisk, AndroidImage VendorDisk, string Guest, bool CanvasBenchmark)
 {
+    public string SystemImage => SystemDisk.FilePath;
+    public string Vendor => Path.GetDirectoryName(VendorDisk.FilePath)!;
     public string Output => Path.Combine(Root, "artifacts", "android", AndroidTarget.Current.Bundle);
     public string Kernel => Path.Combine(Root, "kernel", "android", "unkernel.wasm");
     private static string ShippedGuest => Path.Combine(AppContext.BaseDirectory, "guest");
@@ -14,7 +17,7 @@ internal sealed record AndroidAssets(string Root, string SystemImage, string Ven
     {
         var root = FindCheckout(AppContext.BaseDirectory) ?? FindCheckout(Environment.CurrentDirectory)
             ?? throw new IOException("Run Rulidroid from its checkout. See src/Rulidroid/README.md.");
-        var paths = Resolve(request, root, Environment.GetEnvironmentVariable);
+        var paths = Resolve(request, root, Environment.GetEnvironmentVariable, DistroImages.DefaultCacheDirectory);
         var kernel = Environment.GetEnvironmentVariable("RULIDOT_KERNEL");
         if (!string.IsNullOrEmpty(kernel) && !Path.GetFullPath(kernel).Equals(paths.Kernel,
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
@@ -30,24 +33,27 @@ internal sealed record AndroidAssets(string Root, string SystemImage, string Ven
         }
     }
 
-    internal static AndroidAssets Resolve(AndroidLauncher request, string root, Func<string, string?> get)
+    internal static AndroidAssets Resolve(AndroidLauncher request, string root, Func<string, string?> get, string cacheRoot)
     {
         var shared = Path.Combine(root, "artifacts", "android");
         var output = Path.Combine(shared, AndroidTarget.Current.Bundle);
-        var sdk = Path.Combine(output, "arm64-v8a");
-        if (!File.Exists(Path.Combine(sdk, "system.img")) && get("ANDROID_HOME") is { Length: > 0 } home)
-            sdk = Path.Combine(home, "system-images", "android-" + Setting("script.image.sh", "sdk_api"), "default", "arm64-v8a");
+        var cache = Path.Combine(cacheRoot, "android", AndroidTarget.Current.Bundle);
+        var sdk = get("ANDROID_HOME") is { Length: > 0 } home
+            ? Path.Combine(home, "system-images", "android-" + Setting("script.image.sh", "sdk_api"), "default", "arm64-v8a")
+            : null;
+        var waydroid = Path.Combine(shared, "waydroid");
+        var system = AndroidImage.Select(Api37Images.System, cache, get("RULIDOT_ANDROID_IMAGE_DIR"),
+            Path.Combine(output, "arm64-v8a"), output, sdk);
+        var vendor = AndroidImage.Select(Api37Images.Vendor, cache, get("RULIDOT_ANDROID_WAYDROID_DIR"),
+            waydroid, waydroid);
         var canvas = get("RULIDOT_ANDROID_BENCHMARK") == "canvas";
         if (canvas && (request.App != "--counter" || request.Persistent))
             throw new ArgumentException("The Canvas benchmark requires --counter and temporary data.");
         // Browser packages and the special benchmark APK are optional developer builds.
         var guest = canvas ? Path.Combine(output, "canvas-demo") :
-            DirectoryOverride("DEMO_DIR", request.Browser ? Path.Combine(output, "demo") : ShippedGuest);
-        return new(root, Path.Combine(DirectoryOverride("IMAGE_DIR", sdk), "system.img"),
-            DirectoryOverride("WAYDROID_DIR", Path.Combine(shared, "waydroid")), guest, canvas);
-
-        string DirectoryOverride(string suffix, string fallback) =>
-            Path.GetFullPath(get("RULIDOT_ANDROID_" + suffix) is { Length: > 0 } value ? value : fallback);
+            get("RULIDOT_ANDROID_DEMO_DIR") is { Length: > 0 } custom ? Path.GetFullPath(custom) :
+            request.Browser ? Path.Combine(output, "demo") : ShippedGuest;
+        return new(root, system, vendor, guest, canvas);
     }
 
     public string CreateCaptureDirectory()
@@ -58,15 +64,14 @@ internal sealed record AndroidAssets(string Root, string SystemImage, string Ven
         return path;
     }
 
-    public void Verify(AndroidLauncher request)
+    public void VerifyBundle(AndroidLauncher request)
     {
         VerifyManifest("kernel.sha256", name => Path.Combine(Path.GetDirectoryName(Kernel)!, name));
-        VerifyFile(SystemImage, Setting("script.image.sh", "system_sha256"), Setting("script.image.sh", "system_archive"));
-        if (request.Live || request.Mode == "--boot")
-            VerifyFile(Path.Combine(Vendor, "vendor.img"), Setting("script.graphics.sh", "vendor_sha256"), "Waydroid ARM64 MAINLINE 20261022");
-
         VerifyGuest(request);
     }
+
+    public AndroidImage[] RequiredImages(AndroidLauncher request) =>
+        request.Live || request.Mode == "--boot" ? [SystemDisk, VendorDisk] : [SystemDisk];
 
     internal void VerifyGuest(AndroidLauncher request)
     {
@@ -121,7 +126,7 @@ internal sealed record AndroidAssets(string Root, string SystemImage, string Ven
         while (reader.ReadLine() is { } line) yield return line;
     }
 
-    private static string Setting(string resource, string key) =>
+    internal static string Setting(string resource, string key) =>
         Lines(resource).Single(line => line.StartsWith(key + "=", StringComparison.Ordinal))[(key.Length + 1)..];
 
     private static void VerifyManifest(string resource, Func<string, string> path)

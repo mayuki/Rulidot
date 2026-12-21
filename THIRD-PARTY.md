@@ -124,8 +124,11 @@ Rulidroid sources and [Android kernel configuration](kernel/android/linux.config
 The native helpers include code from [musl](src/Rulidroid/api37/licenses/musl.txt)
 and [Zig](src/Rulidroid/api37/licenses/zig.txt). The linked files contain their
 copyright and license notices. See [the rebuild instructions](src/Rulidroid/api37/README.md#rebuilding-the-guest).
-The Android SDK and Waydroid images and the optional upstream Chromium and
-WebView APKs are obtained separately under their respective terms.
+The [image setup](src/Rulidroid/README.md#start-from-a-checkout) can download
+the [Android SDK system image](https://developer.android.com/studio/terms) and
+[Waydroid vendor image](https://ota.waydro.id/vendor/waydroid_arm64/MAINLINE.json)
+from their distribution sites. These images and the optional upstream Chromium
+and WebView APKs are obtained separately under their respective terms.
 
 ## Downloaded, not in the repository
 

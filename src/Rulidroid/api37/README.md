@@ -2,8 +2,9 @@
 
 ## Setup
 
-Follow [Start from a checkout](../README.md#start-from-a-checkout) to place the
-two images and run the default desktop with the .NET 10 SDK. The launcher
+Follow [Start from a checkout](../README.md#start-from-a-checkout) to run the default
+desktop with the .NET 10 SDK. First launch prepares the missing images.
+Use `--setup` to prepare them separately or `--check` to verify them offline. The launcher
 verifies the [Android 17 image profile](../images/sdk/api37/image.sh), including
 the system image digest for build 16571990. No API 34 system image is needed.
 On Apple silicon set `RULIDOT_HYPERVISOR=required` to require Hypervisor.framework.
