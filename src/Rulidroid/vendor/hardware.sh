@@ -23,7 +23,7 @@ prepare_device_features() {
 }
 
 device_properties() {
-    if [ -n "$offline" ]; then echo ro.hardware.audio.primary=default; fi
+    if [ -n "$offline" ]; then echo "ro.hardware.audio.primary=${audio_primary:-default}"; fi
     if [ -n "$apps" ]; then
         # The SDK KeyMint HAL waits for this property even when empty.
         grep '^ro[.]vendor[.]build[.]security_patch=' /vendor/build.prop

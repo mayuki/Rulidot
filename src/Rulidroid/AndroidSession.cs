@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Threading.Channels;
 using Rulidot;
+using Rulidot.Audio;
 using Rulidot.Devices;
 using Rulidot.Host;
 using Rulidot.Networking;
@@ -10,7 +11,7 @@ using Rulidot.Networking;
 namespace Rulidroid;
 
 /// <summary>One guest. Networking and persistent storage are opt-in.</summary>
-internal sealed class AndroidSession
+internal sealed class AndroidSession(ISoundSink? soundSink = null)
 {
     public const int Width = 720, Height = 1280;
     private readonly bool _virgl = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_VIRGL") == "1";
@@ -210,6 +211,11 @@ internal sealed class AndroidSession
                 throw new IOException("Use the same --adb setting as the saved session.");
         }
         using var network = NetworkEnabled ? new NetStack(new NetStackOptions { Log = Report }) : null;
+        // A snapshot must see the same devices, even when the host is muted
+        // or an older checkpoint predates the Android playback adapter.
+        bool playback = saved == null ? AndroidTarget.Current.AudioOutput : saved.Devices.Sound != null;
+        await using var speakers = playback && soundSink == null
+            ? HostAudio.OpenOutput(new HostAudioOptions { Log = Report, Trace = Report }) : null;
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions
         {
             MemoryMiB = 3072,
@@ -227,6 +233,7 @@ internal sealed class AndroidSession
             Restore = saved,
             RestoreMounts = saved == null ? [] : mounts,
             EnableShm = true,
+            Sound = playback ? new SoundOptions { Output = soundSink ?? speakers } : null,
             Network = network,
             Log = Report
         });

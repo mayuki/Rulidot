@@ -477,6 +477,11 @@ output by default (decided; `--no-sound` for none), since a desktop's apps are e
 only with `--sound-in`, since a microphone open without the user asking is not acceptable. Their `--control` pipe
 gets `sound`, which prints the card's state and counters for scripted checks.
 
+[Rulidroid](../src/Rulidroid/api37/README.md#speaker-output) connects the Android 17 speaker mix to kwsnd.
+It provides playback only. Set `RULIDOT_AUDIO=none` to keep the guest card silent.
+On macOS, `RULIDOT_AUDIO_OUTPUT_UID` selects a Core Audio device for this process's output queues.
+With no override, AudioQueue follows the system default.
+
 ## Guest user space
 
 - **The base shell** (BusyBox) has OSS: `cat sound.raw > /dev/dsp` plays 8 kHz unsigned 8-bit mono, `dd if=/dev/dsp

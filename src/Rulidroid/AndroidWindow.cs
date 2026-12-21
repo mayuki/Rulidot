@@ -7,6 +7,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Rulidot.Devices;
 
 namespace Rulidroid;
 
@@ -26,7 +27,7 @@ internal sealed class AndroidWindow : Window
         IsIndeterminate = true, Foreground = Accent, Height = 3, MaxWidth = 180
     };
     private readonly Grid _navigation = new() { ColumnDefinitions = new("*,*,*"), IsEnabled = false };
-    private readonly AndroidSession _session = new();
+    private readonly AndroidSession _session;
     private readonly AndroidKeyboard _keyboard;
     private readonly CancellationTokenSource _stop = new();
     private IPointer? _pointer;
@@ -54,8 +55,9 @@ internal sealed class AndroidWindow : Window
     internal Exception? Failure { get; private set; }
     internal event Action<string>? Log;
 
-    public AndroidWindow()
+    public AndroidWindow(ISoundSink? output = null)
     {
+        _session = new AndroidSession(output);
         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime &&
             Environment.GetEnvironmentVariable("RULIDOT_ANDROID_BENCHMARK") == "1" &&
             Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1")

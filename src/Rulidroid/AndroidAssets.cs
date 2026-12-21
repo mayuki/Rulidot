@@ -140,6 +140,7 @@ internal sealed record AndroidAssets(string Root, AndroidImage SystemDisk, Andro
             foreach (var file in new[] { "properties", "zygote", "apex.dex", "installd-storage.so", "kernel-config.so",
                 "config.gz", "gralloc.so", "offline.so", "bootlog", "keyboard.apk" }) Required(file);
             if (request.Adb) Required("adb-init");
+            if (request.Live && AndroidTarget.Current.AudioOutput) Required("audio-primary.so");
             if (request.Network) { Required("ethernet.dex"); Required("dnsproxy"); Required("ipv4.so"); }
             bool adbTest = request.Test && request.Adb && request.App == null;
             if (AndroidTarget.Current.SoftwareCodecs)

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Avalonia;
@@ -10,6 +11,7 @@ using Avalonia.Input.TextInput;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
+using Rulidot.Devices;
 using Rulidroid;
 
 namespace Rulidot.Desktop.Avalonia.Test;
@@ -126,6 +128,35 @@ public class AndroidLiveTests
             await RunSession(dir, persistent, snapshot, first);
     }
 
+    // Check PCM at the host sound card, independently of MediaPlayer's
+    // completion callback. Leave the physical speakers silent during tests.
+    private sealed class SpeakerProbe : ISoundSink
+    {
+        private int _period, _cycles;
+        private bool _negative;
+        public TaskCompletionSource Tone { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int Write(ReadOnlySpan<byte> pcm, SoundFormat format)
+        {
+            if (Tone.Task.IsCompleted || format != new SoundFormat(48000, 2, SoundSampleFormat.S16LE)) return 0;
+            // Expect 96 frames per cycle of the APK's 500 Hz tone on both
+            // channels. Ignore dither near zero and tolerate the attack/release.
+            for (; pcm.Length >= 4; pcm = pcm[4..])
+            {
+                int left = BinaryPrimitives.ReadInt16LittleEndian(pcm);
+                int right = BinaryPrimitives.ReadInt16LittleEndian(pcm[2..]);
+                _period++;
+                if (left < -16 && right < -16) _negative = true;
+                if (!_negative || left <= 16 || right <= 16) continue;
+                _negative = false;
+                _cycles = _period is >= 94 and <= 98 ? _cycles + 1 : 0;
+                _period = 0;
+                if (_cycles >= 40) Tone.TrySetResult();
+            }
+            return 0;
+        }
+    }
+
     private static async Task<ConcurrentQueue<string>> RunSession(string dir, bool persistent, bool snapshot,
         ConcurrentQueue<string>? previous = null)
     {
@@ -139,7 +170,8 @@ public class AndroidLiveTests
             timeout.CancelAfter(TimeSpan.FromMinutes(10));
             var clock = Stopwatch.StartNew();
             var target = AndroidTarget.Current;
-            var window = new AndroidWindow();
+            var speaker = new SpeakerProbe();
+            var window = new AndroidWindow(speaker);
             Assert.StartsWith($"Rulidroid · {target.Name}", window.Title);
             window.Log += line =>
             {
@@ -360,6 +392,11 @@ public class AndroidLiveTests
                                 Assert.Contains("Success", await Device("install", "-r", Path.Combine(demo, target.Bundle, "media.apk")));
                             var result = await Device("shell", "am", "instrument", "-w", "org.rulidot.media/.MediaTest");
                             Assert.True(result.Contains("media=WAV G711 VP8 MediaPlayer") && result.Contains("INSTRUMENTATION_CODE: -1"), result);
+                            if (target.AudioOutput)
+                            {
+                                await speaker.Tone.Task.WaitAsync(TimeSpan.FromSeconds(3), timeout.Token);
+                                Console.WriteLine("Host received the 500 Hz test tone in 48 kHz stereo");
+                            }
                             Console.WriteLine($"Media verified WAV, MediaPlayer, G.711 and VP8 at {clock.Elapsed.TotalSeconds:F3}s");
                         }
                         if (target.EmulatedStorage)

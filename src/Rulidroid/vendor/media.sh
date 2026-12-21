@@ -1,7 +1,10 @@
 prepare_media() {
-    # Select the image's legacy audio HAL and default primary driver.
+    # Select the image's legacy audio HAL and primary driver.
     # The ranchu implementation normally expects the emulator transport.
     cp /run/android/hw/android.hardware.audio.legacy@7.1-impl.ranchu.so /run/android/hw/android.hardware.audio@7.1-impl.ranchu.so
+    if [ "${audio_primary:-}" = rulidroid ]; then
+        cp "$bundle/audio-primary.so" /run/android/hw/audio.primary.rulidroid.so
+    fi
 
     if [ -n "$webview${codec_manifest:-}" ]; then configure_codec_manifests; fi
 }

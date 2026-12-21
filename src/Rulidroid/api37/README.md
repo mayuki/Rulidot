@@ -165,9 +165,8 @@ at `/data/local/adb-storage`. Copy files you want to share to `/sdcard/Download`
 
 The Android 17 desktop starts `media.extractor`, `media.player` and the SDK's
 software Codec2 service even with `--no-webview`. Apps can use
-`MediaExtractor`, `MediaMetadataRetriever`, `MediaCodec` and `MediaPlayer` offline. The codecs
-run on the guest CPU. Host speaker output and hardware decoding are outside
-this path.
+`MediaExtractor`, `MediaMetadataRetriever`, `MediaCodec` and `MediaPlayer` offline.
+The codecs run on the guest CPU.
 
 The [platform script](../framework/api37/platform.sh) mounts the image's
 `com.android.media.swcodec` APEX and uses its linker configuration. The
@@ -176,6 +175,23 @@ The bundled kernel has no system DMA heap. The [buffer adapter](../framework/api
 exports fixed-size memfd storage through the guest's `/dev/udmabuf` for
 ordinary Codec2 linear buffers. It depends on the pinned arm64 allocator ABI
 and the kernel's 4 KiB pages. Review both when updating the image or kernel.
+
+### Speaker output
+
+The [primary audio adapter](../framework/api37/audio-primary.c) sends Android's
+48 kHz stereo PCM mix to the bundled kernel's `/dev/dsp`. [Rulidot.Audio](../../../docs/sound.md)
+plays it through the host's default output. The VM has no microphone input.
+Use `RULIDOT_AUDIO=none` for silent playback. A snapshot saved before audio
+support keeps its original devices. Cold boot once with `--persist` to use
+audio with that disk. This discards the suspended session.
+
+On macOS, if a virtual output device stalls, select a Core Audio output
+UID for this process. For example, on a Mac with built-in speakers, run
+the following without changing the system default or volume.
+
+```sh
+RULIDOT_AUDIO_OUTPUT_UID=BuiltInSpeakerDevice dotnet run --project src/Rulidroid -c Release
+```
 
 ## Host composition and resume
 
@@ -274,6 +290,8 @@ The same test runs a [media test APK](../apps/media/MediaTest.java). It reads
 the first PCM sample and duration from a WAV file, waits for
 `MediaPlayer` to complete playback, verifies every decoded G.711 μ-law
 sample and checks the dimensions and color of a decoded VP8 frame.
+The headless test checks the 500 Hz tone on both channels at the host
+sound card without playing it through physical speakers.
 It repeats these checks on the installed APK after a cold boot or resume.
 
 The Chromium test checks that Android starts a native isolated renderer service.

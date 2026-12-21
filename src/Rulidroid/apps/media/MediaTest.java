@@ -40,13 +40,15 @@ public final class MediaTest extends Instrumentation {
     }
 
     private void checkWave() throws Exception {
-        // 100 ms of 8 kHz mono PCM, 16 bits per sample.
+        // 100 ms of 8 kHz mono PCM. The host checks for the 500 Hz tone
+        // after Android's mixing, volume adjustment and resampling.
         File file = new File(getTargetContext().getCacheDir(), "test.wav");
         ByteBuffer wav = ByteBuffer.allocate(44 + 1600).order(ByteOrder.LITTLE_ENDIAN);
         wav.put("RIFF".getBytes("US-ASCII")).putInt(wav.capacity() - 8);
         wav.put("WAVEfmt ".getBytes("US-ASCII")).putInt(16).putShort((short)1).putShort((short)1);
         wav.putInt(8000).putInt(16000).putShort((short)2).putShort((short)16);
         wav.put("data".getBytes("US-ASCII")).putInt(1600).putShort((short)1234);
+        for (int i = 1; i < 800; i++) wav.putShort((short)(6000 * Math.sin(i * Math.PI / 8)));
         try (FileOutputStream stream = new FileOutputStream(file)) {
             stream.write(wav.array());
         }

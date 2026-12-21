@@ -130,6 +130,14 @@ if [[ $target == api37 ]]; then
         fi
     fi
     build_library framework/api37/kernel-config
+    # bionic exports dlopen and dlsym from libdl. Only the SONAME is
+    # needed here. The guest loader uses Android's own library.
+    zig cc -target aarch64-linux-musl -nostdlib -shared -s -Wl,-soname,libdl.so \
+        -x c /dev/null -o "$out/libdl.so"
+    zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector \
+        -c framework/api37/audio-primary.c -o "$out/audio-primary.o"
+    zig cc -target aarch64-linux-musl -shared -s -lc -Wl,--hash-style=both,--no-as-needed \
+        "$out/audio-primary.o" "$out/libdl.so" -o "$bundle/audio-primary.so"
     # Use libc++ v1 headers for the SDK's std::string ABI. Link to bionic at runtime.
     zig c++ -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector -fno-exceptions -fno-rtti \
         -c framework/api37/codec-buffers.cpp -o "$out/codec-buffers.o"
@@ -182,7 +190,7 @@ copy_scripts
 if [[ $target == api37 && $network == --prebuilt ]]; then
     dest=api37/prebuilt
     mkdir -p "$dest"
-    files=(adb-init apex.dex binder-context bootlog browser-angle.so canvas.so
+    files=(adb-init apex.dex audio-primary.so binder-context bootlog browser-angle.so canvas.so
            chromium-memfd.so codec-buffers.so config.gz counter.apk dnsproxy ethernet.dex gles.apk
            gralloc.so https.apk installd-storage.so ipv4.so kernel-config.so
            keyboard.apk layers.so media.apk offline.so properties storage.apk webview.apk zygote)

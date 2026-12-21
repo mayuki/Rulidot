@@ -54,6 +54,9 @@ start_apex_hals() {
 
 prepare_platform() {
     if [ "$trace" = --live ]; then
+        if [ "${android_audio_output:-}" = 1 ] && [ -c /dev/dsp ]; then
+            audio_primary=rulidroid
+        fi
         # The SDK's secondary display provider spins on an absent emulator
         # pipe and floods logcat. Rulidroid uses Android's primary display.
         mkdir /run/android/no-multidisplay

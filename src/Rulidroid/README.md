@@ -140,7 +140,9 @@ dotnet run --project src/Rulidroid -c Release -- --help
 * `--gpu` enables host layer composition. See the [Android 17 guide](api37/README.md)
   for `--gpu-canvas`, optional `--virgl`, Chromium, WebView and test commands.
 * Apps can read [media metadata and decode audio and video](api37/README.md#media-apis)
-  with the SDK's software codecs. No extra setup or browser download is required.
+  with the SDK's software codecs. Android plays through the host's default
+  audio output. Set `RULIDOT_AUDIO=none` to mute the emulator. No microphone
+  is connected.
 
 ## Changing the Android target
 

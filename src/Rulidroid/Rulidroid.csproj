@@ -10,7 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- The Android kernel already contains its own CPU with TBI support. -->
-    <ProjectReference Include="../Rulidot/Rulidot.csproj;../Rulidot.Host/Rulidot.Host.csproj"
+    <ProjectReference Include="../Rulidot/Rulidot.csproj;../Rulidot.Host/Rulidot.Host.csproj;../Rulidot.Audio/Rulidot.Audio.csproj"
                       AdditionalProperties="RulidotExternalKernel=true;RulidotKernelCpuBeside=false" />
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Desktop" />
