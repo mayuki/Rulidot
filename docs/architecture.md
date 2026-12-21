@@ -424,7 +424,6 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_snapshot_point` | A snapshot's consistent point: the host copies the memory there (see Snapshots) |
 | `wasm_driver_block_*` | kwblk: `BlockHost` (below) |
 | `wasm_driver_vsock_*` | kwvsock: `VsockDevice` (below) |
-| `wasm_driver_net_*` | rulidot-net: `NetDevice` (below) |
 | `wasm_driver_shm_*` | kwshm: `ShmDevice` (below; offered with `EnableShm`) |
 | `wasm_driver_virtio_*` | kwvirtio: `VirtioHost` (below; its one device is the graphics card of `Gpu`) |
 | `wasm_driver_sound_*` | kwsnd, with `Sound`: `SoundDevice` ([sound.md](sound.md)); without it the probe answers `-ENODEV` |
@@ -614,7 +613,9 @@ sync. The design, the protocol and what was verified: [host-commands.md](host-co
 ### Network (rulidot-net)
 
 [The linked C# driver](../kernel/modules/Net/RulidotNetDriver.cs) exchanges Ethernet frames with an
-`INetworkDevice` through `NetDevice`. An empty queue becoming nonempty raises IRQ 2 on CPU 0.
+`INetworkDevice` through [direct host delegates](kernel-modules.md#prototype-for-direct-host-services)
+to the machine's `NetDevice`. Each boot or restore connects them on CPU 0.
+An empty queue becoming nonempty raises IRQ 2 on CPU 0.
 A NAPI poll detaches up to 64 frames under one lock within the remaining budget. The driver
 allocates skbs and replaces the frame lengths with destination addresses. The host copies directly
 to these addresses outside the lock. Drops consume budget. The driver checks for new arrivals

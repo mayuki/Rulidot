@@ -37,12 +37,13 @@ See [the module API](../docs/kernel-modules.md) for device configuration and rep
 
 [RulidotNetDriver](modules/Net/RulidotNetDriver.cs) owns device setup, interrupts, NAPI polling and TX.
 [Linux](modules/Net/Linux.cs) binds calls to the current CPU's Linux instance.
+[NetHost](modules/Net/NetHost.cs) binds the machine's network operations on CPU 0.
 Both drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build 05c43213dcc8
+## Provenance of build 18eacb74880f
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` with the network driver changes
-on top of `d56f58e239e9`. The Linux link used the generated CPU archives for UP and SMP.
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` with the direct host service prototype
+on top of `cc0553d9d7ce`. The Linux link used the generated CPU archives for UP and SMP.
 The module linker added CPU, input and network control exports to each lowered kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
 from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers as
@@ -130,8 +131,9 @@ The host wire protocol and IRQ number stay unchanged. The standard driver uses
 
 `0014` replaces the upstream Linux patch for `kwnet.c` by Pooya Parsa.
 The Wasm defconfig selects `CONFIG_RULIDOT_NET` and builds `drivers/net/rulidot_net.c`.
-Linux keeps the netdev, NAPI and skb structures. The linked driver calls the host
-through the network imports for batch RX and scatter/gather TX. IRQ 2 is unchanged.
+Linux keeps the netdev, NAPI and skb structures and supplies the scatter/gather
+array address to the linked driver. The driver calls the host through typed
+delegates for batch RX and scatter/gather TX. IRQ 2 is unchanged.
 
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next

@@ -27,6 +27,23 @@ internal sealed partial class NetDevice
         _raiseIrq = raiseIrq;
     }
 
+    private const string Module = "rulidot_net";
+
+    // Only CPU 0 consumes the RX queue. Secondary CPUs queue TX work for it in Linux.
+    internal void RegisterServices(KernelHostServices services) =>
+        services.Register(Module, cpu: 0, Resolve);
+
+    private Delegate Resolve(string name) => name switch
+    {
+        nameof(Init) => new Func<long, long>(Init),
+        nameof(RxLength) => new Func<long>(RxLength),
+        nameof(BeginBatch) => new Func<long, long, long>(BeginBatch),
+        nameof(FillBatch) => new Func<long, long, long>(FillBatch),
+        nameof(Send) => new Func<long, long, long>(Send),
+        nameof(SendVector) => new Func<long, long, long, long>(SendVector),
+        _ => throw new MissingMethodException($"Unknown {Module} host service: {name}"),
+    };
+
     public long FramesFromGuest, FramesToGuest;
 
     /// <summary>Queues a frame for the guest. Callable from any thread.</summary>
@@ -54,7 +71,7 @@ internal sealed partial class NetDevice
         }
     }
 
-    /// <summary>wasm_driver_net_init(mac): writes the MAC; -1 without a network.</summary>
+    /// <summary>Writes the MAC and attaches the device. Returns -1 without a network.</summary>
     public long Init(long mac)
     {
         if (_device is null) return -1;
@@ -85,20 +102,5 @@ internal sealed partial class NetDevice
     public long RxLength()
     {
         lock (_lock) return _rx.TryPeek(out var f) ? f.Length : 0;
-    }
-
-    public long Receive(long buffer, long max)
-    {
-        byte[]? frame;
-        lock (_lock)
-        {
-            if (!_rx.TryDequeue(out frame)) return 0;
-        }
-        if (buffer != 0)
-        {
-            _memory().Write((ulong)buffer, frame.AsSpan(0, (int)Math.Min(frame.Length, max)));
-            Interlocked.Increment(ref FramesToGuest);
-        }
-        return frame.Length;
     }
 }

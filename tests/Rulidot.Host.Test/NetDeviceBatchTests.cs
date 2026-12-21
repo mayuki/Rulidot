@@ -16,6 +16,34 @@ public class NetDeviceBatchTests
     }
 
     [Fact]
+    public void TheDriverGetsOnlyItsMachinesNetworkOperations()
+    {
+        using var first = LinearMemory.Allocate(1);
+        using var second = LinearMemory.Allocate(1);
+        using var a = new Wire();
+        using var b = new Wire();
+        var left = new KernelHostServices();
+        var right = new KernelHostServices();
+        new NetDevice(a, () => first, _ => { }).RegisterServices(left);
+        new NetDevice(b, () => second, _ => { }).RegisterServices(right);
+        Assert.Null(left.For("rulidot_net", 1));
+        Assert.Null(left.For("rulidot_input", 0));
+        var resolveLeft = left.For("rulidot_net", 0);
+        var resolveRight = right.For("rulidot_net", 0);
+        Assert.NotNull(resolveLeft);
+        Assert.NotNull(resolveRight);
+        Assert.Throws<MissingMethodException>(() => resolveLeft(nameof(NetDevice.Close)));
+        var sendLeft = Assert.IsType<Func<long, long, long>>(resolveLeft("Send"));
+        var sendRight = Assert.IsType<Func<long, long, long>>(resolveRight("Send"));
+        first.Write(64, [1, 2, 3]);
+        second.Write(64, [4, 5, 6]);
+        sendRight(64, 3);
+        sendLeft(64, 3);
+        Assert.Equal(new byte[] { 1, 2, 3 }, Assert.Single(a.Sent));
+        Assert.Equal(new byte[] { 4, 5, 6 }, Assert.Single(b.Sent));
+    }
+
+    [Fact]
     public void BatchHonorsBudgetAndDropsWithoutReorderingNewArrivals()
     {
         using var memory = LinearMemory.Allocate(1);

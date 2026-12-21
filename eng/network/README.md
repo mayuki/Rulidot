@@ -1,7 +1,9 @@
 # Ethernet driver comparison
 
-Compare the current standard kernel and host against the previous standard build
-(`d56f58e`) with the same benchmark. The guest connects to a test address.
+For the direct host service prototype and its comparison with `cc0553d`,
+see [Direct host services](host-services.md). The earlier comparison below
+uses the kernel and host at `cc0553d` against `d56f58e` with the same benchmark.
+The guest connects to a test address.
 The backend maps that connection to a TCP listener on 127.0.0.1. The stream goes
 through guest TCP, the Ethernet driver, NetStack and SocketNetworkBackend.
 No external server or distro image is needed.

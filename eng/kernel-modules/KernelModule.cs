@@ -18,7 +18,7 @@ internal sealed record KernelModule(string Name, Type Provider)
     public IReadOnlyDictionary<string, FuncType> Signatures { get; } =
         Provider.GetMethod("Open", BindingFlags.Public | BindingFlags.Static, Type.EmptyTypes)!.ReturnType
             .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
-            .Where(m => !m.IsSpecialName && m.Name is not ("Attach" or "BindExports")).ToDictionary(m => m.Name, Signature);
+            .Where(m => !m.IsSpecialName && m.Name is not ("Attach" or "BindExports" or "BindHostServices")).ToDictionary(m => m.Name, Signature);
 
     private static FuncType Signature(MethodInfo method)
     {

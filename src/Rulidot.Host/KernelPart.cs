@@ -7,9 +7,9 @@ namespace Rulidot.Host;
 
 /// <summary>
 /// A part of a kernel that is not in the kernel's module and not the host's either: the kernel's side brings it,
-/// and it answers one of the kernel's import modules. The host knows nothing of what such a part does, and no
-/// name of one: it finds a part by what the kernel's files say, and speaks with it through the kernel, by exports
-/// of the kernel that go with the import module. The standard kernel has a CPU, an input driver and a network driver.
+/// and it answers one of the kernel's import modules. The host discovers parts from the kernel's files.
+/// The import module identifies the control exports and the optional host services available to the part.
+/// The standard kernel has a CPU, an input driver and a network driver.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -20,7 +20,9 @@ namespace Rulidot.Host;
 /// kernel's imports to it and tells it where the instance's memory is, as it does with any imports of a kernel
 /// compiled when it starts (<c>static object Open()</c>, which gives <c>IReadOnlyDictionary&lt;string,
 /// Delegate&gt; Imports</c> and <c>void Attach(nint memory, ulong size)</c>). An instance can also provide
-/// <c>void BindExports(Func&lt;string, Delegate&gt; exports)</c> to call back into its Linux instance.
+/// <c>void BindExports(Func&lt;string, Delegate&gt; exports)</c> to call back into its Linux instance and
+/// <c>void BindHostServices(Func&lt;string, Delegate&gt; resolve)</c> to bind the host operations
+/// offered to this module on this CPU. Resolvers are scoped to a machine and never stored in a snapshot.
 /// </para>
 /// <para>
 /// What the host must know of a part before it loads a kernel it asks the part's type, by name: the static
@@ -142,7 +144,7 @@ internal sealed class KernelPart
     /// </summary>
     /// <param name="options">What the machine was asked for, by names that a part knows or leaves alone.</param>
     /// <exception cref="ArgumentException">The part has no such value of an option; the message is the part's.</exception>
-    public unsafe void Start(WasmInstance instance, IReadOnlyDictionary<string, string> options)
+    public unsafe void Start(WasmInstance instance, IReadOnlyDictionary<string, string> options, Func<string, Delegate>? services)
     {
         // A saved kernel can open a provider in either state mode. Older static-method
         // bindings find the memory in the kernel's own fields and have no object to attach.
@@ -152,6 +154,8 @@ internal sealed class KernelPart
         // fresh delegates here too, before resuming at kw_resume instead of its initcalls.
         if (told?.GetType().GetMethod("BindExports", [typeof(Func<string, Delegate>)]) is { } bind)
             bind.Invoke(told, [new Func<string, Delegate>(instance.GetFunction<Delegate>)]);
+        if (services is not null && told?.GetType().GetMethod("BindHostServices", [typeof(Func<string, Delegate>)]) is { } connect)
+            connect.Invoke(told, [services]);
         foreach (string export in (string[])["words", "option", "text", "close"])
         {
             if (!instance.HasExport($"{Module}_{export}"))

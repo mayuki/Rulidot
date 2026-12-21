@@ -15,12 +15,6 @@ internal readonly struct Exports(Func<string, Delegate>? resolve, Action<string,
 // Cached delegates to this CPU's Linux exports. No name lookup in packet loops.
 internal sealed class Linux(Exports exports)
 {
-    internal readonly Func<long, long> Probe = exports.Get<Func<long, long>>("probe");
-    internal readonly Func<long> Pending = exports.Get<Func<long>>("pending");
-    internal readonly Func<long, long, long> Batch = exports.Get<Func<long, long, long>>("batch");
-    internal readonly Func<long, long, long> Fill = exports.Get<Func<long, long, long>>("fill");
-    internal readonly Func<long, long, long> Send = exports.Get<Func<long, long, long>>("send");
-    internal readonly Func<long, long, long, long> Sendv = exports.Get<Func<long, long, long, long>>("sendv");
     internal readonly Func<long> Alloc = exports.Get<Func<long>>("alloc");
     internal readonly Func<long, int, int> Buffer = exports.Get<Func<long, int, int>>("buffer");
     internal readonly Action<long> Release = exports.Get<Action<long>>("release");

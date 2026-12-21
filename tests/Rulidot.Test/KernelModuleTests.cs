@@ -47,9 +47,11 @@ public class KernelModuleTests
             Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_input" && f.Name == call);
         foreach (string call in new[] { "Init", "Up", "Down", "Interrupt", "Poll", "Transmit", "Drain" })
             Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_net" && f.Name == call);
-        foreach (string call in new[] { "batch", "fill", "sendv" })
-            Assert.Contains(kernel.FunctionImports, f => f.Name == "wasm_driver_net_" + call);
-        Assert.DoesNotContain(kernel.FunctionImports, f => f.Name == "wasm_driver_net_recv");
+        Assert.DoesNotContain(kernel.FunctionImports, f => f.Name.StartsWith("wasm_driver_net_", StringComparison.Ordinal));
+        foreach (string relay in new[] { "probe", "pending", "batch", "fill", "send", "sendv" })
+            Assert.DoesNotContain(kernel.Exports, e => e.Name == "rulidot_net_" + relay);
+        foreach (string operation in new[] { "allocate_skb", "gro", "head", "fragment" })
+            Assert.Contains(kernel.Exports, e => e.Name == "rulidot_net_" + operation);
         var initrd = KernelHost.GetBundledBoot(kernel).Initrd;
         Assert.NotNull(initrd);
         foreach (string name in new[] { "Rulidot keyboard", "Rulidot mouse", "Rulidot tablet" })

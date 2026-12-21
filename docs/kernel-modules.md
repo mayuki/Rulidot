@@ -51,7 +51,50 @@ registration, interface lifecycle, NAPI, packet ordering and delivery.
 access to Linux structures, macros and callbacks. Driver state lives in
 Linux memory and survives snapshot restore. The host reattaches the network
 device, with fresh connections. See [the packet path](architecture.md#network-rulidot-net)
-and [the comparison with the previous driver](../eng/network/README.md).
+and [the loopback measurements](../eng/network/README.md).
+
+### Prototype for direct host services
+
+Linux calls `rulidot_net.Poll`, `Transmit` and `Drain` as before. The driver has
+two sets of delegates, each bound to one running instance.
+
+| Binding | Target | Examples |
+|---|---|---|
+| `BindExports` | This CPU's Linux instance | Allocate an skb, submit it to GRO, map a fragment |
+| `BindHostServices` | This machine's network device on CPU 0 | Read the MAC, detach an RX batch, send a frame |
+
+Each machine has its own [KernelHostServices](../src/Rulidot.Host/KernelHostServices.cs).
+During construction, [NetDevice](../src/Rulidot.Host/Networking/NetDevice.cs)
+registers its resolver for `rulidot_net` on CPU 0. Other devices can register
+their own module and CPU pairs. Duplicate registrations fail at construction.
+[KernelHost.StartParts](../src/Rulidot.Host/KernelHost.cs) looks up the exact
+pair for each part. For a match, [KernelPart.Start](../src/Rulidot.Host/KernelPart.cs)
+invokes the optional `BindHostServices(Func<string, Delegate> resolve)` after
+memory attachment. The network resolver exposes only six operations.
+[NetHost](../kernel/modules/Net/NetHost.cs) checks
+their delegate types at binding time and keeps the typed delegates. The
+packet path does no reflection or name lookup. Standard `Func` types work
+across the saved kernel's load context and the standalone provider without
+adding a reference from either driver to the host assembly.
+
+Each start and restore creates fresh bindings, including when the compiled
+kernel is reused. `Close` releases them. Linux passes the vector address
+along with each TX or drain callback, so C# needs no private Linux layout.
+Secondary CPUs have Linux bindings and can enqueue skbs. Only CPU 0 can
+consume batches or send packets through the host.
+
+To try another device, have the device call
+`services.Register(module, cpu, resolve)` for each CPU it serves and cache
+matching delegates in its provider. A new host operation
+requires no Linux change when the driver already has its arguments.
+The names and types still form a contract between host and provider.
+The prototype checks it at startup. Registration is internal to the host.
+The CPU engine keeps its dedicated path.
+
+Use the host, driver and kernel from the same build. The host provides
+Ethernet services exclusively through the per-machine registry.
+
+See [the comparison with the Wasm relay](../eng/network/host-services.md).
 
 ## Use virtual input
 

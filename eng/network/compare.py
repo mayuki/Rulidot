@@ -55,13 +55,17 @@ def summary(files):
             for row in rows:
                 if row['cpu'] == cpu and row['operation'] == op:
                     pair = pairs.setdefault(row['pair'], {'original': [], 'current': []})
-                    pair[row['build']].append(float(row[field]))
+                    pair[row['build']].append(row)
             if not pairs:
                 continue
             if len(pairs) < 2 or any(not p['original'] or len(p['original']) != len(p['current'])
                                      for p in pairs.values()):
                 raise ValueError(f'need at least two complete pairs for {cpu} CPU(s), {op}')
-            before, after = zip(*[(median(p['original']), median(p['current'])) for p in pairs.values()])
+            def per_boot(column):
+                return [[median(float(r[column]) for r in p[build]) for p in pairs.values()]
+                        for build in ('original', 'current')]
+
+            before, after = per_boot(field)
             changes = [100 * (b / a - 1) for a, b in zip(before, after)]
             wins = sum(d < 0 if op == 'boot' else d > 0 for d in changes)
             q1, mid, q3 = quantiles(changes, method='inclusive')
@@ -71,6 +75,11 @@ def summary(files):
             if op == 'boot':
                 p90 = [quantiles(times, n=10, method='inclusive')[-1] for times in (before, after)]
                 print(f'    p90  (ms)  {p90[0]:12.2f} {p90[1]:11.2f}')
+            else:
+                times = [median(values) for values in per_boot('cpu_ms')]
+                sizes = [median(values) / 1048576 for values in per_boot('allocated')]
+                print(f'    CPU  (ms)  {times[0]:12.2f} {times[1]:11.2f}')
+                print(f'    alloc (MiB){sizes[0]:12.2f} {sizes[1]:11.2f}')
 
 
 parser = argparse.ArgumentParser(description=__doc__)

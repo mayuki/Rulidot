@@ -6,7 +6,7 @@ namespace Rulidot.Kernel.Modules.Test;
 public class RulidotNetDriverTests
 {
     // Unexpected kernel operations fail the test, even when a callback has no result.
-    private static RulidotNetDriver Bind(Dictionary<string, Delegate> callbacks)
+    private static RulidotNetDriver Bind(Dictionary<string, Delegate> callbacks, bool primary = true)
     {
         const string prefix = NetProvider.ImportModule + "_";
         NetProvider.CheckExports((symbol, type) =>
@@ -20,13 +20,52 @@ public class RulidotNetDriverTests
         });
         var driver = NetProvider.Open();
         driver.BindExports(name => callbacks[name[prefix.Length..]]);
+        if (primary) driver.BindHostServices(name => callbacks.TryGetValue(name, out var service) ? service : Unexpected(name));
         return driver;
+    }
+
+    private static Delegate Unexpected(string name) => name switch
+    {
+        "Init" => new Func<long, long>(_ => throw new InvalidOperationException(name)),
+        "RxLength" => new Func<long>(() => throw new InvalidOperationException(name)),
+        "BeginBatch" or "FillBatch" or "Send" => new Func<long, long, long>((_, _) => throw new InvalidOperationException(name)),
+        "SendVector" => new Func<long, long, long, long>((_, _, _) => throw new InvalidOperationException(name)),
+        _ => throw new MissingMethodException(name),
+    };
+
+    [Fact]
+    public void WrongHostSignatureFailsWhenBinding()
+    {
+        var driver = NetProvider.Open();
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            driver.BindHostServices(name => name == "Send" ? new Action(() => { }) : Unexpected(name)));
+        Assert.Contains("rulidot_net.Send", error.Message);
+    }
+
+    [Fact]
+    public void ServicesAreBoundOncePerInstanceAndReleasedAtClose()
+    {
+        var first = NetProvider.Open();
+        var second = NetProvider.Open();
+        int lookups = 0;
+        first.BindHostServices(name =>
+        {
+            lookups++;
+            return name == "Init" ? new Func<long, long>(_ => -1) : Unexpected(name);
+        });
+        Assert.Equal(6, lookups);
+        Assert.Throws<InvalidOperationException>(() => second.Init(0, 1500));
+        Assert.Equal(-19, first.Init(0, 1500));
+        Assert.Equal(-19, first.Init(0, 1500));
+        Assert.Equal(6, lookups);
+        first.Close();
+        Assert.Throws<InvalidOperationException>(() => first.Init(0, 1500));
     }
 
     [Fact]
     public void NoHostNetworkDoesNotAllocateAnEthernetDevice()
     {
-        var driver = Bind(new() { ["probe"] = new Func<long, long>(_ => -1) });
+        var driver = Bind(new() { ["Init"] = new Func<long, long>(_ => -1) });
         Assert.Equal(-19, driver.Init(128, 1500));
     }
 
@@ -39,7 +78,7 @@ public class RulidotNetDriverTests
         var released = new List<string>();
         var driver = Bind(new()
         {
-            ["probe"] = new Func<long, long>(_ => 0),
+            ["Init"] = new Func<long, long>(_ => 0),
             ["alloc"] = new Func<long>(() => 1),
             ["buffer"] = new Func<long, int, int>((_, size) => size == 65549 ? 0 : -1),
             ["configure"] = new Action<long, long, int, int>((_, mac, mtu, max) =>
@@ -68,7 +107,7 @@ public class RulidotNetDriverTests
         int calls = 0, schedules = 0;
         var driver = Bind(new()
         {
-            ["batch"] = new Func<long, long, long>((address, limit) =>
+            ["BeginBatch"] = new Func<long, long, long>((address, limit) =>
             {
                 if (calls++ != 0) return 0;
                 Assert.Equal(4, limit);
@@ -76,7 +115,7 @@ public class RulidotNetDriverTests
                 return 4;
             }),
             ["allocate_skb"] = new Func<long, int, int, long>((_, i, _) => i == 1 ? 1234 : 0),
-            ["fill"] = new Func<long, long, long>((_, n) =>
+            ["FillBatch"] = new Func<long, long, long>((_, n) =>
             {
                 Assert.Equal(4, n);
                 Assert.Equal([0L, 1234, 0, 0], slots[..4]);
@@ -86,7 +125,7 @@ public class RulidotNetDriverTests
             ["rx_stats"] = new Action<long, int, int, int>((_, packets, bytes, dropped) =>
                 Assert.Equal((1, 80, 3), (packets, bytes, dropped))),
             ["complete"] = new Func<long, int, int>((_, done) => done == 0 ? 1 : 0),
-            ["pending"] = new Func<long>(() => 80),
+            ["RxLength"] = new Func<long>(() => 80),
             ["schedule"] = new Action<long>(_ => schedules++),
         });
         fixed (long* ptr = slots)
@@ -109,7 +148,7 @@ public class RulidotNetDriverTests
         int batches = 0, delivered = 0;
         var driver = Bind(new()
         {
-            ["batch"] = new Func<long, long, long>((_, limit) =>
+            ["BeginBatch"] = new Func<long, long, long>((_, limit) =>
             {
                 Assert.Equal(batches * 64, delivered);
                 Assert.Equal(batches++ == 0 ? 64 : 1, limit);
@@ -117,7 +156,7 @@ public class RulidotNetDriverTests
                 return limit;
             }),
             ["allocate_skb"] = new Func<long, int, int, long>((_, i, len) => 1024 + i * len),
-            ["fill"] = new Func<long, long, long>((_, n) =>
+            ["FillBatch"] = new Func<long, long, long>((_, n) =>
             {
                 for (int i = 0; i < n; i++) Assert.Equal(1024 + 100 * i, slots[i]);
                 return n;
@@ -154,17 +193,22 @@ public class RulidotNetDriverTests
             ["linear"] = new Func<long, long>(_ => 0),
             ["head"] = new Func<long, long, int>((_, _) => 2),
             ["fragment"] = new Func<long, long, int, int>((_, skb, i) => skb == 100 && i == 1 ? 0 : 1),
-            ["sendv"] = new Func<long, long, long, long>((_, n, len) => { Assert.Equal(3, n); return len; }),
+            ["SendVector"] = new Func<long, long, long, long>((parts, n, len) => { Assert.Equal(512, parts); Assert.Equal(3, n); return len; }),
             ["copy"] = new Func<long, long, long>((_, skb) => { Assert.Equal(100, skb); return 42; }),
-            ["send"] = new Func<long, long, long>((data, len) => { Assert.Equal(42, data); return len; }),
+            ["Send"] = new Func<long, long, long>((data, len) => { Assert.Equal(42, data); return len; }),
             ["sent"] = new Action<long, int>((_, length) => Assert.Equal(1500, length)),
             ["consume"] = new Action<long>(sent.Add),
         });
-        driver.Transmit(1, 100, 1);
-        driver.Transmit(1, 200, 0);
+        var secondary = Bind(new()
+        {
+            ["enqueue"] = new Action<long, long>((_, skb) => queue.Enqueue(skb)),
+            ["queue_work"] = new Action<long>(_ => worker++),
+        }, primary: false);
+        secondary.Transmit(1, 100, 1, 512);
+        driver.Transmit(1, 200, 0, 512);
         Assert.Empty(sent);
         Assert.Equal(2, worker);
-        driver.Drain(1);
+        driver.Drain(1, 512);
         Assert.Equal([100L, 200], sent);
     }
 }

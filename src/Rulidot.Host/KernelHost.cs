@@ -248,6 +248,7 @@ public sealed class KernelHost : IDisposable
     // (SecondaryCpu)
     private readonly List<KernelPart> _parts = [];
     private readonly Dictionary<string, string> _partOptions = [];
+    private readonly KernelHostServices _hostServices = new();
     // An SMP kernel (it imports wasm_cpu_start, and its memory is shared): the CPUs it is offered, the other CPUs it
     // has started, and their copies of the compiled kernel
     private readonly bool _smp;
@@ -288,6 +289,7 @@ public sealed class KernelHost : IDisposable
         _block = new BlockHost(options.Disks, () => Memory, RaiseIrq, Log);
         _vsockDevice = new VsockDevice(options.EnableVsock, () => Memory, RaiseIrq);
         _net = new NetDevice(options.Network, () => Memory, RaiseIrq);
+        _net.RegisterServices(_hostServices);
         if (options.EnableInput) Input = new VirtualInput(() => Memory, RaiseIrq);
         _shm = new ShmDevice(options.EnableShm, () => Memory, RaiseIrq);
         if (options.Sound is { } sound) _sound = new SoundDevice(sound, () => Memory, Log);
@@ -433,12 +435,12 @@ public sealed class KernelHost : IDisposable
     }
 
     /// <summary>The parts of an instance of the kernel that is there and has not run: each is told what the machine was asked for.</summary>
-    internal void StartParts(IEnumerable<KernelPart> parts, WasmInstance instance, bool log)
+    internal void StartParts(IEnumerable<KernelPart> parts, WasmInstance instance, int cpu)
     {
         foreach (KernelPart part in parts)
         {
-            part.Start(instance, _partOptions);
-            if (!log) continue;
+            part.Start(instance, _partOptions, _hostServices.For(part.Module, cpu));
+            if (cpu != 0) continue;
             foreach (string note in part.Notes) Log($"[host] {note}");
         }
     }
@@ -711,7 +713,7 @@ public sealed class KernelHost : IDisposable
         _instance = WasmInstance.Instantiate(compiled, imports);
         StartTrace.Mark("kernel: instance made");
         _partOptions[ClockOption] = MonotonicClockText();
-        StartParts(_parts, _instance, log: true);
+        StartParts(_parts, _instance, cpu: 0);
         StartTrace.Mark("kernel: instantiated");
         _irqAddr = (ulong)Convert.ToInt64(_instance.GetGlobal("wasm_host_irqs"));
         DeliverPendingIrqs();
@@ -1293,15 +1295,6 @@ public sealed class KernelHost : IDisposable
             imports.AddFunction(M, "wasm_driver_input_read", new Func<long, long, long>(input.Read));
             imports.AddFunction(M, "wasm_driver_input_state", new Action<int>(input.State));
         }
-
-        // rulidot-net
-        imports.AddFunction(M, "wasm_driver_net_init", new Func<long, long>(_net.Init));
-        imports.AddFunction(M, "wasm_driver_net_send", new Func<long, long, long>(_net.Send));
-        imports.AddFunction(M, "wasm_driver_net_rx_len", new Func<long>(_net.RxLength));
-        imports.AddFunction(M, "wasm_driver_net_recv", new Func<long, long, long>(_net.Receive));
-        imports.AddFunction(M, "wasm_driver_net_batch", new Func<long, long, long>(_net.BeginBatch));
-        imports.AddFunction(M, "wasm_driver_net_fill", new Func<long, long, long>(_net.FillBatch));
-        imports.AddFunction(M, "wasm_driver_net_sendv", new Func<long, long, long, long>(_net.SendVector));
 
         // kwshm
         imports.AddFunction(M, "wasm_driver_shm_init", new Func<int, int>(_shm.Init));

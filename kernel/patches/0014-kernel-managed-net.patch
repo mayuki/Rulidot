@@ -28,7 +28,7 @@ diff --git a/kernel/patches/linux/wasm-managed-net.patch b/kernel/patches/linux/
 new file mode 100644
 --- /dev/null
 +++ b/kernel/patches/linux/wasm-managed-net.patch
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,268 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: Codex <codex@openai.com>
 +Date: Mon, 21 Dec 2026 02:55:00 +0000
@@ -58,7 +58,7 @@ new file mode 100644
 +new file mode 100644
 +--- /dev/null
 ++++ b/drivers/net/rulidot_net.c
-+@@ -0,0 +1,252 @@
++@@ -0,0 +1,238 @@
 ++// SPDX-License-Identifier: GPL-2.0-only
 ++/*
 ++ * Linux bindings for the linked Rulidot C# Ethernet driver. Based on
@@ -105,26 +105,8 @@ new file mode 100644
 ++int rn_driver_stop(struct link *) DRIVER(Down);
 ++void rn_driver_irq(struct link *) DRIVER(Interrupt);
 ++int rn_driver_poll(struct link *, u64 *, int) DRIVER(Poll);
-++void rn_driver_tx(struct link *, struct sk_buff *, int) DRIVER(Transmit);
-++void rn_driver_drain(struct link *) DRIVER(Drain);
-++
-++/* Only CPU 0 calls the host. */
-++long wasm_driver_net_init(u8 *) __unkernel_import(wasm_driver_net_init);
-++long wasm_driver_net_rx_len(void) __unkernel_import(wasm_driver_net_rx_len);
-++long wasm_driver_net_batch(u64 *, long) __unkernel_import(wasm_driver_net_batch);
-++long wasm_driver_net_fill(u64 *, long) __unkernel_import(wasm_driver_net_fill);
-++long wasm_driver_net_send(const void *, long) __unkernel_import(wasm_driver_net_send);
-++long wasm_driver_net_sendv(const struct part *, long, long) __unkernel_import(wasm_driver_net_sendv);
-++
-++API(long, probe, u8 *mac) { return wasm_driver_net_init(mac); }
-++API(long, pending, void) { return wasm_driver_net_rx_len(); }
-++API(long, batch, u64 *slots, long count) { return wasm_driver_net_batch(slots, count); }
-++API(long, fill, u64 *slots, long count) { return wasm_driver_net_fill(slots, count); }
-++API(long, send, const void *data, long len) { return wasm_driver_net_send(data, len); }
-++API(long, sendv, struct link *p, long count, long len)
-++{
-++	return wasm_driver_net_sendv(p->parts, count, len);
-++}
+++void rn_driver_tx(struct link *, struct sk_buff *, int, struct part *) DRIVER(Transmit);
+++void rn_driver_drain(struct link *, struct part *) DRIVER(Drain);
 ++
 ++static int poll(struct napi_struct *napi, int budget)
 ++{
@@ -141,12 +123,16 @@ new file mode 100644
 ++
 ++static void drain(struct work_struct *work)
 ++{
-++	rn_driver_drain(container_of(work, struct link, work));
+++	struct link *p = container_of(work, struct link, work);
+++
+++	rn_driver_drain(p, p->parts);
 ++}
 ++
 ++static netdev_tx_t xmit(struct sk_buff *skb, struct net_device *dev)
 ++{
-++	rn_driver_tx(netdev_priv(dev), skb, IS_ENABLED(CONFIG_SMP) ? smp_processor_id() : -1);
+++	struct link *p = netdev_priv(dev);
+++
+++	rn_driver_tx(p, skb, IS_ENABLED(CONFIG_SMP) ? smp_processor_id() : -1, p->parts);
 ++	return NETDEV_TX_OK;
 ++}
 ++

@@ -46,8 +46,23 @@ public class ManagedNetTests
         using var next = new NetStack();
         await using var restored = LinuxMachine.Create(options with { Network = next, Restore = snapshot });
         await restored.StartAsync(Token);
-        await Run(restored, "ping -c 1 -W 3 10.0.2.2");
-        Assert.True(next.Statistics.FramesFromGuest > 0);
-        Assert.True(next.Statistics.FramesToGuest > 0);
+        // A second restore has the same guest addresses. Its binding and shutdown
+        // must leave the first machine connected to its own host network.
+        using (var otherNetwork = new NetStack())
+        await using (var other = LinuxMachine.Create(options with { Network = otherNetwork, Restore = snapshot }))
+        {
+            await other.StartAsync(Token);
+            await Ping(restored, next);
+            await Ping(other, otherNetwork);
+        }
+        await Ping(restored, next);
+    }
+
+    private static async Task Ping(LinuxMachine machine, NetStack network)
+    {
+        var before = network.Statistics;
+        await Run(machine, "ping -c 1 -W 3 10.0.2.2");
+        Assert.True(network.Statistics.FramesFromGuest > before.FramesFromGuest);
+        Assert.True(network.Statistics.FramesToGuest > before.FramesToGuest);
     }
 }
