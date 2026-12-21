@@ -6,7 +6,7 @@ case "${1:-}" in
     *) echo "Usage: $0 counter|gles|https|webview|keyboard" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")"
-. ../target.properties
+. ../api34/target.properties
 cd "$app"
 : "${ANDROID_HOME:?Set ANDROID_HOME to the SDK directory}"
 jar="$ANDROID_HOME/platforms/android-23/android.jar"

@@ -1,7 +1,9 @@
 kernel/*.wasm binary
 kernel/*.dll binary
 *.sh text eol=lf
-src/Rulidroid/target.properties text eol=lf
+src/Rulidroid/*/target.properties text eol=lf
+src/Rulidroid/api37/prebuilt/* binary
+src/Rulidroid/api37/prebuilt/SHA256SUMS -binary text eol=lf diff
 src/Rulidot.Containers/Sandboxes/Agent/rulidoc binary
 eng/*.mibc binary
 kernel/android/*.wasm binary

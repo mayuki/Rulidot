@@ -2,7 +2,7 @@
 # Only the privileged guest helper uses the API 34 System API stubs.
 set -euo pipefail
 cd "$(dirname "$0")"
-. ../target.properties
+. ./target.properties
 out=../../../artifacts/android
 stubs="$out/framework-connectivity.jar"
 sha256=96253a10982a7d4c388fc92f88b5803c39c289d5ec0e2a234f9f6244b69add27

@@ -1,43 +1,40 @@
-# Android 17 preview (API 37)
-
-This is an opt-in Android 17 desktop on the prebuilt Rulidot Binder kernel.
-The default [Android 14 desktop](../README.md) remains available during migration.
-Use trusted images and APKs. The guest runs with permissive SELinux and an
-emulated property service. It is intended for development and testing.
+# Android 17 (API 37)
 
 ## Setup
 
-Use Bash, the .NET 10 SDK, JDK 17 or 21, Zig 0.13.0 and the Android SDK.
-Set `JAVA_HOME` and `ANDROID_HOME`, and put the tools on PATH. From the
-repository root, install the SDK packages under their applicable terms.
+Follow [Start from a checkout](../README.md#start-from-a-checkout) to place the
+two images and run the default desktop with the .NET 10 SDK. The launcher
+verifies the [Android 17 image profile](../images/sdk/api37/image.sh), including
+the system image digest for build 16571990. No API 34 system image is needed.
+On Apple silicon set `RULIDOT_HYPERVISOR=required` to require Hypervisor.framework.
+Use trusted apps and test data. SELinux is permissive.
+
+## Rebuilding the guest
+
+Only guest developers need Bash, JDK 17 or 21, Zig 0.13.0, zip, gzip and Android
+SDK tools. Set `JAVA_HOME` and `ANDROID_HOME` and put the tools on PATH.
+The demos compile against the public API 23 jar and target API 34.
 
 ```bash
 export BUILD_TOOLS=35.0.1
-sdkmanager "platforms;android-23" "build-tools;$BUILD_TOOLS" "platform-tools" \
-  "system-images;android-37.0;default;arm64-v8a"
-```
-
-Use the **default ARM64 revision 6** from the [Android SDK image repository](https://dl.google.com/android/repository/sys-img/android/sys-img2-4.xml).
-The pinned archive is [arm64-v8a-37.0_r06.zip](https://dl.google.com/android/repository/sys-img/android/arm64-v8a-37.0_r06.zip).
-If installing manually, extract only `arm64-v8a/system.img` into
-`artifacts/android/api37/`. This directory takes precedence over the SDK.
-Unset an Android 14 `RULIDOT_ANDROID_IMAGE_DIR` override before starting.
-The [image profile](../images/sdk/api37/image.sh) pins build 16571990, the
-system image SHA-256, partition extents and SELinux policy digest.
-
-Use the same [Waydroid vendor.img](../api34/README.md#capture-the-android-14-display)
-as Android 14 in `artifacts/android/waydroid/`. No API 34 system image is needed.
-The test APKs still compile against the public API 23 jar and target API 34.
-
-```bash
-src/Rulidroid/build.sh --api37
-src/Rulidroid/run.sh --api37 --boot
+sdkmanager "platforms;android-23" "build-tools;$BUILD_TOOLS" "platform-tools"
+src/Rulidroid/build.sh
 src/Rulidroid/run.sh --api37 --live
 ```
 
-On Apple Silicon set `RULIDOT_HYPERVISOR=required` to require Hypervisor.framework.
-The launcher builds a separate host under `bin/api37/`. The guest bundle lives in
-`artifacts/android/api37/demo/`. Run the build again after guest source changes.
+The builder defaults to Android 17. The explicit `run.sh --api37` wrapper uses
+`artifacts/android/api37/demo/` when present. Set `RULIDOT_ANDROID_DEMO_DIR`
+to that directory for the equivalent developer run via `dotnet run`. Otherwise
+the .NET launcher uses the files shipped in this checkout. Keep each directory
+dedicated to guest files. The guest can read its entire contents.
+
+To update the tracked ARM64 helpers, DEX files, test APKs and kernel configuration
+run `src/Rulidroid/build.sh --api37 --prebuilt` and review the updated
+[SHA-256 manifest](prebuilt/SHA256SUMS). This also builds the network helper
+using pinned System API stubs. It excludes third-party APKs and signing keys.
+Keep the local debug signing keys under `artifacts/android/signing/` for updates.
+A build signed with different keys needs a fresh test profile. Use temporary
+storage when testing a different build against an existing installation.
 
 ## Live desktop
 
@@ -47,10 +44,11 @@ The launcher builds a separate host under `bin/api37/`. The guest bundle lives i
   `artifacts/android/api37/userdata/android17.img`. Never reuse an Android 14
   user disk or memory snapshot. Automated tests use disposable disks.
 * Append `--adb` to enable the authenticated, localhost-only [ADB bridge](../api34/README.md#android-debug-bridge).
-* The default desktop is offline. All three network builds include an IPv4
-  Ethernet agent compiled against pinned System API stubs. The WebView and
+* The default desktop is offline. The included guest supports `--network`
+  and `--https` without rebuilding. The WebView and
   browser builds use the same [Chromium ARM64 snapshot](../api34/README.md#chromium).
-  The builds download any missing dependencies.
+  These optional builds fetch their dependencies. The .NET launcher uses
+  the resulting local guest for `--webview` and `--chromium`.
 
 ```bash
 src/Rulidroid/build.sh --api37 --https
@@ -62,7 +60,7 @@ src/Rulidroid/run.sh --api37 --live --chromium
 ```
 
 The Chromium build includes both SystemWebView and the standalone browser.
-Use `--live --network` after any network build for a connected launcher.
+Use `--network` with the packaged guest for a connected launcher.
 The guest uses the existing single IPv4 link and DNS proxy. Packet accounting,
 traffic filtering and network policy enforcement are incomplete.
 
@@ -198,8 +196,9 @@ was zero.
 
 ## Verification
 
-Replace `--live` with `--live-test` for a headless Avalonia test of the same
-guest. Captures go to `artifacts/android/api37/screenshots/`. After the builds
+Run `dotnet run --project src/Rulidroid -c Release -- --live-test` to test the
+packaged desktop with headless Avalonia. The .NET launcher also accepts the
+boot probes below. For a locally rebuilt guest, use the shell wrapper. Captures go to `artifacts/android/api37/screenshots/`. After the builds
 above, run the following from the repository root.
 
 ```bash

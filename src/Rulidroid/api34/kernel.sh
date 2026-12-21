@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 sample=$PWD
-. ../target.properties
+. ./target.properties
 cd ../../..
 out="$PWD/artifacts/android/kernel"
 # Re-saving after changing the .NET compiler or CPU does not require a

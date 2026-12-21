@@ -1,116 +1,98 @@
 # Rulidroid
 
-Rulidroid runs an [Android 14 desktop](api34/README.md#live-desktop) in a Rulidot VM.
-An Avalonia window shows Launcher3 and sends touch and keyboard events to Android.
-Rulidroid uses the Binder-enabled kernel and matching CPU in
-[`kernel/android`](../../kernel/android/). No Linux build is required.
+Rulidroid boots **Android 17 (API 37, ARM64)** in a Rulidot VM. The Avalonia
+window mirrors SurfaceFlinger and sends touch, keyboard and IME input to Android.
+Use trusted images, APKs and test data. The guest has permissive SELinux and
+partial hardware and network services.
 
-For the [Android 17 preview](api37/README.md), use `build.sh --api37` and
-`run.sh --api37 --live`. It has its own SDK image, host and user disk.
-[Host composition and resume](api37/README.md#host-composition-and-resume)
-are available with `--gpu --snapshot`. On a Metal host you can also try
-[`--gpu-canvas`](api37/README.md#experimental-canvas-rasterization) for repeated
-software Canvas geometry. For OpenGL ES applications, the experimental
-[virtual GPU](api37/README.md#virtual-gpu) uses `--virgl` on a cold boot.
-The commands below still default to Android 14.
+## Start from a checkout
 
-Follow the [image and guest setup instructions](api34/README.md#run), including the
-[Waydroid graphics files](api34/README.md#capture-the-android-14-display), then run the launcher from the repository root.
-For an older guest without the [read-only APEX service](api34/README.md#read-only-apex-service),
-run `src/Rulidroid/build.sh --apex` once. Start with a cold boot to load it.
+Use the .NET 10 SDK and a graphical desktop. The [Binder kernel](../../kernel/android/)
+and [guest binaries](api37/prebuilt/) are included. Starting the desktop needs
+no Bash, Zig, JDK, Android build tools or kernel build. Linux needs the usual
+[Avalonia desktop libraries](https://docs.avaloniaui.net/docs/platform-specific-guides/linux).
+The Android 17 desktop has been tested on Apple silicon. Windows and Linux
+still need end-to-end validation.
 
-```bash
-src/Rulidroid/run.sh --live
+Obtain these two archives under their respective terms and extract just the
+listed files. Paths are relative to the checkout. The launcher checks SHA-256
+before booting. It does not download images or accept licenses.
+
+| Archive | File in archive | Destination |
+| --- | --- | --- |
+| [Android SDK default ARM64 revision 6](https://dl.google.com/android/repository/sys-img/android/arm64-v8a-37.0_r06.zip) ([SDK terms](https://developer.android.com/studio/terms)) | `arm64-v8a/system.img` | `artifacts/android/api37/arm64-v8a/system.img` |
+| [Waydroid ARM64 MAINLINE 20261022](https://sourceforge.net/projects/waydroid/files/images/vendor/waydroid_arm64/lineage-20.0-20261022-MAINLINE-waydroid_arm64-vendor.zip/download) | `vendor.img` | `artifacts/android/waydroid/vendor.img` |
+
+From the repository root on Windows, macOS or Linux, run
+
+```sh
+dotnet run --project src/Rulidroid -c Release
 ```
 
-Click a text field and type using the [host keyboard and IME](api34/README.md#keyboard-and-clipboard).
-To add Unicode input and clipboard shortcuts to an older guest bundle, run
-`src/Rulidroid/build.sh --keyboard` once before starting the VM.
+The launcher also looks for the pinned system image under
+`ANDROID_HOME/system-images/android-37.0/default/arm64-v8a` if the local image
+is absent. To override either directory, set `RULIDOT_ANDROID_IMAGE_DIR` or
+`RULIDOT_ANDROID_WAYDROID_DIR`. Keep the vendor image in a dedicated directory.
+The guest can read the entire directory. Unset any old `RULIDOT_KERNEL` override.
+Apple silicon tries Hypervisor.framework automatically.
 
-After Android starts, [drop a standalone APK](api34/README.md#drop-an-apk) onto the
-window. Swipe up on Home to find the app. Use `--live --persist` to keep it across boots.
+## Run an app
 
-To use [Android Debug Bridge](api34/README.md#android-debug-bridge), install SDK
-Platform-Tools and refresh older guests with `src/Rulidroid/build.sh --adb`.
-Run `src/Rulidroid/run.sh --live --adb`, then use the
-`adb connect` command printed when the display starts. This also works offline.
+Drag a standalone APK onto the window. Swipe up on Home to find installed apps.
+By default the desktop is offline and uses temporary storage. Append options
+after `--` in any order.
 
-To install and run the [Counter sample](api34/README.md#install-a-test-apk) in the
-guest, build it once with `src/Rulidroid/build.sh --counter` and
-append `--counter` to the live command.
+```sh
+dotnet run --project src/Rulidroid -c Release -- --check
+dotnet run --project src/Rulidroid -c Release -- --counter
+dotnet run --project src/Rulidroid -c Release -- --network --gpu --snapshot
+dotnet run --project src/Rulidroid -c Release -- --help
+```
 
-The live desktop starts offline by default. For [IPv4 and HTTPS](api34/README.md#ipv4-and-https),
-run `src/Rulidroid/build.sh --https` once. Append `--network` to the live
-command for Launcher3 or `--https` to install the demo APK and fetch `https://example.com/`.
-
-To navigate a public site in [Android WebView](api34/README.md#webview), build with
-`src/Rulidroid/build.sh --webview` and append `--webview` to the live
-command. To open the same page in the [standalone Chromium browser](api34/README.md#chromium),
-use `--chromium` for both commands. Both modes enable IPv4 and use a pinned Chromium
-development snapshot. The first build downloads about 450 MB.
-
-To try [host GPU layer composition](api34/README.md#host-gpu-layer-composition),
-run `src/Rulidroid/build.sh --gpu` once, then add `--gpu`
-after the app option and before any storage options. The guest still renders
-the apps. The desktop can combine their surfaces with browser and system UI.
-
-Append [`--persist`](api34/README.md#saving-user-data) to keep installed apps,
-their data and Android settings across boots. To resume the running apps as
-well, append [`--snapshot`](api34/README.md#suspend-and-resume) and use the same
-command next time. Both options use the same user disk. With neither option,
-closing the window discards the session. Use only trusted test images and test
-data. The guest runs with permissive SELinux and partial hardware services.
+* `--check` verifies the kernel, guest and images without opening a window.
+* `--counter`, `--gles` and `--https` run individual test APKs. `--https`
+  enables networking. Use `--network` for a connected home screen.
+* `--persist` keeps apps and data on `artifacts/android/api37/userdata/android17.img`
+  and **discards any suspended session** on that disk. `--snapshot` keeps the
+  disk and resumes memory after a normal close. Repeat the same command and
+  keep the same guest build. Snapshots contain plaintext guest memory.
+* `--adb` enables the [authenticated localhost bridge](api34/README.md#android-debug-bridge).
+  Install SDK Platform-Tools for the client. Use the printed `adb connect` command.
+* `--gpu` enables host layer composition. See the [Android 17 guide](api37/README.md)
+  for `--gpu-canvas`, optional `--virgl`, Chromium, WebView and test commands.
 
 ## Changing the Android target
 
-Each desktop host builds for one Android release. Use `run.sh --live`
-or `run.sh --live-test`. The explicit `--api34` prefix still works with this
-checkout. The unprefixed Canvas, `--binder` and `--test` commands keep the
-[older demo](#android-60-api-23). Prefix those three commands with `--api34`
-to use the current image instead.
+The desktop builds for one release at a time. [AndroidLauncher.cs](AndroidLauncher.cs)
+handles the desktop, test runner and boot probes. [AndroidAssets.cs](AndroidAssets.cs)
+resolves local files and verifies the pinned images, kernel and guest. The shell
+wrapper uses the same .NET launcher for Android 17. Use `run.sh --api34 --live`
+for the [Android 14 developer setup](api34/README.md). Its disk and memory
+snapshots are incompatible with Android 17.
 
-* [target.properties](target.properties) and the [preview profile](api37/target.properties)
-  set the API and release. Bash, the guest and the embedded [host metadata](AndroidTarget.cs)
-  read the same assignments. Keep them as plain, unquoted values. The API determines
-  the source directory, staged guest paths and host build output. The release
-  determines the window label and user disk name.
-* [common/sdk.sh](common/sdk.sh) verifies and mounts the SDK disk and handles
-  SdkSetup and the WebView provider. The [API 34](images/sdk/api34/image.sh)
-  and [API 37](images/sdk/api37/image.sh) image profiles supply offsets and properties. Review the build ID, extents and policy digest together.
-* [framework/api34/](framework/api34/) owns [APEX and ART](framework/api34/runtime.sh),
-  [Zygote](framework/api34/zygote.sh), system services, JNI and private Android APIs.
-  [DisplayPlatform](framework/api34/DisplayPlatform.java) adapts the display and
-  input methods. Recheck [layers.c](framework/api34/layers.c) against the exact
-  SurfaceFlinger build before enabling host composition.
-* [vendor/](vendor/) configures the HALs and [VINTF overlays](vendor/vintf.sh)
-  for the virtual device. [graphics.sh](vendor/graphics.sh) pins the external
-  driver image. Verify the available HAL binaries, versions and VNDK against
-  the system image on upgrades. This setup still needs the SDK vendor partition.
-* [common/guest.sh](common/guest.sh) selects the boot stages and owns the guest
-  processes. [LiveDisplay](common/LiveDisplay.java) handles frame credits and
-  input commands. The [shared memory layout](common/display-frames.h),
-  [display attachment](common/display.sh) and [ADB session](common/adb.sh)
-  are shared across cold boots and resumes.
-* The [apps](apps/) use public SDKs. Their manifest targets and the API 23
-  compilation baseline are independent of the OS image. The privileged
-  [Ethernet helper](api34/build-ethernet.sh) needs matching System API stubs.
+* [API 37](api37/target.properties) and [API 34](api34/target.properties)
+  set the API and release for the host and guest. Keep them as plain assignments.
+* [common/sdk.sh](common/sdk.sh) mounts the disk and handles SdkSetup and the
+  WebView provider. The [API 37](images/sdk/api37/image.sh) and
+  [API 34](images/sdk/api34/image.sh) profiles pin the disk layout and build.
+* [framework/api34/](framework/api34/) contains shared Android runtime and
+  framework helpers. [framework/api37/](framework/api37/) supplies the Android 17
+  platform and rendering adapters. [vendor/](vendor/) owns graphics and HAL setup.
+* [common/guest.sh](common/guest.sh) runs inside the VM and starts guest services.
+  [LiveDisplay](common/LiveDisplay.java) handles frame credits and input commands.
+* [Rulidroid.csproj](Rulidroid.csproj) stages guest scripts and binaries under
+  `guest/` in the .NET output. Only that directory is shared as `/demo`.
+  [bundle.sh](bundle.sh) stages the equivalent scripts for developer builds.
+  See [rebuilding the guest](api37/README.md#rebuilding-the-guest) after editing guest code.
 
-[bundle.sh](bundle.sh) lists the scripts staged in `/demo/api<level>/`.
-Keep their filenames unique. After editing shell modules, run `build.sh --scripts`
-to refresh the bundle. The launcher checks the staged copies before booting.
-Use `build.sh --apex` for the Android 14 Binder service, storage and logging helpers.
-For the preview, refresh with `build.sh --api37` instead.
+Run the launcher tests without an SDK image using
 
-For an OS upgrade, update the image, framework, vendor configuration and target
-together. Rebuild the guest and host, including the shared DEX.
-Use a fresh disk and start with Binder, framework and live tests. Check
-`--live-test --adb --gpu --snapshot` on a disposable disk before using
-persistence. Never reuse a memory snapshot across OS builds.
+```sh
+dotnet run --project tests/Rulidot.Desktop.Avalonia.Test -c Release -- -class Rulidot.Desktop.Avalonia.Test.AndroidLauncherTests
+```
 
-Run `bash src/Rulidroid/tests/launcher.sh` to check command
-routing, script packaging, output paths and image rejection with a synthetic
-target and no VM. Run `sh src/Rulidroid/tests/vintf.sh` to
-check the allocator and mapper version changes on a small manifest.
+`bash src/Rulidroid/tests/launcher.sh` checks the shell wrapper and legacy routing.
+`sh src/Rulidroid/tests/vintf.sh` checks the allocator and mapper manifest changes.
 
 ## Canvas demo
 
@@ -135,8 +117,8 @@ Use Bash, .NET 10 SDK, JDK 17 or 21, Zig 0.13.0 and the Android SDK command-line
 
 ```bash
 sdkmanager "system-images;android-23;default;arm64-v8a" "platforms;android-23" "build-tools;30.0.3"
-src/Rulidroid/build.sh
-src/Rulidroid/run.sh
+src/Rulidroid/build.sh --api34
+src/Rulidroid/run.sh --api23
 ```
 
 If you already have the prebuilt guest files, place `bridge.so`, `classes.dex`, `guest.sh` and `binder-test.sh` in `artifacts/android/demo/` at the repository root. You only need the system image and .NET SDK to run them. Skip `build.sh`.
@@ -151,7 +133,7 @@ After building the guest files above, build the experimental single-CPU kernel o
 
 ```bash
 eng/build-kernel.sh --binder
-src/Rulidroid/run.sh --binder
+src/Rulidroid/run.sh --api23 --binder
 ```
 
 The [opt-in patch](../../kernel/patches/android/0013-kernel-android-binder.patch) enables the in-kernel C Binder driver and two static devices, `/dev/binder` and `/dev/hwbinder`. The build uses `artifacts/android/kernel-build`, leaves the release kernel and manifest unchanged and needs no C# device emulation. The CLI can compile the Wasm bundle on startup. Set `RULIDOT_KERNEL` to select a different bundle.
@@ -170,7 +152,7 @@ Binder death notification OK
 To launch the graphical demo with the same Binder kernel, set `RULIDOT_KERNEL` for the desktop command. This runs the Canvas program via `app_process64`. Add `--test` for headless verification.
 
 ```bash
-RULIDOT_KERNEL="$PWD/artifacts/android/kernel/unkernel.wasm" src/Rulidroid/run.sh
+RULIDOT_KERNEL="$PWD/artifacts/android/kernel/unkernel.wasm" src/Rulidroid/run.sh --api23
 ```
 
 ## Verify without a display
@@ -178,7 +160,7 @@ RULIDOT_KERNEL="$PWD/artifacts/android/kernel/unkernel.wasm" src/Rulidroid/run.s
 After the build, run the Avalonia suite with the Android integration test enabled.
 
 ```bash
-src/Rulidroid/run.sh --test
+src/Rulidroid/run.sh --api23 --test
 ```
 
 The desktop test boots a real guest with a fresh data disk, waits for the Wayland window, checks its dimensions and a day pixel, injects a left click, checks the night pixel, then closes the window and checks the guest process exit status. The rendered frames are saved in `artifacts/android/screenshots/{day,night}.png`. Normal test runs skip this test unless both `RULIDOT_ANDROID_IMAGE_DIR` and `RULIDOT_ANDROID_DEMO_DIR` are set.
@@ -188,7 +170,3 @@ The desktop test boots a real guest with a fresh data disk, waits for the Waylan
 1. [guest.sh](api23/guest.sh) uses a private mount namespace to mount the system image read-only at `/system` through a loop device and a tmpfs at `/data`. It uses the boot class path from the image’s ramdisk. The default kernel runs `dalvikvm64`. With the Binder kernel it starts `servicemanager` and uses `app_process64` for the Canvas program.
 2. [bridge.c](api23/bridge.c) maps ART's anonymous ashmem allocations to Linux memfd. It populates bionic's property area from `build.prop` and, only in the direct `dalvikvm64` path, calls `AndroidRuntime::startReg` to register the framework JNI methods. It provides no property service or ashmem pinning or purging.
 3. [AndroidDemo.java](AndroidDemo.java) draws into an Android Bitmap. [Wayland.java](Wayland.java) uses Android LocalSocket to create an xdg-shell window, passes a shared file descriptor for a wl_shm buffer, waits for buffer release before reuse and handles pointer clicks. The existing Debian wlandr relay, kwshm and Rulidot compositor carry frames and events to and from Avalonia.
-
-## Remaining work
-
-The Java Binder test uses two standalone processes. The [API 34 guest](api34/README.md#boot-trace) can also start the framework, reach boot phase 1000 and display Launcher3 offline. It uses guest scripts in place of Android init. The [live desktop](api34/README.md#live-desktop) uses an Android virtual display, kwshm and Avalonia. The separate Canvas demo uses an app-specific Wayland client. Security enforcement and complete device services remain open.

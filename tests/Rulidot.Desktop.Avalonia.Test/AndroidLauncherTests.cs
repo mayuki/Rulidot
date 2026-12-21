@@ -1,0 +1,102 @@
+using Rulidroid;
+
+namespace Rulidot.Desktop.Avalonia.Test;
+
+public sealed class AndroidLauncherTests
+{
+    [Fact]
+    public void DefaultLaunchUsesPackagedAndroid17AndTemporaryStorage()
+    {
+        var launch = AndroidLauncher.Parse([]);
+        var assets = AndroidAssets.Resolve(launch, AppContext.BaseDirectory, _ => null);
+        Assert.Equal("37", AndroidTarget.Current.Api);
+        Assert.Equal("--live", launch.Mode);
+        Assert.Equal(Path.Combine(AppContext.BaseDirectory, "guest"), assets.Guest);
+        Assert.Equal(Path.Combine(assets.Output, "arm64-v8a", "system.img"), assets.SystemImage);
+        Assert.Equal(Path.Combine(AppContext.BaseDirectory, "kernel", "android", "unkernel.wasm"), assets.Kernel);
+        assets.VerifyGuest(launch);
+        var session = launch.SessionEnvironment(assets, null, null);
+        foreach (var key in new[] { "DATA", "LIVE_TEST", "ADB_KEY", "NETWORK", "VIRGL", "GPU", "COUNTER" })
+            Assert.Null(session[key]);
+    }
+
+    [Theory]
+    [InlineData("--api../")]
+    [InlineData("--virgl --snapshot")]
+    [InlineData("--virgl --gpu")]
+    [InlineData("--gpu-canvas --virgl")]
+    [InlineData("--counter --network")]
+    [InlineData("--live --boot")]
+    [InlineData("--binder --persist")]
+    [InlineData("--drop-apk --persist")]
+    [InlineData("--live-test --drop-apk")]
+    public void RejectsInvalidCombinationsBeforeReadingFiles(string args) =>
+        Assert.Throws<ArgumentException>(() => AndroidLauncher.Parse(args.Split(' ')));
+
+    [Fact]
+    public void GraphicsAndNetworkModesAreIndependentOfArgumentOrder()
+    {
+        var launch = AndroidLauncher.Parse(["--persist", "--virgl", "--gles", "--adb"]);
+        var assets = AndroidAssets.Resolve(launch, AppContext.BaseDirectory, _ => null);
+        var session = launch.SessionEnvironment(assets, null, "adbkey.pub");
+        Assert.Equal("1", session["VIRGL"]);
+        Assert.Equal("1", session["GLES"]);
+        Assert.Equal("adbkey.pub", session["ADB_KEY"]);
+        Assert.Null(session["NETWORK"]);
+        Assert.Null(session["GPU"]);
+        Assert.Null(session["SNAPSHOT"]);
+
+        var web = AndroidLauncher.Parse(["--chromium", "--gpu"]);
+        var values = web.SessionEnvironment(assets, null, null);
+        Assert.Equal("1", values["NETWORK"]);
+        Assert.Equal("1", values["CHROMIUM"]);
+        Assert.Equal("1", values["GPU"]);
+        Assert.Null(values["VIRGL"]);
+    }
+
+    [Fact]
+    public void ATestNeverOpensTheInteractiveDisk()
+    {
+        var app = AndroidLauncher.Parse(["--snapshot", "--gpu-canvas", "--counter"]);
+        var assets = AndroidAssets.Resolve(app, AppContext.BaseDirectory, _ => null);
+        var normal = app.SessionEnvironment(assets, null, null);
+        Assert.Equal(Path.Combine(assets.Output, "userdata", "android17.img"), normal["DATA"]);
+        Assert.Equal("1", normal["GPU"]);
+        Assert.Equal("1", normal["CANVAS"]);
+        Assert.Equal("1", normal["COUNTER"]);
+        var test = AndroidLauncher.Parse(["--adb", "--live-test", "--snapshot"]);
+        Assert.Throws<ArgumentException>(() => test.SessionEnvironment(assets, null, "adbkey.pub"));
+        var values = test.SessionEnvironment(assets, "captures", "adbkey.pub");
+        Assert.Equal(Path.Combine("captures", "android17.img"), values["DATA"]);
+        Assert.Equal("1", values["ADB_TEST"]);
+        Assert.Equal("1", values["SNAPSHOT"]);
+    }
+
+    [Fact]
+    public void ReadsOnlyTheSelectedProfileAndVerifiesPins()
+    {
+        var dir = Directory.CreateTempSubdirectory("Rulidroid tests ");
+        try
+        {
+            var launch = AndroidLauncher.Parse(["--api37", "--live", "--network"]);
+            var env = new Dictionary<string, string?> { ["ANDROID_HOME"] = Path.Combine(dir.FullName, "sdk") };
+            AndroidAssets Resolve() => AndroidAssets.Resolve(launch, dir.FullName, name => env.GetValueOrDefault(name));
+            var sdk = Resolve();
+            Assert.Equal(Path.Combine(env["ANDROID_HOME"]!, "system-images", "android-37.0", "default", "arm64-v8a",
+                "system.img"), sdk.SystemImage);
+            string local = Directory.CreateDirectory(Path.Combine(sdk.Output, "arm64-v8a")).FullName;
+            var image = Path.Combine(local, "system.img");
+            Assert.Throws<FileNotFoundException>(() => AndroidAssets.VerifyFile(image, "bad", "fixture"));
+            File.WriteAllText(image, "wrong image");
+            Assert.Equal(image, Resolve().SystemImage);
+            Assert.Throws<IOException>(() => AndroidAssets.VerifyFile(image, "bad", "fixture"));
+            env["RULIDOT_ANDROID_IMAGE_DIR"] = dir.FullName;
+            Assert.Equal(Path.Combine(dir.FullName, "system.img"), Resolve().SystemImage);
+            env["RULIDOT_ANDROID_DEMO_DIR"] = dir.FullName;
+            Assert.Throws<IOException>(() => Resolve().VerifyGuest(launch));
+            env["RULIDOT_ANDROID_BENCHMARK"] = "canvas";
+            Assert.Throws<ArgumentException>(() => Resolve());
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+}

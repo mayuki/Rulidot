@@ -109,7 +109,7 @@ internal sealed class AndroidSession
     private static string DirectoryFrom(string key) =>
         Environment.GetEnvironmentVariable(key) is { Length: > 0 } path
             ? Path.GetFullPath(path)
-            : throw new InvalidOperationException($"Missing {key}. Start with run.sh --live.");
+            : throw new InvalidOperationException($"Missing {key}. Start with the Rulidroid launcher.");
 
     private void Report(string line)
     {
@@ -311,9 +311,9 @@ internal sealed class AndroidSession
                     if (firstFrame)
                     {
                         if (adb != null && AdbEndpoint == null)
-                            throw new IOException("Android ADB did not start. Run build.sh --adb.");
+                            throw new IOException("Android ADB did not start. Check the guest bundle and public key.");
                         if (Persistent && !mounted)
-                            throw new IOException("Android user data was not mounted. Run build.sh --scripts.");
+                            throw new IOException("Android user data was not mounted. Check the guest bundle.");
                         session.CancelAfter(Timeout.InfiniteTimeSpan);
                         connected = true;
                         firstFrame = false;

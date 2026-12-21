@@ -2,17 +2,35 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TieredPGO>false</TieredPGO>
+    <RulidroidApi Condition="'$(RulidroidApi)' == ''">37</RulidroidApi>
+    <!-- NuGet's implicit transitive project references do not inherit the two
+         MSBuild properties below. A second Host build would copy the wrong CPU. -->
+    <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
     <Description>Rulidroid runs an Android guest on Rulidot with an Avalonia desktop window.</Description>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../Rulidot/Rulidot.csproj" />
+    <!-- The Android kernel already contains its own CPU with TBI support. -->
+    <ProjectReference Include="../Rulidot/Rulidot.csproj;../Rulidot.Host/Rulidot.Host.csproj"
+                      AdditionalProperties="RulidotExternalKernel=true;RulidotKernelCpuBeside=false" />
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Desktop" />
     <PackageReference Include="Avalonia.Skia" />
     <PackageReference Include="Avalonia.Fonts.Inter" />
     <PackageReference Include="Avalonia.Themes.Fluent" />
-    <EmbeddedResource Include="target.properties" LogicalName="target.properties" Condition="'$(RulidroidPreview)' != 'true'" />
-    <EmbeddedResource Include="api37/target.properties" LogicalName="target.properties" Condition="'$(RulidroidPreview)' == 'true'" />
+    <EmbeddedResource Include="api$(RulidroidApi)/target.properties" LogicalName="target.properties" />
     <InternalsVisibleTo Include="Rulidot.Desktop.Avalonia.Test" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(RulidroidApi)' == '37'">
+    <!-- Keep /demo read-only and separate from the executable and user data. -->
+    <GuestScript Include="common/*.sh;images/sdk/api37/image.sh;vendor/*.sh;framework/api34/*.sh;framework/api37/*.sh" />
+    <None Update="api37/prebuilt/*;api37/target.properties;@(GuestScript)"
+          TargetPath="guest/api37/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="api37/prebuilt/classes.dex;binder-test.sh" TargetPath="guest/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="api37/prebuilt/SHA256SUMS" CopyToOutputDirectory="Never" />
+    <None Update="api37/licenses/*.txt" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="api37/prebuilt/SHA256SUMS" LogicalName="guest.sha256" />
+    <EmbeddedResource Include="../../kernel/android/SHA256SUMS" LogicalName="kernel.sha256" />
+    <EmbeddedResource Include="@(GuestScript)" LogicalName="script.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="api34/chromium.sh" LogicalName="chromium.sh" />
   </ItemGroup>
 </Project>

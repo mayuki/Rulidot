@@ -7,7 +7,7 @@ if [[ ${1:-} == --api37 ]]; then
     . ../api37/target.properties
     dest=api37/demo/api$android_api
 else
-    . ../target.properties
+    . ./target.properties
     dest=demo/api$android_api
 fi
 cd ../../../artifacts/android

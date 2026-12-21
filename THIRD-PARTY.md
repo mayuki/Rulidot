@@ -117,6 +117,16 @@ Rulidot's position is that it runs the kernel as a separate program, as an emula
 it only through the kernel's import and export interface and contains none of its code, so the host's code stays
 under the MIT license.
 
+## Rulidroid guest binaries
+
+The [Android 17 guest bundle](src/Rulidroid/api37/prebuilt/) is built from the
+Rulidroid sources and [Android kernel configuration](kernel/android/linux.config).
+The native helpers include code from [musl](src/Rulidroid/api37/licenses/musl.txt)
+and [Zig](src/Rulidroid/api37/licenses/zig.txt). The linked files contain their
+copyright and license notices. See [the rebuild instructions](src/Rulidroid/api37/README.md#rebuilding-the-guest).
+The Android SDK and Waydroid images and the optional upstream Chromium and
+WebView APKs are obtained separately under their respective terms.
+
 ## Downloaded, not in the repository
 
 These are downloaded by Rulidot or its scripts and are not distributed by this repository:

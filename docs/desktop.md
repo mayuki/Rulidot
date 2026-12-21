@@ -34,7 +34,7 @@ What happens:
 
 Tested workloads include `foot`, GTK 3 apps, `weston` clients, and (on Windows) GPU-accelerated Chromium.
 
-[Rulidroid](../src/Rulidroid/) runs an [Android 14 desktop](../src/Rulidroid/api34/README.md#live-desktop) in its own Avalonia window. It mirrors SurfaceFlinger through kwshm and sends pointer and key events to Android. The separate [Canvas demo](../src/Rulidroid/README.md#canvas-demo) runs a DEX program under Android 14 or 6.0 ART and displays its Canvas through the Debian Wayland relay.
+[Rulidroid](../src/Rulidroid/) runs an [Android 17 desktop](../src/Rulidroid/README.md#start-from-a-checkout) in its own Avalonia window. It mirrors SurfaceFlinger through kwshm and sends pointer and key events to Android. The separate [Canvas demo](../src/Rulidroid/README.md#canvas-demo) runs a DEX program under Android 14 or 6.0 ART and displays its Canvas through the Debian Wayland relay.
 
 ## 3D Acceleration (`virglrenderer`)
 

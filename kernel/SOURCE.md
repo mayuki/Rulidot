@@ -5,7 +5,7 @@
 | `unkernel.wasm` | The kernel Rulidot runs: upstream unkernel's kernel, built from source without kwemu, upstream's emulator of the guest's CPU: the kernel's end of its contract with its CPU (`cpu/kw_emu.c`) is linked in kwemu's place; and with a driver of Rulidot's own (`patches/`). With the base initramfs, the command line and the data disk template of an upstream release, and the SMP kernel of the same build as a patch. The commits, the release and the SHA-256 are in [../upstream/manifest.json](../upstream/manifest.json) | GPL-2.0-only |
 | `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`KernelAssembly.SaveAsync`, for a guarded memory, the functions too large for the JIT split), with the kernel's CPU of `cpu/` in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
 | `unkernel.smp.cil.dll` | The SMP kernel that `unkernel.wasm` carries as a patch (its custom section `unkernel.kernel.smp.kwpatch`, applied by `KernelPatch`), compiled to CIL the same way | GPL-2.0-only |
-| `android/unkernel.wasm`, `android/unkernel.cil.dll` | Optional single-CPU Android kernel and matching saved assembly (see below). Rulidroid selects these for Android 14. | GPL-2.0-only |
+| `android/unkernel.wasm`, `android/unkernel.cil.dll` | Optional single-CPU Android kernel and matching saved assembly (see below). Rulidroid selects these for Android 17 and 14. | GPL-2.0-only |
 | `cpu/` | The kernel's CPU for guest code, in source: Rulidot's engine, which runs the guest's code where upstream's kernel has kwemu, built as `Rulidot.Kernel.Cpu.dll`; and `cpu/kw_emu.c`, by which the kernel calls it | GPL-2.0-or-later |
 | `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
 | `COPYING` | The text of the GNU General Public License, version 2 | |
@@ -178,7 +178,7 @@ build of the same sources at another commit of this repository differs from the 
 
 ## Experimental Binder build
 
-Rulidroid runs Android 14 directly with the pair in [android/](android/). Verify the files with
+Rulidroid runs Android 17 and 14 directly with the pair in [android/](android/). Verify the files with
 `(cd kernel/android && sha256sum -c SHA256SUMS)`. The stock kernel and NuGet package do not use them.
 This build uses the same pinned Linux and unkernel sources, base initramfs, command line and data template
 as above, with the optional Binder patch, [configuration](android/linux.config) and

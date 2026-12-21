@@ -12,6 +12,25 @@ internal sealed class App : Application
     [STAThread]
     public static int Main(string[] args)
     {
+        // API 34 remains a developer-only host configured by the legacy launcher.
+        if (AndroidTarget.Current.Api == "37")
+        {
+            if (args is ["--help"] or ["-h"])
+            {
+                Console.WriteLine(AndroidLauncher.Usage);
+                return 0;
+            }
+            try
+            {
+                if (AndroidLauncher.Parse(args).Prepare() is int code) return code;
+            }
+            catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException
+                or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidDataException)
+            {
+                Console.Error.WriteLine($"Rulidroid: {ex.Message}");
+                return 1;
+            }
+        }
         var builder = AppBuilder.Configure<App>().UsePlatformDetect().WithInterFont();
         var mode = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_RENDERER");
         if (OperatingSystem.IsWindows())

@@ -50,7 +50,7 @@ The keyboard APK build also uses `keytool` and `zip`.
 
 ```bash
 sdkmanager "platforms;android-23" "build-tools;30.0.3"
-src/Rulidroid/build.sh
+src/Rulidroid/build.sh --api34
 ```
 
 Only for changes to Linux itself, install the [kernel prerequisites](../../../kernel/SOURCE.md) and run
@@ -114,12 +114,11 @@ Set the SDK and Waydroid paths as in [Capture the Android 14 display](#capture-t
 With the guest files prepared, run one of the following from the repository root.
 
 ```bash
-src/Rulidroid/run.sh --live
-src/Rulidroid/run.sh --live-test
+src/Rulidroid/run.sh --api34 --live
+src/Rulidroid/run.sh --api34 --live-test
 ```
 
-The explicit `--api34` prefix remains optional for live sessions and probes
-specific to this image. See [Changing the Android target](../README.md#changing-the-android-target)
+Use the explicit `--api34` prefix for this image. The default is Android 17. See [Changing the Android target](../README.md#changing-the-android-target)
 for the shared and version-specific code.
 
 On Apple silicon, the live desktop uses the signed .NET apphost and defaults to
@@ -494,7 +493,7 @@ The HTTPS demo also contacts example.com on startup and whenever you tap **Reque
 
 ```bash
 rulidroid=src/Rulidroid
-"$rulidroid/build.sh" --https
+"$rulidroid/build.sh" --api34 --https
 "$rulidroid/run.sh" --api34 --live --network       # Launcher3, no APK installation
 "$rulidroid/run.sh" --api34 --live --https         # install and open the HTTPS app
 "$rulidroid/run.sh" --api34 --live-test --https    # automated Internet test
@@ -545,7 +544,7 @@ the HTTPS request demo do not need this download.
 
 ```bash
 rulidroid=src/Rulidroid
-"$rulidroid/build.sh" --chromium
+"$rulidroid/build.sh" --api34 --chromium
 "$rulidroid/run.sh" --api34 --live --chromium
 "$rulidroid/run.sh" --api34 --live-test --chromium
 ```
@@ -574,7 +573,7 @@ This selects Chromium's [fallback for software GL](https://chromium.googlesource
 and keeps it off the [SurfaceControl path that requires working fences](https://chromium.googlesource.com/chromium/src/+/HEAD/gpu/config/gpu_finch_features.cc#743).
 The host's Metal presentation and the WebView APK are unchanged.
 
-When updating an existing guest, run `"$rulidroid/build.sh" --chromium` (or
+When updating an existing guest, run `"$rulidroid/build.sh" --api34 --chromium` (or
 `--webview` for the WebView demo alone) and restart the VM. The property
 service binary must be updated along with the scripts.
 
@@ -620,7 +619,7 @@ skip the `--webview` build. Building only `--webview` skips the standalone brows
 
 ```bash
 rulidroid=src/Rulidroid
-"$rulidroid/build.sh" --webview
+"$rulidroid/build.sh" --api34 --webview
 "$rulidroid/run.sh" --api34 --live --webview
 "$rulidroid/run.sh" --api34 --live-test --webview
 ```

@@ -2,9 +2,9 @@
 # Keep the guest ABI flat, including the supervisor's check-services.sh path.
 framework_dir="$rulidroid/framework/$target"
 image_dir="$rulidroid/images/sdk/$target"
-target_file="$rulidroid/target.properties"
+target_file="$rulidroid/api34/target.properties"
 if [[ $target == api37 ]]; then
-    # Share the existing guest ABI and helpers. The preview adds its own
+    # Share the existing guest ABI and helpers. Android 17 adds its own
     # SDK image, vendor setup and native connectivity implementation.
     framework_dir="$rulidroid/framework/api34"
     target_file="$rulidroid/api37/target.properties"

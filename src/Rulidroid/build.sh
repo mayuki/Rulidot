@@ -2,19 +2,22 @@
 # Build the guest files only. No Android system binaries are copied.
 set -euo pipefail
 cd "$(dirname "$0")"
-if [[ ${1:-} == --api37 ]]; then
+# A full build targets the desktop by default. Keep the older incremental
+# builder options for the API 34 and Canvas probes.
+if [[ $# == 0 || $1 == --api37 || $1 == --https || $1 == --webview || $1 == --chromium || $1 == --prebuilt ]]; then
     . ./api37/target.properties
-    shift
+    if [[ ${1:-} == --api37 ]]; then shift; fi
     network=
     case "${1:-}" in
-        --https|--webview|--chromium) network=$1; shift ;;
+        --https|--webview|--chromium|--prebuilt) network=$1; shift ;;
     esac
     if [[ $# != 0 ]]; then
-        echo "Usage: build.sh --api37 [--https|--webview|--chromium]" >&2
+        echo "Usage: build.sh --api37 [--https|--webview|--chromium|--prebuilt]" >&2
         exit 2
     fi
 else
-    . ./target.properties
+    if [[ ${1:-} == --api34 ]]; then shift; fi
+    . ./api34/target.properties
 fi
 target=api$android_api
 rulidroid=.
@@ -27,7 +30,7 @@ bundle="$out/demo/$target"
 build_library() {
     local name=${1##*/}
     zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector -c "$1.c" -o "$out/$name.o"
-    zig cc -target aarch64-linux-musl -nostdlib -shared -Wl,--hash-style=both \
+    zig cc -target aarch64-linux-musl -nostdlib -shared -s -Wl,--hash-style=both \
         "$out/$name.o" -o "$out/demo/${2:-$target/$name}.so"
 }
 build_helpers() {
@@ -43,7 +46,7 @@ build_layers() {
     local engine=$framework_dir
     if [[ $target == api37 ]]; then engine=framework/api37; fi
     zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector -Icommon -c "$engine/layers.c" -o "$out/layers.o"
-    zig ld.lld -shared --hash-style=both "$out/layers.o" -o "$bundle/layers.so"
+    zig ld.lld -shared -s --hash-style=both "$out/layers.o" -o "$bundle/layers.so"
 }
 copy_scripts() {
     mkdir -p "$bundle"
@@ -120,7 +123,7 @@ if [[ $target == api37 ]]; then
         bash apps/build.sh https --api37
         if [[ $network != --https ]]; then
             build_library "$framework_dir/chromium-memfd"
-            bash api34/chromium.sh --api37 "$network"
+            if [[ $network != --prebuilt ]]; then bash api34/chromium.sh --api37 "$network"; fi
             bash apps/build.sh webview --api37
         fi
     fi
@@ -128,10 +131,10 @@ if [[ $target == api37 ]]; then
     build_library framework/api37/browser-angle
     # The loader resolves the real stable-C mapper on the vendor partition.
     # Link against its SONAME without copying an SDK library to the host.
-    zig cc -target aarch64-linux-musl -nostdlib -shared -Wl,-soname,mapper.minigbm.so \
+    zig cc -target aarch64-linux-musl -nostdlib -shared -s -Wl,-soname,mapper.minigbm.so \
         framework/api37/mapper-link.c -o "$out/mapper.minigbm.so"
     zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector -c framework/api37/gralloc.c -o "$out/gralloc.o"
-    zig cc -target aarch64-linux-musl -shared -lc -Wl,--hash-style=both "$out/gralloc.o" \
+    zig cc -target aarch64-linux-musl -shared -s -lc -Wl,--hash-style=both "$out/gralloc.o" \
         "$out/mapper.minigbm.so" -o "$bundle/gralloc.so"
     (cd ../../kernel/android && sha256sum -c SHA256SUMS)
     gzip -n -c ../../kernel/android/linux.config >"$bundle/config.gz"
@@ -151,12 +154,12 @@ if [[ -f "$jni/jni.h" && ( -f "$jni/linux/jni_md.h" || -f "$jni/darwin/jni_md.h"
     zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector \
         -fno-builtin-memcmp -fno-builtin-bcmp -I"$jni" -I"$jni/linux" -I"$jni/darwin" \
         -c "framework/$target/offline.c" -o "$out/offline.o"
-    zig cc -target aarch64-linux-musl -shared -lc -Wl,--hash-style=both \
+    zig cc -target aarch64-linux-musl -shared -s -lc -Wl,--hash-style=both \
         "$out/offline.o" -o "$bundle/offline.so"
     if [[ $target == api37 ]]; then
         zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector \
             -I"$jni" -I"$jni/linux" -I"$jni/darwin" -c framework/api37/canvas.c -o "$out/canvas.o"
-        zig ld.lld -shared --hash-style=both "$out/canvas.o" -o "$bundle/canvas.so"
+        zig ld.lld -shared -s --hash-style=both "$out/canvas.o" -o "$bundle/canvas.so"
     fi
 elif [[ -f "$bundle/offline.so" ]]; then
     echo "Cannot rebuild offline.so. Set JNI_INCLUDE_DIR to the Linux or macOS JDK include directory." >&2
@@ -166,3 +169,17 @@ else
 fi
 
 copy_scripts
+
+# Only our guest code and the matching compressed kernel configuration.
+# Never copy an entire local build directory (third-party APKs, test tools).
+if [[ $target == api37 && $network == --prebuilt ]]; then
+    dest=api37/prebuilt
+    mkdir -p "$dest"
+    files=(adb-init apex.dex binder-context bootlog browser-angle.so canvas.so
+           chromium-memfd.so config.gz counter.apk dnsproxy ethernet.dex gles.apk
+           gralloc.so https.apk installd-storage.so ipv4.so kernel-config.so
+           keyboard.apk layers.so offline.so properties webview.apk zygote)
+    cp "$out/demo/classes.dex" "$dest/"
+    for file in "${files[@]}"; do cp "$bundle/$file" "$dest/"; done
+    (cd "$dest" && sha256sum classes.dex "${files[@]}" > SHA256SUMS)
+fi

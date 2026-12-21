@@ -1,0 +1,146 @@
+using System.Security.Cryptography;
+
+namespace Rulidroid;
+
+// Resolve only local files. A checkout, its build output and its mutable data
+// directory have different lifetimes. Never mount the checkout as /demo.
+internal sealed record AndroidAssets(string Root, string SystemImage, string Vendor, string Guest, bool CanvasBenchmark)
+{
+    public string Output => Path.Combine(Root, "artifacts", "android", AndroidTarget.Current.Bundle);
+    public string Kernel => Path.Combine(Root, "kernel", "android", "unkernel.wasm");
+    private static string ShippedGuest => Path.Combine(AppContext.BaseDirectory, "guest");
+
+    public static AndroidAssets Resolve(AndroidLauncher request)
+    {
+        var root = FindCheckout(AppContext.BaseDirectory) ?? FindCheckout(Environment.CurrentDirectory)
+            ?? throw new IOException("Run Rulidroid from its checkout. See src/Rulidroid/README.md.");
+        var paths = Resolve(request, root, Environment.GetEnvironmentVariable);
+        var kernel = Environment.GetEnvironmentVariable("RULIDOT_KERNEL");
+        if (!string.IsNullOrEmpty(kernel) && !Path.GetFullPath(kernel).Equals(paths.Kernel,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            throw new ArgumentException("Android 17 requires kernel/android/unkernel.wasm. Unset RULIDOT_KERNEL.");
+        return paths;
+
+        static string? FindCheckout(string path)
+        {
+            for (var dir = new DirectoryInfo(path); dir != null; dir = dir.Parent)
+                if (File.Exists(Path.Combine(dir.FullName, "src", "Rulidroid", "Rulidroid.csproj")))
+                    return dir.FullName;
+            return null;
+        }
+    }
+
+    internal static AndroidAssets Resolve(AndroidLauncher request, string root, Func<string, string?> get)
+    {
+        var shared = Path.Combine(root, "artifacts", "android");
+        var output = Path.Combine(shared, AndroidTarget.Current.Bundle);
+        var sdk = Path.Combine(output, "arm64-v8a");
+        if (!File.Exists(Path.Combine(sdk, "system.img")) && get("ANDROID_HOME") is { Length: > 0 } home)
+            sdk = Path.Combine(home, "system-images", "android-" + Setting("script.image.sh", "sdk_api"), "default", "arm64-v8a");
+        var canvas = get("RULIDOT_ANDROID_BENCHMARK") == "canvas";
+        if (canvas && (request.App != "--counter" || request.Persistent))
+            throw new ArgumentException("The Canvas benchmark requires --counter and temporary data.");
+        // Browser packages and the special benchmark APK are optional developer builds.
+        var guest = canvas ? Path.Combine(output, "canvas-demo") :
+            DirectoryOverride("DEMO_DIR", request.Browser ? Path.Combine(output, "demo") : ShippedGuest);
+        return new(root, Path.Combine(DirectoryOverride("IMAGE_DIR", sdk), "system.img"),
+            DirectoryOverride("WAYDROID_DIR", Path.Combine(shared, "waydroid")), guest, canvas);
+
+        string DirectoryOverride(string suffix, string fallback) =>
+            Path.GetFullPath(get("RULIDOT_ANDROID_" + suffix) is { Length: > 0 } value ? value : fallback);
+    }
+
+    public string CreateCaptureDirectory()
+    {
+        var path = Path.Combine(Output, "screenshots", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        Console.WriteLine($"Android captures: {path}");
+        return path;
+    }
+
+    public void Verify(AndroidLauncher request)
+    {
+        VerifyManifest("kernel.sha256", name => Path.Combine(Path.GetDirectoryName(Kernel)!, name));
+        VerifyFile(SystemImage, Setting("script.image.sh", "system_sha256"), Setting("script.image.sh", "system_archive"));
+        if (request.Live || request.Mode == "--boot")
+            VerifyFile(Path.Combine(Vendor, "vendor.img"), Setting("script.graphics.sh", "vendor_sha256"), "Waydroid ARM64 MAINLINE 20261022");
+
+        VerifyGuest(request);
+    }
+
+    internal void VerifyGuest(AndroidLauncher request)
+    {
+        var directory = Path.Combine(Guest, AndroidTarget.Current.Bundle);
+        // Local compilers and debug signing keys can differ, but all modules
+        // must match the host that will boot or resume the guest.
+        var assembly = typeof(AndroidAssets).Assembly;
+        foreach (var resource in assembly.GetManifestResourceNames())
+        {
+            if (resource != "target.properties" && !resource.StartsWith("script.", StringComparison.Ordinal)) continue;
+            string path = Path.Combine(directory, resource == "target.properties" ? resource : resource["script.".Length..]);
+            using var expected = assembly.GetManifestResourceStream(resource)!;
+            if (!File.Exists(path) || !SHA256.HashData(expected).AsSpan().SequenceEqual(SHA256.HashData(File.ReadAllBytes(path))))
+                throw new IOException($"Missing or stale guest module {path}. Rebuild the guest or unset RULIDOT_ANDROID_DEMO_DIR.");
+        }
+        if (request.Mode == "--binder") Require(Path.Combine(Guest, "binder-test.sh"));
+        if (Guest == ShippedGuest)
+        {
+            VerifyManifest("guest.sha256", name => Path.Combine(name == "classes.dex" ? Guest : directory, name));
+        }
+        else
+        {
+            Require(Path.Combine(Guest, "classes.dex"));
+            foreach (var file in new[] { "properties", "zygote", "apex.dex", "installd-storage.so", "kernel-config.so",
+                "config.gz", "gralloc.so", "offline.so", "bootlog", "keyboard.apk" }) Required(file);
+            if (request.Adb) Required("adb-init");
+            if (request.Network) { Required("ethernet.dex"); Required("dnsproxy"); Required("ipv4.so"); }
+            if (request.App is "--counter" or "--drop-apk" || (request.Test && request.Adb && request.App == null)) Required("counter.apk");
+            if (request.App is "--gles" or "--https" or "--webview") Required(request.App[2..] + ".apk");
+            if (request.Renderer == "--virgl") Required("browser-angle.so");
+            if (request.Renderer is "--gpu" or "--gpu-canvas") Required("layers.so");
+            if (request.Renderer == "--gpu-canvas") Required("canvas.so");
+            if (request.Mode == "--binder") Required("binder-context");
+        }
+        if (request.Browser)
+        {
+            Required("chromium-memfd.so");
+            VerifyFile(Path.Combine(directory, "SystemWebView.apk"), Setting("chromium.sh", "webview_sha"), "Chromium SystemWebView");
+            if (request.App == "--chromium")
+                VerifyFile(Path.Combine(directory, "ChromePublic.apk"), Setting("chromium.sh", "browser_sha"), "Chromium browser");
+        }
+
+        void Required(string name) => Require(Path.Combine(directory, name));
+    }
+
+    // Only read literal pins from trusted, embedded profiles. No shell evaluation.
+    private static IEnumerable<string> Lines(string resource)
+    {
+        using var stream = typeof(AndroidAssets).Assembly.GetManifestResourceStream(resource)
+            ?? throw new IOException($"Missing embedded Android profile {resource}.");
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line) yield return line;
+    }
+
+    private static string Setting(string resource, string key) =>
+        Lines(resource).Single(line => line.StartsWith(key + "=", StringComparison.Ordinal))[(key.Length + 1)..];
+
+    private static void VerifyManifest(string resource, Func<string, string> path)
+    {
+        foreach (var line in Lines(resource))
+            VerifyFile(path(line[66..]), line[..64], resource);
+    }
+
+    private static void Require(string path)
+    {
+        if (!File.Exists(path))
+            throw new FileNotFoundException($"Missing {path}. See src/Rulidroid/README.md for local setup.");
+    }
+
+    internal static void VerifyFile(string path, string expected, string source)
+    {
+        Require(path);
+        using var stream = File.OpenRead(path);
+        if (!Convert.ToHexString(SHA256.HashData(stream)).Equals(expected, StringComparison.OrdinalIgnoreCase))
+            throw new IOException($"SHA-256 mismatch for {path}. Expected the file from {source}.");
+    }
+}
