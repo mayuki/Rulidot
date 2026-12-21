@@ -23,8 +23,27 @@ key="$base/signing/$app.p12"
 temp=$(mktemp -d "$base/signing/build.XXXXXX")
 trap 'rm -rf "$temp"' EXIT
 mkdir -p "$temp/classes"
+sources=(*.java)
+if [[ $app == counter && ${2:-} == --api37 && ${3:-} == --canvas-benchmark ]]; then
+    # Keep the stress workload out of the normal APK and saved user profiles.
+    demo="$base/api37/demo"
+    bench="$base/api37/canvas-demo"
+    mkdir -p "$bench/api37"
+    cp "$demo/classes.dex" "$bench/"
+    for file in "$demo/api37/"*; do
+        case "$file" in */keyboard.apk) ;; *.apk) continue ;; esac
+        if [[ -f $file ]]; then cp "$file" "$bench/api37/"; fi
+    done
+    out="$bench/api37/counter.apk"
+    sed '/private int count;/a\
+        private final CanvasWorkload workload = new CanvasWorkload();
+    /c.drawColor(ink);/a\
+            workload.draw(c);
+    ' CounterActivity.java >"$temp/CounterActivity.java"
+    sources=("$temp/CounterActivity.java" ../../tests/CanvasWorkload.java)
+fi
 java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -source 8 -target 8 -Xlint:-options \
-    -bootclasspath "$jar" -d "$temp/classes" *.java
+    -bootclasspath "$jar" -d "$temp/classes" "${sources[@]}"
 "$tools/d8" --min-api 23 --lib "$jar" --output "$temp" "$temp"/classes/org/rulidot/"$app"/*.class
 set --
 if [[ -d res ]]; then

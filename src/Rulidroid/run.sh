@@ -41,6 +41,16 @@ if [[ -n $legacy ]]; then
     guest=/demo/guest.sh
     required=("$out/demo"/{bridge.so,guest.sh})
 else
+    if [[ ${RULIDOT_ANDROID_BENCHMARK:-} == canvas ]]; then
+        if [[ $preview != true || ( $1 != --live && $1 != --live-test ) || ${2:-} != --counter ||
+              $* == *--persist* || $* == *--snapshot* ]]; then
+            echo "The Canvas benchmark requires --api37 --live or --live-test --counter and temporary data." >&2
+            exit 2
+        fi
+        export RULIDOT_ANDROID_BENCHMARK=1
+        export RULIDOT_ANDROID_DEMO_DIR="$out/canvas-demo"
+        bundle="$RULIDOT_ANDROID_DEMO_DIR/$target"
+    fi
     . "$rulidroid/bundle.sh"
     . "$rulidroid/common/sdk.sh"
     . "$image_dir/image.sh"
@@ -54,7 +64,7 @@ else
     api=$android_api
     guest=/demo/$target/guest.sh
     unset RULIDOT_ANDROID_COUNTER RULIDOT_ANDROID_NETWORK RULIDOT_ANDROID_HTTPS RULIDOT_ANDROID_WEBVIEW RULIDOT_ANDROID_CHROMIUM
-    unset RULIDOT_ANDROID_DATA RULIDOT_ANDROID_DROP_TEST RULIDOT_ANDROID_SNAPSHOT RULIDOT_ANDROID_GPU
+    unset RULIDOT_ANDROID_DATA RULIDOT_ANDROID_DROP_TEST RULIDOT_ANDROID_SNAPSHOT RULIDOT_ANDROID_GPU RULIDOT_ANDROID_CANVAS
     adb_key=${RULIDOT_ANDROID_ADB_KEY:-}
     unset RULIDOT_ANDROID_ADB_KEY RULIDOT_ANDROID_ADB_TEST
     if [[ -z ${RULIDOT_ANDROID_IMAGE_DIR:-} && -f "$out/arm64-v8a/system.img" ]]; then
@@ -101,7 +111,15 @@ else
             persist=1
             set -- "${@:1:$#-1}"
         fi
-        if [[ ${!#} == --gpu ]]; then
+        if [[ ${!#} == --gpu-canvas ]]; then
+            if [[ $preview != true ]]; then
+                echo "--gpu-canvas requires --api37" >&2
+                exit 2
+            fi
+            required+=("$bundle/canvas.so")
+            export RULIDOT_ANDROID_CANVAS=1
+        fi
+        if [[ ${!#} == --gpu || ${!#} == --gpu-canvas ]]; then
             export RULIDOT_ANDROID_GPU=1
             required+=("$bundle/layers.so")
             set -- "${@:1:$#-1}"
@@ -143,7 +161,7 @@ else
                 fi
             fi
         elif [[ $# != 1 ]]; then
-            echo "Usage: $0 $1 [--counter|--network|--https|--webview|--chromium] [--adb] [--gpu] [--persist] [--snapshot]" >&2
+            echo "Usage: $0 $1 [--counter|--network|--https|--webview|--chromium] [--adb] [--gpu|--gpu-canvas] [--persist] [--snapshot]" >&2
             if [[ $1 == --live-test ]]; then echo "       $0 --live-test --drop-apk (--persist|--snapshot)" >&2; fi
             exit 2
         fi
@@ -212,7 +230,7 @@ else
 fi
 export RULIDOT_ANDROID_API="$api"
 export RULIDOT_ANDROID_IMAGE_DIR="${RULIDOT_ANDROID_IMAGE_DIR:-${ANDROID_HOME:?Set ANDROID_HOME}/system-images/android-${sdk_api:-$api}/default/arm64-v8a}"
-for file in "$RULIDOT_ANDROID_IMAGE_DIR/system.img" "$out/demo/classes.dex" "${required[@]}"; do
+for file in "$RULIDOT_ANDROID_IMAGE_DIR/system.img" "$RULIDOT_ANDROID_DEMO_DIR/classes.dex" "${required[@]}"; do
     if [[ ! -f "$file" ]]; then
         echo "Missing $file. See $rulidroid/README.md." >&2
         exit 1

@@ -609,6 +609,8 @@ public class AndroidLiveTests
                     Assert.Contains(boot, s => s.StartsWith("Counter APK PID="));
                     if (layers)
                     {
+                        if (OperatingSystem.IsMacOS() && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CANVAS") == "1")
+                            Assert.Contains("Android Canvas GPU coverage delivered", boot);
                         Assert.True(window.ScreenImage.LayerFrames > 0, "Expected a separate Counter surface.");
                         Assert.True(ClockVisible(), "The system clock was missing above Counter.");
                     }

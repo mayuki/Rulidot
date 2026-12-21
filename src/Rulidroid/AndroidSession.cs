@@ -178,6 +178,9 @@ internal sealed class AndroidSession
         using var session = CancellationTokenSource.CreateLinkedTokenSource(stop);
         session.CancelAfter(TimeSpan.FromMinutes(8));
         var token = session.Token;
+        bool canvas = _layers && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CANVAS") == "1";
+        using var rasterizer = canvas ? CanvasRasterizer.Create() : null;
+        if (canvas && rasterizer == null) Report("Android Canvas GPU unavailable, using guest rendering");
         KernelSnapshot? saved = null;
         if (restore)
         {
@@ -187,7 +190,12 @@ internal sealed class AndroidSession
                 throw new IOException("Use the same network mode as the saved session.");
             if (saved.Devices.Shm?.Exports is not [var display, ..] exports || display.Size != (ulong)FrameBytes)
                 throw new IOException("Use the same --gpu setting as the saved session.");
-            if (exports.Count != (adbKey == null ? 1 : 2) ||
+            // The last export advertises the raster protocol before Zygote
+            // starts. A running Zygote cannot change adapters on resume.
+            bool hasCanvas = exports[^1].Size == (ulong)CanvasRasterizer.Version.Length;
+            if (hasCanvas != (rasterizer != null))
+                throw new IOException("Use the same --gpu-canvas setting and GPU backend as the saved session.");
+            if (exports.Count - (hasCanvas ? 1 : 0) != (adbKey == null ? 1 : 2) ||
                 (adbKey != null && exports[1].Size != (ulong)adbKey.Length))
                 throw new IOException("Use the same --adb setting as the saved session.");
         }
@@ -239,6 +247,11 @@ internal sealed class AndroidSession
                 : shm.Find(saved.Devices.Shm!.Exports[1].Id) ?? throw new IOException("Missing restored ADB public key file.");
             keys.Write(0, adbKey);
         }
+        if (rasterizer != null && saved == null)
+        {
+            var protocol = await shm.CreateAsync("android.canvas", CanvasRasterizer.Version.Length, cancellationToken: token);
+            protocol.Write(0, CanvasRasterizer.Version);
+        }
         List<string> args = [AndroidTarget.Current.GuestScript(SnapshotEnabled), saved == null ? "--live" : "--resume"];
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1") args.Add("--counter");
         if (NetworkEnabled && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CHROMIUM") == "1")
@@ -251,6 +264,7 @@ internal sealed class AndroidSession
         if (_layers) args.Add("--gpu");
         if (Persistent) args.Add("--persist");
         await using var process = await machine.SpawnAsync("sh", args, cancellationToken: token);
+        var rendering = rasterizer?.ServeAsync(machine.Vsock!, Report, token) ?? Task.CompletedTask;
         bool connected = false, reportedLayers = false;
 
         async Task ReadAsync(Stream pipe, bool display)
@@ -342,7 +356,7 @@ internal sealed class AndroidSession
             bool suspend = false;
             try
             {
-                try { await Task.WhenAll(output, errors, input, installs); }
+                try { await Task.WhenAll(output, errors, input, installs, rendering); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { }
                 suspend = SnapshotEnabled && connected && stop.IsCancellationRequested;
                 if (suspend)

@@ -70,6 +70,7 @@ touch "$bundle/guest.sh" "$bundle/selinux.sh"
 check 'sh /demo/api99/guest.sh --binder' --api99 --binder
 "$rulidroid/build.sh" --scripts
 check 'sh /demo/api99/guest.sh --binder' --api99 --binder
+reject '--gpu-canvas requires --api37' --api99 --live --gpu-canvas
 reject 'build.sh --apex' --system-server
 printf dex >"$bundle/apex.dex"
 reject 'build.sh --apex' --live
@@ -120,6 +121,11 @@ check 'api37/userdata/android17.img' --api37 --live --persist
 check 'src/Rulidroid/bin/api37/Release/net10.0/Rulidroid.dll' --api37 --live
 check '--gpu --exec sh /demo/api37/guest.sh --boot' --api37 --boot
 touch "$bundle/layers.so"
+reject 'canvas.so' --api37 --live --gpu-canvas
+touch "$bundle/canvas.so"
+check 'api37/userdata/android17.img' --api37 --live --gpu-canvas --snapshot
+RULIDOT_ANDROID_BENCHMARK=canvas reject 'temporary data' --api37 --live --counter --gpu-canvas --persist
+RULIDOT_ANDROID_BENCHMARK=canvas reject 'temporary data' --api37 --live --counter --gpu-canvas --snapshot
 check 'api37/userdata/android17.img' --api37 --live --gpu --snapshot
 reject 'build.sh --api37 --chromium' --api37 --live --chromium
 mkdir -p "$rulidroid/api34"

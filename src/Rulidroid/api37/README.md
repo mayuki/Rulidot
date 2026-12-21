@@ -90,6 +90,42 @@ src/Rulidroid/run.sh --api37 --live --chromium --gpu --snapshot
   plaintext guest memory. Use trusted local test data. The same [suspend
   precautions](../api34/README.md#suspend-and-resume) apply to both releases.
 
+### Experimental Canvas rasterization
+
+```bash
+src/Rulidroid/run.sh --api37 --live --counter --gpu-canvas
+```
+
+`--gpu-canvas` includes `--gpu`. On macOS it also creates a Metal-backed Skia
+surface for app drawing. The regular Counter APK runs unchanged. For installed
+APKs omit `--counter`. Append `--snapshot` for a resumable session and keep
+the same mode when resuming. Switching an existing profile requires a cold
+boot with `--persist`, which discards its suspended session.
+
+The [API 37 adapter](../framework/api37/canvas.c) observes software window
+Canvas calls on the app's main thread. It recognizes antialiased solid fills
+of circles, ovals, rounded rectangles and paths with positive axis-aligned
+scales and pixel-aligned placements. The first draw uses Android's rasterizer.
+A worker sends bounded geometry over guest vsock to the
+[host](../CanvasRasterizer.cs), which renders an 8-bit coverage mask.
+Subsequent draws reuse this bitmap with Android's original paint and clip.
+Text, images, effects, strokes and unsupported transforms stay in Android.
+The antialiased edges can differ slightly after a mask becomes available.
+
+Each app caches up to eight masks of at most 1024 × 1024 bytes each. Paths
+carry at most 256 verbs. The host validates coordinates and accepts only
+the fixed geometry protocol. The guest keeps drawing locally if an operation
+is unsupported or the host is unavailable. The cache lives in guest memory
+and survives resume. The desktop reports the backend, first successful
+delivery and total mask count. A new session can display cached shapes with
+zero new requests.
+
+The Metal context is separate from the platform-independent command parser.
+Other hosts currently use the regular layer compositor. Hardware-accelerated
+Android views, GLES, Vulkan, Chromium and WebView page rasterization are
+outside this path. In the Chromium navigation test the Canvas request count
+was zero.
+
 ## Verification
 
 Replace `--live` with `--live-test` for a headless Avalonia test of the same
@@ -110,6 +146,7 @@ src/Rulidroid/run.sh --api37 --live-test --chromium
 src/Rulidroid/run.sh --api37 --live-test --gpu --snapshot
 src/Rulidroid/run.sh --api37 --live-test --adb --gpu --snapshot
 src/Rulidroid/run.sh --api37 --live-test --counter --gpu --snapshot
+src/Rulidroid/run.sh --api37 --live-test --counter --gpu-canvas --snapshot
 src/Rulidroid/run.sh --api37 --live-test --chromium --gpu --snapshot
 ```
 
@@ -136,6 +173,32 @@ run measured 60 taps after five warm-ups. Mean tap-to-draw time was
 47.28 and 47.26 ms with guest composition and 44.87 and 45.06 ms with
 `--gpu`. This measures through host draw submission. GPU completion and
 physical scanout are outside the measurement. Results depend on the app.
+
+### Repeated paths
+
+Build the regular API 37 guest first. The following creates a separate
+`canvas-demo` bundle and a test-only Counter variant. The launcher requires
+temporary data in this mode. The [workload](../tests/CanvasWorkload.java)
+draws the same curved icon with an even-odd hole at 128 positions per frame.
+
+```bash
+bash src/Rulidroid/apps/build.sh counter --api37 --canvas-benchmark
+export RULIDOT_ANDROID_BENCHMARK=canvas RULIDOT_HYPERVISOR=required
+export RULIDOT_ANDROID_RENDERER=metal
+for mode in --gpu-canvas --gpu --gpu --gpu-canvas; do
+    src/Rulidroid/run.sh --api37 --live --counter "$mode" || break
+done
+unset RULIDOT_ANDROID_BENCHMARK RULIDOT_HYPERVISOR RULIDOT_ANDROID_RENDERER
+```
+
+`canvas-benchmark` reports the frame number and elapsed nanoseconds inside
+the guest view. The log reader can miss the last few frames on shutdown.
+On one Apple silicon host, averaging frames 7–54 from each run gave
+0.749 ms with `--gpu` and 0.149 ms with `--gpu-canvas` for the 128 icons.
+This measures reuse after warm-up and includes the benefits of caching.
+The first draw still incurs setup costs. The separate tap-to-draw measurement
+averaged 44.43 and 43.32 ms respectively over 120 taps per mode. Timing
+varies with frame scheduling and how often layer composition applies.
 
 ## Compatibility notes
 

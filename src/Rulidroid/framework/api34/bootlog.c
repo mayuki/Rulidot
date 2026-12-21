@@ -13,6 +13,8 @@
 
 static int interesting(const char *tag, const char *msg)
 {
+    if (!strcmp(tag, "RulidroidBench")) return !strncmp(msg, "canvas-benchmark ", 17);
+    if (!strcmp(tag, "RulidroidCanvas")) return !strcmp(msg, "Using host GPU coverage");
     if (!strcmp(tag, "RulidotHttps") || !strcmp(tag, "RulidotWebView")) return 1;
     if (!strcmp(tag, "chromium") && strstr(msg, "Failed to create android native fence sync object"))
         return 1;

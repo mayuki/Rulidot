@@ -151,6 +151,11 @@ if [[ -f "$jni/jni.h" && ( -f "$jni/linux/jni_md.h" || -f "$jni/darwin/jni_md.h"
         -c "framework/$target/offline.c" -o "$out/offline.o"
     zig cc -target aarch64-linux-musl -shared -lc -Wl,--hash-style=both \
         "$out/offline.o" -o "$bundle/offline.so"
+    if [[ $target == api37 ]]; then
+        zig cc -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector \
+            -I"$jni" -I"$jni/linux" -I"$jni/darwin" -c framework/api37/canvas.c -o "$out/canvas.o"
+        zig ld.lld -shared --hash-style=both "$out/canvas.o" -o "$bundle/canvas.so"
+    fi
 elif [[ -f "$bundle/offline.so" ]]; then
     echo "Cannot rebuild offline.so. Set JNI_INCLUDE_DIR to the Linux or macOS JDK include directory." >&2
     exit 1

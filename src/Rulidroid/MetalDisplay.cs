@@ -35,6 +35,24 @@ internal sealed class MetalDisplay : IDisposable
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern void Set(nint obj, nint op, nint value);
 
+    internal static GRContext? CreateContext()
+    {
+        nint device = MTLCreateSystemDefaultDevice();
+        if (device == 0) return null;
+        nint queue = Send(device, sel_registerName("newCommandQueue"));
+        try
+        {
+            if (queue == 0) return null;
+            using var backend = new GRMtlBackendContext { DeviceHandle = device, QueueHandle = queue };
+            return GRContext.CreateMetal(backend);
+        }
+        finally
+        {
+            objc_release(queue);
+            objc_release(device);
+        }
+    }
+
     private const int Rgba8 = 70;
     private readonly List<Buffer> _buffers = [];
     private Buffer? _current;

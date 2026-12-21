@@ -95,6 +95,10 @@ prepare_platform_zygotes() {
     cp "$bundle/kernel-config.so" "$bundle/config.gz" /run/android/
     chmod 444 /run/android/config.gz
     export LD_PRELOAD=/run/android/kernel-config.so
+    if [ -f /dev/shm/android.canvas ] && [ "$(cat /dev/shm/android.canvas)" = RCA1 ]; then
+        cp "$bundle/canvas.so" /run/android/
+        export LD_PRELOAD="$LD_PRELOAD:/run/android/canvas.so"
+    fi
 }
 
 prepare_minigbm() {
