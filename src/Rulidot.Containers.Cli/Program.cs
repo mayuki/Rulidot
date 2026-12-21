@@ -20,7 +20,7 @@ var root = new RootCommand("Run OCI (Docker) images on Rulidot: linux/arm64 cont
     Commands.Rm(), Commands.Ps(), Commands.Logs(), Commands.Exec(), Commands.Attach(), Commands.Inspect(), Commands.Port(),
     Commands.Cp(), Commands.Top(), Commands.Wait(), Commands.Update(),
     Commands.Network(), Commands.Volume(), Commands.System(),
-    Commands.Daemon(), Commands.Context(), Commands.Version(), BundleCommands.Bundle(),
+    Commands.Daemon(), Commands.Context(), Commands.Version(), BundleCommands.Bundle(), Commands.Load(),
 };
 // What containers' machines are made with goes before the command, as Docker's global options do (rulic --hypervisor
 // auto run ...): taken out before the command is parsed (Cli.TakeGlobalOptions), and named here for the help
@@ -78,8 +78,10 @@ namespace Rulidot.Containers.Cli
         public static Command Image() => new Command("image", "Manage images")
         {
             ImageCommands.Pull(), ImageCommands.List("ls"), ImageCommands.Remove("rm"), ImageCommands.Tag(),
-            ImageCommands.Inspect(), ImageCommands.Prune(),
+            ImageCommands.Inspect(), ImageCommands.Prune(), ImageCommands.Load(),
         };
+
+        public static Command Load() => ImageCommands.Load();
 
         public static Command Container() => new Command("container", "Manage containers")
         {

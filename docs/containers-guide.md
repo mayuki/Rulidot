@@ -132,6 +132,8 @@ alias rulic='dotnet run --project src/Rulidot.Containers.Cli -c Release --'
 # Images
 rulic pull redis:7-alpine
 rulic images
+rulic load -i image.tar                # docker save's archive, or an OCI layout (plain, gzip or zstd)
+docker save myapp:1 | rulic load       # from stdin; also docker load against rulic daemon
 
 # Run & interactive shells (Ctrl+P Ctrl+Q detaches; rulic attach re-attaches)
 rulic run --rm alpine sh -c 'cat /etc/os-release; id'
