@@ -15,6 +15,49 @@ public unsafe class AddressSpaceTests
         return new TestMachine(options);
     }
 
+    // The two pages share a single page of decoded instructions. Losing the decoded forms
+    // empties the code slot and the next visit refills it, without an address space switch.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    public void RevisitingTwoPagesDoesNotKeepGrowingTheListOfFilledSlots(int spaces)
+    {
+        Assert.SkipUnless(CpuEngine.AloneSupported, "the guest CPU engine needs a 64-bit process");
+        using var m = new TestMachine(new CpuEngineOptions
+        {
+            Backend = CpuBackend.None, Complete = true, DecodedPages = 1, Spaces = spaces,
+        });
+        *(uint*)m.Page(TestMachine.SparePage) = 0x14000400; // B +4096
+        *(uint*)m.Page(TestMachine.SparePage + 1) = 0x17FFFC00; // B -4096
+        m.Map(Elsewhere, TestMachine.SparePage, execute: true);
+        m.Map(Elsewhere + 4096, TestMachine.SparePage + 1, execute: true);
+        m.Engine.SwitchSpace(1);
+        m.Pc = Elsewhere;
+        Assert.Equal(CpuExit.Stop, m.Run(out long used, 8192));
+        Assert.Equal(8192, used);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        CpuExit exit = m.Run(out used, 65536);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(CpuExit.Stop, exit);
+        Assert.Equal(65536, used);
+        Assert.Equal(Elsewhere, m.Pc);
+        Assert.True(bytes < 64 * 1024, $"two pages allocated {bytes:N0} bytes after warm-up");
+
+        m.Engine.SwitchSpace(2);
+        m.Unmap(Elsewhere + 4096);
+        Assert.Equal(CpuExit.Fault, m.Run(out used, 2));
+        Assert.Equal(1, used);
+        Assert.Equal(Elsewhere + 4096, m.Pc);
+        m.Map(Elsewhere + 4096, TestMachine.SparePage + 1, execute: true);
+        m.Engine.SwitchSpace(1);
+        Assert.Equal(CpuExit.Stop, m.Run(out used, 1));
+        Assert.Equal(Elsewhere, m.Pc);
+        m.Engine.FlushAll();
+        m.Unmap(Elsewhere);
+        Assert.Equal(CpuExit.Fault, m.Run(out used, 1));
+        Assert.Equal(0, used);
+    }
+
     private static ulong Load(TestMachine m)
     {
         m.X(1) = Data;

@@ -126,6 +126,49 @@ public sealed class HostDirectoryFileSystemTests : IDisposable
         Assert.True(Directory.Exists(_outside));
     }
 
+    /// <summary>
+    /// Each kind of name is told apart, in a stat and in a listing; a lookup of a name that is not there is null
+    /// (<see cref="ManagedFileSystem.FindInfoAsync"/>, which the server's walks use) where a stat is ENOENT; a
+    /// directory's stat and times are the directory's own.
+    /// </summary>
+    [Fact]
+    public void EachKindOfNameIsToldApart()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "creating symlinks needs a privilege on Windows");
+        File.CreateSymbolicLink(Path.Combine(_root, "file-link"), "hello.txt");
+        Directory.CreateSymbolicLink(Path.Combine(_root, "dir-link"), "dir");
+        File.CreateSymbolicLink(Path.Combine(_root, "dangling"), "nothing-here");
+        var kinds = new Dictionary<string, ManagedFileType>
+        {
+            ["hello.txt"] = ManagedFileType.File,
+            ["dir"] = ManagedFileType.Directory,
+            ["file-link"] = ManagedFileType.SymbolicLink,
+            ["dir-link"] = ManagedFileType.SymbolicLink,
+            ["dangling"] = ManagedFileType.SymbolicLink,
+        };
+        foreach (var (name, type) in kinds)
+        {
+            var info = Info("/" + name);
+            Assert.Equal(type, info.Type);
+            var found = Done(_fs.FindInfoAsync("/" + name, Ct));
+            Assert.Equal((info.Type, info.Size, info.Mode, info.Version), (found!.Type, found.Size, found.Mode, found.Version));
+        }
+        Assert.Equal(kinds.OrderBy(k => k.Key, StringComparer.Ordinal).Select(k => (k.Key, k.Value)),
+            Done(_fs.ReadDirectoryAsync("/", Ct)).OrderBy(e => e.Name, StringComparer.Ordinal).Select(e => (e.Name, e.Type)));
+        // A link's size is its target's length
+        Assert.Equal(("hello.txt".Length, "dir".Length), (Info("/file-link").Size, Info("/dir-link").Size));
+        Assert.Null(Done(_fs.FindInfoAsync("/missing", Ct)));
+        Assert.Equal(LinuxErrno.ENOENT, ErrnoOf(() => Info("/missing")));
+        Assert.Equal(LinuxErrno.ESTALE, ErrnoOf(() => Done(_fs.FindInfoAsync("/hello.txt/x", Ct))));
+
+        var dir = new DirectoryInfo(Path.Combine(_root, "dir"));
+        var dirInfo = Info("/dir");
+        Assert.Equal((dir.UnixFileMode & (UnixFileMode)0xFFF, new DateTimeOffset(dir.LastWriteTimeUtc, TimeSpan.Zero)), (dirInfo.Mode, dirInfo.LastWriteTime));
+        var time = new DateTimeOffset(2001, 2, 3, 4, 5, 6, TimeSpan.Zero);
+        Done(_fs.SetInfoAsync("/dir", new ManagedFileChanges { LastWriteTime = time }, Ct));
+        Assert.Equal(time, Info("/dir").LastWriteTime);
+    }
+
     [Fact]
     public void ErrorsMapToLinuxErrno()
     {

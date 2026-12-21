@@ -1,4 +1,5 @@
 using System.Formats.Tar;
+using System.Globalization;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -90,6 +91,16 @@ internal sealed class Sandbox : IAsyncDisposable
     /// </summary>
     internal const uint AgentPort = 1021;
 
+    /// <summary>
+    /// The vsock port on which the agent kept running in a sandbox template listens (<c>rulidoc serve</c>,
+    /// <c>SERVE_PORT</c> in <c>Agent/rulidoc.c</c>): a machine resumed from the template is asked there, on kwtty's
+    /// protocol, for what the sandbox runs in it, and its agent runs its own commands without an exec.
+    /// </summary>
+    internal const uint ServePort = 1024;
+
+    // RULIDOT_RESIDENT_AGENT=0: a machine resumed from a template is asked through kwtty, as a booted one is
+    private static readonly bool s_serve = Environment.GetEnvironmentVariable("RULIDOT_RESIDENT_AGENT") != "0";
+
     /// <summary>How long a sync of the guest's file systems may take at a container's end.</summary>
     public static readonly TimeSpan SyncTimeout = TimeSpan.FromSeconds(30);
 
@@ -109,6 +120,9 @@ internal sealed class Sandbox : IAsyncDisposable
     private readonly List<Task> _making = [];
 
     private readonly LinuxMachine _machine;
+    // Whether the machine's resident agent is asked (ServePort): in a machine resumed from a template, until it does
+    // not answer; a booted machine is asked through kwtty
+    private volatile bool _served;
     private readonly NetStack _network;
     private readonly INetworkBackend? _backend;
     private readonly IBlockDevice[] _disks;
@@ -123,6 +137,9 @@ internal sealed class Sandbox : IAsyncDisposable
     private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile bool _synced;
     private Task? _told;
+
+    // The pages this machine writes as it starts, for a template that has no list of them yet (WrittenPagesRecorder)
+    private WrittenPagesRecorder? _pages;
 
     private Sandbox(LinuxMachine machine, NetStack network, INetworkBackend? backend, IBlockDevice[] disks, (string, long[])? layers)
     {
@@ -249,6 +266,7 @@ internal sealed class Sandbox : IAsyncDisposable
             }
             sandbox ??= await StartAsync(kernel, options, [.. disks], layers, template: null, cancellationToken);
             StartTrace.Mark("sandbox: agent ready");
+            sandbox._pages?.Step();
             // The volumes' disks, to be mounted in the machine (the container's init binds them into its root), and
             // the disks still being made, which the agent's mounting them waits for
             for (int i = 0; i < fresh.Length; i++)
@@ -322,7 +340,11 @@ internal sealed class Sandbox : IAsyncDisposable
             // (a machine resumed from a template booted without the container's disk: the agent mounts it, as the
             // base's init does at a boot)
             if (template is null) await InstallAgentAsync(machine, cancellationToken);
-            else sandbox._dataDevice = "/dev/wda";
+            else
+            {
+                sandbox._dataDevice = "/dev/wda";
+                sandbox._served = s_serve;
+            }
             return sandbox;
         }
         catch
@@ -368,6 +390,7 @@ internal sealed class Sandbox : IAsyncDisposable
         {
             var sandbox = await StartAsync(kernel, options, disks, layers, template, cancellationToken);
             templates.CountResumed();
+            if (template.Memory.WrittenPages.IsEmpty) sandbox._pages = new WrittenPagesRecorder(sandbox._machine, templates, key, template);
             return sandbox;
         }
         catch (Exception e) when (e is SnapshotException or ContainerException or GuestProcessException or TimeoutException or InvalidOperationException)
@@ -391,6 +414,9 @@ internal sealed class Sandbox : IAsyncDisposable
         await using var machine = LinuxMachine.Create(MachineOptions(kernel, options, placeholders, network, template: null));
         await machine.StartAsync(CancellationToken.None);
         await InstallAgentAsync(machine, CancellationToken.None);
+        // The agent kept running in it, listening for the host: a machine resumed from it asks the agent there, not
+        // kwtty, which forks and execs the agent for each of its commands, two before the container's command runs
+        ThrowIfFailed(await machine.ExecuteAsync(Rulidoc, ["serve", ServePort.ToString(CultureInfo.InvariantCulture)], Root()), "starting the resident agent");
         // A machine of more than one CPU runs on after the snapshot, until a program has run in it, and is stopped then
         // as any machine is. Stopped at the consistent point, or as soon as the kernel lets its other CPUs go on, they
         // wait in a loop that its tear-down does not end, which gives up after 10 s with them spinning (a first
@@ -434,7 +460,42 @@ internal sealed class Sandbox : IAsyncDisposable
         => new() { User = "root", WorkingDirectory = "/", StandardInput = input, Timeout = timeout ?? TimeSpan.FromSeconds(60) };
 
     private Task<GuestExecResult> AgentAsync(string[] args, ReadOnlyMemory<byte> input = default, CancellationToken cancellationToken = default, TimeSpan? timeout = null)
-        => _machine.ExecuteAsync(Busybox, ["sh", AgentPath, .. args], Root(input, timeout), cancellationToken);
+        => ExecuteAsync(Busybox, ["sh", AgentPath, .. args], Root(input, timeout), cancellationToken);
+
+    // A program run in the machine: by the resident agent in a machine resumed from a template (ServePort), else
+    // through kwtty, and through kwtty from then on where the agent does not answer (its connection refused: nothing
+    // was run)
+    private async Task<GuestProcess> SpawnAsync(string file, string[] args, GuestProcessOptions options, CancellationToken cancellationToken)
+    {
+        if (_served)
+        {
+            try { return await _machine.SpawnAsync(file, args, options with { ServerPort = ServePort }, cancellationToken); }
+            catch (GuestProcessException e) when (e.Code == "ECONNREFUSED") { NotServed(); }
+        }
+        return await _machine.SpawnAsync(file, args, options, cancellationToken);
+    }
+
+    private async Task<GuestExecResult> ExecuteAsync(string file, string[] args, GuestProcessOptions options, CancellationToken cancellationToken = default)
+    {
+        if (_served)
+        {
+            try { return await _machine.ExecuteAsync(file, args, options with { ServerPort = ServePort }, cancellationToken); }
+            catch (GuestProcessException e) when (e.Code == "ECONNREFUSED") { NotServed(); }
+        }
+        return await _machine.ExecuteAsync(file, args, options, cancellationToken);
+    }
+
+    /// <summary>Whether the machine's resident agent is asked (a machine resumed from a template, until it does not answer).</summary>
+    internal bool AsksTheResidentAgent => _served;
+
+    /// <summary>Asks the machine's resident agent from now on (for tests: a booted machine has none unless one is started).</summary>
+    internal void AskTheResidentAgent() => _served = true;
+
+    private void NotServed()
+    {
+        _served = false;
+        StartTrace.Mark("sandbox: no resident agent answered: kwtty");
+    }
 
     private static void ThrowIfFailed(GuestExecResult result, string what)
     {
@@ -511,7 +572,7 @@ internal sealed class Sandbox : IAsyncDisposable
         GuestExecResult result;
         try
         {
-            result = await _machine.ExecuteAsync(Rulidoc, ["prepare"], Root(Encoding.UTF8.GetBytes(steps.ToString()), TimeSpan.FromMinutes(2)), cancellationToken);
+            result = await ExecuteAsync(Rulidoc, ["prepare"], Root(Encoding.UTF8.GetBytes(steps.ToString()), TimeSpan.FromMinutes(2)), cancellationToken);
         }
         finally
         {
@@ -521,6 +582,7 @@ internal sealed class Sandbox : IAsyncDisposable
             foreach (var task in making) await task;
         }
         StartTrace.Mark("sandbox: prepared");
+        _pages?.Step();
         if (result.ExitCode == 0) return result.StandardOutput.Trim();
         string detail = result.StandardError.Trim();
         string what = result.ExitCode switch
@@ -538,7 +600,7 @@ internal sealed class Sandbox : IAsyncDisposable
     /// <summary>Extracts a tar into a directory of the container's root (the container not running: its root at <c>/data/rootfs</c>).</summary>
     public async Task ExtractAsync(string path, Stream tar, CancellationToken cancellationToken)
     {
-        await using var process = await _machine.SpawnAsync(Busybox, ["sh", AgentPath, "extract", path], Root() with { Timeout = null }, cancellationToken);
+        await using var process = await SpawnAsync(Busybox, ["sh", AgentPath, "extract", path], Root() with { Timeout = null }, cancellationToken);
         var stderr = new MemoryStream();
         var copyErr = process.StandardError.CopyToAsync(stderr, cancellationToken);
         var copyOut = process.StandardOutput.CopyToAsync(Stream.Null, cancellationToken);
@@ -560,7 +622,7 @@ internal sealed class Sandbox : IAsyncDisposable
     /// <summary>A path's tar from the container's root (not running), written to <paramref name="destination"/>.</summary>
     public async Task ArchiveAsync(string path, Stream destination, CancellationToken cancellationToken)
     {
-        await using var process = await _machine.SpawnAsync(Busybox, ["sh", AgentPath, "archive", path], Root() with { Timeout = null }, cancellationToken);
+        await using var process = await SpawnAsync(Busybox, ["sh", AgentPath, "archive", path], Root() with { Timeout = null }, cancellationToken);
         await process.StandardInput.DisposeAsync();
         var stderr = new MemoryStream();
         await Task.WhenAll(process.StandardOutput.CopyToAsync(destination, cancellationToken), process.StandardError.CopyToAsync(stderr, cancellationToken));
@@ -601,7 +663,7 @@ internal sealed class Sandbox : IAsyncDisposable
             if (whiteouts.Before.Length > 0)
                 ThrowIfFailed(await AgentAsync(["whiteouts"], Encoding.UTF8.GetBytes(whiteouts.Before), cancellationToken, TimeSpan.FromMinutes(10)), "applying a layer's whiteouts");
 
-            await using (var process = await _machine.SpawnAsync(Busybox, ["sh", AgentPath, "unpack"], Root(), cancellationToken))
+            await using (var process = await SpawnAsync(Busybox, ["sh", AgentPath, "unpack"], Root(), cancellationToken))
             {
                 var stderr = new MemoryStream();
                 var copyErr = process.StandardError.CopyToAsync(stderr, cancellationToken);
@@ -688,7 +750,7 @@ internal sealed class Sandbox : IAsyncDisposable
         var listener = (_machine.Vsock ?? throw new InvalidOperationException("a container's machine needs its vsock device")).Listen(AgentPort);
         try
         {
-            Main = await _machine.SpawnAsync(Rulidoc, ["start", hostname, .. exec.ToArguments()], Root() with { Timeout = null, Terminal = terminal }, cancellationToken);
+            Main = await SpawnAsync(Rulidoc, ["start", hostname, .. exec.ToArguments()], Root() with { Timeout = null, Terminal = terminal }, cancellationToken);
         }
         catch
         {
@@ -702,7 +764,20 @@ internal sealed class Sandbox : IAsyncDisposable
         try { await Task.WhenAny(_initPid.Task, Main.Exited).WaitAsync(runs, cancellationToken); }
         catch (TimeoutException) { throw new TimeoutException($"the container's command did not start within {runs.TotalSeconds:F0} s"); }
         if (_initPid.Task.IsCompleted) InitPid = _initPid.Task.Result;
+        if (_pages is { } pages)
+        {
+            pages.Step();
+            _ = KeepPagesAsync(pages);
+        }
         return Main;
+    }
+
+    // The pages the command's start writes too, if it ends soon (WrittenPagesRecorder), and the list kept
+    private async Task KeepPagesAsync(WrittenPagesRecorder pages)
+    {
+        await Task.WhenAny(_ended.Task, Task.Delay(WrittenPagesRecorder.CommandTime));
+        if (_ended.Task.IsCompleted) pages.Step(WrittenPagesRecorder.MostOfTheCommand);
+        pages.Keep();
     }
 
     // What the main process tells, until it ends (Agent/rulidoc.c's start): its init's PID, the command's end, and
@@ -743,7 +818,7 @@ internal sealed class Sandbox : IAsyncDisposable
     public Task<GuestProcess> ExecAsync(ExecSpec exec, GuestTerminal? terminal, CancellationToken cancellationToken)
     {
         if (InitPid is not { } pid) throw new ContainerException("the container is not running");
-        return _machine.SpawnAsync(Rulidoc, ["exec", pid.ToString(), .. exec.ToArguments()], Root() with { Timeout = null, Terminal = terminal }, cancellationToken);
+        return SpawnAsync(Rulidoc, ["exec", pid.ToString(), .. exec.ToArguments()], Root() with { Timeout = null, Terminal = terminal }, cancellationToken);
     }
 
     /// <summary>Sends a signal to the container's init.</summary>
@@ -754,7 +829,7 @@ internal sealed class Sandbox : IAsyncDisposable
         GuestExecResult result;
         try
         {
-            result = await _machine.ExecuteAsync(Rulidoc, ["signal", name.ToUpperInvariant(), pid.ToString()], Root(), cancellationToken);
+            result = await ExecuteAsync(Rulidoc, ["signal", name.ToUpperInvariant(), pid.ToString()], Root(), cancellationToken);
         }
         catch (Exception e) when (e is GuestProcessException or InvalidOperationException or ObjectDisposedException
             && (Main.Exited.IsCompleted || _machine.State != LinuxMachineState.Running))
@@ -780,7 +855,7 @@ internal sealed class Sandbox : IAsyncDisposable
         try
         {
             if (_machine.State == LinuxMachineState.Running)
-                await _machine.ExecuteAsync(Busybox, ["sync"], Root(timeout: SyncTimeout));
+                await ExecuteAsync(Busybox, ["sync"], Root(timeout: SyncTimeout));
         }
         catch (Exception e) when (e is GuestProcessException or TimeoutException or InvalidOperationException)
         {
@@ -789,6 +864,8 @@ internal sealed class Sandbox : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        // (what was recorded is kept now, before the machine and its memory go)
+        _pages?.Keep();
         foreach (var forward in _forwards) forward.Dispose();
         _forwards.Clear();
         foreach (var forward in _udpForwards) forward.Dispose();

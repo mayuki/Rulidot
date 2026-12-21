@@ -47,7 +47,7 @@ The shared API, including `IInputDriver`, remains in `Rulidot.Kernel.Modules`.
 The built-in implementations live in the `Input` and `Net` subnamespaces of
 that assembly. [RulidotNetDriver](../kernel/modules/Net/RulidotNetDriver.cs) handles
 registration, interface lifecycle, NAPI, packet ordering and delivery.
-[Linux bindings](../kernel/patches/0014-kernel-managed-net.patch) provide
+[Linux bindings](../kernel/patches/0015-kernel-managed-net.patch) provide
 access to Linux structures, macros and callbacks. Driver state lives in
 Linux memory and survives snapshot restore. The host reattaches the network
 device, with fresh connections. See [the packet path](architecture.md#network-rulidot-net)
@@ -346,7 +346,7 @@ public sealed class MyInput : IInputDriver
 
 The linker selects one driver for both UP and SMP. [RulidotInputDriver](../kernel/modules/Input/RulidotInputDriver.cs)
 is the standard implementation. It keeps the device IDs, capabilities and event codes of
-unkernel's `kwinput.c` by Pooya Parsa. Linux patch `0013` selects `CONFIG_INPUT_RULIDOT`
+unkernel's `kwinput.c` by Pooya Parsa. Linux patch `0014` selects `CONFIG_INPUT_RULIDOT`
 and builds `rulidot_input.c`, which owns Linux objects, routes calls to CPU 0 and exports typed operations.
 The C# module handles registration, cleanup on failure, the open mask and IRQ 5 processing.
 It calls Linux through delegates bound to the current kernel instance.

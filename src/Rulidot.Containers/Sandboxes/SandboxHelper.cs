@@ -200,15 +200,31 @@ internal sealed class HelperProcess(string store, string? kernel, bool precompil
             return 1;
         }
         if (!Say("ready")) return 0;
-        using var input = new StreamReader(Console.OpenStandardInput());
+        // Standard input is read all along, so that its end (the pool's process gone) is seen while a container is
+        // given and not yet started too (a read of it is not cancelled: it is left behind at the end)
+        var lines = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+        var inputEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var input = new StreamReader(Console.OpenStandardInput());
+                while (await input.ReadLineAsync() is { } read) lines.Writer.TryWrite(read);
+            }
+            catch (Exception e) when (e is IOException or ObjectDisposedException) { }
+            finally
+            {
+                lines.Writer.TryComplete();
+                inputEnded.TrySetResult();
+            }
+        }, CancellationToken.None);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _terminate.Token);
         while (true)
         {
             string? line;
-            // (A read of standard input is not cancelled: it is left behind)
-            try { line = await input.ReadLineAsync(CancellationToken.None).AsTask().WaitAsync(stop.Token); }
-            catch (OperationCanceledException) { return 0; }
-            if (line is null or "exit") return 0;
+            try { line = await lines.Reader.ReadAsync(stop.Token); }
+            catch (Exception e) when (e is OperationCanceledException or ChannelClosedException) { return 0; }
+            if (line is "exit") return 0;
             if (!line.StartsWith("bind ", StringComparison.Ordinal))
             {
                 if (!Say($"error: unknown request {line}")) return 0;
@@ -216,7 +232,7 @@ internal sealed class HelperProcess(string store, string? kernel, bool precompil
             }
             var server = new HelperServer(store, line["bind ".Length..].Trim(), engine);
             _current = server;
-            var (served, _) = await server.ServeAsync(message => Say(message), cancellationToken);
+            var (served, _) = await server.ServeAsync(message => Say(message), cancellationToken, inputEnded.Task);
             _current = null;
             if (!served) continue;
             // Once a container has stopped: back to the pool, unless the pool has gone (its owner's end of the pipes)
@@ -250,7 +266,9 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<int> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ContainerEngine _engine = engine;
-    private int _startRequested;
+    // A start in progress ends early on SIGTERM
+    private readonly CancellationTokenSource _abortStart = new();
+    private int _startRequested;    // 0: not yet, 1: asked for, 2: no longer waited for (GiveUpStart)
     private int _withoutCollections;    // (StartWithoutCollections's region: from the start's request to the exit's report)
     private bool _exited;
     private int _answering;    // requests whose answer is not written yet (stop, kill, resize)
@@ -262,7 +280,9 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
     /// Serves the container until it stops: says <c>ready</c> once its socket listens (or <c>error: ...</c>, and
     /// returns without having served it).
     /// </summary>
-    public async Task<(bool Served, int ExitCode)> ServeAsync(Action<string> say, CancellationToken cancellationToken)
+    /// <param name="ownerGone">Ends when the process that gave the helper the container has gone (the pool's): until
+    /// the start is asked for, nobody is left to ask for it then.</param>
+    public async Task<(bool Served, int ExitCode)> ServeAsync(Action<string> say, CancellationToken cancellationToken, Task? ownerGone = null)
     {
         string directory = Path.Combine(store, "containers", id);
         FileStream? helperLock = null;
@@ -295,9 +315,11 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
             listening = true;
 
             say("ready");
-            if (await Task.WhenAny(_started.Task, _done.Task, Task.Delay(StartTimeout, cancellationToken)) is var first
-                && first != _started.Task && first != _done.Task)
-                return (true, 0);    // nobody asked for the start
+            // Nobody asked for the start in time, or nobody is left to (its client gave up, the pool's process went):
+            // the helper does not wait any longer, unless the start has been asked for meanwhile (it is under way)
+            var waited = Task.Delay(StartTimeout, cancellationToken);
+            var asked = await Task.WhenAny(_started.Task, _done.Task, waited, ownerGone ?? Task.Delay(Timeout.Infinite, cancellationToken));
+            if (asked != _started.Task && asked != _done.Task && GiveUpStart()) return (true, 0);
             int code = await _done.Task.WaitAsync(cancellationToken);
             // The answer to the stop or kill that ended the container, before the helper goes (or serves another). It
             // is written as soon as the container's end is recorded, which is what ended this wait: looked for often,
@@ -348,11 +370,21 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
         }
     }
 
+    /// <summary>Stops waiting for the start, unless it has been asked for: whether it had not been.</summary>
+    private bool GiveUpStart()
+    {
+        if (Interlocked.CompareExchange(ref _startRequested, 2, 0) == 1) return false;
+        _done.TrySetResult(0);
+        return true;
+    }
+
     public async Task StopOnTermAsync()
     {
+        if (GiveUpStart()) return;
         if (!_started.Task.IsCompleted)
         {
-            _done.TrySetResult(0);
+            // A start under way: it ends without the container (or with it killed, if it got that far)
+            _abortStart.Cancel();
             return;
         }
         try { await _engine.Containers.StopAsync(id, timeout: null, CancellationToken.None); }
@@ -385,6 +417,11 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
                 {
                     case "start":
                         await StartAsync(stream, gate);
+                        break;
+                    case "abandon":
+                        // The client that was given the helper does not start the container after all
+                        GiveUpStart();
+                        await RespondAsync(stream, gate, HelperResponse.Success);
                         break;
                     case "attach":
                         await AttachAsync(stream, gate, request.Stdin);
@@ -437,25 +474,43 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
     private async Task StartAsync(Stream stream, SemaphoreSlim gate)
     {
         StartTrace.Mark("helper: start asked");
-        if (Interlocked.Exchange(ref _startRequested, 1) == 1)
+        switch (Interlocked.CompareExchange(ref _startRequested, 1, 0))
         {
-            await RespondAsync(stream, gate, new HelperResponse { Kind = "conflict", Error = $"container {id[..12]} is already started" });
-            return;
+            case 1:
+                await RespondAsync(stream, gate, new HelperResponse { Kind = "conflict", Error = $"container {id[..12]} is already started" });
+                return;
+            case 2:
+                await RespondAsync(stream, gate, new HelperResponse { Kind = "container", Error = $"the sandbox helper of container {id[..12]} no longer waits for its start" });
+                return;
         }
+        // The client sends nothing after the request: the end of its side is that it has gone (Ctrl+C in rulic run,
+        // its process killed) or given up (a cancelled start). The start is then cancelled, and a container that has
+        // started meanwhile is killed: nobody would attach to it, nor remove it (run --rm), and the helper would stay.
+        using var abandoned = CancellationTokenSource.CreateLinkedTokenSource(_abortStart.Token);
+        _ = WatchForEndAsync(stream, abandoned);
         // Precompile progress goes to the starting client
-        Progress = p => RespondAsync(stream, gate, new HelperResponse { Progress = p.Stage, Loaded = p.Loaded, Total = p.Total }).GetAwaiter().GetResult();
+        Progress = p =>
+        {
+            try { RespondAsync(stream, gate, new HelperResponse { Progress = p.Stage, Loaded = p.Loaded, Total = p.Total }).GetAwaiter().GetResult(); }
+            catch (Exception) { }
+        };
         // No garbage collection from here to the report of the main process's exit, for a second at most
         // (StartWithoutCollections)
         _withoutCollections = StartWithoutCollections.Begin();
         try
         {
-            await _engine.Containers.StartHereAsync(id, Broadcast, CancellationToken.None);
+            await _engine.Containers.StartHereAsync(id, Broadcast, abandoned.Token);
         }
         catch (Exception e)
         {
             StartWithoutCollections.End(_withoutCollections);
             Progress = null;
-            try { await RespondAsync(stream, gate, HelperResponse.From(e)); }
+            try
+            {
+                await RespondAsync(stream, gate, abandoned.IsCancellationRequested
+                    ? new HelperResponse { Kind = "container", Error = $"the start of container {id[..12]} was cancelled" }
+                    : HelperResponse.From(e));
+            }
             catch (Exception) { }
             _done.TrySetResult(1);
             return;
@@ -463,7 +518,29 @@ internal sealed class HelperServer(string store, string id, ContainerEngine engi
         Progress = null;
         _started.TrySetResult();
         _ = WatchAsync();
+        if (abandoned.IsCancellationRequested)
+        {
+            // Started just as its client went: killed, and it ends as any killed container does (removed with --rm)
+            try { await _engine.Containers.KillAsync(id, "SIGKILL", CancellationToken.None); }
+            catch (Exception) { }
+            try { await RespondAsync(stream, gate, new HelperResponse { Kind = "container", Error = $"the start of container {id[..12]} was cancelled" }); }
+            catch (Exception) { }
+            return;
+        }
         await RespondAsync(stream, gate, HelperResponse.Success);
+    }
+
+    /// <summary>Cancels <paramref name="ended"/> once the client's side of the stream ends (or fails).</summary>
+    private static async Task WatchForEndAsync(Stream stream, CancellationTokenSource ended)
+    {
+        byte[] one = new byte[1];
+        try
+        {
+            while (await stream.ReadAsync(one) > 0) { }
+        }
+        catch (Exception) { }
+        try { ended.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     // At each end of the main process the attached clients get its exit status; the helper ends with the container,
@@ -760,6 +837,11 @@ internal static class HelperClient
     private static async Task<HelperResponse> SendAsync(Stream stream, SemaphoreSlim gate, HelperRequest request, Action<KernelPrecompileProgress>? progress, CancellationToken cancellationToken)
     {
         await HelperFrames.WriteLineAsync(stream, gate, request, cancellationToken);
+        return await ReadAnswerAsync(stream, progress, cancellationToken);
+    }
+
+    private static async Task<HelperResponse> ReadAnswerAsync(Stream stream, Action<KernelPrecompileProgress>? progress, CancellationToken cancellationToken)
+    {
         while (true)
         {
             var response = await HelperFrames.ReadLineAsync<HelperResponse>(stream, cancellationToken)
@@ -779,6 +861,56 @@ internal static class HelperClient
         await using var stream = await ConnectAsync(socket, cancellationToken);
         try { await SendAsync(stream, new SemaphoreSlim(1, 1), request, progress, cancellationToken); }
         catch (IOException e) { throw new ContainerException($"the container's sandbox helper went away: {e.Message}", e); }
+    }
+
+    // How long a cancelled start waits for the helper to have undone it
+    private static readonly TimeSpan CancelledStartWait = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Asks the helper to start its container. Cancelled, it tells the helper by the end of its side of the connection
+    /// and waits (a while) for the helper's answer: the start is cancelled there, or the container that had started
+    /// is killed, so that no container is left running for nobody, and its helper with it.
+    /// </summary>
+    public static async Task StartAsync(string socket, Action<KernelPrecompileProgress>? progress, CancellationToken cancellationToken)
+    {
+        await using var stream = await ConnectAsync(socket, cancellationToken);
+        try
+        {
+            await HelperFrames.WriteLineAsync(stream, new SemaphoreSlim(1, 1), new HelperRequest { Op = "start" }, cancellationToken);
+            var answer = ReadAnswerAsync(stream, progress, CancellationToken.None);
+            try
+            {
+                await answer.WaitAsync(cancellationToken);
+                return;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                try { stream.Socket.Shutdown(SocketShutdown.Send); }
+                catch (Exception e) when (e is SocketException or ObjectDisposedException) { }
+                bool started;
+                try { started = (await answer.WaitAsync(CancelledStartWait)).Ok; }
+                catch (Exception) { started = false; }
+                // (it had answered just before it saw the end: started all the same)
+                if (started)
+                {
+                    try
+                    {
+                        await RequestAsync(socket, new HelperRequest { Op = "kill", Signal = "SIGKILL" }, null, CancellationToken.None)
+                            .WaitAsync(CancelledStartWait);
+                    }
+                    catch (Exception) { }
+                }
+                throw;
+            }
+        }
+        catch (IOException e) { throw new ContainerException($"the container's sandbox helper went away: {e.Message}", e); }
+    }
+
+    /// <summary>Tells the helper given a container that it will not be asked for the start (it ends, or goes back to its pool).</summary>
+    public static async Task AbandonAsync(string socket)
+    {
+        try { await RequestAsync(socket, new HelperRequest { Op = "abandon" }, null, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (Exception) { }
     }
 
     /// <param name="terminal">The main process runs on a terminal: closing the input given does not close it.</param>

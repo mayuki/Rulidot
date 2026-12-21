@@ -6,7 +6,7 @@
 | `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input and network modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
 | `unkernel.smp.cil.dll` | The SMP kernel that `unkernel.wasm` carries as a patch (its custom section `unkernel.kernel.smp.kwpatch`, applied by `KernelPatch`), compiled to CIL the same way | GPL-2.0-only |
 | `cpu/` | The AArch64 CPU engine built into both saved kernels and available as `Rulidot.Kernel.Cpu.dll` for startup compilation. | GPL-2.0-or-later |
-| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, input, Ethernet) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
+| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
 | `modules/`, `samples/` | Standard evdev and Ethernet drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
 | `COPYING` | The text of the GNU General Public License, version 2 | |
 
@@ -121,7 +121,17 @@ for one CPU is built without atomics and has nothing for it, as before.
 
 Rulidot's CPU implements the latest version of this contract.
 
-`0013` replaces the upstream Linux patch for `kwinput.c` by Pooya Parsa.
+`0013` adds a TCP relay to the Linux series (`net/vmw_vsock/kwrelay.c`, `CONFIG_KWVSOCK_RELAY=y`). When
+kwvsock has a host, the relay listens on vsock port 1017. Only the host (CID 2) may request a connection to
+`127.0.0.1` in the guest's initial network namespace. Each vsock stream carries `RLT1` and a TCP port, then the
+reply (zero or a positive Linux errno), then the TCP data in both directions. The port and reply are little-endian
+32-bit words. A work item wakes on either socket and buffers up to 64 KiB per direction, as kwtty does: a page at a
+time made every loopback segment and every vsock packet of a bulk transfer 4 KiB, and the relay slower than kwtty. A half-close leaves
+the other direction open. Once the host closes both directions, the relay gives a stalled TCP receiver up to
+eight seconds to drain the remaining data. The Wasm export `kw_tcp_relay_v1` identifies kernels that support this
+protocol so the host can still use kwtty with older kernels.
+
+`0014` replaces the upstream Linux patch for `kwinput.c` by Pooya Parsa.
 It selects `CONFIG_INPUT_RULIDOT` in the Wasm defconfig and builds
 `drivers/input/rulidot_input.c`. That file owns the Linux
 objects and exposes typed operations to the C# input module. Device configuration,
@@ -129,7 +139,7 @@ registration, the open mask transitions and interrupt processing are in C#.
 The host wire protocol and IRQ number stay unchanged. The standard driver uses
 `Rulidot` device names and `rulidot-input/inputN` physical paths.
 
-`0014` replaces the upstream Linux patch for `kwnet.c` by Pooya Parsa.
+`0015` replaces the upstream Linux patch for `kwnet.c` by Pooya Parsa.
 The Wasm defconfig selects `CONFIG_RULIDOT_NET` and builds `drivers/net/rulidot_net.c`.
 Linux keeps the netdev, NAPI and skb structures and supplies the scatter/gather
 array address to the linked driver. The driver calls the host through typed

@@ -1125,7 +1125,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         Translator? x64 = Arm ? null : new Translator(this);
         _translator = Arm ? new Arm64Translator(this) : x64!;
         _classes = x64;
-        if (il) _il = new IlTranslator(this, x64!);
+        if (il) { _il = new IlTranslator(this, x64!); StartIl(); }
         StartOwn();
         *(uint*)(_state + SMxcsrClean) = 0x1F80; // every exception masked, round to nearest, no flags
         EmptyAtZero();
@@ -2037,10 +2037,10 @@ public sealed unsafe partial class CpuEngine : IDisposable
             }
         }
         Slot(index) = _slotWas[index] = page.Id;
-        _ageSlot[index] = 0;
+        if (_ageSlot[index] == 0) _filledSlots.Add(index);
+        _ageSlot[index] = 1;
         page.Life = Asked(page.Life, (ushort)(_lives.Turn - page.AskedAt), Math.Max(SpaceTurnsFirst, 4), CodeTurnsWorth);
         page.AskedAt = (ushort)_lives.Turn;
-        _filledSlots.Add(index);
         return page;
     }
 
@@ -2262,7 +2262,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         return TranslateResult.Native;
     }
 
-    private bool CacheFull => !_alone && (_il is not null ? _ilBlocks >= IlBlocksMost : _hotEnd - HotP < 1 << 16 || _codeEnd - ColdP < 1 << 16 || (Arm && !RoomArm64));
+    private bool CacheFull => !_alone && (_il is not null ? IlFull : _hotEnd - HotP < 1 << 16 || _codeEnd - ColdP < 1 << 16 || (Arm && !RoomArm64));
 
     private byte* _hotCommitted, _coldCommitted;
 
@@ -2324,7 +2324,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (block.Entry == 0 && !block.Pending) return block;
         _translatedBlocks++;
         _translatedInsns += block.Count;
-        if (_il is not null) _ilBlocks++;
+        if (_il is not null) IlHolds(_il.LastCost);
         if (Opt.AdaptRegisters && form == Form.Grouped && _il is null)
         {
             History seen = _lives;
@@ -2846,6 +2846,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private Span<TlbAge> ReadAges => new(_tlbAges, Opt.TlbEntries);
     private Span<TlbAge> WriteAges => new(_tlbAges + Opt.TlbEntries, Opt.TlbEntries);
     // (the host's memory, zero until it is written to: a megabyte that is no large object, of which a boot touches little)
+    // One plus the age while listed, zero when absent (and at the maximum age).
     private readonly byte* _ageSlot = (byte*)NativeMemory.AllocZeroed(SlotCount);
     private long _switches, _broughtBack, _spaceClock, _switchTicks;
 
@@ -2946,9 +2947,10 @@ public sealed unsafe partial class CpuEngine : IDisposable
         foreach (int index in _filledSlots)
         {
             uint id = Slot(index);
-            if (id == 0) continue; // (emptied since, or listed twice)
+            byte turns = unchecked((byte)(_ageSlot[index] - 1));
+            _ageSlot[index] = 0;
+            if (id == 0) continue;
             Slot(index) = 0;
-            byte turns = _ageSlot[index];
             if (space is null || space.Code.Count >= SpaceEntries || PageOfId(id) is not { } page || turns >= page.Life) continue;
             space.Code.Add((page, turns));
         }
@@ -3016,7 +3018,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
             // none has been)
             if (page.Count != 0 && (!page.Of.Compared || page.Of.ComparedAt < _codeTrustedAt)) continue;
             Slot(index) = _slotWas[index] = page.Id;
-            _ageSlot[index] = (byte)(turns + 1);
+            // An age of 255 wraps to zero. It cannot survive Leave, and if refilled before
+            // then it may be listed twice, as Leave tolerates.
+            _ageSlot[index] = unchecked((byte)(turns + 2));
             _filledSlots.Add(index);
             _broughtBack++;
         }
@@ -3025,8 +3029,16 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private void ClearSlots()
     {
         if (_filledSlots.Count < SlotCount / 16)
-            foreach (int index in _filledSlots) Slot(index) = 0;
-        else new Span<byte>(_state + SSlots, SlotCount * 4).Clear();
+            foreach (int index in _filledSlots)
+            {
+                Slot(index) = 0;
+                _ageSlot[index] = 0;
+            }
+        else
+        {
+            new Span<byte>(_state + SSlots, SlotCount * 4).Clear();
+            new Span<byte>(_ageSlot, SlotCount).Clear();
+        }
         _filledSlots.Clear();
     }
 

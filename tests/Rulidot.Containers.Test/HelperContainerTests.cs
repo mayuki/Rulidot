@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using Rulidot.Containers.Sandboxes;
 
 namespace Rulidot.Containers.Test;
 
@@ -369,6 +370,95 @@ public sealed class HelperContainerTests : IAsyncLifetime
             Assert.All(exec.Streams, stream => Assert.Equal(ContainerStream.StandardOutput, stream));
         }
         await found.KillAsync("SIGKILL", Token);
+    }
+
+    private Task<ContainerEngine> OpenWithHelperKeptReadyAsync() => ContainerEngine.OpenAsync(new ContainerEngineOptions
+    {
+        StoreDirectory = _store,
+        HttpClient = _registry.CreateClient(),
+        Credentials = new NoCredentials(),
+        SandboxHelper = TestImage.Helper,
+        WarmSandboxHelpers = 1,
+    }, Token);
+
+    /// <summary>
+    /// A start cancelled on its way (Ctrl+C in rulic run --rm) leaves no container running and no helper serving
+    /// it: whether it is cancelled before the helper is asked for the start, while the machine boots, or just as it
+    /// has started, the helper is back in its pool, free, and the container (--rm) gone or not running.
+    /// </summary>
+    [Fact]
+    public async Task CancelledStartsLeaveNoContainerNorHelperBehind()
+    {
+        var engine = await OpenWithHelperKeptReadyAsync();
+        try
+        {
+            var pool = engine.Containers.HelperPool!;
+            foreach (int delay in (int[])[0, 10, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 600])
+            {
+                await WaitUntilAsync(() => pool.Ready >= 1, TimeSpan.FromMinutes(2));
+                var container = await engine.Containers.CreateAsync(new ContainerSpec
+                {
+                    Image = Image, MemoryMiB = 256, AutoRemove = true, OpenStdin = true, Command = ["sleep", "1000"],
+                }, Token);
+                using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+                cancel.CancelAfter(delay);
+                try
+                {
+                    await container.StartAsync((_, _) => { }, cancel.Token);
+                    // (it started before the cancellation): as a run whose Ctrl+C comes later
+                    await container.KillAsync(cancellationToken: Token);
+                }
+                catch (OperationCanceledException) { }
+                // As rulic run --rm does when its start fails
+                try { await container.RemoveAsync(force: true, CancellationToken.None); }
+                catch (ContainerNotFoundException) { }
+
+                Assert.Null(engine.Containers.Find(container.Id));
+                // Its helper is free again: ready for the next, not serving a container nobody asked for
+                await WaitUntilAsync(() => pool.Ready >= 1 && engine.Containers.List(all: true).Count == 0, TimeSpan.FromSeconds(30));
+            }
+        }
+        finally
+        {
+            await engine.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A helper given a container whose start does not come ends without waiting a minute for it: told so by its
+    /// client (a start cancelled before it asked), or when the process that gave it the container goes (its pool's).
+    /// </summary>
+    [Fact]
+    public async Task AHelperGivenAContainerDoesNotWaitForAStartThatDoesNotCome()
+    {
+        var engine = await OpenWithHelperKeptReadyAsync();
+        int bound;
+        try
+        {
+            var pool = engine.Containers.HelperPool!;
+            await WaitUntilAsync(() => pool.Ready == 1, TimeSpan.FromMinutes(2));
+            int ready = pool.ReadyProcessIds[0];
+            var container = await engine.Containers.CreateAsync(new ContainerSpec { Image = Image, MemoryMiB = 256, Command = ["true"] }, Token);
+
+            // Told by its client: back in the pool at once, the container free to be started
+            string socket = await pool.BindAsync(container.Id, Token);
+            await HelperClient.AbandonAsync(socket);
+            await WaitUntilAsync(() => pool.ReadyProcessIds.Contains(ready), TimeSpan.FromSeconds(10));
+            await container.StartAsync(cancellationToken: Token);
+            Assert.Equal(0, (await container.WaitAsync(Token)).ExitCode);
+
+            // Its pool gone (as rulic's process, killed between the two)
+            await WaitUntilAsync(() => pool.Ready >= 1, TimeSpan.FromMinutes(2));
+            var next = await engine.Containers.CreateAsync(new ContainerSpec { Image = Image, MemoryMiB = 256, Command = ["true"] }, Token);
+            var before = pool.ReadyProcessIds;
+            await pool.BindAsync(next.Id, Token);
+            bound = before.Except(pool.ReadyProcessIds).Single();
+        }
+        finally
+        {
+            await engine.DisposeAsync();
+        }
+        Assert.True(await ExitsAsync(bound), "the helper given a container by a pool that went ended at once");
     }
 
     [Fact]

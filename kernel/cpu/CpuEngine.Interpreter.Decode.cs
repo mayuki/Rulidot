@@ -137,6 +137,10 @@ public sealed unsafe partial class CpuEngine
         LdRV32, LdRV64, LdRV128, StRV32, StRV64, StRV128,
         // LDAR and STLR, at X[B]: of a CPU that is the only one (Lap.Shared), at an address that is aligned
         LdAr64, LdAr32, LdAr16, LdAr8, StLr64, StLr32, StLr16, StLr8,
+        // A scalar FP or SIMD word without a more specific form, run by the same helper as One.
+        Vector,
+        // Store Q at X[B] and advance its base by Imm.
+        StPostV128,
         /// <summary>No instruction: the op after a page's last, where the loop finds that the page has ended.</summary>
         End,
     }
@@ -260,7 +264,9 @@ public sealed unsafe partial class CpuEngine
         {
             int index = (int)(p.Vpage & (SlotCount - 1));
             if (Slot(index) == p.Id) Slot(index) = 0;
-            if (_reached != null && _reached[p.Vpage & (ReachedPages - 1)] is { } r && r.Source == p.Source) _reached[p.Vpage & (ReachedPages - 1)].Id = 0;
+            Reached* r = _reached + (p.Vpage & (ReachedSets - 1));
+            if (r->Source == p.Source) r->Id = 0;
+            if (r[ReachedSets].Source == p.Source) r[ReachedSets].Id = 0;
         }
     }
 
@@ -673,7 +679,7 @@ public sealed unsafe partial class CpuEngine
                         {
                             int scale = size;
                             if ((opc & 2) != 0) { if (size != 0) return Kind.Slow; scale = 4; }
-                            // (of 32 bits and more; at an offset, an immediate's or a register's, without write-back)
+                            // (of 32 bits and more, without write-back except for a post-indexed Q store)
                             if (scale < 2) return Kind.Slow;
                             bool loads = (opc & 1) != 0;
                             if ((w & 1 << 24) != 0) op->Imm = (long)((w >> 10) & 0xFFF) << scale;
@@ -685,6 +691,11 @@ public sealed unsafe partial class CpuEngine
                                 return scale == 2 ? loads ? Kind.LdRV32 : Kind.StRV32 : scale == 3 ? loads ? Kind.LdRV64 : Kind.StRV64 : loads ? Kind.LdRV128 : Kind.StRV128;
                             }
                             else if (mode == 0) op->Imm = (int)(w << 11) >> 23;
+                            else if (mode == 1 && scale == 4 && !loads)
+                            {
+                                op->Imm = (int)(w << 11) >> 23;
+                                return Kind.StPostV128;
+                            }
                             else return Kind.Slow;
                             return scale == 2 ? loads ? Kind.LdV32 : Kind.StV32 : scale == 3 ? loads ? Kind.LdV64 : Kind.StV64 : loads ? Kind.LdV128 : Kind.StV128;
                         }
@@ -928,6 +939,11 @@ public sealed unsafe partial class CpuEngine
                     if (form == 0x1E260000 && rd != 31) return Kind.FmovWS;
                     if (form == 0x9E670000 && rn != 31) return Kind.FmovDX;
                     if (form == 0x1E270000 && rn != 31) return Kind.FmovSW;
+                    if (((w >> 25) & 7) == 7)
+                    {
+                        op->Imm = w;
+                        return Kind.Vector;
+                    }
                     return Kind.Slow;
                 }
         }

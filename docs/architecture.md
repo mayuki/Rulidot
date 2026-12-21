@@ -553,6 +553,41 @@ control characters on stdin become signals as on any terminal, and `GuestProcess
 (the program gets SIGWINCH). A terminal has no end of input, so disposing its stdin stream leaves it open, and the
 session ends when the program (the session leader) ends.
 
+#### In-kernel TCP relay
+
+The bundled single-CPU and SMP kernels include the [TCP relay](../kernel/patches/0013-kernel-relay-host-vsock-streams-to-loopback-TCP.patch).
+The host uses it by default. Set `LinuxMachineOptions.EnableKernelTcpRelay` to `false` or set `RULIDOT_KERNEL_RELAY=0` in the host process to turn it off.
+The host checks the loaded kernel for the Wasm export `kw_tcp_relay_v1`. With an older kernel, or until kwtty
+has answered once after boot or restore, it uses kwtty CONNECT. This keeps the boot wait for loopback.
+The setting applies to `ConnectGuestAsync`, TCP forwards and published TCP ports. UDP keeps using the network stack.
+
+Each client gets its own vsock stream on guest port 1017. Only host CID 2 may connect. The host sends the four
+bytes `RLT1` followed by the destination TCP port as a little-endian u32. The guest connects to `127.0.0.1`
+and replies with a little-endian u32, zero on success or a positive Linux errno. The host reads exactly four
+bytes so it leaves any server greeting in the stream. It never retries a relay request through kwtty, even
+if the reply is lost. After success, the sockets carry raw data and either side can half-close its send direction.
+
+The host sends one request to a TCP port at a time and sends the next once the reply has arrived. The guest
+kernel starts a connect as soon as the request arrives, with no process start in between. When requests arrive
+together, their SYNs reach the loopback queue before the first SYN-ACK is processed. A listener with a small
+backlog (busybox `nc`: 1) then drops all but one, and the retransmits, after the same 1, 3 and 7 s, collide
+again until the relay's 10 s connect limit (kwtty's is the same). One request at a time lets each handshake
+finish before the next SYN.
+
+On the host, `PortForward` waits for input before renting a copy buffer. A zero-byte `NetworkStream` read
+waits for TCP data or shutdown. The next read distinguishes data from EOF. On the guest side the forward
+checks bytes left over from kwtty CONNECT first, then waits on the vsock receive queue without consuming
+credit. Each direction returns its buffer (up to 16 KiB) after the write completes, including on error.
+The vsock device parses the header directly in guest memory. Only the payload is copied into a rented array,
+which the connection returns after the last byte is read or discarded. A reset from the peer leaves queued
+bytes readable. A connection normally reuses the same read notification for successive replies.
+
+A work item for each pair wakes when either socket is ready. Each direction reads up to 64 KiB at a time, as
+kwtty CONNECT does, so a bulk transfer moves in loopback segments and vsock packets of tens of KiB. With one page
+each was 4 KiB, and the relay ran at about 0.6 times kwtty's throughput. A slow receiver can leave up to 64 KiB of
+data in the relay per direction, in addition to the socket buffers. On snapshot restore, kwvsock resets
+established relay streams and the listener can accept new connections.
+
 ### Host directories and managed file systems (9P2000.L over vsock)
 
 `P9Server` is a port of upstream's 9p server: it listens on vsock port 564 and serves each mounted file system under
@@ -578,6 +613,16 @@ rest of a short read (it stops only at a full buffer or a read of 0), so the ser
 without the page cache with 0 itself: a program's `read(2)` of a stream or an exchange returns what the file gave.
 `ManagedFileTree` (a tree in memory, upstream's `MemoryFs`), `ManagedFile.FromBytes` and `ManagedFile.FromPipe` are
 the helpers; `samples/Rulidot.Samples.FileSystems` uses them.
+
+What a request allocates: its frame is copied into an array of the shared pool, which goes back once the request is
+done (a write's data is read from it in place), the request is its own `CancellationTokenSource`, and replies are
+written into pooled buffers; 80 bytes a request, besides what its handler makes. A handler's failure becomes its
+Rlerror in the handler's own frame, not through each async method above it, and a walk to a name that is not there
+(programs probe for files a lot) is an answer of null from a host directory or a tree (the internal
+`ManagedFileSystem.FindInfoAsync`), not an exception: 160–460 bytes and a third of the time it took. A host directory
+lists without a `FileSystemInfo` per entry, and its listings and a tree's are arrays of their own, which the server
+keeps for the guest's readdir as they are (another file system's it copies): 5.5 KB for 64 names of a host
+directory, 2 KB of a tree (33 KB and 11 KB before).
 
 Departures from upstream: no per-request timeout (a guest caller waits until the handler answers, the caller is
 killed, or the mount goes away); and .NET gives no inode numbers or hard links, so qid paths are hashes of the path
@@ -1431,6 +1476,27 @@ the result of its first program, and a restore of a snapshot 80 ms. Of those:
   by probes: the rehydration 3.51 ms before, 2.99 after; process start to exit 6.07 and 5.35. A container's start
   is two such processes, and `rulic run --rm` gained less than its runs vary by (60 runs of each: no difference;
   80 more: 1.4 ms).
+- 5 ms of a container's start resumed from its template were the system giving the guest's memory its pages: some
+  2,200 faults at a page's first write, nearly all on the guest's one CPU. The pages are the same every time, so
+  the first container resumed from a template records them and the next ones have them written ahead of the
+  guest by a thread of their own (`SnapshotMemory.WrittenPages`; containers.md, The sandbox, The pages a resumed
+  machine writes): `rulic run --rm alpine:3.21 true`, 80 runs of each in turns, 61.3 ms before and 56.5 after.
+  On macOS, where the restore copies the template rather than maps it, the list was some 270 pages of 16 KiB,
+  written before the guest is entered, and the start did not change with it (48.1 ms without, 48.9 with), so none
+  is recorded there. Nor on Windows, where the restore copies it too: 1,665 pages of 4 KiB, which saved about 1 ms
+  of a container's start of 107 ms in one process.
+- 3 ms of a container's start resumed from its template were the agent's two starts through kwtty (its session,
+  its fork, the agent's exec, in a guest whose code was not translated yet). The template keeps the agent running
+  (`rulidoc serve`), which the resumed machine's host asks on kwtty's protocol, and which runs its own commands
+  without an exec (containers.md, The guest agent): 56.1 ms where it was 59.1, 80 runs of each in turns.
+- 4 ms of `run --rm` came after its command, deleting the container: its disk's blocks freed, which a file system
+  that discards online trims before the unlink returns (ext4 mounted with `discard`: a wait for each of its 31
+  extents), and as long again for each anonymous volume. The directory is moved into the store's `trash/` (a
+  rename) and deleted on the thread pool while the helper reports the exit (`StoreTrash`; containers.md,
+  milestone 3), and an AutoRemove container's exit is not recorded before it goes (0.4 ms). 40 runs of each in
+  turns, against the executable before: `run --rm alpine:3.21 true` 41.1 ms where it was 44.7,
+  `cat /etc/alpine-release` 47.7 where it was 52.9, and with an anonymous volume (`-v /data`) 52.0 where it was
+  63.0.
 
 What is left is the guest. Its kernel is at `/init` 27 ms after it is entered, of which 5 to 10 ms are the CPU
 engine's start (below). User space then takes 70 ms to the first program's result: the base's init and its

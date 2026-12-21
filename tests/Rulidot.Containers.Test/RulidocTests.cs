@@ -41,6 +41,14 @@ public class RulidocTests
     }
 
     [Fact]
+    public void TheSandboxAsksTheResidentAgentWhereItListens()
+    {
+        var port = Regex.Match(Source(), @"^#define SERVE_PORT (\d+)$", RegexOptions.Multiline);
+        Assert.True(port.Success, "rulidoc.c has no SERVE_PORT");
+        Assert.Equal(Sandbox.ServePort, uint.Parse(port.Groups[1].Value));
+    }
+
+    [Fact]
     public void TheHostListensWhereTheMainProcessTellsIt()
     {
         // start's notices (the init's PID, the sync at its end) go to the port the sandbox listens on

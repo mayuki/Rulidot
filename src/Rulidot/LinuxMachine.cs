@@ -67,6 +67,11 @@ public sealed record LinuxMachineOptions
     /// <summary>Offer the vsock device, which <see cref="LinuxMachine.ExecuteAsync"/> and <see cref="LinuxMachine.SpawnAsync"/> need.</summary>
     public bool EnableVsock { get; init; } = true;
     /// <summary>
+    /// Use the guest kernel's TCP relay for <see cref="LinuxMachine.ConnectGuestAsync"/> and port forwards
+    /// once kwtty has answered. Older kernels keep using kwtty CONNECT. On by default; set RULIDOT_KERNEL_RELAY=0 to opt out.
+    /// </summary>
+    public bool EnableKernelTcpRelay { get; init; } = Environment.GetEnvironmentVariable("RULIDOT_KERNEL_RELAY") != "0";
+    /// <summary>
     /// Offer kwshm (/dev/kwshm in the guest, <see cref="LinuxMachine.Shm"/> on the host): guest shmem files read and
     /// written in place. The guest's Wayland relay passes its apps' buffers to the host through it. Off by default.
     /// </summary>
@@ -268,6 +273,7 @@ public sealed class LinuxMachine : IAsyncDisposable
         foreach (string message in kernel.Traces) options.Trace?.Invoke(message);
         foreach (string message in kernel.Logs) options.Log?.Invoke(message);
         var module = _module = kernel.Module;
+        KernelTcpRelayEnabled = options.EnableKernelTcpRelay && module.Exports.Any(e => e.Name == "kw_tcp_relay_v1");
         var disks = new List<IBlockDevice>();
         try
         {
@@ -451,6 +457,14 @@ public sealed class LinuxMachine : IAsyncDisposable
 
     /// <summary>What the kernel's CPU engine did, as its side words it for a log.</summary>
     public IReadOnlyList<string>? GuestCpuReport => _host.GuestCpuReport;
+
+    /// <summary>
+    /// The pages of the guest's memory that this process has written so far (page numbers, in pages of
+    /// <see cref="Environment.SystemPageSize"/>, in order): for <see cref="SnapshotMemory.WrittenPages"/> of the
+    /// snapshot that the machine was restored from, which has the next machine restored from it write them ahead of
+    /// its guest. Null where the system does not tell (Linux tells).
+    /// </summary>
+    public int[]? GetWrittenMemoryPages() => _host.GetWrittenMemoryPages();
 
     /// <summary>The guest's CPUs: one unless the kernel is an SMP kernel (<see cref="LinuxMachineOptions.Cpus"/>).</summary>
     public int Cpus => _host.Cpus;
@@ -910,6 +924,8 @@ public sealed class LinuxMachine : IAsyncDisposable
         }
     }
 
+    internal bool KernelTcpRelayEnabled { get; }
+
     private VsockHost RequireVsock()
         => _host.Vsock ?? throw new InvalidOperationException("guest programs need the vsock device (LinuxMachineOptions.EnableVsock)");
 
@@ -947,21 +963,26 @@ public sealed class LinuxMachine : IAsyncDisposable
     }
 
     /// <summary>
-    /// Connects to a TCP port on the guest's 127.0.0.1 (the guest's kwtty server makes the connection; it travels over
-    /// vsock, so no network device is needed).
+    /// Connects to a TCP port on the guest's 127.0.0.1 over vsock, with no network device needed.
+    /// See <see cref="LinuxMachineOptions.EnableKernelTcpRelay"/>.
     /// </summary>
-    /// <exception cref="GuestProcessException">ECONNREFUSED: nothing listens there; ETIMEDOUT: no kwtty server in time.</exception>
+    /// <exception cref="GuestProcessException">ECONNREFUSED if nothing listens there, ETIMEDOUT if the connection timed out.</exception>
     public async Task<GuestSocket> ConnectGuestAsync(int port, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
         if (State is not (LinuxMachineState.Starting or LinuxMachineState.Running)) throw new InvalidOperationException($"the machine is {State}");
         var vsock = RequireVsock();
         await Commands.WaitReadyAsync(cancellationToken).ConfigureAwait(false);
+        var connectTimeout = timeout ?? TimeSpan.FromSeconds(60);
+        // The kernel listens before init brings loopback up. Let kwtty wait out the boot as usual.
+        // Once a relay request is sent, even a lost reply may mean a TCP connection was made.
+        if (KernelTcpRelayEnabled && Volatile.Read(ref vsock.TtyAnswered) != 0)
+            return await KernelTcpRelay.ConnectAsync(vsock, port, connectTimeout, cancellationToken).ConfigureAwait(false);
         VsockConnection connection;
         Kwtty.FrameReader reader;
         Kwtty.OpenedInfo opened;
         try
         {
-            (connection, reader, opened) = await Kwtty.OpenSessionAsync(vsock, Kwtty.EncodeConnect(port), timeout ?? TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
+            (connection, reader, opened) = await Kwtty.OpenSessionAsync(vsock, Kwtty.EncodeConnect(port), connectTimeout, cancellationToken).ConfigureAwait(false);
         }
         catch (GuestProcessException ex) when (ex.Code == "EREMOTE" && ex.Message.IndexOf(':') is > 0 and var colon && ex.Message[..colon].All(char.IsAsciiLetterUpper))
         {

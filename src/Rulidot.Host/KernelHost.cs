@@ -232,6 +232,11 @@ public sealed class KernelHost : IDisposable
     private TaskSwitcher? _tasks;
     private WasmInstance? _instance;
     private LinearMemory? _memory;
+    // The pages that a restore writes ahead of the guest (SnapshotMemory.WrittenPages), until the memory is freed
+    private MemoryPages? _pagesAhead;
+    // After a restore that copied the snapshot into the memory rather than mapped it: whether a page is one the restore
+    // put there itself (SnapshotMemory.IsRestoredPage), which GetWrittenMemoryPages leaves out
+    private Predicate<int>? _restoredPages;
     private ulong _irqAddr;
     private ExitResult? _result;
     private int _consoleSize;
@@ -469,6 +474,16 @@ public sealed class KernelHost : IDisposable
             return lines;
         }
     }
+
+    /// <summary>
+    /// The pages of the guest's memory that this process has written (page numbers, in pages of
+    /// <see cref="Environment.SystemPageSize"/>, in order), for <see cref="SnapshotMemory.WrittenPages"/> of the
+    /// snapshot that the machine was restored from: asked some way into the machine's work, they are what the next
+    /// machine restored from it will write that far. A page that the snapshot maps from its file counts once it is
+    /// written; where the restore copied the snapshot into the memory instead (it could not map it), the pages it put
+    /// there itself do not count. Null where the system does not tell (Linux tells), or before the memory is there.
+    /// </summary>
+    public int[]? GetWrittenMemoryPages() => _memory is { } memory ? MemoryPages.Written(memory, _restoredPages) : null;
 
     /// <summary>The host's end of vsock, or null when the device is disabled.</summary>
     public VsockHost? Vsock { get; }
@@ -1249,7 +1264,13 @@ public sealed class KernelHost : IDisposable
         if (snapshot.Fingerprint != Banner)
             throw new SnapshotException($"snapshot: saved by another kernel build (\"{snapshot.Fingerprint}\", this one is \"{Banner}\")");
         long end = _instance!.HasExport("_end") ? Convert.ToInt64(_instance.GetGlobal("_end")) : (long)_memory!.Size;
-        snapshot.Memory.RestoreInto(_memory!, end);
+        var restored = snapshot.Memory;
+        if (!restored.RestoreInto(_memory!, end))
+        {
+            long pageSize = Environment.SystemPageSize;
+            _restoredPages = page => restored.IsRestoredPage(page * pageSize, end);
+        }
+        _pagesAhead = MemoryPages.WriteAhead(_memory!, restored.WrittenPages);
         // Requests raised before the snapshot are gone; a console of another size makes hvc_wasm read the new one
         int size = Volatile.Read(ref _consoleSize);
         bool resized = size != 0 && size != snapshot.ConsoleSize;
@@ -1529,6 +1550,7 @@ public sealed class KernelHost : IDisposable
         if (Gpu is null && !_shm.Enabled)
         {
             Volatile.Write(ref _irqAddr, 0); // a late interrupt from the host (console input) no longer writes the word
+            _pagesAhead?.Dispose();
             _memory?.Dispose();
         }
         Trace($"[host] tear-down: done in {waited.Elapsed.TotalMilliseconds:F0} ms");
