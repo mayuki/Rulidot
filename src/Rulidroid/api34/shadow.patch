@@ -6,13 +6,39 @@
 +        public long Rechecked;
          public readonly List<int> Tables = [], Leaves = []; // every table but the first; and of them, those of pages
          public long Used;
-@@ -507,4 +508,5 @@
+@@ -74,4 +75,5 @@
+     private const int LeastSlice = 256;
+     private const int AroundPages = 16;
++    private ulong _nextDataPage = ulong.MaxValue;
+
+     // ESR_EL1: the exception's class, and what an abort says
+@@ -412,4 +414,13 @@
+         _tlbFills++;
+         if (need == PageRights.Execute) return Filled.Yes;
++        // A Binder exchange touches scattered data. Speculative mappings cost
++        // a page-table walk on every return. Wait for consecutive misses before
++        // mapping a block, then keep looking ahead across block boundaries.
++        if (vpage != _nextDataPage)
++        {
++            _nextDataPage = vpage + 1;
++            return Filled.Yes;
++        }
++        _nextDataPage = (vpage | (AroundPages - 1UL)) + 1;
+         // What is used next is mostly near: its pages with it, of the same table, as far as there is nothing of them yet
+         for (ulong near = vpage & ~(AroundPages - 1UL), end = near + AroundPages; near < end; near++)
+@@ -507,4 +518,5 @@
          }
          if (any) apple.FlushSpace(s.Asid);
 +        s.Rechecked = 0;
      }
 
-@@ -560,6 +562,15 @@
+@@ -530,4 +542,5 @@
+         }
+         _faultedAt = ulong.MaxValue;
++        _nextDataPage = ulong.MaxValue;
+         _apple!.FlushCode();
+         // (with stretches the engine's code of the guest's pages is what the machine's instruction cache is, and it goes
+@@ -560,6 +573,15 @@
      }
 
 +    // Android switches between an app and system_server for synchronous Binder calls.
@@ -28,14 +54,14 @@
 +        long rechecked = 0;
          AppleProcessor apple = _apple!;
          foreach (int leaf in s.Leaves)
-@@ -577,5 +588,5 @@
+@@ -577,5 +599,5 @@
                      ulong entry = page == null ? 0
                          : EntryFor(page, rights, IsCode(old) && (rights & PageRights.Execute) != 0 && AppleProcessor.SamePage(old, apple.EntryOf(page, 0)));
 -                    if (entry == old) { _unchangedRechecked++; continue; }
 +                    if (entry == old) { rechecked++; continue; }
                      Put(s, leaf, at, vpage, old, entry);
                      _unchangedGone++;
-@@ -583,5 +594,7 @@
+@@ -583,5 +605,7 @@
              }
          }
 +        s.Rechecked += rechecked;

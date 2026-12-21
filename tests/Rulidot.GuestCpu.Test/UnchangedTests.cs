@@ -277,6 +277,39 @@ public unsafe class UnchangedTests
     }
 
     [Fact]
+    public void SequentialReadsLookAheadAndRecheckThePagesWhenTheSpaceReturns()
+    {
+        Assert.SkipUnless(AppleHypervisor.IsHost, "Hypervisor.framework shadow mappings");
+        using var m = EfficiencyMachine(0, 0xF9400020, Svc); // LDR X0, [X1]
+        const ulong first = 0x100_0000;
+        *(ulong*)m.Page(TestMachine.DataPage) = 11;
+        *(ulong*)m.Page(TestMachine.SparePage + 1) = 22;
+        for (int i = 0; i < 32; i++) m.Map(first + (ulong)i * 4096, TestMachine.DataPage);
+        ulong Load(int page)
+        {
+            m.Pc = At; m.X(1) = first + (ulong)page * 4096;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            return m.X(0);
+        }
+
+        m.Engine.SwitchSpace(1);
+        for (int i = 0; i <= 16; i++) Assert.Equal(11UL, Load(i));
+        // The next page is already mapped. Only the system call leaves the machine.
+        long before = m.Engine.MachineEntries;
+        Assert.Equal(11UL, Load(17));
+        Assert.Equal(before + 1, m.Engine.MachineEntries);
+
+        m.Engine.SwitchSpace(2);
+        m.Map(first + 18 * 4096, TestMachine.SparePage + 1);
+        m.Unmap(first + 19 * 4096);
+        m.Engine.SwitchSpace(1);
+        Assert.Equal(22UL, Load(18));
+        m.Pc = At; m.X(1) = first + 19 * 4096;
+        Assert.Equal(CpuExit.Fault, m.Run(out _));
+        Assert.Equal(first + 19 * 4096, m.Engine.FaultAddress);
+    }
+
+    [Fact]
     public void ColdPagesCanChangeWhileTwoAddressSpacesTakeShortTurns()
     {
         using var m = NewMachine(Options(), 0xF9400020, Svc); // LDR X0, [X1]

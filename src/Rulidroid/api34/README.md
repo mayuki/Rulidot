@@ -60,8 +60,9 @@ The script takes the .NET 10 runtime for the saved assembly even if a newer runt
 It uses a local kernel in `artifacts/android/kernel/` if present. Otherwise it copies the checked-in Wasm.
 The [shadow mapping patch](shadow.patch) applies only to the Android CPU's
 Hypervisor.framework path. It limits repeated page-table walks during Binder
-calls by periodically invalidating a process's shadow mappings and refilling
-them on demand. The [efficiency patch](efficiency.patch) lets the shared
+calls by mapping isolated data pages on demand and looking ahead for sequential
+reads. It periodically discards cold mappings and rechecks all retained pages
+on return to an address space. The [efficiency patch](efficiency.patch) lets the shared
 processor wait briefly for another run when all thread-local processors
 are in use. The [Android 17 IPC benchmark](../api37/README.md#measuring-binder-round-trips)
 exercises both a direct transaction and a framework lookup.

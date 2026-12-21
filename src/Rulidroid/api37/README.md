@@ -370,7 +370,8 @@ Discard the first sample and take the median time of the next five.
 adb -s "$serial" shell 'for i in 0 1 2 3 4 5; do dd if=/dev/zero of=/dev/null bs=512 count=100000; done'
 ```
 
-One pair of clean boots on the same Apple M4 gave these results. Display
+One pair of clean boots on the same Apple M4 at `8507b4a`, before the
+change to data page prefetching below, gave these results. Display
 time runs from process start until the display connects, sampled at
 one-second intervals. The IPC columns use the median of three p50s. Small
 differences can vary from run to run. These timings do not measure power use.
@@ -380,10 +381,24 @@ differences can vary from run to run. These timings do not measure power use.
 | latency | 32 s | 47 ms | 31 µs | 234 µs | 597 ms |
 | efficiency (Android defaults) | 32 s | 29 ms | 32 µs | 270 µs | 593 ms |
 
-On Apple silicon the [Android CPU patch](../api34/shadow.patch) discards
-a process's shadow mappings on the next switch after
-131,072 successful page checks. This lets small working sets stay mapped
-longer while limiting repeated checks of pages used only during startup.
+On Apple silicon the [Android CPU patch](../api34/shadow.patch) maps
+isolated data pages on demand. When the next data miss is one page ahead,
+it fills the rest of the aligned 16-page group where permissions allow.
+A miss at the start of the next group continues the sequence. Switching
+address spaces resets this prediction. Each retained mapping is still
+checked against the guest page tables on return, and the process's shadow
+mappings are discarded on the next switch after 131,072 successful checks.
+This reduces the number of speculative pages checked on every Binder round trip.
+
+In a separate comparison on the M4, both versions ran in `efficiency` mode.
+Each had two fresh boots with three IPC sets per boot. The table shows
+the median of the six values for each percentile. Every echo checked the
+reply from the remote service. The read/write loop took 29 ms in both cases.
+
+| Data page prefetch | Echo p50 | Echo p95 | Missing authority p50 | Missing authority p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Every data miss (`8507b4a`) | 30.5 µs | 72.5 µs | 244 µs | 501 µs |
+| Sequential misses | 22 µs | 49.5 µs | 212.5 µs | 336.5 µs |
 
 ### Timing About emulated device
 
