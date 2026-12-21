@@ -168,28 +168,46 @@ rulic run --rm alpine wget -qO- http://host.docker.internal:8000/
 
 ## Bundles: an Image as One Executable (`rulic bundle`)
 
-`rulic bundle` writes an executable that is Rulidot with an image in it: run, it runs the image's container in its own process, as `rulic run --rm` would, with its arguments as the container's command's, its standard streams (and terminal) as the container's, and the container's exit code as its own. Nothing is installed or extracted; the image's layers are read from the executable itself.
+`rulic bundle` writes Rulidot and an image into one executable. Running it is `rulic run --rm` of the image: its arguments go to the container, and its stdin/stdout, terminal and exit code are the container's. Nothing is installed or extracted.
 
 ```bash
 rulic bundle busybox -o busybox.exe
-./busybox.exe ls -la                       # the arguments replace the image's CMD (after its ENTRYPOINT)
-echo hi | ./busybox.exe wc -c              # stdin, stdout, exit codes; a terminal when it is run on one
+./busybox.exe ls -la                 # the arguments replace the image's CMD
+echo hi | ./busybox.exe wc -c
 
 rulic bundle nginx:alpine -p 8080:80 -o nginx.exe
-./nginx.exe                                # Ctrl+C or SIGTERM stops it
+./nginx.exe                          # Ctrl+C stops it
 
 rulic bundle python:alpine --entrypoint python3 -v .:/work -w /work -o python.exe
-./python.exe script.py                     # python3 script.py, in the current directory
+./python.exe script.py               # runs in the current directory
 ```
 
-- **Making one.** `rulic bundle IMAGE [OPTIONS] -o FILE [-- COMMAND...]` takes `rulic run`'s options as the bundle's defaults (`-e`, `-p`, `-P`, `-v`, `--mount`, `--tmpfs`, `-w`, `-u`, `--entrypoint` (also a JSON array), `-m`, `--cpus`, `--network bridge|none`, `-i`, `-t`), plus `--name`, `--hypervisor`, `--templates`, `--runtime-options all|env|none`, `--data-dir user|exe|PATH` and `--stub`. The stub is this `rulic`, which must be the Native AOT executable with the kernel linked in (a release's, the tool where it is Native AOT, or one published with `dotnet publish -p:PublishAot=true src/Rulidot.Containers.Cli`); `--stub` takes another platform's `rulic` (Linux or Windows) to make a bundle for it. macOS bundles are not made yet.
-- **Options when it runs.** Every argument is the container's, except a first `--rulidot`: `nginx.exe --rulidot -m 2g -p 9090:80 -- nginx -t` gives `rulic run` options (over the bundle's own) up to `--`, and the container's arguments after it. `RULIDOT_BUNDLE_OPTIONS="-e A=1 -m 512m"` does the same from the environment. `--rulidot --info`, `--help`, `--version`, `--licenses` and `--verify` tell about the bundle.
-- **Ports.** `-p 8080:80` as in Docker; `-P` publishes the image's exposed ports on 127.0.0.1 under their own numbers where they are free (80 as 8080 where it is not, and says so); `-p auto` (or `-p auto:0.0.0.0`) publishes whatever the container listens on, as it starts and stops listening.
-- **Data.** Host paths in `-v` are resolved where the bundle runs (`.` is the current directory; `--mount type=bind,...,relative-to=exe` is the executable's). `-e NAME` takes the variable from where it runs, `-e 'AWS_*'` every one that matches. The container's own disk is thrown away at each exit; named volumes are kept in `~/.local/share/rulidot/bundles/NAME/` (`%LOCALAPPDATA%\Rulidot\bundles\NAME` on Windows), or as `--data-dir` says.
-- **Consent.** Host paths and host variables that the bundle itself mounts or passes (`-v ..:/data`, `-v ./out:/out`, `-e TOKEN`, `-e 'AWS_*'`) are asked for on the terminal before the run mounts, makes or passes any of them: `y` this time, `a` always for this bundle (remembered in the user's own directory), or no. Without a terminal the run refuses unless allowed with `--rulidot --allow-host-access` or `RULIDOT_BUNDLE_ALLOW_HOST_ACCESS=1`. What the runner gives itself (`--rulidot -v ...`) is not asked about. `rulic bundle` lists what a bundle will take, and `--rulidot --info` shows it and whether it is allowed.
-- **Templates.** A bundle's machine boots at each run (about 0.2 s for a command) and nothing stays in the cache afterwards. With `--templates`, given when the bundle is made (its default) or when it runs (`--rulidot --templates`, `--rulidot --templates=false`, or in `RULIDOT_BUNDLE_OPTIONS`), the machine is resumed from a template in the cache (`RULIDOT_CACHE_DIR`, `bundles/templates/`, some 35 MB shared by the bundles of one Rulidot build) instead, about 0.1 s sooner; the first such run makes it.
+### Making one
 
-See [Bundles: Research & Design](bundles.md) for the file format and the design.
+`rulic bundle IMAGE [OPTIONS] -o FILE [-- COMMAND...]` takes `rulic run`'s options (`-e`, `-p`, `-v`, `-w`, `--entrypoint`, `-m`, `--cpus`, ...) as the bundle's defaults, and:
+
+| Option | |
+|---|---|
+| `--name NAME` | Its name, for messages and its data directory (default: the file's) |
+| `--templates` | Resume its machine from a template in the cache: about 0.1 s faster, ~35 MB of cache |
+| `--runtime-options all\|env\|none` | What a run may change (default `all`) |
+| `--data-dir user\|exe\|PATH` | Where its volumes are kept (default `user`) |
+| `--stub FILE` | Another platform's `rulic` to make it for (Linux or Windows) |
+
+It needs the Native AOT `rulic` (a release binary, the .NET tool where it is Native AOT, or `dotnet publish -p:PublishAot=true src/Rulidot.Containers.Cli`). macOS bundles are not made yet.
+
+### Running one
+
+| | |
+|---|---|
+| Arguments | All go to the container, except a first `--rulidot`: `nginx.exe --rulidot -m 2g -p 9090:80 -- nginx -t` |
+| Environment | `RULIDOT_BUNDLE_OPTIONS="-m 2g -p 9090:80"` |
+| About it | `--rulidot --info`, `--help`, `--version`, `--licenses`, `--verify` |
+| Ports | `-p 8080:80` as in Docker; `-P` the image's ports on 127.0.0.1; `-p auto` whatever it listens on |
+| Data | Its own disk is thrown away at exit; named volumes stay in `~/.local/share/rulidot/bundles/NAME/` (`%LOCALAPPDATA%\Rulidot\bundles\NAME`) |
+| Host access | Host paths (`-v ..:/data`) and variables (`-e TOKEN`) the bundle uses are asked for first: `[y]es`, `[a]lways`, `[N]o`. Without a terminal: `--rulidot --allow-host-access` or `RULIDOT_BUNDLE_ALLOW_HOST_ACCESS=1` |
+
+Relative paths in `-v` are resolved where the bundle runs. See [Bundles: Research & Design](bundles.md) for the file format and the design.
 
 ---
 

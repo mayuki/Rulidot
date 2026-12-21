@@ -71,11 +71,19 @@ rulic exec cache redis-cli ping
 
 # Expose a Docker Engine API 1.48 socket for the standard `docker` CLI:
 rulic daemon &
-
-# Bundle an image and Rulidot into one executable (Native AOT rulic; not yet for macOS):
-rulic bundle nginx:alpine -p 8080:80 -o nginx.exe && ./nginx.exe
-rulic bundle busybox -o busybox.exe && ./busybox.exe ls -la
 ```
+
+#### Bundles — an image as one executable
+
+`rulic bundle` writes an image and Rulidot into a single executable. Run it like a program: its arguments go to the container, and its stdin/stdout and exit code are the container's. Nothing is installed or extracted.
+
+```bash
+rulic bundle busybox -o busybox.exe && ./busybox.exe ls -la
+rulic bundle nginx:alpine -p 8080:80 -o nginx.exe && ./nginx.exe
+./nginx.exe --rulidot --info    # what it runs, its ports and mounts
+```
+
+Needs the Native AOT `rulic`; not yet for macOS. Host files and variables a bundle uses are asked for before it runs. See [Bundles](docs/containers-guide.md#bundles-an-image-as-one-executable-rulic-bundle).
 
 #### Aspire — one line, zero Docker
 
@@ -195,7 +203,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | | Sound (`kwsnd`) | ⚠️ Partial | ALSA `hw:0,0` and OSS `/dev/dsp` (8/16-bit, 1–2 channels, 8–48 kHz, one stream at a time) on the host's speakers and microphone via `Rulidot.Audio` (played on Windows with WASAPI, macOS with AudioQueue, and Linux with PulseAudio and ALSA), WAV files or C# sinks and sources; snapshots keep the streams ([design](docs/sound.md)) |
 | | Other devices | ❌ Not supported | Input, camera, serial, USB, Bluetooth |
 | **Containers** | OCI container runtime (`rulic`) | ⚠️ Partial | `linux/arm64` images only, `rulic load` of `docker save` and OCI archives, shared `erofs` layers, volumes, bind mounts, tmpfs, `cp`, DNS networks, TTY (`-it`), health checks, restart policies; `docker build` and `rulic top` are not supported yet |
-| | Bundles (`rulic bundle`) | ⚠️ Partial | An image and Rulidot as one executable: arguments to the container, `--rulidot` options, ports (`-p`, `-P`, `-p auto` as it listens), volumes and host directories; run on Linux only so far, not yet for macOS ([design](docs/bundles.md)) |
+| | Bundles (`rulic bundle`) | ⚠️ Partial | An image and Rulidot as one executable: container arguments, `--rulidot` options, ports, volumes, consent for host access; tested on Linux, not yet for macOS ([guide](docs/containers-guide.md#bundles-an-image-as-one-executable-rulic-bundle)) |
 | | Docker Engine API daemon | ✅ Supported | Docker Engine API 1.48 over Unix socket, Windows named pipe, or TCP, with built-in Testcontainers Ryuk emulation |
 | | Aspire (`Rulidot.Aspire.Hosting`) | ✅ Supported | In-process Dockerless `UseRulidotContainers()` with bundled Native AOT `docker` shim (`linux/arm64` images; container tunnel off) |
 | | Testcontainers (`Rulidot.Testcontainers`) | ✅ Supported | In-process auto-start module initializer with zero test changes (`linux/arm64` images; Testcontainers 4.14+) |

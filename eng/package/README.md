@@ -35,6 +35,9 @@ dnx rulic -- run --rm -it alpine
 # Or install globally:
 dotnet tool install -g Rulidot.Cli   # rulidot
 dotnet tool install -g rulic         # rulic
+
+# Bundle an image and Rulidot into one executable (Native AOT rulic; not yet for macOS):
+rulic bundle nginx:alpine -p 8080:80 -o nginx.exe && ./nginx.exe
 ```
 
 ## Aspire Without Docker
