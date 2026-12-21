@@ -185,8 +185,8 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 
 | Category | Feature | Status | Details |
 |---|---|---|---|
-| **Kernel & CPU** | Linux 7.3 Wasm kernel (32-bit) | ✅ Supported | Bundled `unkernel.wasm`, saved CIL assemblies (`unkernel.cil.dll`), and ReadyToRun precompilation (`--precompile`) |
-| | 64-bit Wasm kernel (`memory64`) | ❌ Not supported | Only 32-bit linear memory (`vmlinux32.wasm`) is supported |
+| **Kernel & CPU** | Linux 7.3 Wasm kernel (`memory64`) | ✅ Supported | Bundled `unkernel.wasm` (wasm64: 64-bit linear memory and table), saved CIL assemblies (`unkernel.cil.dll`), and ReadyToRun precompilation (`--precompile`); kernels lowered to a 32-bit memory (`vmlinux32.wasm`) still run, up to 4 GiB |
+| | More than 4 GiB of guest memory | ✅ Supported | `--mem` / `MemoryMiB` up to 1 TiB; the host hypervisor modes are limited by the host's physical address width |
 | | Guest AArch64 CPU engine | ✅ Supported | Direct AArch64→x64 (Linux, Windows) and AArch64→ARM64 (Linux, Windows, macOS) JIT, CIL backend, and interpreter |
 | | Optional host hypervisor (`--hypervisor`) | ✅ Supported | Off by default; opt-in Windows x64 WHP, Linux x64 KVM, and, with unchanged AArch64 guest code, Windows Arm64 WHP and macOS Apple silicon Hypervisor.framework, with `latency` / `efficiency` modes |
 | | Multi-CPU (SMP) | ✅ Supported | Up to 16 guest CPUs (`--cpus N`) via the bundled SMP kernel patch |
@@ -198,7 +198,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | | Host commands (`kwcmd`) | ⚠️ Partial | Expose C# methods or host binaries by name (`/run/kw/bin`) or path, dynamic add/remove, snapshot-aware; signals other than exit and raw terminal/resize are not supported yet ([design](docs/host-commands.md)) |
 | | Managed character devices (`/dev/*`) | ⚠️ Partial | `open`, `read`, `write`, `ioctl`, `poll`/`select`/`epoll`, `O_NONBLOCK`, `SIGIO`, hot-add/remove via `rlcdev`; `mmap` and snapshots are not supported yet ([design](docs/managed-devices.md)) |
 | | Block devices (`kwblk`) | ✅ Supported | File-backed, in-memory, copy-on-write overlays, distro images (Alpine, Debian), persistent `/data` disk |
-| | Networking (`kwnet`) & port forwarding | ⚠️ Partial | User-mode TCP/UDP NAT (DHCP, DNS, `host.docker.internal`), TCP & UDP port forwarding; IPv6 is not supported |
+| | Networking (`rulidot-net`) & port forwarding | ⚠️ Partial | User-mode TCP/UDP NAT (DHCP, DNS, `host.docker.internal`), TCP & UDP port forwarding; IPv6 is not supported |
 | | Graphics (`virtio-gpu`) & Wayland GUI | ⚠️ Partial | Software 2D KMS + C# Wayland compositor with Avalonia (Windows, Linux, macOS) and WPF (Windows) desktop apps; 3D OpenGL via `virglrenderer` on Windows (verified on x64, built for arm64); clipboard and IME are not supported yet |
 | | Sound (`kwsnd`) | ⚠️ Partial | ALSA `hw:0,0` and OSS `/dev/dsp` (8/16-bit, 1–2 channels, 8–48 kHz, one stream at a time) on the host's speakers and microphone via `Rulidot.Audio` (played on Windows with WASAPI, macOS with AudioQueue, and Linux with PulseAudio and ALSA), WAV files or C# sinks and sources; snapshots keep the streams ([design](docs/sound.md)) |
 | | Other devices | ❌ Not supported | Input, camera, serial, USB, Bluetooth |
@@ -242,6 +242,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 |---|---|
 | [Architecture & Design Decisions](docs/architecture.md) | Wasm-to-CIL compiler, task switching, host devices, SMP, snapshots, and Wayland desktop |
 | [Guest CPU Engine](docs/guest-cpu-engine.md) | The AArch64-to-x64/ARM64/CIL engine (`kernel/cpu`), interpreter, benchmarks, and macOS/Windows notes |
+| [Guest Interpreter Performance](docs/interpreter-performance.md) | Decoded dispatch and code pages, allocation measurements, JIT and Native AOT workloads, and database benchmarks |
 | [Containers: Research & Design](docs/containers.md) | Micro-VM-per-container design, erofs layers, guest agent, networking, and Engine API |
 | [Bundles: Research & Design](docs/bundles.md) | `rulic bundle`: an image and its runtime as one executable, its file format, options, ports, and data |
 | [Host Commands](docs/host-commands.md) | Exposing C# methods as guest programs (`kwcmd` over vsock) |

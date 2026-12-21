@@ -90,6 +90,7 @@ public sealed unsafe partial class CpuEngine
         forms[(int)Kind.EorAsr32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_EorAsr32;
         forms[(int)Kind.AndsShifted64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_AndsShifted64;
         forms[(int)Kind.AndsShifted32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_AndsShifted32;
+        forms[(int)Kind.Vector] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Vector;
         forms[(int)Kind.VecSame] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_VecSame;
         forms[(int)Kind.VecRev] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_VecRev;
         forms[(int)Kind.Crypto] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Crypto;
@@ -159,6 +160,7 @@ public sealed unsafe partial class CpuEngine
         forms[(int)Kind.LdV128] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_LdV128;
         forms[(int)Kind.StV32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_StV32;
         forms[(int)Kind.StV64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_StV64;
+        forms[(int)Kind.StPostV128] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_StPostV128;
         forms[(int)Kind.StV128] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_StV128;
         forms[(int)Kind.LdpV64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_LdpV64;
         forms[(int)Kind.StpV64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_StpV64;
@@ -326,6 +328,7 @@ public sealed unsafe partial class CpuEngine
         codes[(int)Kind.EorAsr32] = new FormCode(Form_EorAsr32);
         codes[(int)Kind.AndsShifted64] = new FormCode(Form_AndsShifted64);
         codes[(int)Kind.AndsShifted32] = new FormCode(Form_AndsShifted32);
+        codes[(int)Kind.Vector] = new FormCode(Form_Vector);
         codes[(int)Kind.VecSame] = new FormCode(Form_VecSame);
         codes[(int)Kind.VecRev] = new FormCode(Form_VecRev);
         codes[(int)Kind.Crypto] = new FormCode(Form_Crypto);
@@ -395,6 +398,7 @@ public sealed unsafe partial class CpuEngine
         codes[(int)Kind.LdV128] = new FormCode(Form_LdV128);
         codes[(int)Kind.StV32] = new FormCode(Form_StV32);
         codes[(int)Kind.StV64] = new FormCode(Form_StV64);
+        codes[(int)Kind.StPostV128] = new FormCode(Form_StPostV128);
         codes[(int)Kind.StV128] = new FormCode(Form_StV128);
         codes[(int)Kind.LdpV64] = new FormCode(Form_LdpV64);
         codes[(int)Kind.StpV64] = new FormCode(Form_StpV64);
@@ -591,7 +595,7 @@ public sealed unsafe partial class CpuEngine
     private static Why Form_Adr(Op* op, Lap* lap, uint f, int left)
     {
         ulong* x = lap->Regs;
-        { x[op->A] = (ulong)((nint)AtOf(op, lap->ToOp) + lap->ToPc + (nint)op->Imm); goto next;
+        { x[op->A] = (ulong)(PcOf(op, lap->PcBias) + (nint)op->Imm); goto next;
         }
     next:
         op++;
@@ -604,7 +608,7 @@ public sealed unsafe partial class CpuEngine
     private static Why Form_Adrp(Op* op, Lap* lap, uint f, int left)
     {
         ulong* x = lap->Regs;
-        { x[op->A] = (ulong)((nint)lap->Source + lap->ToPc + (nint)op->Imm); goto next;
+        { x[op->A] = (ulong)(lap->PagePc + (nint)op->Imm); goto next;
 
             // ---- an immediate ----
         }
@@ -1404,6 +1408,27 @@ public sealed unsafe partial class CpuEngine
     {
         ulong* x = lap->Regs;
         { f = AndsShifted(x, op->A, op->B, op->C, op->Imm, false); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_Vector(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                {
+                    // Keep the word interpreter's handling of disabled or illegal instructions.
+                    // Passing a local by reference here prevents a tail jump to the next form on x64.
+                    lap->F = f;
+                    if (!lap->IsaAll || RareVector(x, (uint)op->Imm, ref lap->F) != Left.Done) { return LeftSlow(op, lap, f, left); }
+                    f = lap->F;
+                    goto next;
+                }
         }
     next:
         op++;
@@ -2713,6 +2738,30 @@ public sealed unsafe partial class CpuEngine
 
     [JitOnly]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_StPostV128(Op* op, Lap* lap, uint f, int left)
+    {
+        byte* state = (byte*)lap - SLap;
+        ulong* x = lap->Regs;
+        {
+                {
+                    ulong ea = x[op->B];
+                    byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    ulong* h = (ulong*)(ea + *(ulong*)(e + 8)), v = x + KV / 8 + 2 * op->A;
+                    h[0] = v[0];
+                    h[1] = v[1];
+                    x[op->B] = ea + (ulong)op->Imm;
+                    goto next;
+                }
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_StV128(Op* op, Lap* lap, uint f, int left)
     {
         byte* state = (byte*)lap - SLap;
@@ -2922,7 +2971,6 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_B(Op* op, Lap* lap, uint f, int left)
     {
-        byte* state = (byte*)lap - SLap;
         bool isTaken;
         {
                 
@@ -2936,8 +2984,9 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), lap, f, left);
+                return Go((Op*)PcOf(to, lap->PcBias), lap, f, left);
             op = to;
+            byte* state = (byte*)lap - SLap;
             if (left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, lap, f, left);
             return NextForm(op, lap, f, left);
         }
@@ -2951,11 +3000,10 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Bl(Op* op, Lap* lap, uint f, int left)
     {
-        byte* state = (byte*)lap - SLap;
         ulong* x = lap->Regs;
         bool isTaken;
         {
-                x[30] = (ulong)((nint)AtOf(op, lap->ToOp) + lap->ToPc + 4);
+                x[30] = (ulong)(PcOf(op, lap->PcBias) + 4);
                 
                 isTaken = true;
                 goto jump;
@@ -2967,8 +3015,9 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), lap, f, left);
+                return Go((Op*)PcOf(to, lap->PcBias), lap, f, left);
             op = to;
+            byte* state = (byte*)lap - SLap;
             if (left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, lap, f, left);
             return NextForm(op, lap, f, left);
         }
@@ -2982,7 +3031,6 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Bcond(Op* op, Lap* lap, uint f, int left)
     {
-        byte* state = (byte*)lap - SLap;
         bool isTaken;
         {
                 isTaken = ((op->Mask >> (int)f) & 1) != 0;
@@ -2996,8 +3044,9 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), lap, f, left);
+                return Go((Op*)PcOf(to, lap->PcBias), lap, f, left);
             op = to;
+            byte* state = (byte*)lap - SLap;
             if (left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, lap, f, left);
             return NextForm(op, lap, f, left);
         }
@@ -3011,7 +3060,6 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cbz64(Op* op, Lap* lap, uint f, int left)
     {
-        byte* state = (byte*)lap - SLap;
         ulong* x = lap->Regs;
         bool isTaken;
         { isTaken = x[op->A] == 0;  goto jump;
@@ -3023,8 +3071,9 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), lap, f, left);
+                return Go((Op*)PcOf(to, lap->PcBias), lap, f, left);
             op = to;
+            byte* state = (byte*)lap - SLap;
             if (left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, lap, f, left);
             return NextForm(op, lap, f, left);
         }
@@ -3038,7 +3087,6 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cbz32(Op* op, Lap* lap, uint f, int left)
     {
-        byte* state = (byte*)lap - SLap;
         ulong* x = lap->Regs;
         bool isTaken;
         { isTaken = (uint)x[op->A] == 0;  goto jump;
@@ -3050,8 +3098,9 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), lap, f, left);
+                return Go((Op*)PcOf(to, lap->PcBias), lap, f, left);
             op = to;
+            byte* state = (byte*)lap - SLap;
             if (left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, lap, f, left);
             return NextForm(op, lap, f, left);
         }
@@ -3065,7 +3114,6 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cbnz64(Op* op, Lap* lap, uint f, int left)
     {
-        byte* state = (byte*)lap - SLap;
         ulong* x = lap->Regs;
         bool isTaken;
         { isTaken = x[op->A] != 0;  goto jump;
@@ -3077,8 +3125,9 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), lap, f, left);
+                return Go((Op*)PcOf(to, lap->PcBias), lap, f, left);
             op = to;
+            byte* state = (byte*)lap - SLap;
             if (left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, lap, f, left);
             return NextForm(op, lap, f, left);
         }
@@ -3092,7 +3141,6 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Cbnz32(Op* op, Lap* lap, uint f, int left)
     {
-        byte* state = (byte*)lap - SLap;
         ulong* x = lap->Regs;
         bool isTaken;
         { isTaken = (uint)x[op->A] != 0;  goto jump;
@@ -3104,8 +3152,9 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), lap, f, left);
+                return Go((Op*)PcOf(to, lap->PcBias), lap, f, left);
             op = to;
+            byte* state = (byte*)lap - SLap;
             if (left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, lap, f, left);
             return NextForm(op, lap, f, left);
         }
@@ -3119,7 +3168,6 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Tbz(Op* op, Lap* lap, uint f, int left)
     {
-        byte* state = (byte*)lap - SLap;
         ulong* x = lap->Regs;
         bool isTaken;
         { isTaken = ((x[op->A] >> op->C) & 1) == 0;  goto jump;
@@ -3131,8 +3179,9 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), lap, f, left);
+                return Go((Op*)PcOf(to, lap->PcBias), lap, f, left);
             op = to;
+            byte* state = (byte*)lap - SLap;
             if (left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, lap, f, left);
             return NextForm(op, lap, f, left);
         }
@@ -3146,7 +3195,6 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why Form_Tbnz(Op* op, Lap* lap, uint f, int left)
     {
-        byte* state = (byte*)lap - SLap;
         ulong* x = lap->Regs;
         bool isTaken;
         { isTaken = ((x[op->A] >> op->C) & 1) != 0;  goto jump;
@@ -3158,8 +3206,9 @@ public sealed unsafe partial class CpuEngine
             Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
             // (in another page: the pc is where the op would be, were the ops to go on so far)
             if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), lap, f, left);
+                return Go((Op*)PcOf(to, lap->PcBias), lap, f, left);
             op = to;
+            byte* state = (byte*)lap - SLap;
             if (left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone(op, lap, f, left);
             return NextForm(op, lap, f, left);
         }
@@ -3189,7 +3238,7 @@ public sealed unsafe partial class CpuEngine
         ulong target;
         {
                 target = x[op->B];
-                x[30] = (ulong)((nint)AtOf(op, lap->ToOp) + lap->ToPc + 4);
+                x[30] = (ulong)(PcOf(op, lap->PcBias) + 4);
                 return Go((Op*)target, lap, f, left - 1);
         }
     }
@@ -3295,7 +3344,7 @@ public sealed unsafe partial class CpuEngine
         ulong* x = lap->Regs;
         {
                 {
-                    ulong ea = (ulong)((nint)AtOf(op, lap->ToOp) + lap->ToPc + (nint)op->Imm);
+                    ulong ea = (ulong)(PcOf(op, lap->PcBias) + (nint)op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
                     if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
@@ -3317,7 +3366,7 @@ public sealed unsafe partial class CpuEngine
         ulong* x = lap->Regs;
         {
                 {
-                    ulong ea = (ulong)((nint)AtOf(op, lap->ToOp) + lap->ToPc + (nint)op->Imm);
+                    ulong ea = (ulong)(PcOf(op, lap->PcBias) + (nint)op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
                     if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
@@ -3339,7 +3388,7 @@ public sealed unsafe partial class CpuEngine
         ulong* x = lap->Regs;
         {
                 {
-                    ulong ea = (ulong)((nint)AtOf(op, lap->ToOp) + lap->ToPc + (nint)op->Imm);
+                    ulong ea = (ulong)(PcOf(op, lap->PcBias) + (nint)op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
                     if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));

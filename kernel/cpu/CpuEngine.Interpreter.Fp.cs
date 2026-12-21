@@ -7,7 +7,7 @@ namespace Rulidot.GuestCpu;
 // numbers only to FCVT (ARMv8.0: no arithmetic of halves).
 public sealed unsafe partial class CpuEngine
 {
-    private Left RareVector(ulong* x, uint w, ref uint f)
+    private static Left RareVector(ulong* x, uint w, ref uint f)
     {
         // Scalar floating point: bit 31 is the width of the integer in a conversion and clear otherwise; bit 29 clear
         if ((w & 0x7F000000) == 0x1E000000) return ScalarFp(x, w, ref f);
@@ -23,7 +23,7 @@ public sealed unsafe partial class CpuEngine
         v[1] = 0;
     }
 
-    private Left ScalarFp(ulong* x, uint w, ref uint f)
+    private static Left ScalarFp(ulong* x, uint w, ref uint f)
     {
         byte* regs = (byte*)x;
         uint fpcr = *(uint*)(regs + KFpcr);
@@ -206,7 +206,7 @@ public sealed unsafe partial class CpuEngine
     };
 
     /// <summary>FMADD, FMSUB, FNMADD, FNMSUB: the product not rounded before it is added.</summary>
-    private Left FpFused(ulong* x, uint w)
+    private static Left FpFused(ulong* x, uint w)
     {
         byte* regs = (byte*)x;
         int type = (int)(w >> 22) & 3, rm = (int)(w >> 16) & 31, ra = (int)(w >> 10) & 31, rn = (int)(w >> 5) & 31, rd = (int)w & 31;

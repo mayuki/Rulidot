@@ -469,6 +469,7 @@ pulls/<random>.txt          the blobs of a pull in progress, which garbage colle
 containers/<id>/            container.json (spec and state), rw.img, layers (its root is made of them), log (JSON
                             lines), archives to apply at start
 volumes/<name>/             volume.json, volume.img
+trash/<name>.<random>/      a container's or volume's directory that was removed, until it is deleted (StoreTrash)
 networks/<id>.json
 run/docker.sock             the daemon's socket (Linux, macOS)
 ```
@@ -789,7 +790,15 @@ step, and an Ethernet switch between the stacks the one after.
 - `volume.lock` is held by the machine that has the volume attached: a second container that starts with a volume
   in use fails with `VolumeInUseException`, as `volume rm` of a volume a container (running or not) refers to does.
   A container's exit is recorded only after its machine has synced and let go of its disks, so whoever waits for
-  it can start it again or use its volumes at once.
+  it can start it again or use its volumes at once. An AutoRemove container's exit is not recorded: it is removed
+  at its end while it is still listed as running, and whoever waits for it gets the exit from its run.
+- Removing a container or a volume moves its directory into the store's `trash/` (a rename, some 30 µs) and
+  deletes it after, on the thread pool (`StoreTrash`); the process waits for it before it ends (its engine's
+  disposal), a helper once it has reported the exit, so `run --rm` does not wait for it. Deleting a disk image
+  frees its blocks, which a file system that discards online trims before the unlink returns: 4 ms for a
+  container's disk on ext4 mounted with `discard`, and as much for each anonymous volume. What cannot be moved
+  (Windows renames no directory with an open file in it) is deleted in place, as before; what a process left in
+  the trash (it ended first) goes with the next deletion of any process.
 - Anonymous volumes (`-v /path`, `ContainerMount.Volume(null, ...)`) have 64-digit names and go with their
   container on `rm -v` and with `--rm`; named ones stay.
 - Copying into a container that is not running is kept in `containers/<id>/archives/` and extracted at its next
@@ -857,13 +866,21 @@ measurements above show that a process keeps about 85 MiB for every machine it h
   `--store DIR --id ID`; it takes `containers/ID/helper.lock`, listens on a Unix socket (`run/ID12.sock` in the
   store, or under the temporary directory when that path is too long; Windows has `AF_UNIX` too), prints `ready`,
   and runs the container in its own engine, recording its own PID as the owner and the socket in the container's
-  state. Requests are a JSON line each (`start`, `attach`, `kill`, `stop`, `exec`), answered with JSON lines
+  state. Requests are a JSON line each (`start`, `attach`, `kill`, `stop`, `exec`, `abandon`), answered with JSON lines
   (precompile progress, then the result); `attach` and `exec` then carry Docker's 8-byte-header frames both ways,
   with an exit frame at the end. The starting engine attaches before it asks for the start, so no output is
   missed. Any engine on the store finds the socket in the state, so `stop`, `kill`, `exec`, `attach` and `rm -f`
   work from any process. The helper ignores SIGINT, SIGHUP and SIGQUIT (the terminal's, not its own), stops the
   container on SIGTERM, ends 60 s after starting if nobody asks for the start, and ends with its container (once
-  it has answered the stop or kill that ended it, up to 5 s).
+  it has answered the stop or kill that ended it, up to 5 s). A start that its client gives up (Ctrl+C in
+  `rulic run --rm -it` while the machine boots, or the client's process killed) leaves no helper behind: the client
+  sends nothing after the `start` request, so the end of its side of the connection cancels the start in the
+  helper, and a container that had started meanwhile is killed (and removed with `--rm`); a cancelled client
+  half-closes it and waits, a while, for the helper's answer, so that `--rm` removes the container once the helper
+  has let it go. Cancelled before it asked for the start, the client tells the helper (`abandon`), and a helper kept
+  ready that was given a container (`bind`) stops waiting for its start when its pool's process goes (the end of its
+  standard input); a helper started for the command (`PrelaunchSandboxHelper`) that no container took is killed
+  when the command ends.
 - **Tear-down and reuse (milestone 6).** `LinuxMachine.DisposeAsync` takes the machine apart once no thread runs
   its kernel: it clears the static fields of the kernel's generated code (which reached the machine and everything
   it holds), frees the guest's memory and hands the loaded kernel to the next machine of the process
