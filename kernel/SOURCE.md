@@ -40,10 +40,10 @@ See [the module API](../docs/kernel-modules.md) for device configuration and rep
 [NetHost](modules/Net/NetHost.cs) binds the machine's network operations on CPU 0.
 Both drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build 18eacb74880f
+## Provenance of build 750bbf18ec55
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` with the direct host service prototype
-on top of `cc0553d9d7ce`. The Linux link used the generated CPU archives for UP and SMP.
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` at Rulidot commit
+`1fee8686bf4c`. Both include the in-kernel TCP relay. The Linux link used the generated CPU archives for UP and SMP.
 The module linker added CPU, input and network control exports to each lowered kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
 from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers as
