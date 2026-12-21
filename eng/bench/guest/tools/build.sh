@@ -1,5 +1,5 @@
 #!/bin/sh
-# build.sh OUT: the guest's tools of the benchmark suite (docs/benchmarks.md, The guest's side), static aarch64
+# build.sh OUT [net-client]: the guest's tools of the benchmark suite (docs/benchmarks.md, The guest's side), static aarch64
 # programs: bt (the timer), and kb, kv, cold, true and osb from eng/a64x/bench. Runs on a Linux host with
 # gcc-aarch64-linux-gnu (and libc6-dev-arm64-cross for osb), or in an aarch64 guest with a C compiler (the runner's
 # `prepare tools` does that in an Alpine container: apk add build-base), or with clang and lld alone (osb left out:
@@ -23,6 +23,10 @@ else
   exit 1
 fi
 echo "build.sh: $cc"
+if [ "${2:-}" = net-client ]; then
+  $cc -O2 $free -Wl,-z,max-page-size=4096 -o "$out/net-client" "$here/../../../network/client.c"
+  exit 0
+fi
 $cc -O2 $free -o "$out/bt" "$here/bt.c"
 $cc -O2 $free $general -o "$out/kb" "$a64x/kb.c"
 $cc -O3 $free -o "$out/kv" "$a64x/kv.c"

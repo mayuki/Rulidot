@@ -6,5 +6,5 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Rulidot/Rulidot.csproj" />
   </ItemGroup>
-  <Import Project="../LinkedKernel.targets" Condition="'$(RulidotAot)' == 'true'" />
+  <Import Project="../../eng/LinkedKernel.targets" Condition="'$(RulidotAot)' == 'true'" />
 </Project>

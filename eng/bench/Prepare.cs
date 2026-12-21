@@ -6,7 +6,7 @@ namespace Rulidot.Bench;
 /// (and artifacts/vp9, artifacts/browser-bench, where the existing scripts put theirs).</summary>
 public static class Prepare
 {
-    public static readonly string[] All = ["tools", "guest-apps", "vp9", "chromium", "speedometer"];
+    public static readonly string[] All = ["tools", "net-client", "guest-apps", "vp9", "chromium", "speedometer"];
 
     /// <summary>Makes what is missing of <paramref name="names"/>; <paramref name="rulidot"/> runs what needs Linux tools
     /// in a guest where the host has none.</summary>
@@ -16,7 +16,7 @@ public static class Prepare
         {
             switch (name)
             {
-                case "tools": await ToolsAsync(context, rulidot, force, cancel); break;
+                case "tools" or "net-client": await ToolsAsync(context, name, rulidot, force, cancel); break;
                 case "guest-apps": await GuestAppsAsync(context, force, cancel); break;
                 case "vp9": await Vp9Async(context, rulidot, force, cancel); break;
                 case "chromium": await ChromiumAsync(context, rulidot, force, cancel); break;
@@ -32,18 +32,34 @@ public static class Prepare
         return path.Split(Path.PathSeparator).Any(d => File.Exists(Path.Combine(d, tool)) || File.Exists(Path.Combine(d, tool + ".exe")));
     }
 
-    /// <summary>bt, kb, kv, cold, true and osb for aarch64 (eng/bench/guest/tools/build.sh): on a Linux host with a cross
-    /// compiler, else in an Alpine container on Rulidot (apk add build-base python3: the guest needs the network).</summary>
-    static async Task ToolsAsync(Context context, Subject? rulidot, bool force, CancellationToken cancel)
+    static bool CanBuildTools => OperatingSystem.IsLinux() && OnPath("sh") &&
+        (OnPath("aarch64-linux-gnu-gcc") || (OnPath("clang") && OnPath("ld.lld")));
+
+    public static string NetworkClient(Context context) => Path.Combine(context.Repo.Inputs, "net-client", "net-client");
+
+    static bool ToolsReady(Context context, string name)
     {
-        string dir = Path.Combine(context.Repo.Inputs, "tools");
-        if (!force && new[] { "bt", "kb", "kv", "true" }.All(t => File.Exists(Path.Combine(dir, t)))) return;
+        if (name == "net-client")
+            return File.GetLastWriteTimeUtc(NetworkClient(context)) >= File.GetLastWriteTimeUtc(context.Repo.Path_("eng/network/client.c"));
+        return new[] { "bt", "kb", "kv", "true" }.All(t => File.Exists(Path.Combine(context.Repo.Inputs, name, t)));
+    }
+
+    public static bool NeedsGuestCompiler(Context context, IEnumerable<string> inputs, bool force = false)
+        => !CanBuildTools && inputs.Any(n => n is "tools" or "net-client" && (force || !ToolsReady(context, n)));
+
+    /// <summary>The guest tools or just the network client for aarch64 (eng/bench/guest/tools/build.sh): on a Linux host with a cross
+    /// compiler, else in an Alpine container on Rulidot (apk add build-base python3: the guest needs the network).</summary>
+    static async Task ToolsAsync(Context context, string name, Subject? rulidot, bool force, CancellationToken cancel)
+    {
+        string dir = Path.Combine(context.Repo.Inputs, name);
+        bool client = name == "net-client";
+        if (!force && ToolsReady(context, name)) return;
         Directory.CreateDirectory(dir);
         string script = Path.Combine(context.Repo.Bench, "guest", "tools", "build.sh");
-        context.Log("preparing the guest's tools (bt, kb, kv, cold, true, osb)");
-        if (OperatingSystem.IsLinux() && OnPath("sh") && (OnPath("aarch64-linux-gnu-gcc") || (OnPath("clang") && OnPath("ld.lld"))))
+        context.Log(client ? "preparing the guest Ethernet client" : "preparing the guest's tools (bt, kb, kv, cold, true, osb)");
+        if (CanBuildTools)
         {
-            await Check(new ProcessSpec("sh", [script, dir]) { WorkingDirectory = context.Repo.Root }, TimeSpan.FromMinutes(20), cancel);
+            await Check(new ProcessSpec("sh", client ? [script, dir, name] : [script, dir]) { WorkingDirectory = context.Repo.Root }, TimeSpan.FromMinutes(20), cancel);
         }
         else
         {
@@ -51,7 +67,7 @@ public static class Prepare
             var run = new ContainerRun
             {
                 Image = context.Image("alpine").Pinned,
-                Command = ["sh", "-c", "apk add --no-cache build-base python3 > /dev/null && sh /eng/bench/guest/tools/build.sh /out"],
+                Command = ["sh", "-c", "apk add --no-cache build-base python3 > /dev/null && sh /eng/bench/guest/tools/build.sh /out" + (client ? " net-client" : "")],
                 Mounts = [new GuestMount("bind", Path.Combine(context.Repo.Root, "eng"), "/eng", true), new GuestMount("bind", dir, "/out", false)],
                 Env = new Dictionary<string, string> { ["A64X"] = "/eng/a64x/bench" },
                 MemoryMiB = 1024,
@@ -156,7 +172,8 @@ public static class Prepare
             {
                 string? file = need switch
                 {
-                    "tools" => Path.Combine(context.Repo.Inputs, "tools", "SHA256SUMS"),
+                    "tools" => Path.Combine(context.Repo.Inputs, need, "SHA256SUMS"),
+                    "net-client" => NetworkClient(context),
                     "guest-apps" => Path.Combine(context.Repo.Inputs, "guest-apps", "Rulidot.BenchSimd", "Rulidot.BenchSimd.dll"),
                     "vp9" => Path.Combine(context.Repo.Root, "artifacts", "vp9", "vpxenc"),
                     "chromium" => Path.Combine(context.Repo.Inputs, "chromium", "index", "need.txt"),
@@ -165,7 +182,7 @@ public static class Prepare
                 if (file is not null && File.Exists(file)) ids[need] = Sha256(file);
             }
         }
-        ids["image:alpine"] = context.Image("alpine").Pinned;
+        if (workloads.Any(Runner.NeedsContainer)) ids["image:alpine"] = context.Image("alpine").Pinned;
         return ids;
     }
 }

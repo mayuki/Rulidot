@@ -1,4 +1,23 @@
-# Ethernet driver comparison
+# Network benchmarks
+
+Run the [benchmark suite](../bench/README.md#network-measurements) from the repository root for the current checkout.
+
+```bash
+dotnet run --project eng/bench -c Release -- run --workloads net.boot,net.ethernet,net.relay --cpus 1,2
+```
+
+The first two workloads use the Ethernet comparison below. The runner builds the same harness against each
+checkout and uses the same guest client for all subjects. Each round contributes one startup measurement or
+the median of three transfers per direction after warm-up. Throughput, process CPU time and managed allocations
+include the host peer. The standalone CSV format used by `compare.py` remains available.
+
+`net.relay` uses `NetworkBench CPUS TRIALS --relay`. The machine has no Ethernet device. After the first
+successful command, BusyBox `nc` runs `cat` on guest port 7777. A probe checks the eight-byte kernel relay
+request over vsock. Each trial opens a fresh `ConnectGuestAsync` connection, sends 8 MiB while reading the
+echo, closes the sending side and checks every byte and EOF. Throughput counts the payload once for the
+whole round trip. The Ethernet measurements time one direction at a time.
+
+## Ethernet driver comparison
 
 For the direct host service prototype and its comparison with `cc0553d`,
 see [Direct host services](host-services.md). The earlier comparison below
@@ -8,7 +27,7 @@ The backend maps that connection to a TCP listener on 127.0.0.1. The stream goes
 through guest TCP, the Ethernet driver, NetStack and SocketNetworkBackend.
 No external server or distro image is needed.
 
-## Run
+### Reproduce the original comparison
 
 From the repository root on Linux x64, with .NET 10, Clang, LLD and Python 3,
 choose two available host CPUs for `taskset`. Each checkout needs its own

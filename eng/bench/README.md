@@ -12,6 +12,7 @@ dotnet run --project eng/bench -c Release -- check --base main --rounds 3 --engi
 dotnet run --project eng/bench -c Release -- compare                  # docs/perf's nine configurations (tier standard)
 dotnet run --project eng/bench -c Release -- publish artifacts/bench/results/DIR   # into docs/perf/benchmark.json
 dotnet run --project eng/bench -c Release -- run --subjects eng/bench/subjects/engines.json --workloads postgres,http
+dotnet run --project eng/bench -c Release -- run --workloads net.boot,net.ethernet,net.relay --cpus 1,2
 dotnet run --project eng/bench -c Release -- run --tier full --workloads smp.postgres --cpus 1,4
 dotnet run --project eng/bench -c Release -- list                     # the workloads, by tier
 dotnet run --project eng/bench -c Release -- prepare                  # the inputs that are not images
@@ -58,6 +59,9 @@ are left empty with the reason.
 | `ext4` | an ext4 volume: 20,000 small files made, renamed, read again, removed; a tree copied (`os/ext4-work.sh`) | debian, a volume (Rulidot) | make, rename, tree, reread, remove (ms) |
 | `postgres` | PostgreSQL 17 and pgbench in one container: the start to its answer (initdb included), `pgbench -i -s 10`, read-only (`-S`) and TPC-B-like transactions, four clients, 30 s each | postgres:17-alpine | ready, init (ms); select, tpcb (tps); mem.peak |
 | `http` | tests/guest/Rulidot.GuestWeb (Kestrel) behind a published port, `GET /sum/1000` from eight clients of the runner | runtime-deps:10.0 | ready (ms), rps (req/s), p50, p99 (ms) |
+| `net.boot` | machine creation through the first successful `true` with Ethernet | Rulidot JIT | boot (ms) |
+| `net.ethernet` | guest TCP via Ethernet to a peer on host loopback | Rulidot JIT | rx, tx (MiB/s), process CPU (ms), allocations (MiB) |
+| `net.relay` | 8 MiB echo via the kernel TCP relay to guest loopback, with no NIC | Rulidot JIT | echo (MiB/s), process CPU (ms), allocations (MiB) |
 | `redis.net` | Redis's server in one container, redis-benchmark in another: over a network between them, and through the published port by way of the host | redis:7-alpine (Rulidot) | net.set, net.get, port.set, port.get (req/s) |
 | `sdk` | the .NET SDK (`eng/a64x/bench/sdk-bench.sh`): csc three times, a program, new, restore (NuGet over the network), build, build --no-incremental, the app | sdk:10.0 | version, csc1–3, hello, new, restore, build, rebuild, app, total (ms) |
 | `memory.idle` | what the host's processes hold for an idle container | alpine | mem.peak, mem.last (MiB) |
@@ -109,6 +113,27 @@ It took 6 minutes with five rounds on a 4-core x64 virtual machine (Xeon at 2.1 
 rest the base's build and the warm-ups. The machine should do nothing else meanwhile: the runner warns when it runs
 on battery or the load is high.
 
+## Network measurements
+
+The runner builds [eng/network](../network/README.md) against each Rulidot checkout and its saved kernels.
+Use the default subject for CoreCLR or add `--subject id=aot,executable=aot` for Native AOT.
+To include both in one report, pass `--subject id=clr --subject id=aot,executable=aot`.
+For a comparison against a commit, select one CPU count per run so that both columns use the same CPU count.
+
+```bash
+dotnet run --project eng/bench -c Release -- check --base HEAD --workloads net.boot,net.ethernet,net.relay --cpus 2
+```
+
+Each workload starts a fresh process per round. The guest has 192 MiB and defaults to one CPU.
+`net.boot` uses the default CoreCLR tiering settings. Both transfer workloads disable tiering on CoreCLR,
+discard a full transfer for warm-up and take the median of three trials per direction or echo.
+The report takes the median across rounds. Add `-v` to see individual trials.
+
+`net.ethernet` needs the AArch64 client. The runner builds it on Linux with a cross compiler or in an Alpine
+container. Once prepared, all three workloads run locally without external servers or distro images.
+`net.relay` requires a kernel with `kw_tcp_relay_v1` and checks that the relay handled the connection.
+The `network` set also includes application workloads such as `http` and `redis.net`.
+
 ## Subjects
 
 A subject is a column of the results (`subjects/*.json`, or `--subject k=v,...`):
@@ -142,7 +167,7 @@ cs-linux are built outside the suite, as docs/perf says; `compare.json` names th
 | `mounts` | guest path → `repo:PATH` (read-only), `input:NAME` (artifacts/bench/inputs), `env:VARIABLE`, `temp:` (a new writable host directory), `volume:`, `tmpfs:` |
 | `command`, `timeout`, `repeat`, `rounds`, `cpusSweep` | what runs; runs in a round; at most so many rounds; once for each number of CPUs |
 | `hostTime` | a value that is the host's wall time of the whole command (start-ups) |
-| `requires` | inputs to prepare: `tools`, `guest-apps`, `vp9`, `chromium`, `speedometer` |
+| `requires` | inputs to prepare: `tools`, `net-client`, `guest-apps`, `vp9`, `chromium`, `speedometer` |
 | `implementations`, `engines`, `hosts` | what it is for |
 | `threshold`, `metrics`, `hidden` | check's threshold; labels, units, directions (`better`), `exact`; values left out of the summary (`first.*`) |
 
@@ -162,6 +187,7 @@ object's processes on Windows. They are not the same measure on the three system
 | `alloc` | the base shell with `RULIDOT_PROFILE=1`: what the host's runtime allocated and collected |
 | `cpu-bench` | `eng/cpu-bench` (BenchmarkDotNet) of the subject's checkout, from its JSON report |
 | `http` | a container behind a published port, requests from the runner (`HttpClient`) |
+| `network` | `eng/network` with the subject's host and saved kernels |
 | `redis-net` | Redis's server in a container, redis-benchmark in another: over a network, and through a published port |
 
 ## Inputs
@@ -171,6 +197,7 @@ Images are pinned by digest in `inputs.json`. The rest is made by `prepare` (or 
 | Input | What | Made with |
 |---|---|---|
 | `tools` | `bt`, `kb`, `kv`, `cold`, `true`, `osb` for aarch64 | `guest/tools/build.sh`: gcc-aarch64-linux-gnu (or clang and lld) on a Linux host, else in an Alpine container on Rulidot |
+| `net-client` | `eng/network/client.c` for aarch64 | `guest/tools/build.sh` with the same compiler choices as `tools` |
 | `guest-apps` | `tests/guest/Rulidot.GuestWeb`, `guest/simd` (linux-arm64, self-contained) | `dotnet publish` |
 | `vp9` | libvpx's encoder, its libraries, the clip (artifacts/vp9) | `docs/perf/prepare-vp9.sh` on the host (bash, curl, dpkg-deb), else in a Debian container on Rulidot |
 | `chromium` | Debian's headless Chromium beside the guest's Debian image | `eng/a64x/bench/browser/fetch.sh` (Linux or macOS: curl, xz, dpkg-deb, python3) |

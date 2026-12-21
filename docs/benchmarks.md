@@ -130,6 +130,7 @@ check before a commit; `standard`, a comparison; `full`, everything, for hours.
 | | `redis.net`: the same client in a second container on a network, and through a published port | new | full | where networks work |
 | | `postgres`: the start to "ready to accept connections" (initdb included), `pgbench -i -s 10`, read-only (`-S`), TPC-B-like (`fsync`s), four clients, 30 s each | new | standard | all |
 | | `http`: `tests/guest/Rulidot.GuestWeb` (Kestrel) behind a published port, requests from the runner (`HttpClient`): requests a second, latency p50 and p99 | new | standard | all (needs `-p`) |
+| | `net.boot`, `net.ethernet`, `net.relay` measure startup with Ethernet, TCP throughput over Ethernet and a TCP echo over vsock | [eng/network](../eng/network/README.md) | standard | Rulidot JIT, CoreCLR and Native AOT |
 | Runtimes | `node`: `bench.js` three times, `npm`, crypto, zlib, a compile, workers (`bench.js` alone in `check`) | `eng/a64x/bench/node/` | check | all |
 | | `sdk`: `--version`, `new console`, `restore`, `build`, the app, `build --no-incremental` | `eng/a64x/bench/sdk-bench.sh` | standard | all |
 | Browser | `pages`: six pages in headless Chromium | `eng/a64x/bench/browser/` | full | Rulidot (others if they run it) |
@@ -149,8 +150,10 @@ the chart is measured again when they change.
 
 Redis and PostgreSQL run their clients inside the guest by default: `redis-benchmark` and `pgbench` come with their
 images. That way the host needs neither tool, and the step measures the same thing on all three implementations.
-The network between containers and the published port, where kwnet and the port forwarding are, have workloads of
-their own (`redis.net`, `http`).
+`redis.net` and `http` exercise container networking and published ports. To measure the Ethernet driver directly,
+run `net.ethernet`. The guest connects through `rulidot-net` to a TCP peer on the host. In `net.relay`, the host
+connects through vsock to an echo service on guest loopback with Ethernet disabled.
+[Network measurements](../eng/bench/README.md#network-measurements) describes how to compare builds and CPU counts.
 
 A workload has a revision. Results record the revision of every workload, and a comparison or a chart takes only
 values measured with the same revision.

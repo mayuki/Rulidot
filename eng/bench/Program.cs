@@ -5,7 +5,7 @@ using Rulidot.Bench;
 //   check     the working tree against a commit (default HEAD), the check tier, five rounds
 //   compare   the subjects of a file (default subjects/compare.json): Rulidot beside go-linux and cs-linux
 //   run       any subjects and workloads
-//   prepare   the inputs that are not images (tools, guest-apps, vp9, chromium, speedometer)
+//   prepare   the inputs that are not images (tools, net-client, guest-apps, vp9, chromium, speedometer)
 //   list      the workloads
 //   report    a results directory's report again (--baseline ID)
 //   publish   a results directory's summary into docs/perf/benchmark.json (--to FILE)
@@ -48,7 +48,7 @@ static class Cli
           check                the working tree against a commit (--base, default HEAD): tier check, 5 rounds
           compare              the subjects of --subjects (default eng/bench/subjects/compare.json): tier standard, 3 rounds
           run                  the subjects of --subjects or --subject (default: the working tree), any tier
-          prepare [INPUT...]   tools, guest-apps, vp9, chromium, speedometer (default: those the tier needs); --force
+          prepare [INPUT...]   tools, net-client, guest-apps, vp9, chromium, speedometer (default: those the tier needs); --force
           list                 the workloads, by tier
           report DIR           a results directory's report again (--baseline ID)
           publish DIR          its summary into docs/perf/benchmark.json, keeping the charts (--to FILE; --force: leave
@@ -151,7 +151,7 @@ static class Commands
         return 0;
     }
 
-    static async Task<List<Subject>> SubjectsAsync(Context context, CancellationToken cancel)
+    static async Task<List<Subject>> SubjectsAsync(Context context, bool needCli, CancellationToken cancel)
     {
         var o = context.Options;
         var specs = new List<SubjectSpec>();
@@ -180,7 +180,7 @@ static class Commands
             {
                 var spec = given.Expanded();
                 context.Log($"preparing {spec.Id} ({spec.Implementation}, {spec.Build}, {spec.Engine})");
-                subjects.Add(await Drivers.For(spec.Implementation).PrepareAsync(spec, context, cancel));
+                subjects.Add(await Drivers.For(spec.Implementation, needCli).PrepareAsync(spec, context, cancel));
             }
             catch (BenchException e) when (given.Optional)
             {
@@ -216,7 +216,8 @@ static class Commands
     {
         var names = context.Options.Positional.Count > 0 ? context.Options.Positional : Selected(context).SelectMany(w => w.Requires).Distinct().ToList();
         Subject? rulidot = null;
-        if (names.Any(n => n is "chromium" || (n is "tools" or "vp9" && !OperatingSystem.IsLinux())))
+        if (Prepare.NeedsGuestCompiler(context, names, context.Options.Force) ||
+            names.Any(n => n == "chromium" || (n == "vp9" && !OperatingSystem.IsLinux())))
             rulidot = await new RulidotDriver().PrepareAsync(new SubjectSpec { Id = "prepare", Build = "worktree" }, context, cancel);
         await Prepare.EnsureAsync(context, names, rulidot, context.Options.Force, cancel);
         context.Log($"prepared: {string.Join(", ", names)}");
@@ -230,8 +231,10 @@ static class Commands
         foreach (var warning in host.Warnings()) context.Warn(warning);
         var workloads = Selected(context);
         if (workloads.Count == 0) throw new BenchException("no workloads to run");
-        var subjects = await SubjectsAsync(context, cancel);
         var needs = workloads.SelectMany(w => w.Requires).Distinct().ToList();
+        // A network-only run builds its own executable. Only the guest compiler fallback needs rulic.
+        bool needCli = workloads.Any(w => w.Handler != "network") || Prepare.NeedsGuestCompiler(context, needs);
+        var subjects = await SubjectsAsync(context, needCli, cancel);
         if (needs.Count > 0) await Prepare.EnsureAsync(context, needs, subjects.FirstOrDefault(s => s.Spec.Implementation == "rulidot" && s.Cli is not null), false, cancel);
         int rounds = o.Rounds ?? (o.Command == "check" ? 5 : 3);
         string started = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);

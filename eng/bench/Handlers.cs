@@ -19,6 +19,7 @@ public sealed partial class Handlers(Context context, Runner runner, Subject s, 
         "alloc" => AllocAsync(cancel),
         "cpu-bench" => CpuBenchAsync(cancel),
         "http" => HttpAsync(cancel),
+        "network" => NetworkAsync(cancel),
         "redis-net" => RedisNetAsync(cancel),
         _ => throw new BenchException($"{w.Id}: unknown handler {w.Handler}"),
     };
@@ -28,6 +29,14 @@ public sealed partial class Handlers(Context context, Runner runner, Subject s, 
     int Option(string name, int fallback) => w.Options.TryGetValue(name, out var e) ? e.GetInt32() : fallback;
     string Option(string name, string fallback) => w.Options.TryGetValue(name, out var e) ? e.GetString()! : fallback;
     bool CheckTier => context.Options.Tier == "check";
+
+    async Task NetworkAsync(CancellationToken cancel)
+    {
+        var r = await runner.Execute(s, w, NetworkBench.Command(context, s, w), cancel);
+        if (!r.Ok && !r.TimedOut)
+            throw new BenchException($"NetworkBench exited with {r.ExitCode}. {r.Stderr.Trim()}");
+        runner.Record(s, w, round, repeat, r, r.Ok ? NetworkBench.Read(w, r.Stdout) : []);
+    }
 
     IReadOnlyDictionary<string, string?> DotnetEnv()
     {
