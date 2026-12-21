@@ -26,7 +26,7 @@ public sealed record VirtioGpuOptions
     public int Dpi { get; init; } = 96;
     /// <summary>
     /// 3D for the guest (VIRTIO_GPU_F_VIRGL): Mesa's virtio_gpu driver renders through virglrenderer on the host's
-    /// OpenGL. Windows (x64 and arm64) only, and one machine of a process at a time.
+    /// OpenGL. Windows (x64 and arm64) and Apple silicon, and one machine of a process at a time.
     /// </summary>
     public VirglMode Virgl { get; init; }
     /// <summary>The directory of the native virglrenderer; null: where <see cref="VirtioGpu.FindRenderer"/> looks.</summary>
@@ -177,8 +177,8 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
     }
 
     /// <summary>
-    /// The native virglrenderer this process would load for 3D, or null when it is not found (or not on Windows x64
-    /// or arm64): in <paramref name="directory"/> when one is given, else in the directory the
+    /// The native virglrenderer this process would load for 3D, or null if unavailable on this host.
+    /// Looks in <paramref name="directory"/> when given, else in the directory the
     /// RULIDOT_VIRGLRENDERER environment variable names, in runtimes/RID/native of the application directory, in
     /// the application directory, or in artifacts/virglrenderer/RID of the current or the application directory or
     /// any of their parents.

@@ -117,7 +117,7 @@ Configure `LinuxMachineOptions.ManagedDevices` (or call `machine.ManagedDevices.
 - Design doc: [Managed Devices](managed-devices.md)
 
 ### Graphics Card (`virtio-gpu`)
-Set `Gpu = new VirtioGpuOptions { Virgl = VirglMode.Preferred }` to expose a `virtio-gpu` display (`/dev/dri/card0`, `renderD128`) with optional 3D acceleration via `virglrenderer` on Windows. Read display frames, GPU resources, and counters through `machine.Gpu`.
+Set `Gpu = new VirtioGpuOptions { Virgl = VirglMode.Preferred }` to expose a `virtio-gpu` display (`/dev/dri/card0`, `renderD128`) with optional 3D acceleration via `virglrenderer` on Windows and Apple silicon. Read display frames, GPU resources, and counters through `machine.Gpu`.
 
 ### Sound Card (`kwsnd`)
 Set `Sound = new SoundOptions { Output = ..., Input = ... }` to give the guest a sound card (ALSA `hw:0,0` and OSS `/dev/dsp`): its playback goes to an `ISoundSink` and, with `Input`, its capture comes from an `ISoundSource`, both called on the kernel's thread with spans over guest memory.

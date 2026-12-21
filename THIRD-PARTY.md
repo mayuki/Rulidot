@@ -137,4 +137,7 @@ These are downloaded by Rulidot or its scripts and are not distributed by this r
   BSD license), at the versions and SHA-256 pinned in `eng/virglrenderer.txt`. The script keeps each package's license
   text beside its DLL (`artifacts/virglrenderer/<rid>/licenses`). A build copies the DLLs that were fetched into its
   output: whoever passes such an output on passes these libraries on, under their licenses. Rulidot calls
-  virglrenderer through its public C API (`virglrenderer.h`) and contains none of its code.
+  virglrenderer through its public C API (`virglrenderer.h`).
+  On Apple silicon, `eng/build-virglrenderer-macos.sh` verifies source archives for the same virglrenderer and
+  libepoxy projects, applies [a GLSL compatibility patch](eng/virglrenderer-cgl.patch), and links libepoxy
+  statically into the renderer. Both projects' COPYING files accompany the dylib in the build output.

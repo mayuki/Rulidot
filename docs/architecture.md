@@ -685,8 +685,9 @@ context) and there are no blob resources: the guest's driver is virgl, not Venus
 Dumb buffers stay with the 2D model.
 
 `VirglRenderer` loads the library and drives it from one thread, which owns the GL contexts and makes every call into
-it: WGL core profile contexts of the version virglrenderer asks for, all in one share group, on a window that is
-never shown. With a renderer the device only takes the commands inside the notify import; they run in order on the
+it. Windows uses WGL core profile contexts on a hidden window. Apple silicon uses offscreen CGL 4.1 contexts
+and flushes pending work before a context switch so readback sees updated textures. Both use one share group.
+With a renderer the device only takes the commands inside the notify import; they run in order on the
 renderer's thread, and their answers go back at the kernel's next interrupt. The answer of a fenced command is its
 fence's signal, as in QEMU: it waits until the host's GPU is done with everything before it. Fences are polled
 (`virgl_renderer_poll`; virglrenderer's own thread for them needs what Windows has not) after each batch of work,
@@ -702,14 +703,15 @@ renderer back, reset). Its thread and GL contexts live as long as the process.
 The native library is not in the repository. `eng/fetch-virglrenderer.ps1` (or `.sh`) downloads the packages pinned in
 `eng/virglrenderer.txt` (MSYS2's CLANG64 and CLANGARM64 builds of virglrenderer 1.3.0, libepoxy and winpthreads; they
 link the UCRT and need nothing else), checks each SHA-256 and puts the DLLs with their licenses into
-`artifacts/virglrenderer/win-x64` and `win-arm64`. `Rulidot.Host`'s project copies what is there into
+`artifacts/virglrenderer/win-x64` and `win-arm64`. On Apple silicon, `eng/build-virglrenderer-macos.sh` builds
+the library under `artifacts/virglrenderer/osx-arm64` with libepoxy linked statically. `Rulidot.Host`'s project copies what is there into
 `runtimes/<rid>/native` of every output. A process loads its own architecture's library: from the directory
 `VirglDirectory` names, else from the one `RULIDOT_VIRGLRENDERER` names, from `runtimes/<rid>/native` of the
 application directory, from the application directory, or from `artifacts/virglrenderer/<rid>` of the current or the
 application directory or one of their parents (`VirtioGpu.FindRenderer` tells which). Where there is none, or the
 host has no OpenGL the renderer can use, `Preferred` gives the 2D card and `Required` none; the log says why.
 
-Windows only so far, since the GL contexts are WGL's. On x64 it runs (tried on a Radeon 780M, OpenGL 4.6). On arm64
+The CGL backend has run on Apple M4. On Windows x64 it runs (tried on a Radeon 780M, OpenGL 4.6). On arm64
 nothing of it has run: the libraries are fetched and packaged as for x64 and the code has nothing specific to an
 architecture, but which OpenGL such a machine offers the renderer (its driver's, or the OpenGL Compatibility Pack's
 on Direct3D 12), and whether virglrenderer is content with it, is not known.
@@ -1207,7 +1209,7 @@ the same rules, with Avalonia's means:
 - Pixels. A `WriteableBitmap` per surface (only the damage written, the fourth byte made opaque for XRGB), drawn by
   the surface view in z-order on whole device pixels. The frame clock is `TopLevel.RequestAnimationFrame`, which
   Avalonia runs for all its windows at once.
-- GL apps. The library gives the guest a graphics card with 3D on Windows only; elsewhere it has none, and GL apps
+- GL apps. The library gives the guest a graphics card with 3D on Windows and Apple silicon. Elsewhere GL apps
   render in software into shm buffers.
 - The data disk is in the local application data folder (`%LOCALAPPDATA%\Rulidot\desktop` on Windows, the WPF app's,
   which only one of the two can have open; `~/.local/share/...` on Linux; `~/Library/Application Support/...` on macOS).
@@ -2245,8 +2247,8 @@ Features:
   commit's damage; read asynchronously (a pixel buffer object, or the renderer's thread delivering the picture) so
   that a slow frame does not hold the UI thread; and present the texture itself, shared with Direct3D, in place of
   the bitmap, which also takes WPF's software rendering in a Remote Desktop session out of the path. The frame
-  clock could then follow the display. The graphics card's 3D on arm64 Windows has to be run once, and on other
-  hosts it needs GL contexts that are not WGL's (EGL on Linux). The KMS scanout has no window of its own yet (the
+  clock could then follow the display. The graphics card's 3D on arm64 Windows has to be run once, and on Linux
+  it still needs an EGL backend. The KMS scanout has no window of its own yet (the
   API gives its picture), and the cursor queue is ignored.
 - Disks over HTTP (range requests) and persistent copy-on-write overlays.
 - The memory64 kernel.

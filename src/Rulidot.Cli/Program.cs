@@ -569,7 +569,7 @@ internal sealed record CliOptions
                              the host gives back to the operating system
           --gpu              offer a virtio-gpu device (/dev/dri/card0 and renderD128; the guest renders in software)
           --gl               that device with 3D: the guest's Mesa (its virtio_gpu driver) renders on the host's
-                             OpenGL through virglrenderer (Windows; eng/fetch-virglrenderer gets the native library).
+                             OpenGL through virglrenderer (Windows or Apple silicon, see docs/desktop.md).
                              Without it, or without OpenGL, the device is as with --gpu
           --sound[=host|null]
                              offer a sound card (ALSA hw:0,0 and OSS /dev/dsp: 8 or 16 bit, 1 or 2 channels, 8 to 48

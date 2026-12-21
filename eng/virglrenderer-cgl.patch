@@ -1,0 +1,43 @@
+--- a/src/vrend/vrend_shader.c
++++ b/src/vrend/vrend_shader.c
+@@ -6276,5 +6276,6 @@
+              ctx->prog_type == TGSI_PROCESSOR_TESS_EVAL ||
+              ctx->prog_type == TGSI_PROCESSOR_TESS_CTRL ||
+-             ctx->glsl_ver_required == 150)
++             ctx->glsl_ver_required == 150 ||
++             (ctx->prog_type == TGSI_PROCESSOR_FRAGMENT && fs_emit_layout(ctx)))
+             emit_ver_ext(glsl_strbufs, "#version 150\n");
+          else if (ctx->glsl_ver_required == 140)
+@@ -6302,6 +6303,4 @@
+       if (ctx->prog_type == TGSI_PROCESSOR_VERTEX && ctx->cfg->use_explicit_locations)
+          emit_ext(glsl_strbufs, "ARB_explicit_attrib_location", "require");
+-      if (ctx->prog_type == TGSI_PROCESSOR_FRAGMENT && fs_emit_layout(ctx))
+-         emit_ext(glsl_strbufs, "ARB_fragment_coord_conventions", "require");
+
+       if (ctx->ubo_used_mask)
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -3413,4 +3413,8 @@
+       }
+
++      /* CGL uses glVertexAttribIPointer, without GL 4.3 attribute binding. */
++      UPDATE_INT_SIGN_MASK(elements[i].src_format, i,
++                           v->signed_int_bitmask,
++                           v->unsigned_int_bitmask);
+       v->elements[i].type = type;
+       if (desc->channel[0].normalized)
+@@ -3464,7 +3468,4 @@
+
+          if (util_format_is_pure_integer(ve->base.src_format)) {
+-            UPDATE_INT_SIGN_MASK(ve->base.src_format, i,
+-                                 v->signed_int_bitmask,
+-                                 v->unsigned_int_bitmask);
+             glVertexAttribIFormat(i, size, ve->type, ve->base.src_offset);
+          }
+@@ -7559,5 +7560,5 @@
+    if (!a)
+        return false;
+-   if (strcmp(a, "ARM") == 0)
++   if (strcmp(a, "ARM") == 0 || strcmp(a, "Apple") == 0)
+       return true;
+    return false;

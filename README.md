@@ -158,7 +158,7 @@ dotnet run --project src/Rulidot.Desktop.Windows -c Release -- \
   --run-root "apt-get update && apt-get install -y foot gtk-3-examples" --run foot
 ```
 
-Each Linux app window opens as a native window via Rulidot's C# Wayland compositor, with optional host GPU 3D acceleration through `virglrenderer` on Windows. See [Linux GUI Apps](docs/desktop.md).
+Each Linux app window opens as a native window via Rulidot's C# Wayland compositor, with optional host GPU 3D acceleration through `virglrenderer` on Windows and Apple silicon. See [Linux GUI Apps](docs/desktop.md).
 
 ## Performance
 
@@ -187,7 +187,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | | Managed character devices (`/dev/*`) | ⚠️ Partial | `open`, `read`, `write`, `ioctl`, `poll`/`select`/`epoll`, `O_NONBLOCK`, `SIGIO`, hot-add/remove via `rlcdev`; `mmap` and snapshots are not supported yet ([design](docs/managed-devices.md)) |
 | | Block devices (`kwblk`) | ✅ Supported | File-backed, in-memory, copy-on-write overlays, distro images (Alpine, Debian), persistent `/data` disk |
 | | Networking (`kwnet`) & port forwarding | ⚠️ Partial | User-mode TCP/UDP NAT (DHCP, DNS, `host.docker.internal`), TCP & UDP port forwarding; IPv6 is not supported |
-| | Graphics (`virtio-gpu`) & Wayland GUI | ⚠️ Partial | Software 2D KMS + C# Wayland compositor with Avalonia (Windows, Linux, macOS) and WPF (Windows) desktop apps; 3D OpenGL via `virglrenderer` on Windows (verified on x64, built for arm64); clipboard and IME are not supported yet |
+| | Graphics (`virtio-gpu`) & Wayland GUI | ⚠️ Partial | Software 2D KMS + C# Wayland compositor with Avalonia (Windows, Linux, macOS) and WPF (Windows) desktop apps; 3D OpenGL via `virglrenderer` on Windows (verified on x64, built for arm64) and Apple silicon (experimental); clipboard and IME are not supported yet |
 | | Sound (`kwsnd`) | ⚠️ Partial | ALSA `hw:0,0` and OSS `/dev/dsp` (8/16-bit, 1–2 channels, 8–48 kHz, one stream at a time) on the host's speakers and microphone via `Rulidot.Audio` (played on Windows with WASAPI, macOS with AudioQueue, and Linux with PulseAudio and ALSA), WAV files or C# sinks and sources; snapshots keep the streams ([design](docs/sound.md)) |
 | | Other devices | ❌ Not supported | Input, camera, serial, USB, Bluetooth |
 | **Containers** | OCI container runtime (`rulic`) | ⚠️ Partial | `linux/arm64` images only, shared `erofs` layers, volumes, bind mounts, tmpfs, `cp`, DNS networks, TTY (`-it`), health checks, restart policies; `docker build` and `rulic top` are not supported yet |
@@ -243,7 +243,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 ## Requirements
 
 - **.NET 10 SDK or later** (not required when using the standalone single-file `rulidot` / `rulic` binaries from [GitHub Releases](https://github.com/mayuki/Rulidot/releases)).
-- Optional: `eng/fetch-virglrenderer.ps1` for host-GPU 3D OpenGL acceleration on Windows. See the [Feature Matrix](#feature-matrix) above for current platform and feature support.
+- For optional OpenGL acceleration, run `eng/fetch-virglrenderer.ps1` on Windows or `eng/build-virglrenderer-macos.sh` on Apple silicon. See the [Feature Matrix](#feature-matrix) above for current platform and feature support.
 
 ## License
 

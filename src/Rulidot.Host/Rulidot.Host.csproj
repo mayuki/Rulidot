@@ -21,9 +21,11 @@
     <ProjectReference Include="..\..\kernel\cpu\Rulidot.Kernel.Cpu.csproj" ReferenceOutputAssembly="false" OutputItemType="Content" CopyToOutputDirectory="PreserveNewest" Pack="false" />
   </ItemGroup>
 
-  <!-- Guest GL's native libraries, once fetched (eng/fetch-virglrenderer.*): beside the application, where the
-       virtio-gpu device looks for them, for each architecture of Windows the application may run on -->
+  <!-- Guest GL's native libraries, once built or fetched: beside the application, where the
+       virtio-gpu device looks for them. -->
   <ItemGroup>
+    <None Include="../../artifacts/virglrenderer/osx-arm64/*.dylib" Pack="false" Link="runtimes/osx-arm64/native/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="../../artifacts/virglrenderer/osx-arm64/licenses/*.txt" Pack="false" Link="runtimes/osx-arm64/native/licenses/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
     <None Include="../../artifacts/virglrenderer/win-x64/*.dll" Pack="false" Link="runtimes/win-x64/native/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
     <None Include="../../artifacts/virglrenderer/win-arm64/*.dll" Pack="false" Link="runtimes/win-arm64/native/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>

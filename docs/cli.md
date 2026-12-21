@@ -98,7 +98,7 @@ rulidot --data data.img --mount work:/work --restore alpine.snap --exec 'cat /tm
 | `--no-vsock` | Do not offer the vsock device (`--exec`, `--forward`, `--mount`, and `--command` require vsock) |
 | `--shm` | Offer `kwshm` (`/dev/kwshm`, guest shared memory read in place; required by the Wayland relay) |
 | `--gpu` | Offer a `virtio-gpu` device (`/dev/dri/card0` and `renderD128`, 1280×800 display, software rendering) |
-| `--gl` | Offer `virtio-gpu` with 3D acceleration via `virglrenderer` on Windows (see [Linux GUI Apps](desktop.md#3d-acceleration-virglrenderer)). Falls back to `--gpu` if unavailable |
+| `--gl` | Offer `virtio-gpu` with 3D acceleration via `virglrenderer` on Windows and Apple silicon (see [Linux GUI Apps](desktop.md#3d-acceleration-virglrenderer)). Falls back to `--gpu` if unavailable |
 | `--no-free-page-reporting` | Disable the `virtio_balloon` free page reporting device (enabled by default so freed guest memory returns to the host OS) |
 | `--sound[=host\|null]` | Offer a sound card (ALSA `hw:0,0` and OSS `/dev/dsp`: 8 or 16 bit, 1 or 2 channels, 8 to 48 kHz) whose playback goes to the host's default output (`host`, the default: WASAPI, AudioQueue, PulseAudio or ALSA; `RULIDOT_AUDIO` names one or `none`) or is dropped (`null`). See [Sound](sound.md) |
 | `--sound-wav FILE` | A sound card whose playback is written to `FILE` as a WAV (the first stream's format; later streams converted, gaps not recorded) |

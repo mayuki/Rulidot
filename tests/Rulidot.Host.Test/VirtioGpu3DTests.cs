@@ -42,7 +42,7 @@ public sealed class VirtioGpu3DTests : IDisposable
     /// <summary>The device with 3D behind the transport, its driver started; skips the test where there is no 3D.</summary>
     private VirtioGpu Start()
     {
-        Assert.SkipWhen(VirtioGpu.FindRenderer() is null, "virglrenderer was not found (run eng/fetch-virglrenderer.ps1)");
+        Assert.SkipWhen(VirtioGpu.FindRenderer() is null, "virglrenderer was not found (see docs/desktop.md)");
         VirtioDriver? driver = null;
         _host = new VirtioHost(() => _memory, irq => driver!.RaiseIrq(irq), AddLog);
         _gpu = new VirtioGpu(new VirtioGpuOptions { Width = 320, Height = 200, Virgl = VirglMode.Preferred }, () => _memory, AddLog);

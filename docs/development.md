@@ -5,6 +5,7 @@
 - **.NET 10 SDK** or later (`global.json` selects Microsoft.Testing.Platform / xUnit v3).
 - The repository already contains the compiled Linux kernel (`kernel/unkernel.wasm`) and its saved CIL assemblies (`kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll`), so you can build and run immediately without a C/LLVM toolchain.
 - Optional:
+  - For experimental OpenGL 3D on Apple silicon, run `eng/build-virglrenderer-macos.sh`.
   - **OpenGL 3D on Windows:** run `eng/fetch-virglrenderer.ps1` (see [Linux GUI Apps](desktop.md#3d-acceleration-virglrenderer)).
   - **Building the kernel from source (Linux):** clang 21+ (with the WebAssembly and AArch64 targets) with lld/LLVM tools, cmake, ninja, gcc, make, flex, bison, bc, m4, perl, python3, and Node.js (see [kernel/SOURCE.md](../kernel/SOURCE.md)).
 

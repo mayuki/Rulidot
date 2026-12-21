@@ -53,7 +53,15 @@ eng/fetch-virglrenderer.ps1
 
 > Notes:
 > - 3D `virglrenderer` support is built for both `win-x64` and `win-arm64`, though it has so far been verified on `win-x64`.
-> - Off Windows (Linux and macOS), there is no 3D `virglrenderer` graphics card yet, so OpenGL apps render in software.
+> - Linux and Intel Macs still use software rendering.
+
+On **Apple silicon**, run `eng/build-virglrenderer-macos.sh` before building the host.
+This requires the Xcode command line tools and Python 3. The script checks the source archives,
+builds a CGL renderer under `artifacts/virglrenderer/osx-arm64` and keeps its licenses there.
+The experimental backend uses accelerated OpenGL 4.1. It has been tested with the virtio-gpu
+device tests and [Android 17](../src/Rulidroid/api37/README.md#virtual-gpu), on an M4.
+Use trusted guests. Native virglrenderer processes guest commands in the host process.
+The macOS driver lacks the GL robustness extension. Use `--no-gl` to disable 3D in the desktop app.
 
 ## Options
 
@@ -70,7 +78,7 @@ eng/fetch-virglrenderer.ps1
 | `--no-precompile` | Compile the kernel at startup instead of using the precompiled ReadyToRun kernel |
 | `--hypervisor off\|auto\|required` | Run guest code in a host hypervisor VM (`auto`, `required`, or `off`; same as `rulidot`, default: `RULIDOT_HYPERVISOR` or `off`) |
 | `--hypervisor-mode latency\|efficiency` | Hypervisor mode (`latency` or `efficiency`; default: `RULIDOT_HYPERVISOR_MODE` or `latency`) |
-| `--no-gl` | Disable the 3D graphics card on Windows (force software rendering) |
+| `--no-gl` | Disable the 3D graphics card (force software rendering) |
 | `--no-sound` | No sound card (by default the guest's sound card plays on the host's default output; see [Sound](sound.md)) |
 | `--sound-in` | The sound card also records from the host's default input, opened only while a guest program records |
 | `--tz NAME\|none` | IANA time zone for guest commands (e.g. `UTC`, `America/New_York`; default: host's time zone; `none` keeps guest UTC) |
@@ -81,5 +89,5 @@ eng/fetch-virglrenderer.ps1
 
 - Host clipboard integration and input methods (IME) are not yet implemented.
 - The guest's sound card plays one program at a time unless the guest mixes (an `asound.conf` with `dmix`, or PipeWire or PulseAudio in the guest); Firefox needs a Pulse server in the guest. See [Sound](sound.md#guest-user-space).
-- 3D `virglrenderer` acceleration is Windows-only; Linux and macOS render OpenGL in software.
+- 3D `virglrenderer` acceleration requires Windows or an Apple silicon Mac.
 - `Rulidot.Wayland`, `Rulidot.Desktop.Windows`, and `Rulidot.Desktop.Avalonia` are not currently published as NuGet packages.

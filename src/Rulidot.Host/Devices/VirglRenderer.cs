@@ -18,8 +18,8 @@ namespace Rulidot.Devices;
 /// renderer and one device holds it at a time (<see cref="TryAcquire"/>; <see cref="Release"/> resets it for the
 /// next). Its thread and its GL contexts live as long as the process.
 /// <para>
-/// Windows only so far: the GL contexts are WGL's, core profile ones of the version virglrenderer asks for, on a
-/// window that is never shown, all in one share group. libepoxy is not told about them
+/// On macOS CGL supplies offscreen core contexts. On Windows WGL creates core contexts of the version
+/// virglrenderer asks for, on a hidden window, all in one share group. libepoxy is not told about them
 /// (epoxy_handle_external_wglMakeCurrent): it would resolve every GL function again after each switch, and all the
 /// contexts are of one pixel format, so of one driver, whose functions the first resolution found.
 /// </para>
@@ -100,7 +100,7 @@ internal sealed unsafe class VirglRenderer
     private long _lastPoll;
 
     // On the renderer's thread only
-    private WglContexts? _wgl;
+    private IGlContexts? _contexts;
     private nint _current;
     private Callbacks* _callbacks;
     private delegate* unmanaged<uint, uint, nint> _glFenceSync;
@@ -128,14 +128,17 @@ internal sealed unsafe class VirglRenderer
 
     private VirglRenderer(string path) => _path = path;
 
-    /// <summary>The names the library goes by: MSYS2's build first.</summary>
-    private static readonly string[] s_names = ["libvirglrenderer-1.dll", "virglrenderer-1.dll", "virglrenderer.dll"];
+    /// <summary>Prefer the versioned library produced by the setup scripts.</summary>
+    private static readonly string[] s_names = OperatingSystem.IsMacOS()
+        ? ["libvirglrenderer.1.dylib", "libvirglrenderer.dylib"]
+        : ["libvirglrenderer-1.dll", "virglrenderer-1.dll", "virglrenderer.dll"];
 
     /// <summary>The runtime identifier whose build of the library this process loads, or null where 3D is not supported.</summary>
-    public static string? RuntimeIdentifier => !OperatingSystem.IsWindows() ? null : RuntimeInformation.ProcessArchitecture switch
+    public static string? RuntimeIdentifier => RuntimeInformation.ProcessArchitecture switch
     {
-        Architecture.X64 => "win-x64",
-        Architecture.Arm64 => "win-arm64",
+        Architecture.Arm64 when OperatingSystem.IsMacOS() => "osx-arm64",
+        Architecture.X64 when OperatingSystem.IsWindows() => "win-x64",
+        Architecture.Arm64 when OperatingSystem.IsWindows() => "win-arm64",
         _ => null,
     };
 
@@ -143,7 +146,7 @@ internal sealed unsafe class VirglRenderer
     /// Finds the native library: in <paramref name="directory"/> when one is given, else in the directory the
     /// RULIDOT_VIRGLRENDERER environment variable names, in runtimes/RID/native of the application directory, in
     /// the application directory, or in artifacts/virglrenderer/RID of the current or the application directory or
-    /// any of their parents (where eng/fetch-virglrenderer puts it). Null when it is not there.
+    /// any of their parents. Null when it is not there.
     /// </summary>
     public static string? FindLibrary(string? directory = null)
     {
@@ -196,14 +199,15 @@ internal sealed unsafe class VirglRenderer
                 }
                 if (RuntimeIdentifier is null)
                 {
-                    reason = "3D is on Windows (x64 and arm64) only";
+                    reason = "3D requires Windows (x64 or arm64) or Apple silicon";
                     return null;
                 }
                 if (FindLibrary(directory) is not { } path)
                 {
                     // Not remembered: another device may name a directory that has it
+                    string setup = OperatingSystem.IsMacOS() ? "eng/build-virglrenderer-macos.sh" : "eng/fetch-virglrenderer";
                     reason = directory is null
-                        ? $"virglrenderer was not found (eng/fetch-virglrenderer gets it into artifacts/virglrenderer/{RuntimeIdentifier})"
+                        ? $"virglrenderer was not found (run {setup} for artifacts/virglrenderer/{RuntimeIdentifier})"
                         : $"virglrenderer was not found in {directory}";
                     return null;
                 }
@@ -438,8 +442,7 @@ internal sealed unsafe class VirglRenderer
 
     private void Start()
     {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("3D is on Windows only");
-        // The library's own imports (libepoxy, libwinpthread) are beside it
+        // Windows dependencies are beside the DLL. CGL builds link libepoxy statically.
         nint library = NativeLibrary.Load(_path);
         _init = (delegate* unmanaged[Cdecl]<void*, int, Callbacks*, int>)NativeLibrary.GetExport(library, "virgl_renderer_init");
         _poll = (delegate* unmanaged[Cdecl]<void>)NativeLibrary.GetExport(library, "virgl_renderer_poll");
@@ -462,7 +465,9 @@ internal sealed unsafe class VirglRenderer
         if (NativeLibrary.TryGetExport(library, "virgl_set_log_callback", out nint setLog))
             _setLogCallback = (delegate* unmanaged[Cdecl]<delegate* unmanaged[Cdecl]<int, byte*, void*, void>, void*, void*, void>)setLog;
 
-        _wgl = WglContexts.Create();
+        _contexts = OperatingSystem.IsWindows() ? WglContexts.Create()
+            : OperatingSystem.IsMacOS() ? new CglContexts()
+            : throw new PlatformNotSupportedException();
         s_renderer = this;
         if (_setLogCallback != null) _setLogCallback(&OnLog, null, null);
         // virglrenderer keeps the pointer
@@ -474,10 +479,10 @@ internal sealed unsafe class VirglRenderer
         _callbacks->MakeCurrent = &OnMakeCurrent;
         // The cookie, which the callbacks get back, must not be null: they do not use it
         int result = _init(_callbacks, 0, _callbacks);
-        if (result != 0) throw new InvalidOperationException($"virgl_renderer_init failed ({result}) on {_wgl.Describe()}");
+        if (result != 0) throw new InvalidOperationException($"virgl_renderer_init failed ({result}) on {_contexts.Describe()}");
         if (_current == 0) throw new InvalidOperationException("virglrenderer made no GL context");
 
-        Description = _wgl.Describe();
+        Description = _contexts.Describe();
         var capsets = new List<Capset>();
         foreach (uint id in (ReadOnlySpan<uint>)[1, 2])
         {
@@ -488,9 +493,9 @@ internal sealed unsafe class VirglRenderer
         }
         if (capsets.Count == 0) throw new InvalidOperationException("virglrenderer has no capset");
         Capsets = capsets;
-        _glFenceSync = (delegate* unmanaged<uint, uint, nint>)_wgl.GetProcedure("glFenceSync");
-        _glClientWaitSync = (delegate* unmanaged<nint, uint, ulong, uint>)_wgl.GetProcedure("glClientWaitSync");
-        _glDeleteSync = (delegate* unmanaged<nint, void>)_wgl.GetProcedure("glDeleteSync");
+        _glFenceSync = (delegate* unmanaged<uint, uint, nint>)_contexts.GetProcedure("glFenceSync");
+        _glClientWaitSync = (delegate* unmanaged<nint, uint, ulong, uint>)_contexts.GetProcedure("glClientWaitSync");
+        _glDeleteSync = (delegate* unmanaged<nint, void>)_contexts.GetProcedure("glDeleteSync");
         if (_glClientWaitSync == null || _glDeleteSync == null) _glFenceSync = null;
     }
 
@@ -522,25 +527,90 @@ internal sealed unsafe class VirglRenderer
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void* OnCreateGlContext(void* cookie, int scanout, GlContextParameters* parameters)
     {
-        if (s_renderer?._wgl is not { } wgl || !OperatingSystem.IsWindows()) return null;
-        return (void*)wgl.CreateContext(parameters->Major, parameters->Minor, parameters->Compatibility != 0);
+        if (s_renderer?._contexts is not { } contexts) return null;
+        return (void*)contexts.CreateContext(parameters->Major, parameters->Minor, parameters->Compatibility != 0);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void OnDestroyGlContext(void* cookie, void* context)
     {
-        if (s_renderer is not { _wgl: { } wgl } renderer || !OperatingSystem.IsWindows()) return;
+        if (s_renderer is not { _contexts: { } contexts } renderer) return;
         if (renderer._current == (nint)context) renderer._current = 0;
-        wgl.DestroyContext((nint)context);
+        contexts.DestroyContext((nint)context);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int OnMakeCurrent(void* cookie, int scanout, void* context)
     {
-        if (s_renderer is not { _wgl: { } wgl } renderer || !OperatingSystem.IsWindows()) return -1;
-        if (!wgl.MakeCurrent((nint)context)) return -1;
+        if (s_renderer is not { _contexts: { } contexts } renderer) return -1;
+        if (!contexts.MakeCurrent((nint)context)) return -1;
         renderer._current = (nint)context;
         return 0;
+    }
+
+    private interface IGlContexts
+    {
+        nint CreateContext(int major, int minor, bool compatibility);
+        void DestroyContext(nint context);
+        bool MakeCurrent(nint context);
+        string Describe();
+        nint GetProcedure(string name);
+    }
+
+    // No drawable is needed. virglrenderer binds its own framebuffer objects.
+    [SupportedOSPlatform("macos")]
+    private sealed class CglContexts : IGlContexts
+    {
+        private const string OpenGl = "/System/Library/Frameworks/OpenGL.framework/OpenGL";
+        private readonly nint _library = NativeLibrary.Load(OpenGl);
+        private readonly nint _format;
+        private readonly List<nint> _contexts = [];
+
+        public CglContexts()
+        {
+            // kCGLPFAAccelerated, kCGLPFAOpenGLProfile, kCGLOGLPVersion_GL4_Core
+            int* attributes = stackalloc int[] { 73, 99, 0x4100, 0 };
+            int error = CGLChoosePixelFormat(attributes, out _format, out int count);
+            if (error != 0 || count == 0 || _format == 0)
+                throw new InvalidOperationException($"CGL: no accelerated OpenGL 4.1 pixel format ({error})");
+        }
+
+        public nint CreateContext(int major, int minor, bool compatibility)
+        {
+            if (compatibility || major > 4 || (major == 4 && minor > 1)) return 0;
+            if (CGLCreateContext(_format, _contexts.Count == 0 ? 0 : _contexts[0], out nint context) != 0) return 0;
+            _contexts.Add(context);
+            return context;
+        }
+
+        public void DestroyContext(nint context)
+        {
+            if (context == 0 || !_contexts.Remove(context)) return;
+            if (CGLGetCurrentContext() == context) MakeCurrent(0);
+            CGLReleaseContext(context);
+        }
+
+        public bool MakeCurrent(nint context)
+        {
+            // CGL does not implicitly submit a context's pending changes to
+            // shared textures when virgl switches to the readback context.
+            nint previous = CGLGetCurrentContext();
+            if (previous == context) return true;
+            if (previous != 0) glFlush();
+            return CGLSetCurrentContext(context) == 0;
+        }
+
+        public string Describe() => CGLGetCurrentContext() == 0 ? "no GL context"
+            : $"{Marshal.PtrToStringUTF8(glGetString(GlRenderer))} (OpenGL {Marshal.PtrToStringUTF8(glGetString(GlVersion))})";
+        public nint GetProcedure(string name) => NativeLibrary.TryGetExport(_library, name, out nint p) ? p : 0;
+
+        [DllImport(OpenGl)] private static extern int CGLChoosePixelFormat(int* attributes, out nint format, out int count);
+        [DllImport(OpenGl)] private static extern int CGLCreateContext(nint format, nint share, out nint context);
+        [DllImport(OpenGl)] private static extern nint CGLGetCurrentContext();
+        [DllImport(OpenGl)] private static extern int CGLSetCurrentContext(nint context);
+        [DllImport(OpenGl)] private static extern void CGLReleaseContext(nint context);
+        [DllImport(OpenGl)] private static extern void glFlush();
+        [DllImport(OpenGl)] private static extern nint glGetString(uint name);
     }
 
     /// <summary>
@@ -548,7 +618,7 @@ internal sealed unsafe class VirglRenderer
     /// no message loop), all in the share group of the first.
     /// </summary>
     [SupportedOSPlatform("windows")]
-    private sealed class WglContexts
+    private sealed class WglContexts : IGlContexts
     {
         private const int ContextMajorVersion = 0x2091, ContextMinorVersion = 0x2092, ContextProfileMask = 0x9126;
         private const int CoreProfile = 1, CompatibilityProfile = 2;
