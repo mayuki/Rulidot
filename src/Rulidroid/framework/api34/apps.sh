@@ -44,8 +44,21 @@ prepare_apps() {
     mkdir -p /mnt/user/0/emulated/0 /mnt/user/0/self
     ln -s /storage/emulated/0 /mnt/user/0/self/primary
     ln -s /storage/self/primary /sdcard
-    if [ -f /dev/shm/android.adb ]; then
-        # No emulated-storage FUSE service in this guest. Give the shell a
+    if [ "$trace" = --live ] && [ "${android_emulated_storage:-}" = 1 ]; then
+        # Match init's media_rw ownership and keep the raw storage paths private.
+        chown 1023:1023 /data/media
+        chmod 0550 /data/media
+        mkdir -p /mnt/pass_through/0/self /mnt/pass_through/0/emulated/0 /mnt/appfuse
+        chmod 0700 /mnt/pass_through /mnt/runtime
+        chmod 0711 /mnt/appfuse
+        # vold mounts FUSE after Zygote and MediaProvider have their own mount
+        # namespaces. Propagate those mounts into /storage, never back out.
+        mount --bind /mnt /mnt
+        mount --make-shared /mnt
+        mount --rbind /mnt/user/0 /storage
+        mount --make-rslave /storage
+    elif [ -f /dev/shm/android.adb ]; then
+        # Older targets without emulated storage give the shell a
         # private transfer directory without opening up user 0's media tree.
         mkdir -p /storage/emulated /storage/self /data/local/adb-storage
         chown 2000:2000 /data/local/adb-storage

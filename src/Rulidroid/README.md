@@ -135,6 +135,8 @@ dotnet run --project src/Rulidroid -c Release -- --help
   keep the same guest build. Snapshots contain plaintext guest memory.
 * `--adb` enables the [authenticated localhost bridge](api34/README.md#android-debug-bridge).
   Install SDK Platform-Tools for the client. Use the printed `adb connect` command.
+  Android 17 apps and ADB share the guest's [emulated storage](api37/README.md#app-storage).
+  Use `/sdcard/Download` to exchange files with the Android file picker.
 * `--gpu` enables host layer composition. See the [Android 17 guide](api37/README.md)
   for `--gpu-canvas`, optional `--virgl`, Chromium, WebView and test commands.
 

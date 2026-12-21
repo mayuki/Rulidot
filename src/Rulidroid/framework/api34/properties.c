@@ -95,8 +95,8 @@ static int put(const char *key, const char *value)
         if (*p) p++;
     }
     if (node->property) {
-        // DevicePolicyManager publishes ownership once for the fresh user.
-        if (!strcmp(key, "ro.organization_owned")) return -1;
+        // DevicePolicyManager and vold publish these read-only flags once.
+        if (!strcmp(key, "ro.organization_owned") || !strcmp(key, "ro.fuse.bpf.is_running")) return -1;
         update((void *)(area->data + node->property), value);
     } else {
         uint32_t offset = allocate(sizeof(struct property) + strlen(key) + 1);
@@ -126,7 +126,7 @@ static int permitted(uid_t uid, const char *key)
     static const char *const root[] = {
         "servicemanager.ready", "hwservicemanager.ready", "debug.rulidot.test",
 #ifdef RULIDROID_API37
-        "hwservicemanager.disabled", "zygote.zygote_next.server_ready",
+        "hwservicemanager.disabled", "zygote.zygote_next.server_ready", "ro.fuse.bpf.is_running",
 #endif
         "vold.has_adoptable", "vold.has_quota", "vold.has_reserved", "vold.has_compress",
         "sys.lmk.reportkills", "sys.lmk.minfree_levels",

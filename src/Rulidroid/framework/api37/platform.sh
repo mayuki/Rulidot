@@ -29,6 +29,12 @@ start_apex_hals() {
 }
 
 prepare_platform() {
+    if [ "$trace" = --live ]; then
+        # The SDK's secondary display provider spins on an absent emulator
+        # pipe and floods logcat. Rulidroid uses Android's primary display.
+        mkdir /run/android/no-multidisplay
+        mount --bind /run/android/no-multidisplay /system_ext/priv-app/MultiDisplayProvider
+    fi
     if [ ! -f /sys/fs/cgroup/cgroup.controllers ]; then mount -t cgroup2 none /sys/fs/cgroup; fi
     # system_server places isolated WebView children into process groups.
     # Match the image's cgroups.json, including migration via the common

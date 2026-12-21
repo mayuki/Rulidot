@@ -118,6 +118,7 @@ if [[ $target == api37 ]]; then
     bash apps/build.sh keyboard --api37
     bash apps/build.sh counter --api37
     bash apps/build.sh gles --api37
+    bash apps/build.sh storage --api37
     if [[ -n $network ]]; then
         bash api34/build-ethernet.sh --api37
         bash apps/build.sh https --api37
@@ -178,7 +179,7 @@ if [[ $target == api37 && $network == --prebuilt ]]; then
     files=(adb-init apex.dex binder-context bootlog browser-angle.so canvas.so
            chromium-memfd.so config.gz counter.apk dnsproxy ethernet.dex gles.apk
            gralloc.so https.apk installd-storage.so ipv4.so kernel-config.so
-           keyboard.apk layers.so offline.so properties webview.apk zygote)
+           keyboard.apk layers.so offline.so properties storage.apk webview.apk zygote)
     cp "$out/demo/classes.dex" "$dest/"
     for file in "${files[@]}"; do cp "$bundle/$file" "$dest/"; done
     (cd "$dest" && sha256sum classes.dex "${files[@]}" > SHA256SUMS)

@@ -141,7 +141,9 @@ internal sealed record AndroidAssets(string Root, AndroidImage SystemDisk, Andro
                 "config.gz", "gralloc.so", "offline.so", "bootlog", "keyboard.apk" }) Required(file);
             if (request.Adb) Required("adb-init");
             if (request.Network) { Required("ethernet.dex"); Required("dnsproxy"); Required("ipv4.so"); }
-            if (request.App is "--counter" or "--drop-apk" || (request.Test && request.Adb && request.App == null)) Required("counter.apk");
+            bool adbTest = request.Test && request.Adb && request.App == null;
+            if (request.App is "--counter" or "--drop-apk" || adbTest) Required("counter.apk");
+            if (adbTest && AndroidTarget.Current.EmulatedStorage) Required("storage.apk");
             if (request.App is "--gles" or "--https" or "--webview") Required(request.App[2..] + ".apk");
             if (request.Renderer == "--virgl") Required("browser-angle.so");
             if (request.Renderer is "--gpu" or "--gpu-canvas") Required("layers.so");

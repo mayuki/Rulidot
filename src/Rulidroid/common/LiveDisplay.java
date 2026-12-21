@@ -33,6 +33,8 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
     private static final int ROW = WIDTH * 4;
 
     private final DisplayPlatform platform = new DisplayPlatform();
+    private final MotionEvent.PointerProperties[] finger = { new MotionEvent.PointerProperties() };
+    private final MotionEvent.PointerCoords[] touch = { new MotionEvent.PointerCoords() };
     private long down;
     private ByteBuffer frame;
     private boolean ready = true;
@@ -56,6 +58,9 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
 
     private LiveDisplay(int keyboardUid) throws Exception {
         this.keyboardUid = keyboardUid;
+        finger[0].id = 0;
+        finger[0].toolType = MotionEvent.TOOL_TYPE_FINGER;
+        touch[0].size = 1;
     }
 
     // Only send text after verifying the peer is the keyboard installed by
@@ -201,8 +206,13 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
                     x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT)
                 throw new IllegalArgumentException("Invalid touch");
             if (action == MotionEvent.ACTION_DOWN) down = now;
-            MotionEvent event = MotionEvent.obtain(down, now, action, x, y, 0);
-            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            // DocumentsUI distinguishes fingers from the unknown tool used
+            // by the short obtain() overload, even with a touchscreen source.
+            touch[0].x = x;
+            touch[0].y = y;
+            touch[0].pressure = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL ? 0 : 1;
+            MotionEvent event = MotionEvent.obtain(down, now, action, 1, finger, touch,
+                    0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
             try { if (!send(event)) return; } finally { event.recycle(); }
         }
         if (!line.startsWith("2 ")) System.out.println("Android input " + line);

@@ -224,8 +224,9 @@ adb disconnect "$device"
 * [adb-init.c](../framework/api34/adb-init.c) supplies the Android init sockets for `adbd` and
   `logd`. The boot checks read startup events from `logd` while `adb logcat`
   can access the Android log buffers. For transfers use `/data/local/tmp`
-  or `/sdcard`. The latter maps to a shell-only directory under `/data/local`
-  in ADB mode. It provides no shared media storage for APKs.
+  or `/sdcard`. On Android 14, the latter maps to a shell-only directory
+  under `/data/local` in ADB mode. Android 17 uses
+  [shared storage](../api37/README.md#app-storage) instead.
 * Use `--persist` to keep packages and files. To [resume](#suspend-and-resume)
   with `--snapshot`, keep the same `--adb` setting. The daemon restarts on
   resume, so reconnect using the printed endpoint. The host port and public

@@ -222,6 +222,8 @@ internal sealed class AndroidSession
             CommandLine = "console=hvc0 rdinit=/init kw.root=base" + (SnapshotEnabled ? " audit=0" : ""),
             DistroImage = Path.Combine(sdk, "system.img"),
             DataDiskPath = Persistent ? _data : null,
+            // vold sets project IDs on Android/data directories. tmpfs lacks that ioctl.
+            InMemoryDataDisk = !Persistent && AndroidTarget.Current.EmulatedStorage,
             Restore = saved,
             RestoreMounts = saved == null ? [] : mounts,
             EnableShm = true,

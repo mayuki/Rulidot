@@ -15,7 +15,7 @@
 #include <unistd.h>
 
 // API 34 adbd consults fs_config when pushing to a path outside /data.
-// The sample has no FUSE emulation to translate ownership on /sdcard.
+// Only the legacy shell-only /sdcard symlink needs an ownership override.
 // Supply shell-owned entries only to this daemon in its own mount namespace.
 static int storage_config(const char *name, int mode)
 {
@@ -66,8 +66,11 @@ int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
     if (!strcmp(argv[1], "adbd")) {
+        struct stat storage;
         if (unshare(CLONE_NEWNS) || mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL) ||
-            storage_config("fs_config_files", 0600) || storage_config("fs_config_dirs", 0700)) {
+            lstat("/storage/emulated/0", &storage) ||
+            (S_ISLNK(storage.st_mode) &&
+             (storage_config("fs_config_files", 0600) || storage_config("fs_config_dirs", 0700)))) {
             perror("adb storage");
             return 1;
         }

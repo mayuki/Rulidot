@@ -353,6 +353,16 @@ public class AndroidLiveTests
                         string marker = Guid.NewGuid().ToString("N");
                         await Device("shell", "log", "-t", "RulidotAdbTest", marker);
                         Assert.Contains(marker, await Device("logcat", "-d", "-s", "RulidotAdbTest"));
+                        if (target.EmulatedStorage)
+                        {
+                            Assert.Contains("emulated;0 mounted", await Device("shell", "sm", "list-volumes"));
+                            if (!restoring)
+                                Assert.Contains("Success", await Device("install", "-r", Path.Combine(demo, target.Bundle, "storage.apk")));
+                            var result = await Device("shell", "am", "instrument", "-w", "-e", "mode",
+                                restoring ? "read" : "write", "org.rulidot.storage/.StorageTest");
+                            Assert.True(result.Contains("INSTRUMENTATION_CODE: -1"), result);
+                            Assert.Equal("Rulidroid storage", await Device("shell", "cat", "/sdcard/Download/Rulidroid.txt"));
+                        }
                         if (!restoring)
                         {
                             await Device("push", apk, remote);

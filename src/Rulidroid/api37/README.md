@@ -135,6 +135,31 @@ the two measurements exercise different parts of the rendering pipeline.
 
 Timings vary between runs. Neither benchmark measures physical scanout.
 
+## App storage
+
+Apps can use `getExternalFilesDir()`, `getExternalCacheDir()` and MediaStore.
+The Android 17 desktop mounts user 0's emulated volume at `/storage/emulated/0`.
+Android's own vold and MediaProvider services manage the FUSE mount. With
+`--adb`, the shell and Android apps see the same volume through `/sdcard`.
+Apps still need the appropriate Android access to each file.
+Apps can request a document with `ACTION_OPEN_DOCUMENT`. Click a file once
+to return its content URI to the calling app. The display client sends a
+finger contact so DocumentsUI can recognize the tap.
+
+To try a file in the Android picker, connect ADB and replace `$device` with
+the printed endpoint. The guest stores its own copy of the file.
+
+```sh
+adb -s "$device" push README.md /sdcard/Download/readme.txt
+adb -s "$device" shell am start -a android.intent.action.VIEW_DOWNLOADS
+```
+
+The default session uses a fresh ext4 data disk in memory. This supports the
+project IDs vold sets on app directories. Memory use grows as the guest writes
+data. Closing the window discards that disk. Use `--persist` or `--snapshot`
+to keep downloads and app files. Old ADB transfers on a persistent disk remain
+at `/data/local/adb-storage`. Copy files you want to share to `/sdcard/Download`.
+
 ## Host composition and resume
 
 ```bash
@@ -209,6 +234,7 @@ src/Rulidroid/run.sh --api37 --live-test
 src/Rulidroid/run.sh --api37 --live-test --counter --persist
 src/Rulidroid/run.sh --api37 --live-test --drop-apk --persist
 src/Rulidroid/run.sh --api37 --live-test --adb
+src/Rulidroid/run.sh --api37 --live-test --adb --persist
 src/Rulidroid/run.sh --api37 --live-test --https
 src/Rulidroid/run.sh --api37 --live-test --webview
 src/Rulidroid/run.sh --api37 --live-test --chromium
@@ -220,6 +246,12 @@ src/Rulidroid/run.sh --api37 --live-test --counter --gpu --snapshot
 src/Rulidroid/run.sh --api37 --live-test --counter --gpu-canvas --snapshot
 src/Rulidroid/run.sh --api37 --live-test --chromium --gpu --snapshot
 ```
+
+The ADB test installs a [storage test APK](../apps/storage/StorageTest.java)
+without storage permissions on a disposable guest. It checks the mounted
+volume, app files, cache and a published MediaStore download. ADB reads the
+same download. With `--persist` or `--snapshot`, a second run verifies the
+original contents after a cold boot or resume.
 
 The Chromium test checks that Android starts a native isolated renderer service.
 It opens IANA over HTTPS, edits the address bar with the IME and clipboard,
@@ -273,6 +305,9 @@ varies with frame scheduling and how often layer composition applies.
 
 ## Compatibility notes
 
+* The desktop uses display 0. The guest hides the SDK's MultiDisplayProvider
+  during package scanning. Otherwise it continually retries an unavailable
+  secondary display pipe and fills logcat with errors.
 * The [platform setup](../framework/api37/platform.sh) prepares vendor APEX
   services, VINTF fragments, aconfig defaults and process groups in the guest.
   Android's own system_server registers DeviceLock. The read-only APEX service

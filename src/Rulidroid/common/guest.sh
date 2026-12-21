@@ -45,8 +45,9 @@ if [ "${1:-}" = --live ]; then
 fi
 export counter gles https webview chromium web_demo chromium_dir network persist
 
-if [ -n "$persist" ]; then
-    # The base init mounts the kwdata disk. Never silently substitute tmpfs.
+if [ -n "$persist" ] || { [ "${1:-}" = --live ] && [ "${android_emulated_storage:-}" = 1 ]; }; then
+    # The base init mounts kwdata. Both persistent and in-memory ext4 support
+    # the project IDs vold needs when setting up app-specific media paths.
     grep -q '^/dev/wdb /data ext4 rw,' /proc/mounts || {
         echo "Android user data disk unavailable" >&2
         exit 1
