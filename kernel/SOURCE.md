@@ -181,9 +181,11 @@ build of the same sources at another commit of this repository differs from the 
 Rulidroid runs Android 17 and 14 directly with the pair in [android/](android/). Verify the files with
 `(cd kernel/android && sha256sum -c SHA256SUMS)`. The stock kernel and NuGet package do not use them.
 This build uses the same pinned Linux and unkernel sources, base initramfs, command line and data template
-as above, with the optional Binder patch, [configuration](android/linux.config) and
-[Android CPU patch](../src/Rulidroid/api34/tbi.patch). It was built with Debian
-Clang/LLD 22.1.8, Linux 7.3.8-rulidot-binder, build number binder02. The toolchain, timestamps and
+as above, with the optional Binder patch and [configuration](android/linux.config).
+The saved assembly includes Android CPU patches for [tagged pointers](../src/Rulidroid/api34/tbi.patch)
+and [Hypervisor.framework shadow mappings](../src/Rulidroid/api34/shadow.patch).
+The Wasm was built with Debian Clang/LLD 22.1.8, Linux 7.3.8-rulidot-binder,
+build number binder02. The toolchain, timestamps and
 build paths affect the bytes. See [COPYING](COPYING) and the source instructions above.
 
 `eng/build-kernel.sh --binder` adds the patch under `patches/android/` to the series for a separate single-CPU kernel with Android Binder IPC (separate /dev/binder and /dev/hwbinder contexts). This configuration includes Linux audit, the security hooks and SELinux in permissive mode. The API 34 base guest can load its SDK policy to enable per-transaction Binder sender labels. No policy is embedded in the kernel. The build writes `artifacts/android/kernel/unkernel.wasm` and leaves the bundled kernel, saved assemblies and manifest alone. See the [Rulidroid Binder test](../src/Rulidroid/README.md#run-the-binder-ipc-test) for the service and client test. The [API 34 build](../src/Rulidroid/api34/kernel.sh) also builds a private copy of kernel/cpu with the AArch64 Top Byte Ignore experiment and saves it with the Binder kernel.

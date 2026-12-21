@@ -1,0 +1,45 @@
+--- a/CpuEngine.Unchanged.cs
++++ b/CpuEngine.Unchanged.cs
+@@ -53,4 +53,5 @@
+         public ulong Key;
+         public int Asid, Root;
++        public long Rechecked;
+         public readonly List<int> Tables = [], Leaves = []; // every table but the first; and of them, those of pages
+         public long Used;
+@@ -507,4 +508,5 @@
+         }
+         if (any) apple.FlushSpace(s.Asid);
++        s.Rechecked = 0;
+     }
+
+@@ -560,6 +562,15 @@
+     }
+
++    // Android switches between an app and system_server for synchronous Binder calls.
++    // After a busy startup even a short call can then walk tens of thousands of cold
++    // pages. Age a shadow by the work of bringing it back, so a small one lives longer.
++    // At the next switch after this many successful checks, invalidate the whole ASID
++    // and fault pages back in on demand. No mapping survives a switch without a check.
++    private const int RecheckBudget = 128 * 1024;
++
+     private void RecheckShadow(Shadow s)
+     {
++        if (s.Rechecked >= RecheckBudget) { ClearShadow(s); return; }
++        long rechecked = 0;
+         AppleProcessor apple = _apple!;
+         foreach (int leaf in s.Leaves)
+@@ -577,5 +588,5 @@
+                     ulong entry = page == null ? 0
+                         : EntryFor(page, rights, IsCode(old) && (rights & PageRights.Execute) != 0 && AppleProcessor.SamePage(old, apple.EntryOf(page, 0)));
+-                    if (entry == old) { _unchangedRechecked++; continue; }
++                    if (entry == old) { rechecked++; continue; }
+                     Put(s, leaf, at, vpage, old, entry);
+                     _unchangedGone++;
+@@ -583,5 +594,7 @@
+             }
+         }
++        s.Rechecked += rechecked;
++        _unchangedRechecked += rechecked;
+     }
+
+     /// <summary>Any mapping may have changed: those of the address space that is the CPU's go; the others are looked up when they are the CPU's again.</summary>

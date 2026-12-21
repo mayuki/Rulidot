@@ -276,6 +276,42 @@ public unsafe class UnchangedTests
         Assert.Equal(CpuExit.Fault, m.Run(out _));
     }
 
+    [Fact]
+    public void ColdPagesCanChangeWhileTwoAddressSpacesTakeShortTurns()
+    {
+        using var m = NewMachine(Options(), 0xF9400020, Svc); // LDR X0, [X1]
+        const ulong first = 0x100_0000, last = first + 511 * 4096;
+        *(ulong*)m.Page(TestMachine.DataPage) = 11;
+        *(ulong*)m.Page(TestMachine.SparePage + 1) = 22;
+        CpuExit Load(ulong address)
+        {
+            m.Pc = At; m.X(1) = address;
+            return m.Run(out _);
+        }
+
+        // Touch a whole leaf once, then keep just one page hot. The Android CPU
+        // reaches its shadow recheck budget after 256 returns to this space.
+        m.Engine.SwitchSpace(1);
+        for (ulong address = first; address <= last; address += 4096) m.Map(address, TestMachine.DataPage);
+        for (ulong address = first; address <= last; address += 4096)
+            Assert.Equal(CpuExit.Syscall, Load(address));
+        for (int i = 0; i < 256; i++)
+        {
+            m.Engine.SwitchSpace(2);
+            m.Engine.SwitchSpace(1);
+            Assert.Equal(CpuExit.Syscall, Load(first));
+            Assert.Equal(11UL, m.X(0));
+        }
+        m.Engine.SwitchSpace(2);
+        m.Map(first, TestMachine.SparePage + 1);
+        m.Unmap(last);
+        m.Engine.SwitchSpace(1);
+        Assert.Equal(CpuExit.Syscall, Load(first));
+        Assert.Equal(22UL, m.X(0));
+        Assert.Equal(CpuExit.Fault, Load(last));
+        Assert.Equal(last, m.Engine.FaultAddress);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

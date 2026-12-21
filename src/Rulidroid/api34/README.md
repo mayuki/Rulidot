@@ -58,6 +58,11 @@ Only for changes to Linux itself, install the [kernel prerequisites](../../../ke
 CPU or Rulidot.Runtime, use GNU patch or macOS patch and run the commands below.
 The script takes the .NET 10 runtime for the saved assembly even if a newer runtime is installed.
 It uses a local kernel in `artifacts/android/kernel/` if present. Otherwise it copies the checked-in Wasm.
+The [shadow mapping patch](shadow.patch) applies only to the Android CPU's
+Hypervisor.framework path. It limits repeated page-table walks during Binder
+calls by periodically invalidating a process's shadow mappings and refilling
+them on demand. The [Android 17 IPC benchmark](../api37/README.md#measuring-binder-round-trips)
+exercises both a direct transaction and a framework lookup.
 
 ```bash
 src/Rulidroid/api34/kernel.sh

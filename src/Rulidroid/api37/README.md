@@ -298,6 +298,54 @@ The Chromium test checks that Android starts a native isolated renderer service.
 It opens IANA over HTTPS, edits the address bar with the IME and clipboard,
 follows a link, scrolls and navigates back.
 
+### Measuring Binder round trips
+
+The optional [IPC benchmark](../apps/ipc/IpcTest.java) runs on Rulidroid and
+on an Android emulator with the same system image. It needs the JDK and Android
+SDK tools listed above to build. Normal launches do not install it.
+
+```bash
+BUILD_TOOLS=35.0.1 bash src/Rulidroid/apps/build.sh ipc --api37
+RULIDOT_HYPERVISOR=required RULIDOT_AUDIO=none dotnet run --project src/Rulidroid -c Release -- --adb --no-webview
+```
+
+On Apple silicon this requires Hypervisor.framework. In another terminal
+set `serial` to the printed `127.0.0.1:port` and run `adb connect "$serial"`.
+For an existing Android emulator use its serial from `adb devices` directly.
+Use a fresh disposable profile for each run. Wait a few seconds for the
+desktop to settle after connecting.
+
+```bash
+adb -s "$serial" install -r artifacts/android/api37/demo/api37/ipc.apk
+adb -s "$serial" shell 'sleep 4
+  for i in 1 2 3; do am instrument -w org.rulidot.ipc/.IpcTest; done
+  sleep 3
+  am start -W -a android.settings.SETTINGS
+  sleep 4
+  for i in 1 2 3; do
+    am start -W -a android.settings.DEVICE_INFO_SETTINGS
+    sleep 2
+    input keyevent BACK
+    sleep 4
+  done'
+```
+
+Check for `INSTRUMENTATION_CODE: -1` each time. After 30 warmups per operation,
+`echo` verifies 500 synchronous transactions with a service in a separate
+process. `missing` measures 200 unsuccessful lookups of an unregistered
+authority through ContentResolver, including the framework work. Both report
+mean, p50 and p95 in whole microseconds on the guest's monotonic clock.
+Compare the three `TotalTime` values for MyDeviceInfoActivity in milliseconds
+separately. These include layout and drawing and exclude host presentation.
+
+On an Apple M4, the [Android CPU patch](../api34/shadow.patch) reduced the
+median of the six `echo` p50s from 1,415 to 293 µs and `missing` from 5,068
+to 1,238 µs compared with `f1d1397`. Median device info time fell from
+12.23 to 5.08 seconds. Each version used two fresh boots and three runs per
+boot. The CPU discards a process's shadow mappings on the next switch after
+131,072 successful page checks. This lets small working sets stay mapped
+longer while limiting repeated checks of pages used only during startup.
+
 ### Measuring input to draw
 
 Use the [Counter benchmark](../DisplayBenchmark.cs) with a real desktop
