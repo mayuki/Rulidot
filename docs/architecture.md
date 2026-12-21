@@ -42,7 +42,7 @@ the host served its JIT: Performance and Next steps above all, which are left as
 the file is built. It has the layout of upstream's `dist/unkernel.wasm`, but where upstream's has the UP
 `vmlinux32.wasm` (the kernel lowered to a 32-bit memory and table, i64 pointers in the code) it has the UP `vmlinux`
 as upstream builds it, a wasm64 module of a memory64 and a table64, which can be given more than 4 GiB (up to 1 TiB,
-`kernel/patches/0014`; see Guarded memory for what its addresses cost), with these custom sections:
+`kernel/patches/0016`; see Guarded memory for what its addresses cost), with these custom sections:
 
 | Custom section | Contents |
 |---|---|

@@ -206,8 +206,9 @@ can still translate AArch64 user code at runtime independently of .NET's JIT.
    declarations. For example, the kernel's `kw_run` calls `rulidot_cpu.Run`.
    The Linux layouts, the ABI version check, the profiler stub and a 4 KiB message page remain.
    The upstream build variables `KWEMU` and `KWEMU_SMP` select the generated archives.
-2. After lowering, `--link-builtins` runs [KernelLinker](../eng/kernel-modules/KernelLinker.cs)
-   on each kernel. It adds three control calls per built-in module and generates the exports for options,
+2. After `wasm-opt -O2` has optimized each `vmlinux` (the memory64 kernel, which is not lowered to a 32-bit memory),
+   `--link-builtins` runs [KernelLinker](../eng/kernel-modules/KernelLinker.cs) on each kernel. It keeps the
+   kernel's memory64 and table64 (a lowered kernel's 32-bit memory and table too). It adds three control calls per built-in module and generates the exports for options,
    reporting and shutdown. [KernelPart](../src/Rulidot.Host/KernelPart.cs) uses these and the
    page address exported by Linux. It serializes access to the page across CPUs and modules.
    The upstream bundler then computes the SMP patch.
