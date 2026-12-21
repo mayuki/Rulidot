@@ -95,6 +95,11 @@ prepare_platform_zygotes() {
     cp "$bundle/kernel-config.so" "$bundle/config.gz" /run/android/
     chmod 444 /run/android/config.gz
     export LD_PRELOAD=/run/android/kernel-config.so
+    # The browser may also be launched from a persistent home screen.
+    if [ "${RULIDOT_VIRGL:-}" = 1 ]; then
+        cp "$bundle/browser-angle.so" /run/android/
+        export LD_PRELOAD="$LD_PRELOAD:/run/android/browser-angle.so"
+    fi
     if [ -f /dev/shm/android.canvas ] && [ "$(cat /dev/shm/android.canvas)" = RCA1 ]; then
         cp "$bundle/canvas.so" /run/android/
         export LD_PRELOAD="$LD_PRELOAD:/run/android/canvas.so"
@@ -109,6 +114,17 @@ prepare_minigbm() {
         mount --bind "/run/android/$lib.so" "/system/lib64/$lib.so"
     done
     cp "$bundle/gralloc.so" /run/android/hw/gralloc.default.so
+    if [ "${RULIDOT_VIRGL:-}" = 1 ]; then
+        # Mesa imports minigbm buffers on the real virtio-gpu render node.
+        # Only stage the EGL stack and dependencies missing from the SDK.
+        mkdir /run/android/egl
+        for lib in egl/libEGL_mesa egl/libGLESv1_CM_mesa egl/libGLESv2_mesa \
+                   libgallium_dri libLLVM22 libdrm_amdgpu libdrm_radeon; do
+            cp "/software/lib64/$lib.so" /run/android/egl/
+        done
+        mount --bind /run/android/egl /vendor/lib64/egl
+        return
+    fi
     # The virtual DRM driver implements dumb buffers on the primary node.
     # Both nodes are guest-only and backed by Rulidot, with no host GPU access.
     chmod 666 /dev/dri/card0

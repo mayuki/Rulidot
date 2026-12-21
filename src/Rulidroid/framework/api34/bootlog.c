@@ -13,6 +13,7 @@
 
 static int interesting(const char *tag, const char *msg)
 {
+    if (!strcmp(tag, "RulidroidGL")) return 1;
     if (!strcmp(tag, "RulidroidBench")) return !strncmp(msg, "canvas-benchmark ", 17);
     if (!strcmp(tag, "RulidroidCanvas")) return !strcmp(msg, "Using host GPU coverage");
     if (!strcmp(tag, "RulidotHttps") || !strcmp(tag, "RulidotWebView")) return 1;

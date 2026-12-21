@@ -10,7 +10,9 @@ For the [Android 17 preview](api37/README.md), use `build.sh --api37` and
 [Host composition and resume](api37/README.md#host-composition-and-resume)
 are available with `--gpu --snapshot`. On a Metal host you can also try
 [`--gpu-canvas`](api37/README.md#experimental-canvas-rasterization) for repeated
-software Canvas geometry. The commands below still default to Android 14.
+software Canvas geometry. For OpenGL ES applications, the experimental
+[virtual GPU](api37/README.md#virtual-gpu) uses `--virgl` on a cold boot.
+The commands below still default to Android 14.
 
 Follow the [image and guest setup instructions](api34/README.md#run), including the
 [Waydroid graphics files](api34/README.md#capture-the-android-14-display), then run the launcher from the repository root.

@@ -2,8 +2,8 @@
 # Keep the debug signer stable so Android can update a saved installation.
 set -euo pipefail
 case "${1:-}" in
-    counter|https|webview|keyboard) app=$1 ;;
-    *) echo "Usage: $0 counter|https|webview|keyboard" >&2; exit 2 ;;
+    counter|gles|https|webview|keyboard) app=$1 ;;
+    *) echo "Usage: $0 counter|gles|https|webview|keyboard" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")"
 . ../target.properties

@@ -63,6 +63,7 @@ else
     . "$rulidroid/vendor/graphics.sh"
     api=$android_api
     guest=/demo/$target/guest.sh
+    unset RULIDOT_ANDROID_VIRGL RULIDOT_ANDROID_GLES
     unset RULIDOT_ANDROID_COUNTER RULIDOT_ANDROID_NETWORK RULIDOT_ANDROID_HTTPS RULIDOT_ANDROID_WEBVIEW RULIDOT_ANDROID_CHROMIUM
     unset RULIDOT_ANDROID_DATA RULIDOT_ANDROID_DROP_TEST RULIDOT_ANDROID_SNAPSHOT RULIDOT_ANDROID_GPU RULIDOT_ANDROID_CANVAS
     adb_key=${RULIDOT_ANDROID_ADB_KEY:-}
@@ -111,6 +112,19 @@ else
             persist=1
             set -- "${@:1:$#-1}"
         fi
+        if [[ ${!#} == --virgl ]]; then
+            if [[ $preview != true || ${RULIDOT_ANDROID_SNAPSHOT:-} == 1 ]]; then
+                echo "--virgl requires --api37 without --snapshot" >&2
+                exit 2
+            fi
+            required+=("$bundle/browser-angle.so")
+            export RULIDOT_ANDROID_VIRGL=1
+            set -- "${@:1:$#-1}"
+            if [[ ${!#} == --gpu || ${!#} == --gpu-canvas ]]; then
+                echo "--virgl is a separate rendering mode from --gpu and --gpu-canvas" >&2
+                exit 2
+            fi
+        fi
         if [[ ${!#} == --gpu-canvas ]]; then
             if [[ $preview != true ]]; then
                 echo "--gpu-canvas requires --api37" >&2
@@ -130,6 +144,9 @@ else
         if [[ $# == 2 && $1 == --live-test && $2 == --drop-apk && -n $persist ]]; then
             export RULIDOT_ANDROID_DROP_TEST=1
             required+=("$bundle/counter.apk")
+        elif [[ $# == 2 && $2 == --gles && $preview == true ]]; then
+            export RULIDOT_ANDROID_GLES=1
+            required+=("$bundle/gles.apk")
         elif [[ $# == 2 && $2 == --counter ]]; then
             export RULIDOT_ANDROID_COUNTER=1
             required+=("$bundle/counter.apk")
@@ -161,7 +178,7 @@ else
                 fi
             fi
         elif [[ $# != 1 ]]; then
-            echo "Usage: $0 $1 [--counter|--network|--https|--webview|--chromium] [--adb] [--gpu|--gpu-canvas] [--persist] [--snapshot]" >&2
+            echo "Usage: $0 $1 [--counter|--gles|--network|--https|--webview|--chromium] [--adb] [--gpu|--gpu-canvas|--virgl] [--persist] [--snapshot]" >&2
             if [[ $1 == --live-test ]]; then echo "       $0 --live-test --drop-apk (--persist|--snapshot)" >&2; fi
             exit 2
         fi
@@ -310,5 +327,5 @@ case "${1:-}" in
             --mount-ro "$RULIDOT_ANDROID_IMAGE_DIR" /images --mount-ro "$out/demo" /demo \
             --run-root "unshare -m sh $guest"
         ;;
-    *) echo "Usage: $0 [--$target] [--test|--binder|--zygote|--system-server|--framework|--offline|--apps|--settings|--boot|--boot-trace|--live [--counter|--network|--https|--webview|--chromium]|--live-test [--counter|--network|--https|--webview|--chromium]]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--$target] [--test|--binder|--zygote|--system-server|--framework|--offline|--apps|--settings|--boot|--boot-trace|--live [--counter|--gles|--network|--https|--webview|--chromium]|--live-test [--counter|--gles|--network|--https|--webview|--chromium]]" >&2; exit 2 ;;
 esac

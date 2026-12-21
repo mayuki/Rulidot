@@ -114,6 +114,7 @@ build_apex
 if [[ $target == api37 ]]; then
     bash apps/build.sh keyboard --api37
     bash apps/build.sh counter --api37
+    bash apps/build.sh gles --api37
     if [[ -n $network ]]; then
         bash api34/build-ethernet.sh --api37
         bash apps/build.sh https --api37
@@ -124,6 +125,7 @@ if [[ $target == api37 ]]; then
         fi
     fi
     build_library framework/api37/kernel-config
+    build_library framework/api37/browser-angle
     # The loader resolves the real stable-C mapper on the vendor partition.
     # Link against its SONAME without copying an SDK library to the host.
     zig cc -target aarch64-linux-musl -nostdlib -shared -Wl,-soname,mapper.minigbm.so \

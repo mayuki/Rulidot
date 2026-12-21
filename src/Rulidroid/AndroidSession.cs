@@ -13,6 +13,7 @@ namespace Rulidroid;
 internal sealed class AndroidSession
 {
     public const int Width = 720, Height = 1280;
+    private readonly bool _virgl = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_VIRGL") == "1";
     private readonly bool _layers = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_GPU") == "1";
     private int FrameBytes => _layers ? AndroidFrame.LayerBytes : AndroidFrame.Bytes;
     internal string? AdbEndpoint { get; private set; }
@@ -154,6 +155,8 @@ internal sealed class AndroidSession
     public async Task RunAsync(Func<AndroidFrame, Task> present, CancellationToken stop)
     {
         AndroidTarget.Current.CheckApi(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_API"));
+        if (_virgl && (!AndroidTarget.Current.VirtioGpu || SnapshotEnabled || _layers))
+            throw new InvalidOperationException("--virgl requires Android 17 without --snapshot, --gpu or --gpu-canvas.");
         if (SnapshotEnabled && !Persistent) throw new InvalidOperationException("Snapshots require a user data disk.");
         using var dataLock = Persistent ? LockData() : null;
         if (Persistent) Report($"Android user data: {_data}");
@@ -205,7 +208,8 @@ internal sealed class AndroidSession
             MemoryMiB = 3072,
             // The SDK minigbm allocator needs guest DRM buffers even when
             // ANGLE renders in software. Independent of host layer composition.
-            Gpu = AndroidTarget.Current.VirtioGpu ? new VirtioGpuOptions() : null,
+            Gpu = AndroidTarget.Current.VirtioGpu
+                ? new VirtioGpuOptions { Virgl = _virgl ? VirglMode.Required : VirglMode.Off } : null,
             // The shipped Binder kernel's kauditd cannot park. Only the
             // opt-in snapshot guest boots without the kernel audit thread.
             CommandLine = "console=hvc0 rdinit=/init kw.root=base" + (SnapshotEnabled ? " audit=0" : ""),
@@ -217,6 +221,8 @@ internal sealed class AndroidSession
             Network = network,
             Log = Report
         });
+        if (_virgl && machine.Gpu?.Is3D != true)
+            throw new InvalidOperationException("VirGL is unavailable. Check the host renderer log.");
         // Reserve the host port before consuming a saved session. The
         // guest daemon starts only once Android has finished booting.
         using var adb = adbKey == null ? null :
@@ -254,6 +260,7 @@ internal sealed class AndroidSession
         }
         List<string> args = [AndroidTarget.Current.GuestScript(SnapshotEnabled), saved == null ? "--live" : "--resume"];
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1") args.Add("--counter");
+        if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_GLES") == "1") args.Add("--gles");
         if (NetworkEnabled && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CHROMIUM") == "1")
             args.Add("--chromium");
         else if (NetworkEnabled && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_WEBVIEW") == "1")
@@ -261,6 +268,7 @@ internal sealed class AndroidSession
         else if (NetworkEnabled)
             args.Add(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_HTTPS") == "1" ? "--https" : "--network");
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_TIMING") == "stock") args.Add("--stock-timing");
+        if (_virgl) args.Add("--virgl");
         if (_layers) args.Add("--gpu");
         if (Persistent) args.Add("--persist");
         await using var process = await machine.SpawnAsync("sh", args, cancellationToken: token);
@@ -349,6 +357,7 @@ internal sealed class AndroidSession
         }
         finally
         {
+            if (_virgl) Report($"Android VirGL: {machine.Gpu!.Statistics}");
             adb?.Dispose();
             session.Cancel();
             _commands.Writer.TryComplete();

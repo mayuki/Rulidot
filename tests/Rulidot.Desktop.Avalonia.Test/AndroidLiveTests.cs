@@ -166,24 +166,22 @@ public class AndroidLiveTests
                 uint rgb = Pixel(x, y);
                 return rgb >> 16 is > 45 and < 135 && (rgb & 255) > 210 && ((rgb >> 8) & 255) is > 100 and < 190;
             }
-            // Counter's dark background sits under the white system clock.
-            // Missing the small transparent overlay can otherwise go unnoticed.
-            unsafe bool ClockVisible()
+            // Check glyphs separately from icons. Broken integer vertex
+            // attributes can leave Skia's entire glyph atlas invisible.
+            unsafe bool TextVisible(Point start, Point end, bool light)
             {
                 using var frame = window.CaptureRenderedFrame();
                 Assert.NotNull(frame);
                 using var locked = frame.Lock();
-                var start = At(8, 4);
-                var end = At(62, 32);
                 Assert.True(start.X >= 0 && start.Y >= 0 && end.X <= locked.Size.Width && end.Y <= locked.Size.Height);
-                int light = 0;
+                int ink = 0;
                 for (int y = (int)start.Y; y < end.Y; y++)
                 {
                     var row = (uint*)((byte*)locked.Address + y * locked.RowBytes);
                     for (int x = (int)start.X; x < end.X; x++)
-                        if ((row[x] & 0xc0c0c0) == 0xc0c0c0) light++;
+                        if (light ? (row[x] & 0xc0c0c0) == 0xc0c0c0 : (row[x] & 0x808080) == 0) ink++;
                 }
-                return light >= 5;
+                return ink >= 5;
             }
             // Sample the blue image and camera icons on the pinned SDK workspace.
             bool Launcher() => target.Api == "37"
@@ -421,8 +419,12 @@ public class AndroidLiveTests
                         bool ScrolledTable() => Table(180) || Table(350) || Table(530);
                         bool ExampleDomains() => !ScrolledTable() && !Table(740) && !Table(1140) && LinkSettled();
 
-                        await Wait("chromium-start", () => !Launcher() && boot.Any(s => s.StartsWith("Chromium APK PID="))
-                            && (NotificationPrompt() || LinkSettled()), resume ? 45 : 480);
+                        await Wait("chromium-start", () =>
+                        {
+                            Assert.DoesNotContain(events, s => s.StartsWith("DEBUG ") && s.Contains(">>> org.chromium.chrome <<<"));
+                            return !Launcher() && boot.Any(s => s.StartsWith("Chromium APK PID=")) &&
+                                (NotificationPrompt() || LinkSettled());
+                        }, resume ? 45 : 480);
                         if (NotificationPrompt()) Click(370, 958);
                         await Wait("chromium", LinkSettled, 35);
                         Assert.Contains(boot, s => s.Contains("ActivityTaskManager Displayed org.chromium.chrome/"));
@@ -581,6 +583,28 @@ public class AndroidLiveTests
                         @"^Android NAT DNS=[1-9][0-9]* TCP=[1-9][0-9]*$"));
                     return;
                 }
+                if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_GLES") == "1")
+                {
+                    // Sample the actual window before and after a touch, independently
+                    // of the GL thread's own glReadPixels and renderer report.
+                    bool Triangle(bool orange)
+                    {
+                        uint rgb = Pixel(360, 640);
+                        uint red = rgb >> 16, blue = rgb & 255;
+                        return Pixel(50, 250) >> 16 < 30 &&
+                            (orange ? red > 160 && blue < 50 : blue > 160 && red < 50);
+                    }
+                    await Wait("triangle", () => Triangle(false) &&
+                        events.Any(s => s.StartsWith("Gles APK PID=")) &&
+                        events.Any(s => s.StartsWith("RulidroidGL draw+read ")), 480);
+                    string renderer = Assert.Single(events, s => s.StartsWith("RulidroidGL renderer "));
+                    Assert.Contains(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_VIRGL") == "1"
+                        ? "virgl" : "SwiftShader", renderer);
+                    Click(360, 640);
+                    await Wait("triangle-tap", () => Triangle(true), 30);
+                    Assert.Contains("Android input 1 360 640", events);
+                    return;
+                }
                 if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COUNTER") == "1")
                 {
                     // Require both the app UID check in the guest and a
@@ -612,7 +636,7 @@ public class AndroidLiveTests
                         if (OperatingSystem.IsMacOS() && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CANVAS") == "1")
                             Assert.Contains("Android Canvas GPU coverage delivered", boot);
                         Assert.True(window.ScreenImage.LayerFrames > 0, "Expected a separate Counter surface.");
-                        Assert.True(ClockVisible(), "The system clock was missing above Counter.");
+                        Assert.True(TextVisible(At(8, 4), At(62, 32), light: true), "The system clock was missing above Counter.");
                     }
                     if (persistent && !restoring) return;
                     var button = At(360, 1030);
@@ -724,6 +748,8 @@ public class AndroidLiveTests
                 await Task.Delay(5000, timeout.Token);
                 Desk.Pump();
                 Assert.True(Settings());
+                if (target.Api == "37")
+                    Assert.True(TextVisible(At(112, 88), At(286, 124), light: false), "Settings search text was missing.");
                 Assert.DoesNotContain(events, s => s.Contains("UsbManager.getPorts"));
                 if (snapshot) return; // Resume inside Settings, away from the initial home screen.
                 Click(360, 240, MouseButton.Right);
@@ -764,6 +790,13 @@ public class AndroidLiveTests
                 }
             }
         });
+        if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_VIRGL") == "1")
+        {
+            Assert.Contains(events, s => s.StartsWith("GLES: ") && s.Contains("virgl"));
+            string stats = Assert.Single(events, s => s.StartsWith("Android VirGL: "));
+            Assert.Contains("Errors = 0,", stats);
+            Assert.DoesNotContain("Submits = 0,", stats);
+        }
         Assert.DoesNotContain(events, s => s.StartsWith("PackageManager Failed to migrate "));
         Assert.DoesNotContain(events, s => s.Contains("Process: com.android.devicelockcontroller,"));
         Assert.Contains("DeviceLock service registered in system_server", boot);

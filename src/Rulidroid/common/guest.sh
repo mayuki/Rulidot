@@ -17,6 +17,7 @@ test ! -e /dev/__properties__ && test ! -e /dev/socket/property_service &&
 }
 mkdir -p /data /dev/socket
 counter=
+gles=
 https=
 webview=
 chromium=
@@ -25,6 +26,7 @@ persist=
 if [ "${1:-}" = --live ]; then
     case "${2:-}" in
         --counter) counter=1 ;;
+        --gles) gles=1 ;;
         --https) network=1; https=1 ;;
         --webview) network=1; webview=1 ;;
         --chromium) network=1; webview=1; chromium=1 ;;
@@ -32,10 +34,11 @@ if [ "${1:-}" = --live ]; then
     esac
     for arg in "$@"; do
         if [ "$arg" = --persist ]; then persist=1; fi
+        if [ "$arg" = --virgl ]; then export RULIDOT_VIRGL=1; fi
         if [ "$arg" = --gpu ]; then export RULIDOT_LAYERS=1; fi
     done
 fi
-export counter https webview chromium network persist
+export counter gles https webview chromium network persist
 
 if [ -n "$persist" ]; then
     # The base init mounts the kwdata disk. Never silently substitute tmpfs.

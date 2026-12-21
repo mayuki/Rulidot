@@ -45,6 +45,7 @@ vendor_description=fixture" >>"$graphics"
 cat >bin/dotnet <<'STUB'
 #!/usr/bin/env bash
 echo "$RULIDOT_ANDROID_API $RULIDOT_ANDROID_IMAGE_DIR ${RULIDOT_ANDROID_DATA:-none} $*"
+echo "virgl=${RULIDOT_ANDROID_VIRGL:-0} gles=${RULIDOT_ANDROID_GLES:-0}"
 STUB
 printf '#!/bin/sh\necho Linux\n' >bin/uname
 chmod +x bin/*
@@ -70,6 +71,7 @@ touch "$bundle/guest.sh" "$bundle/selinux.sh"
 check 'sh /demo/api99/guest.sh --binder' --api99 --binder
 "$rulidroid/build.sh" --scripts
 check 'sh /demo/api99/guest.sh --binder' --api99 --binder
+reject '--virgl requires --api37' --api99 --live --virgl
 reject '--gpu-canvas requires --api37' --api99 --live --gpu-canvas
 reject 'build.sh --apex' --system-server
 printf dex >"$bundle/apex.dex"
@@ -120,6 +122,17 @@ printf lib >"$bundle/installd-storage.so"
 check 'api37/userdata/android17.img' --api37 --live --persist
 check 'src/Rulidroid/bin/api37/Release/net10.0/Rulidroid.dll' --api37 --live
 check '--gpu --exec sh /demo/api37/guest.sh --boot' --api37 --boot
+reject '--virgl requires --api37 without --snapshot' --api37 --live --virgl --snapshot
+reject 'separate rendering mode' --api37 --live --gpu --virgl
+reject 'separate rendering mode' --api37 --live --gpu-canvas --virgl
+reject 'browser-angle.so' --api37 --live --virgl
+touch "$bundle/browser-angle.so"
+reject 'gles.apk' --api37 --live-test --gles --virgl
+touch "$bundle/gles.apk"
+check 'virgl=1 gles=1' --api37 --live-test --gles --virgl
+check 'virgl=0 gles=1' --api37 --live --gles
+check 'virgl=1 gles=0' --api37 --live --virgl --persist
+RULIDOT_ANDROID_VIRGL=1 check 'virgl=0 gles=0' --api37 --live
 touch "$bundle/layers.so"
 reject 'canvas.so' --api37 --live --gpu-canvas
 touch "$bundle/canvas.so"
@@ -134,6 +147,7 @@ cat >"$rulidroid/api34/chromium.sh" <<'STUB'
 STUB
 touch "$bundle"/{dnsproxy,ipv4.so,ethernet.dex,chromium-memfd.so}
 check 'src/Rulidroid/bin/api37/Release/net10.0/Rulidroid.dll' --api37 --live --chromium
+check 'virgl=1 gles=0' --api37 --live --chromium --virgl
 check '/android17.img ' --api37 --live-test --snapshot
 if grep -q 'userdata/' launch.log; then exit 1; fi
 printf stale >"$bundle/platform.sh"

@@ -122,6 +122,10 @@ check_boot() {
     echo "USB service registered in system_server"
     test "$("$dumpsys" --pid device_lock)" = "$server"
     echo "DeviceLock service registered in system_server"
+    if [ "${RULIDOT_VIRGL:-}" = 1 ]; then
+        "$dumpsys" SurfaceFlinger >/data/compositor
+        grep -E '^GLES: .*virgl' /data/compositor
+    fi
     if [ "$trace" = --live ]; then
         # SdkSetup normally finishes the initial setup of this empty emulator.
         # Without that step WindowManager ignores HOME and Recents. The boot
@@ -200,6 +204,7 @@ check_boot() {
         fi
         if [ -n "$network" ]; then start_ethernet; fi
         if [ -n "$counter" ]; then start_apk counter Counter; fi
+        if [ -n "${gles:-}" ]; then start_apk gles Gles; fi
         if [ -n "$https" ]; then start_apk https HTTPS; fi
         if [ -n "$webview" ]; then
             # Android 14 publishes this property after codec discovery.

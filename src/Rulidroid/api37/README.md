@@ -66,6 +66,76 @@ Use `--live --network` after any network build for a connected launcher.
 The guest uses the existing single IPv4 link and DNS proxy. Packet accounting,
 traffic filtering and network policy enforcement are incomplete.
 
+## Virtual GPU
+
+The experimental `--virgl` mode gives Android the existing virtio-gpu device
+with 3D enabled. The guest's [Mesa VirGL driver](https://docs.mesa3d.org/drivers/virgl.html)
+submits commands through the kernel's DRM render node. Host virglrenderer
+executes them on OpenGL. Android still owns the buffers and SurfaceFlinger
+still composes the display. No kernel or system image changes are needed.
+
+Use trusted images and apps. Native virglrenderer processes guest commands
+in the host process. The Apple driver reports no ARB/KHR robustness support.
+On Apple silicon, install the Xcode command line tools and Python 3. Run
+the following from the repository root after the SDK and vendor setup above.
+
+```bash
+eng/build-virglrenderer-macos.sh
+src/Rulidroid/build.sh --api37
+RULIDOT_HYPERVISOR=required src/Rulidroid/run.sh --api37 --live --virgl
+```
+
+The build script verifies the source archives, links libepoxy into the dylib
+and uses GLSL 1.50 for fragment coordinate layouts on CGL. It also keeps
+integer vertex attributes for Skia's glyph atlas on OpenGL 4.1. On Windows, use
+[`eng/fetch-virglrenderer.ps1`](../../../eng/fetch-virglrenderer.ps1) for the
+WGL renderer instead. The Android path has been verified on Apple M4 only.
+
+* The normal Android path still uses ANGLE and SwiftShader. With `--virgl`,
+  the host requires a working renderer and the guest checks SurfaceFlinger's
+  `GLES:` line for `virgl`. Look for `Android VirGL` at shutdown for command
+  and error counts. Vulkan remains on SwiftShader. Apps that draw in software
+  can still do so.
+* The pinned Chromium build cannot create its ES3 context on this Mesa
+  driver. A [guest adapter](../framework/api37/browser-angle.c) selects
+  the system ANGLE and SwiftShader for `org.chromium.chrome` and its child
+  processes, including launches from the home screen. The browser keeps its
+  existing software page rasterizer. SurfaceFlinger still uses VirGL.
+* Use one rendering mode per session. The `--gpu` and `--gpu-canvas` modes
+  use a separate layer extraction path tuned for ANGLE. The 3D resource
+  state lives on the host, so `--snapshot` is unavailable with `--virgl`.
+  Append `--persist` for a cold boot with user data. This discards any
+  suspended session on the same disk.
+
+To compare the two drivers on the same device, run these commands separately.
+
+```bash
+src/Rulidroid/run.sh --api37 --live-test --gles
+src/Rulidroid/run.sh --api37 --live-test --gles --virgl
+src/Rulidroid/run.sh --api37 --live-test --virgl
+```
+
+The [GLES sample](../apps/gles/GlesActivity.java) draws a shaded triangle on
+a GLSurfaceView. After five warmups it times 31 draws, each with a synchronous
+one-pixel readback. `RulidroidGL` reports the renderer, size, median and p95
+in microseconds. These times exclude presentation and input. The test also
+checks the blue triangle on the mirrored display, taps it and verifies the
+orange result. Use `--live --gles --virgl` to try it interactively. The last
+test above exercises Launcher3, Gallery, Settings and the keyboard.
+
+One local run on Apple M4 with Hypervisor.framework gave the following
+results in milliseconds. The GLES window measured 720 × 1244. The second
+workload used the [desktop input benchmark](#measuring-input-to-draw)
+with Metal and 60 taps per mode. Counter itself uses software Canvas, so
+the two measurements exercise different parts of the rendering pipeline.
+
+| Workload | SwiftShader median | VirGL median | SwiftShader p95 | VirGL p95 |
+| --- | ---: | ---: | ---: | ---: |
+| GLES draw and pixel read | 4.646 | 1.135 | 16.072 | 3.548 |
+| Counter tap to host draw | 45.266 | 42.916 | 66.998 | 57.391 |
+
+Timings vary between runs. Neither benchmark measures physical scanout.
+
 ## Host composition and resume
 
 ```bash
@@ -143,6 +213,8 @@ src/Rulidroid/run.sh --api37 --live-test --adb
 src/Rulidroid/run.sh --api37 --live-test --https
 src/Rulidroid/run.sh --api37 --live-test --webview
 src/Rulidroid/run.sh --api37 --live-test --chromium
+# With a host renderer installed as described in Virtual GPU
+src/Rulidroid/run.sh --api37 --live-test --chromium --virgl
 src/Rulidroid/run.sh --api37 --live-test --gpu --snapshot
 src/Rulidroid/run.sh --api37 --live-test --adb --gpu --snapshot
 src/Rulidroid/run.sh --api37 --live-test --counter --gpu --snapshot
@@ -214,7 +286,7 @@ varies with frame scheduling and how often layer composition applies.
   to the SDK mapper. ANGLE and SwiftShader come from the same vendor image
   to avoid rendering artifacts in Launcher3 and Settings. The desktop mirrors
   display 0 using DisplayManager.
-* The VM always provides a 2D virtio-gpu for minigbm, independently of `--gpu`.
+* By default the VM provides a 2D virtio-gpu for minigbm, independently of `--gpu`.
   Snapshots preserve its queues and resources alongside guest memory. The
   [device snapshot](../../Rulidot.Host/Devices/VirtioGpuSnapshot.cs) excludes
   virgl 3D contexts.

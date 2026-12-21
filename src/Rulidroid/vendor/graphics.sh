@@ -1,4 +1,4 @@
-# The extra vendor image supplies the software graphics drivers. The SDK vendor partition
+# The extra vendor image supplies the graphics drivers. The SDK vendor partition
 # remains mounted for the other HALs. The host uses just the digest check.
 vendor_description='Waydroid arm64 MAINLINE 20261022'
 vendor_sha256=6dbf79ef655804c3f5d6eebbcac13108fe3bb8c2448bae4c04528a63920ff533
@@ -13,7 +13,7 @@ verify_graphics_image() {
 }
 
 prepare_graphics() {
-    # The emulator's GPU transport isn't available. Overlay only the software
+    # The emulator's GPU transport isn't available. Overlay the selected
     # drivers and gralloc declaration inside the temporary mount namespace.
     mkdir -p /software /run/android/hw
     mount -t ext4 -o ro,loop,noload /vendor-sdk/vendor.img /software
@@ -43,9 +43,15 @@ graphics_properties() {
         sed -n '/^ro.surface_flinger[.]/p; /^ro.hardware[.]/p' /vendor/build.prop
         echo ro.vndk.version=$vndk_version
     fi
+    if [ "${RULIDOT_VIRGL:-}" = 1 ]; then
+        echo ro.hardware.egl=mesa
+        echo debug.hwui.renderer=skiagl
+        echo debug.renderengine.backend=gles
+    else
+        echo ro.hardware.egl=angle
+    fi
     cat <<PROPS
 ro.hardware=ranchu
-ro.hardware.egl=angle
 ro.hardware.gralloc=${gralloc:-default}
 ro.hardware.vulkan=pastel
 ro.vendor.hwcomposer.mode=noop
