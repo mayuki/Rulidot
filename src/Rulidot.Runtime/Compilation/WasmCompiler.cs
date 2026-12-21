@@ -46,6 +46,17 @@ public sealed record WasmCompilerOptions
     /// </summary>
     public bool GuardedMemory { get; init; }
     /// <summary>
+    /// How much of its memory's start the module never accesses, in bytes (0, the default: nothing is known of it).
+    /// A program that keeps the first page free of data, as most do for the sake of null pointers, never has a
+    /// valid access there, and the compiler may then take a constant below this that is added to an address
+    /// for the offset of the load or store the sum is the address of: <c>(p + 8) &amp; mask</c> of a guarded
+    /// memory64 becomes <c>(p &amp; mask) + 8</c>, one mask for every field of what <c>p</c> points to and the 8
+    /// a part of the instruction that accesses it. The two differ only where the sum wraps around (the memory's
+    /// span, or 2^32 for a 32-bit memory, or 2^64): then the access was one below the constant, in the part that
+    /// is not accessed, and now is one past the memory, which a checked memory traps and a guarded one faults for.
+    /// </summary>
+    public long UnusedLowMemory { get; init; }
+    /// <summary>
     /// Import modules that are not bound when the module is instantiated but when it is compiled: by the module's
     /// name, a type whose public static methods are the module's functions, each of the import's name and of its
     /// signature (i32: int, i64: long, f32: float, f64: double). The compiled code calls them with nothing in
@@ -551,6 +562,7 @@ public static partial class WasmCompiler
             MemSizeField = memSizeField,
             MemLimitFields = limits,
             MemMaskField = memMaskField,
+            UnusedLowMemory = Math.Max(0, options.UnusedLowMemory),
             TableField = table,
             TableSize = module.Tables.Count > 0 ? checked((int)module.Tables[0].Limits.Min) : 0,
             PassiveDataField = passiveData,

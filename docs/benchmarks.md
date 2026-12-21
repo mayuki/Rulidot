@@ -35,7 +35,7 @@ other implementations (go-linux and cs-linux) that [perf/README.md](perf/README.
 | Where | What it measures | What it prints | How it is run |
 |---|---|---|---|
 | `docs/perf/` | Rulidot against go-linux and cs-linux: start-up, shell, Node.js, the .NET SDK, Redis; VP9 | `name: X s`, timed by `/proc/uptime` | by hand, from the steps in its README; `benchmark.json`, `make-chart.cs` |
-| `eng/a64x/bench/` | `kb` (integer), `kv` (AdvSIMD), `cold` (much code), `osb` (system calls, faults, processes), loops of process starts, the base shell's work, ext4, the SDK, Node.js, six browser pages | mostly `@@ NAME rc=R ms=T DIGEST` | `ab.py`: builds in turns, medians and ratios; Bash and Python, Linux only |
+| `eng/a64x/bench/` | `kb` (integer), `kv` (AdvSIMD), `cold` (much code), `osb` (system calls, faults, processes), loops of process starts, the base shell's work, ext4, the SDK, Node.js, six browser pages | mostly `@@ NAME rc=R ms=T DIGEST` | `ab.py`: builds in turns, medians and ratios; `abr.py`: system calls by rounds, each beside a reference loop (`sysr`), for a host whose speed changes; Bash and Python, Linux only |
 | `eng/browser-bench/` | Speedometer 3.1 in headless Chromium | `[sp] json {...}` | `run.sh` with `table.py`, `maxrss.py` |
 | `eng/start-bench.cs` | machines started in one process, a snapshot, restores; containers from templates | median, least, most | a file-based app |
 | `eng/cpu-bench/` | the engine's own work: making, finding and checking blocks, the interpreter | BenchmarkDotNet | BenchmarkDotNet |

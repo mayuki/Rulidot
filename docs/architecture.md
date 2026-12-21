@@ -113,6 +113,12 @@ WACS and the other existing compilers were not evaluated. They remain candidates
 - Memory accesses on a guarded memory (below): `base + (nuint)(uint)addr + offset`, with no check; a memory64's
   `base + (addr & mask) + offset` (below). A method that
   accesses memory loads the base from `Wasm.State` into a local once, at its entry.
+- A constant that is an access's address, or is added to one, is left to the access
+  (`FunctionCompiler.Addresses.cs`; Guarded memory, below, has why). A constant address of a guarded memory64 is
+  the base and a displacement, with no mask. A constant below `WasmCompilerOptions.UnusedLowMemory` (for a kernel
+  the 64 KiB below its load address, `KernelHost.UnusedLowMemoryOf`) that is added to an address becomes the
+  access's offset: `(p & mask) + 8` for `(p + 8) & mask`. Nothing is emitted for such a constant or its add; the
+  access that takes the value is found by reading ahead through straight code.
 - The function table (`FunctionTable`) is an array of 16-byte entries on the pinned object heap, aligned to their
   size: a function's entry point and, beside it, its canonical type ID (structurally equal function types share an ID; an empty entry has
   −1). `call_indirect` checks the index against the table's length, which is a constant in the code (the table does
@@ -191,12 +197,63 @@ a local was no faster. A machine of up to 4 GiB could run code of that kind, whi
 reservation of, but it would be a second saved assembly of each kernel and a choice by the memory's size, and the
 repository keeps one: every machine runs the masked code.
 
+Measured again by rounds beside a reference loop, which the host's changes of speed do not blur
+([process-start-performance.md](process-start-performance.md), The memory64 kernel's system calls), the memory64
+kernel cost more than that where a system call is the kernel's own code: `stat` took 13% longer than on the lowered
+kernel of the commit before, `mmap` with `munmap` 12%, a signal 10%, `open` 8%, `fork` 5% (and `getppid`, which is
+the way into the kernel and out, nothing). Two things were in it beside the mask of a pointer, and both are gone:
+
+- **`memory.fill` and `memory.copy` were calls.** A kernel clears and assigns structures by them: 1,549 of the
+  2,714 in the kernel of one CPU have a constant count, half of them of 128 bytes or less. The JIT inlined the
+  32-bit memory's helpers by its own estimate, and a constant count then made the runtime's fill a few vector
+  stores in place (three for the 188 bytes that `vfs_getattr_nosec` clears); the memory64's helpers, whose checks
+  are a little more IL, it left as calls of the general loop. They are marked for inlining now
+  (`WasmOps.MemoryFill64`, `MemoryCopy64` and the 32-bit ones), with the check's failure out of line.
+- **Constants were masked.** The kernel is compiled with wrapping pointer arithmetic (`-fno-strict-overflow`), so
+  its compiler cannot make a field's offset the offset of the load: a field is `i64.load (i64.add p (i64.const 8))`,
+  and a variable `i64.load (i64.const address)`. Lowered, the first was one instruction for the address
+  (`lea edi, [rbx+8]`, the add and the truncation) and the second none (`[r15+0xE8A68]`). Masked, each field of a
+  structure had a mask of its own (`lea rdi, [rbx+8]`, `and rdi, r14`), since `p + 8` and `p + 16` are different
+  values, and a variable's address was masked at run time (`mov rsi, r14`, `and rsi, 0xE8AC8`). Of the 351,397
+  loads and stores of the kernel of one CPU, 26,133 have a constant address and 135,931 a small constant added to
+  theirs. The compiler now leaves both to the access (Generated code, above): a constant address below 4 GiB is
+  inside every memory's span and needs no mask, and `(p + 8) & mask` is formed as `(p & mask) + 8`, where the JIT
+  computes `p & mask` once for all fields of `p` and the 8 is the instruction's displacement. `lookup_fast`, which
+  `stat` runs for each part of a path, is 277 instructions masked and 249 so, with 24 `and` for 36 (232 and one
+  lowered); the saved assemblies are 6% smaller (15.4 MB and 17.6 MB).
+
+The second is exact only for a program that leaves the start of its memory unused, which is what
+`UnusedLowMemory` says. `(p + c) & mask` and `(p & mask) + c` differ where `p + c` crosses the span's end (or
+2^64): the access then was to one of the first `c` bytes of the memory, and now is past the span, in the
+reservation, where it faults (a checked memory traps; a 32-bit memory the same at 2^32). A valid access is at an
+address the program uses, so with nothing used below 64 KiB no access with a constant below 64 KiB changes. The
+kernel is such a program: it is linked at `CONFIG_KERNEL_START`, 64 KiB by default ("to leave a small area at the
+beginning of the memory to avoid dangling NULL pointers wreaking too much havoc"), and its memory begins there for
+it too (`memory_start`). The host reads the address off the module, where its data begins
+(`WasmModule.GetLowestDataAddress`: the active segments, or what an SMP kernel's start function places), takes at
+most 64 KiB, and nothing for a kernel whose data begins in the first 4 KiB. A null pointer's field is read as
+before (`0 + c` crosses nothing). What changes is a kernel bug of one shape, an error pointer's field at an offset
+past the error's number (`ERR_PTR(-2)->field` at 16): it read address 14 and now ends the process, as the fields
+at lower offsets do on a memory smaller than its span.
+
+With both, the system calls above take 4% (`stat`, `open`, `mmap`, `fork`) to 7% (a signal) longer than on the
+lowered kernel, and `sched_yield`, a pipe's round and the thin ones what they took. What is left is the mask of a
+pointer itself: an instruction in the path of every pointer that is followed. The memory64 kernel with its
+addresses wrapped to 32 bits and both changes was as fast as the lowered kernel (within 1% for `stat`, `open`,
+`sched_yield` and `mmap`), so that is all of it. Two ways to have that for the machines of up to 4 GiB were
+looked at and not taken. A mask that the JIT knows as a constant (a `static readonly` field: of
+`x & 0xFFFFFFFF` it makes the lowered kernel's code, to the instruction) came within 1 to 4% of the lowered
+kernel, but an assembly's load would be of one mask for good, and neither crossgen2 nor Native AOT has such a
+constant; a second saved assembly of each kernel is the cost named above.
+
 The price is how a bug shows: a fault in generated code is an access violation, which the runtime does not let
 managed code catch, so the process ends there ("Fatal error. System.AccessViolationException", with the stack) instead
 of the machine ending with a trap. `KernelOptions.GuardedMemory` (on by default; `LinuxMachineOptions.GuardedMemory`,
 CLI `--checked-memory` to turn it off) chooses; where the address space cannot be reserved (a 32-bit process, a limit
 on the address space) the host falls back to checked accesses by itself. Host functions always go through
-`LinearMemory`'s checked accessors, and bulk memory instructions through `WasmOps`, which checks.
+`LinearMemory`'s checked accessors, and bulk memory instructions through `WasmOps`, which checks (`memory.fill` and
+`memory.copy` are inlined into the function with their check, so that the constant count of a structure that is
+cleared or assigned is the runtime's fill's or copy's constant: a few vector stores in place).
 
 With the precompiled kernel the interpreter-only workloads of the table below run 10–30% faster on a guarded memory
 (the kernel is the interpreter), and the guest JIT's modules gain more, since their IL shrinks by a third.

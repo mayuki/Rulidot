@@ -35,6 +35,10 @@ changed.
 - **One thing found was wrong, not slow**: the kernel's flushes are counted in 32 bits, which a machine that faults
   pages all day counts through in half a day, and after that a page of code could be taken for compared when it was
   not (The count of flushes).
+- **Later, the memory64 kernel** took up to an eighth more for the system calls that are the kernel's own code
+  (`stat` 13%, `mmap` 12%), which a method that the host's changes of speed do not blur showed, and of which
+  two thirds were not the mask of its addresses: fills and copies that were no longer inlined, and constants that
+  were masked. With both changed it is 4% for those calls (The memory64 kernel's system calls).
 - **What is left**, by size: the host's predictor of returns, which a way out of generated code leaves out of
   step (50 ns a system call); a page of code compared with what it was in every process that maps it (7% of a
   loop of process starts); the stack of a task that has died, unwound by an exception (5 µs a process); and the
@@ -413,6 +417,86 @@ run of the Debian loops in that session, five rounds, had medians from 0.40 to 1
 alike: the seven rounds above were taken again for it and agree with the table before. Not run: a browser, and
 several CPUs (their tests pass).
 
+## The memory64 kernel's system calls
+
+Since then the kernel is the wasm64 module as it is built, of a memory64, and no longer upstream's lowering of it
+to a 32-bit memory ([architecture.md](architecture.md), Guarded memory): only a memory64 can be larger than
+4 GiB. Its code masks an address where the lowered kernel's wrapped it to 32 bits, which was first put at 4 to 5%
+of a system call. It was more, and most of it was not the mask.
+
+### Measured beside a reference loop
+
+The comparisons above are medians of runs taken in turns, on a host whose timings "vary by a tenth from run to
+run and by more within minutes". Looked at closer, a virtual machine of this kind does three things to a loop of
+system calls, each larger than the difference looked for:
+
+- **The host's CPU is a quarter faster for some seconds now and then** (1.28 times: a loop of pure arithmetic
+  takes 61 ms or 75 ms). Every time measured moves with it, from one round of a loop to the next.
+- **What the host's other tenants do** takes the CPU's caches and the other hardware thread of its core: `stat`
+  took 290 ns, then 470 to 590 ns for seconds, while a loop of arithmetic that waits for one multiplication after
+  another slowed down by a tenth.
+- **Free page reporting**: what the guest frees is given back to the host every two seconds and found again page
+  by page. A `stat` took 250 to 550 ns from round to round with it, and 314 to 318 ns without
+  (`--no-free-page-reporting`).
+
+`eng/a64x/bench/os/sysr.c` therefore times every round of a system call's loop between two runs of a reference
+loop in the same process: the guest's own work and no system call, made so that the host's CPU is as busy with it
+as with a kernel's code (four chains that do not wait for each other, loads from 256 KiB, a branch that depends on
+the data), which the first two show in. `abr.py` boots the builds in turns, without free page reporting, and
+keeps the rounds whose reference loop ran at the host's usual speed (within 2% of where most of a run's rounds
+are); a round is its time as a multiple of its loop, a boot the median of its rounds, a build the median of its
+boots. On a host that is disturbed half of the time, half of the rounds count, and the boots of one build then
+agree within 1 to 2% (`stat`: 275 to 279 ns in five boots), where the plain medians of the same boots were 280 to
+460 ns.
+
+### What it cost
+
+The commit before the memory64 kernel, that commit and the changes below, each with its own kernel and saved
+assemblies, six boots of each in turns (30 rounds a mode; ns at the host's usual speed; one x64 host, .NET 11.0.1):
+
+| | Lowered kernel | memory64 kernel | Now | memory64 by lowered | Now by lowered |
+|---|---|---|---|---|---|
+| `getppid` | 84.4 | 85.0 | 84.1 | 1.01 | 1.00 |
+| `read` of a byte of /dev/zero | 114.7 | 116.6 | 114.6 | 1.02 | 1.00 |
+| `write` of a byte to /dev/null | 99.4 | 101.8 | 100.1 | 1.02 | 1.01 |
+| `stat` | 277.3 | 314.6 | 289.6 | 1.13 | 1.04 |
+| `open` and `close` | 440.9 | 475.7 | 456.6 | 1.08 | 1.04 |
+| A byte into a pipe and out, one process | 306.5 | 318.5 | 314.3 | 1.04 | 1.03 |
+| `sched_yield` | 166.4 | 171.3 | 163.2 | 1.03 | 0.98 |
+| `mmap` and `munmap` | 1,010 | 1,128 | 1,058 | 1.12 | 1.05 |
+| A signal to oneself, handled | 618.9 | 681.6 | 663.3 | 1.10 | 1.07 |
+| A byte to another process and back | 5,186 | 5,300 | 5,157 | 1.02 | 0.99 |
+| `fork`, exit, `wait` | 33,627 | 35,383 | 35,032 | 1.05 | 1.04 |
+| A page's first write (a fault) | 1,059 | 1,062 | 1,063 | 1.00 | 1.00 |
+
+The way into the kernel and out of it is the engine's and the host's, and did not change; the calls that are the
+kernel's own code took up to an eighth longer.
+
+### Where it went
+
+By variants of the compiler on the one memory64 kernel (an experiment's switches, not in the repository), five to
+six boots of each in turns, `stat` as the example: 314.8 ns masked; 300.6 with `memory.fill` and `memory.copy`
+inlined; 288.3 with the constants of addresses left to their accesses as well; and with the addresses wrapped to
+32 bits as the lowered kernel's are, 281.9 and 275.4, for the lowered kernel's 277.6.
+
+- **`memory.fill` and `memory.copy` as calls**: 4.5% of `stat`, 2 to 2.5% of `sched_yield`, a signal and `fork`.
+  In a profile (`perf record -e cpu-clock`) the memory64 kernel's `stat` had `WasmOps.MemoryFill64` and the
+  runtime's `SpanHelpers.Fill` at 1.2% of all samples where the lowered kernel's had neither: `vfs_getattr_nosec`
+  clears 188 bytes, `filename_lookup` 224, the system call itself 192 and 88, and each was a call of the general
+  loop where the lowered kernel's code had three vector stores. Nothing in the kernel differed for it: the JIT
+  inlines the 32-bit memory's helper by its own estimate and not the memory64's.
+- **Constants under the mask**: 4% of `stat` and `open`, 3% of `sched_yield`, 7% of `mmap`. A field's offset is an
+  add before the load in this kernel's code, not the load's offset (the kernel is compiled with wrapping pointer
+  arithmetic), so every field of a structure had a mask of its own, and so had every variable at a constant
+  address.
+- **The mask of a pointer**, which is what is left: 4 to 5% of `stat`, `open` and `mmap`.
+- Not in it: the table64 (an indirect call's index is compared as 64 bits), and what `wasm-opt` makes of the kernel
+  without the lowering. The memory64 kernel compiled with wrapped addresses and inlined fills is the lowered
+  kernel's speed.
+
+What was changed, and why the second change is exact for a kernel, is in architecture.md (Guarded memory). The
+kernel's file is the same; its saved assemblies are compiled again.
+
 ## Reproducing
 
 ```bash
@@ -428,7 +512,9 @@ dotnet run eng/a64x/bench/os/unwind.cs -c Release    # an exception through N fr
 
 `--cpu-engine il` and `interpreter` for the other kinds of the engine; `-v` for the engine's counters. Two
 builds in turns: `BASE=<a build's directory> NEW=<another's> python3 eng/a64x/bench/os/ab.py 7 '<the guest's
-command>' [-- <options of the CLI>]`. The other workloads so: `BENCH=eng/a64x/bench ... ab.py 6 'sh
+command>' [-- <options of the CLI>]`. System calls by rounds beside a reference loop (The memory64 kernel's system
+calls): `BASE=... NEW=... python3 eng/a64x/bench/os/abr.py 6 30 ['stat:120000 open:60000']`, with `BUILDS` and
+`NAME_ENV` as for `ab.py` and `DUMP=FILE.json` to keep the rounds (`abr.py FILE.json` makes the table of them again). The other workloads so: `BENCH=eng/a64x/bench ... ab.py 6 'sh
 /b/node/node-bench.sh /node' -- --distro debian --mem 2048 --mount <node-v22.12.0-linux-arm64>:/node:ro`, and
 `'sh /b/sdk-bench.sh /sdk /tmp/w'` with `--mount artifacts/guest-sdk:/sdk:ro` (`eng/fetch-guest-sdk.sh`).
 

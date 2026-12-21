@@ -59,7 +59,7 @@ internal sealed partial class FunctionCompiler
                         _il.Emit(OpCodes.Stloc, vector);
                     }
                     PopAddress();
-                    EmitAddress(ins.Imm, SimdInstructions.AccessSize(sub));
+                    EmitAddress(in ins, SimdInstructions.AccessSize(sub));
                     if (SimdAccessDirect(sub))
                     {
                         EmitSimdAccessDirect(sub, vector, ins.Lane);
