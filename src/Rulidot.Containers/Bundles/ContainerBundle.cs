@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Rulidot.Containers.Images;
+using Rulidot.Containers.Store;
 using Rulidot.Containers.Sandboxes;
 using Rulidot.Host;
 using Rulidot.Networking;
@@ -394,8 +395,8 @@ public sealed class ContainerBundle
         string cache = run.CacheDirectory ?? Path.Combine(DistroImages.DefaultCacheDirectory, "bundles");
         var runDirectory = BundleRunDirectory.Create(Path.Combine(cache, "runs"));
         string data = run.DataDirectory ?? GetDataDirectory();
-        var named = new VolumeService(data);
-        var anonymous = new VolumeService(runDirectory.Path);
+        var named = new VolumeService(data, new StoreTrash(data));
+        var anonymous = new VolumeService(runDirectory.Path, new StoreTrash(runDirectory.Path));
         var locks = new List<FileStream>();
         var templates = run.SandboxTemplates ? Templates(Path.Combine(cache, "templates"), run.Log) : null;
         Sandbox? sandbox = null;
