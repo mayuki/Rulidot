@@ -20,13 +20,22 @@ From the repository root on Windows, macOS or Linux, run
 dotnet run --project src/Rulidroid -c Release
 ```
 
-On first launch the terminal lists any missing downloads. Review the
-[Android SDK License Agreement](https://developer.android.com/studio/terms)
-before answering the prompt. Rulidroid fetches the pinned archives from Google
-and Waydroid's SourceForge project, verifies and extracts the two images, then
-starts Android. Allow about 966 MiB of downloads and 3 GiB of free space for
-setup, plus space for any user data and snapshots. Apple silicon tries
-Hypervisor.framework automatically.
+On first launch the **Set up Android 17** window shows the missing images,
+their sources and download sizes. A fresh setup downloads about 967 MiB
+and needs 3 GiB of free space, plus space for user data and snapshots.
+
+1. If the Google system image needs downloading, select **Read terms** to
+   review the [Android SDK License Agreement](https://developer.android.com/studio/terms).
+   Check the box only if you agree. A Waydroid-only download skips this step.
+2. Select **Download and start**. Rulidroid downloads the pinned archives
+   from Google and Waydroid's SourceForge project. The window shows progress
+   as Rulidroid verifies and extracts the images.
+3. Android opens automatically. Later launches verify and reuse the images
+   without showing setup. Apple silicon tries Hypervisor.framework automatically.
+
+**Cancel** stops setup and removes partial files. Completed images remain
+in the cache. If setup fails, fix the problem or supply a [local ZIP](#use-existing-images-or-zips),
+then select **Try again** to recheck the files.
 
 ### Prepare or check without booting
 
@@ -35,7 +44,7 @@ dotnet run --project src/Rulidroid -c Release -- --setup
 dotnet run --project src/Rulidroid -c Release -- --check
 ```
 
-* `--setup` prepares just the missing or damaged cache entries and exits.
+* `--setup` uses the terminal to prepare missing or damaged cache entries and exits.
   For unattended setup, add `--accept-sdk-license` only if you agree to the
   SDK terms. This flag applies to the current invocation. Rulidroid does
   not change Android SDK license files. If only the vendor image is missing,
@@ -68,7 +77,7 @@ setup. The launcher never overwrites these files.
 For offline setup, obtain the archives under their applicable terms and place
 `arm64-v8a-37.0_r06.zip` in `artifacts/android/api37/` and
 `lineage-20.0-20261022-MAINLINE-waydroid_arm64-vendor.zip` in
-`artifacts/android/waydroid/`. Run `--setup`. Each ZIP is used only when its
+`artifacts/android/waydroid/`. Start normally or run `--setup`. Each ZIP is used only when its
 image is missing from the local directories and the cache needs filling.
 Use a dedicated directory for a manually extracted vendor image since the
 guest can read its entire directory. Unset any old `RULIDOT_KERNEL` override.
@@ -121,10 +130,12 @@ snapshots are incompatible with Android 17.
   [bundle.sh](bundle.sh) stages the equivalent scripts for developer builds.
   See [rebuilding the guest](api37/README.md#rebuilding-the-guest) after editing guest code.
 
-Run the launcher tests without an SDK image using
+Run the launcher, cache and graphical setup tests without an SDK image using
 
 ```sh
 dotnet run --project tests/Rulidot.Desktop.Avalonia.Test -c Release -- -class Rulidot.Desktop.Avalonia.Test.AndroidLauncherTests
+dotnet run --project tests/Rulidot.Desktop.Avalonia.Test -c Release -- -class Rulidot.Desktop.Avalonia.Test.AndroidImageCacheTests
+dotnet run --project tests/Rulidot.Desktop.Avalonia.Test -c Release -- -class Rulidot.Desktop.Avalonia.Test.AndroidSetupTests
 ```
 
 `bash src/Rulidroid/tests/launcher.sh` checks the shell wrapper and legacy routing.

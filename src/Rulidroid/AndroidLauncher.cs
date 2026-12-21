@@ -5,6 +5,8 @@ using Rulidot.Devices;
 
 namespace Rulidroid;
 
+internal sealed record AndroidSetupPlan(AndroidImage[] Pending, Action Configure);
+
 // The desktop, disposable tests and boot probes all select the same Android guest.
 internal sealed record AndroidLauncher(string Mode, string? App, string? Renderer, bool Adb,
     bool Persistent, bool Snapshot, bool Check, bool Setup, bool AcceptSdkLicense)
@@ -24,6 +26,7 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         """;
 
     public bool Live => Mode is "--live" or "--live-test";
+    public bool Desktop => Mode == "--live" && !Setup && !Check;
     public bool Test => Mode == "--live-test";
     public bool Browser => App is "--webview" or "--chromium";
     public bool Network => Browser || App is "--network" or "--https";
@@ -67,33 +70,35 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
             throw new ArgumentException($"Cannot combine {current} and {value}.");
     }
 
-    // Return an exit code for non-window commands. Stay on the STA thread for Avalonia.
-    public int? Prepare()
+    private AndroidAssets ResolveAssets()
     {
         if (File.Exists(Path.Combine(AppContext.BaseDirectory, "Rulidot.Kernel.Cpu.dll")))
             throw new IOException("An incompatible CPU is beside Rulidroid. Clean the project and rebuild with the default settings.");
         var assets = AndroidAssets.Resolve(this);
         assets.VerifyBundle(this);
+        return assets;
+    }
+
+    public async Task<AndroidSetupPlan> PlanAsync(CancellationToken token)
+    {
+        var assets = ResolveAssets();
+        var pending = await AndroidImageCache.FindMissingAsync(assets.RequiredImages(this), false, token);
+        return new(pending, () => ConfigureSession(assets));
+    }
+
+    public int RunCommand()
+    {
+        var assets = ResolveAssets();
         PrepareImages(assets.RequiredImages(this));
-        Console.WriteLine($"{AndroidTarget.Current.Name} · {assets.SystemImage}");
         if (Check || Setup)
         {
+            Console.WriteLine($"{AndroidTarget.Current.Name} · {assets.SystemImage}");
             if (Live || Mode == "--boot") Console.WriteLine($"Vendor image at {assets.Vendor}");
             Console.WriteLine($"Verified kernel and guest at {assets.Guest}");
             return 0;
         }
-        Environment.SetEnvironmentVariable("RULIDOT_KERNEL", assets.Kernel);
-        if (OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64 &&
-            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RULIDOT_HYPERVISOR")))
-            Environment.SetEnvironmentVariable("RULIDOT_HYPERVISOR", "auto");
-
+        ConfigureSession(assets);
         if (!Live) return ProbeAsync(assets).GetAwaiter().GetResult();
-        var captures = Test ? assets.CreateCaptureDirectory() : null;
-        string? key = Adb ? PrepareAdb(assets) : null;
-        foreach (var (name, value) in SessionEnvironment(assets, captures, key))
-            Environment.SetEnvironmentVariable("RULIDOT_ANDROID_" + name, value);
-        if (assets.CanvasBenchmark) Environment.SetEnvironmentVariable("RULIDOT_ANDROID_BENCHMARK", "1");
-        if (!Test) return null;
 
         var start = new ProcessStartInfo("dotnet") { WorkingDirectory = assets.Root };
         foreach (var arg in new[] { "run", "--project", "tests/Rulidot.Desktop.Avalonia.Test", "-c", "Release",
@@ -103,10 +108,25 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         return Run(start);
     }
 
+    private void ConfigureSession(AndroidAssets assets)
+    {
+        Console.WriteLine($"{AndroidTarget.Current.Name} · {assets.SystemImage}");
+        Environment.SetEnvironmentVariable("RULIDOT_KERNEL", assets.Kernel);
+        if (OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64 &&
+            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RULIDOT_HYPERVISOR")))
+            Environment.SetEnvironmentVariable("RULIDOT_HYPERVISOR", "auto");
+
+        if (!Live) return;
+        var captures = Test ? assets.CreateCaptureDirectory() : null;
+        string? key = Adb ? PrepareAdb(assets) : null;
+        foreach (var (name, value) in SessionEnvironment(assets, captures, key))
+            Environment.SetEnvironmentVariable("RULIDOT_ANDROID_" + name, value);
+        if (assets.CanvasBenchmark) Environment.SetEnvironmentVariable("RULIDOT_ANDROID_BENCHMARK", "1");
+    }
+
     private void PrepareImages(AndroidImage[] images)
     {
-        using var http = new HttpClient();
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("Rulidroid/1.0");
+        using var http = AndroidImageCache.CreateClient();
         using var stop = new CancellationTokenSource();
         void Cancel(object? sender, ConsoleCancelEventArgs args)
         {
@@ -141,7 +161,7 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         output.WriteLine("Rulidroid needs the following downloads for this guest.");
         foreach (var source in downloads)
             output.WriteLine($"  {source.Url} ({source.ArchiveSize / 1048576.0:F1} MiB)");
-        var terms = downloads.Select(source => source.SdkTerms).FirstOrDefault(url => url != null);
+        var terms = AndroidImageCache.SdkTerms(downloads);
         if (terms != null)
         {
             output.WriteLine($"Review the Android SDK License Agreement at {terms}");

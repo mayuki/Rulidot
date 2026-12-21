@@ -1,17 +1,19 @@
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 
 namespace Rulidroid;
 
-internal sealed class App : Application
+internal sealed class App(Func<Action, Window>? setup) : Application
 {
     internal const string ProductName = "Rulidroid";
 
     [STAThread]
     public static int Main(string[] args)
     {
+        Func<Action, Window>? setupWindow = null;
         // API 34 remains a developer-only host configured by the legacy launcher.
         if (AndroidTarget.Current.Api == "37")
         {
@@ -20,18 +22,29 @@ internal sealed class App : Application
                 Console.WriteLine(AndroidLauncher.Usage);
                 return 0;
             }
+            AndroidLauncher? launcher = null;
             try
             {
-                if (AndroidLauncher.Parse(args).Prepare() is int code) return code;
+                launcher = AndroidLauncher.Parse(args);
+                if (!launcher.Desktop) return launcher.RunCommand();
+
+                // Check once before starting the UI. A ready checkout opens directly into Android.
+                var plan = launcher.PlanAsync(CancellationToken.None).GetAwaiter().GetResult();
+                if (plan.Pending.Length == 0) plan.Configure();
+                else setupWindow = launch => new AndroidSetupWindow(launcher.PlanAsync, launch, launcher.AcceptSdkLicense, plan);
             }
             catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException
                 or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidDataException)
             {
-                Console.Error.WriteLine($"Rulidroid: {ex.Message}");
-                return 1;
+                if (launcher?.Desktop != true)
+                {
+                    Console.Error.WriteLine($"Rulidroid: {ex.Message}");
+                    return 1;
+                }
+                setupWindow = launch => new AndroidSetupWindow(launcher.PlanAsync, launch, launcher.AcceptSdkLicense, error: ex);
             }
         }
-        var builder = AppBuilder.Configure<App>().UsePlatformDetect().WithInterFont();
+        var builder = AppBuilder.Configure(() => new App(setupWindow)).UsePlatformDetect().WithInterFont();
         var mode = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_RENDERER");
         if (OperatingSystem.IsWindows())
             builder.With(new Win32PlatformOptions { RenderingMode = WindowsRenderingModes(mode) });
@@ -68,7 +81,14 @@ internal sealed class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
-            desktop.MainWindow = new AndroidWindow();
+        {
+            desktop.MainWindow = setup?.Invoke(() =>
+            {
+                // Keep a window open throughout the transition on all desktop platforms.
+                desktop.MainWindow = new AndroidWindow();
+                desktop.MainWindow.Show();
+            }) ?? new AndroidWindow();
+        }
         base.OnFrameworkInitializationCompleted();
     }
 }

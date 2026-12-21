@@ -5,13 +5,13 @@ using Rulidroid;
 
 namespace Rulidot.Desktop.Avalonia.Test;
 
-public sealed class AndroidImageCacheTests : IDisposable
+public abstract class AndroidImageFixture : IDisposable
 {
-    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("Rulidroid cache ");
-    private static readonly byte[] Payload = "test image"u8.ToArray();
-    private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+    private protected readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("Rulidroid cache ");
+    private protected static readonly byte[] Payload = "test image"u8.ToArray();
+    private protected static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
-    private static byte[] Archive(string entry = "arm64-v8a/system.img")
+    private protected static byte[] Archive(string entry = "arm64-v8a/system.img")
     {
         using var buffer = new MemoryStream();
         using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
@@ -23,7 +23,7 @@ public sealed class AndroidImageCacheTests : IDisposable
         return buffer.ToArray();
     }
 
-    private AndroidImage Select(byte[] zip, string? manual = null)
+    private protected AndroidImage Select(byte[] zip, string? manual = null)
     {
         var source = new AndroidImageSource(new Uri("https://example.invalid/image.zip"),
             zip.Length, Hash(zip), "arm64-v8a/system.img", Payload.Length, Hash(Payload));
@@ -31,7 +31,7 @@ public sealed class AndroidImageCacheTests : IDisposable
             Path.Combine(_root.FullName, "local"), _root.FullName);
     }
 
-    private sealed class Transport(byte[] bytes) : HttpMessageHandler
+    private protected sealed class Transport(byte[] bytes) : HttpMessageHandler
     {
         private int _requests;
         public int Requests => _requests;
@@ -45,7 +45,10 @@ public sealed class AndroidImageCacheTests : IDisposable
     }
 
     public void Dispose() => _root.Delete(true);
+}
 
+public sealed class AndroidImageCacheTests : AndroidImageFixture
+{
     [Fact]
     public void ConsentRequiresAnExplicitAnswerAndIsScopedToSdkDownloads()
     {
@@ -59,6 +62,23 @@ public sealed class AndroidImageCacheTests : IDisposable
         Assert.True(setup.ConfirmDownloads([Api37Images.Vendor], null, log));
         Assert.True(AndroidLauncher.Parse(["--setup", "--accept-sdk-license"])
             .ConfirmDownloads([Api37Images.System, Api37Images.Vendor], null, log));
+    }
+
+    [Fact]
+    public async Task ProgressReportsTransferAndExtractionBeforePublishing()
+    {
+        var zip = Archive();
+        var image = Select(zip);
+        var progress = new List<ImageProgress>();
+        using var http = new HttpClient(new Transport(zip));
+        var cache = new AndroidImageCache(http, _ => { }, progress.Add);
+        await cache.PrepareAsync([image], false, _ => true, TestContext.Current.CancellationToken);
+
+        Assert.Equal([ImageStep.Waiting, ImageStep.Downloading, ImageStep.Extracting, ImageStep.Ready],
+            progress.Select(update => update.Step).Distinct());
+        Assert.Contains(new ImageProgress(image.Source, ImageStep.Downloading, zip.Length, zip.Length), progress);
+        Assert.Contains(new ImageProgress(image.Source, ImageStep.Extracting, Payload.Length, Payload.Length), progress);
+        Assert.Equal(ImageStep.Ready, progress[^1].Step);
     }
 
     [Fact]
