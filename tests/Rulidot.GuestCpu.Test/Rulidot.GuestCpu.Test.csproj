@@ -14,8 +14,13 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <!-- src/Rulidroid/api34/kernel.sh prepares the Android-only copy of the CPU. -->
+  <PropertyGroup Condition="'$(RulidotTestAndroidCpu)' == 'true'">
+    <DefineConstants>$(DefineConstants);RULIDOT_ANDROID_CPU</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\kernel\cpu\Rulidot.Kernel.Cpu.csproj" />
+    <ProjectReference Condition="'$(RulidotTestAndroidCpu)' != 'true'" Include="..\..\kernel\cpu\Rulidot.Kernel.Cpu.csproj" />
+    <ProjectReference Condition="'$(RulidotTestAndroidCpu)' == 'true'" Include="..\..\artifacts\android\api34-cpu\Rulidot.Kernel.Cpu.csproj" />
   </ItemGroup>
 
   <!-- Digests of runs of FuzzCases that Unicorn agreed with: see GoldenTests -->

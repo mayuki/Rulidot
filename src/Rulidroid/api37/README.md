@@ -401,9 +401,9 @@ On Apple silicon the [Android CPU patch](../api34/shadow.patch) maps
 isolated data pages on demand. When the next data miss is one page ahead,
 it fills the rest of the aligned 16-page group where permissions allow.
 A miss at the start of the next group continues the sequence. Switching
-address spaces resets this prediction. Each retained mapping is still
-checked against the guest page tables on return, and the process's shadow
-mappings are discarded on the next switch after 131,072 successful checks.
+address spaces resets this prediction. Each retained mapping is checked
+against the guest page tables on return. The process's shadow mappings
+are discarded on the next switch after 131,072 successful checks.
 This reduces the number of speculative pages checked on every Binder round trip.
 
 In a separate comparison on the M4, both versions ran in `efficiency` mode.
@@ -441,6 +441,43 @@ pairs showed fewer entries. Batch echo time improved in only three pairs
 and batch lookup time also varied. These counts include other tasks that
 alternate between two address spaces. The diagnostic switch and counters
 are absent from the bundled assembly.
+
+### Checking page table changes on return
+
+The kernel can change an inactive process's mappings without sending the
+current CPU a flush. On Apple silicon with one guest CPU, Rulidroid saves
+the exact Sv48 entries behind each shadow mapping, including read-ahead.
+On return it checks the root, the guest memory range and the shared parent
+entries before reading the saved leaf locations. Each unchanged leaf entry
+avoids a new page table walk. Each changed entry goes through the usual
+address and permission checks, including instruction cache handling when
+executable code moves. A range flush removes the affected records.
+
+The first return, a different parent, a missing table or an incomplete
+record requires a full check. Tracking is bounded to 16,384 page entries
+and the same limit for parent entries per address space. Larger sets use
+full checks until the shadow is cleared. Multiple guest CPUs also use full
+checks because another CPU can modify the tables during inspection.
+
+On an Apple M4, each version ran three IPC sets on each of two fresh
+Android 17 boots in `efficiency` mode. The same IPC APK verified every
+reply. Values are medians of the six per-set percentiles.
+
+| Recheck | Echo p50 | Echo p95 | Missing authority p50 | Missing authority p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Full walk (`7f57b6a`) | 22 µs | 56.5 µs | 183.5 µs | 364 µs |
+| Compare entries first | 14 µs | 43.5 µs | 117.5 µs | 305 µs |
+
+Timing 500 echoes together gave 26.3 and 19.0 µs per call, respectively.
+Direct launches of device information showed no corresponding speedup
+(538 and 572.5 ms). The short read/write loop took 31 and 31.5 ms.
+
+A separate diagnostic build switched between both paths on one boot in
+eight balanced pairs. During runs of at least 12 alternating address space
+switches, the median of the interval means fell from 319.6 to 0.83 full
+page walks per switch. The shadow switch itself, including comparisons,
+took 4.43 and 0.77 µs respectively. The new path reduced switch time and
+echo p50 in all eight pairs. Other tasks can contribute to these intervals.
 
 ### Timing About emulated device
 

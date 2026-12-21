@@ -61,8 +61,10 @@ It uses a local kernel in `artifacts/android/kernel/` if present. Otherwise it c
 The [shadow mapping patch](shadow.patch) applies only to the Android CPU's
 Hypervisor.framework path. It limits repeated page-table walks during Binder
 calls by mapping isolated data pages on demand and looking ahead for sequential
-reads. It periodically discards cold mappings and rechecks all retained pages
-on return to an address space. The [efficiency patch](efficiency.patch) lets the shared
+reads. With one guest CPU, it checks the saved Sv48 entries on return to an
+address space and resolves changed pages again. A change to an upper-level
+table or an incomplete record triggers a full check.
+The [efficiency patch](efficiency.patch) lets the shared
 processor wait briefly for another run when all thread-local processors
 are in use. The [counter patch](counter.patch) handles Android clock reads
 inside the virtual CPU on compatible Apple silicon hosts.
@@ -72,6 +74,13 @@ exercises both a direct transaction and a framework lookup.
 ```bash
 src/Rulidroid/api34/kernel.sh
 export RULIDOT_KERNEL="$PWD/artifacts/android/kernel/unkernel.wasm"
+```
+
+After running `kernel.sh`, test the generated Android CPU copy on Apple silicon
+from the checkout root. The default test project still uses `kernel/cpu`.
+
+```bash
+dotnet run --project tests/Rulidot.GuestCpu.Test -c Release -p:RulidotTestAndroidCpu=true -- -class Rulidot.GuestCpu.Test.UnchangedTests
 ```
 
 Run one command at a time. The last command opens the interactive desktop. The desktop fetches the Debian image on first use and enables guest networking. The service tests use the base initramfs with networking disabled.

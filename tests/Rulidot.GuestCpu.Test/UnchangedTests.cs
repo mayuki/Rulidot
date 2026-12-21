@@ -20,10 +20,13 @@ public unsafe class UnchangedTests
     };
 
     private static TestMachine NewMachine(CpuEngineOptions options, params uint[] words)
+        => NewMachine(options, false, words);
+
+    private static TestMachine NewMachine(CpuEngineOptions options, bool sv48, params uint[] words)
     {
         Assert.SkipUnless(CpuEngine.UnchangedHost, "the guest's code runs unchanged on macOS on Apple silicon and on Windows on Arm");
         Assert.SkipWhen(CpuEngine.WhyNoHypervisor() is not null, CpuEngine.WhyNoHypervisor() ?? "");
-        var m = new TestMachine(options);
+        var m = new TestMachine(options, sv48);
         Assert.True(m.Engine.RunsUnchanged);
         // (the budget is time here, and goes on while the host runs something else on the processor's core: a run that
         // is to end by itself gets ten seconds)
@@ -93,7 +96,12 @@ public unsafe class UnchangedTests
         {
             m.X(1) = address;
             Assert.Equal(CpuExit.Fault, m.Run(out _));
-            Assert.Equal((At, address), (m.Pc, m.Engine.FaultAddress));
+            ulong fault = address;
+#if RULIDOT_ANDROID_CPU
+            // Android ignores the tag on data addresses. Instruction addresses keep it.
+            if (AppleHypervisor.IsHost) fault &= 0x00FF_FFFF_FFFF_FFFFUL;
+#endif
+            Assert.Equal((At, fault), (m.Pc, m.Engine.FaultAddress));
         }
         using var jumps = NewMachine(Options(), 0xD61F0020); // BR X1
         jumps.X(1) = address;
@@ -370,10 +378,123 @@ public unsafe class UnchangedTests
         Assert.Equal(first + 19 * 4096, m.Engine.FaultAddress);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShadowDetectsChangedPagesAndPermissionsWithoutAFlush(bool peers)
+    {
+        Assert.SkipUnless(AppleHypervisor.IsHost, "Hypervisor.framework shadow mappings");
+        // LDR X0, [X1]; SVC; STR X0, [X1]; SVC
+        var options = Options(peers: peers ? new CpuEnginePeers() : null);
+        using var m = NewMachine(options, sv48: true, 0xF9400020, Svc, 0xF9000020, Svc);
+        *(ulong*)m.Page(TestMachine.DataPage) = 11;
+        *(ulong*)m.Page(TestMachine.SparePage + 1) = 22;
+        CpuExit Access(ulong address, bool write = false)
+        {
+            m.Pc = write ? At + 8 : At;
+            m.X(1) = address;
+            return m.Run(out _);
+        }
+
+        for (int i = 0; i < 16; i++) m.Map(Data + (ulong)i * 4096, TestMachine.DataPage, write: true);
+        m.Engine.SwitchSpace(1);
+        // Start tracking before the faults. Sequential read-ahead must register its pages too.
+        m.Engine.SwitchSpace(2);
+        m.Engine.SwitchSpace(1);
+        for (int i = 0; i < 16; i++) Assert.Equal(CpuExit.Syscall, Access(Data + (ulong)i * 4096));
+        m.Engine.SwitchSpace(2);
+#if RULIDOT_ANDROID_CPU
+        long walks = m.Engine.ShadowWalks, unchanged = m.Engine.ShadowUnchanged;
+#endif
+        m.Engine.SwitchSpace(1);
+#if RULIDOT_ANDROID_CPU
+        // Code and 16 data pages. A peer can edit the guest tables during inspection.
+        Assert.Equal(walks + (peers ? 17 : 0), m.Engine.ShadowWalks);
+        Assert.Equal(unchanged + (peers ? 0 : 17), m.Engine.ShadowUnchanged);
+#endif
+        m.Engine.SwitchSpace(2);
+        m.Map(Data, TestMachine.DataPage);
+        m.Unmap(Data + 4096);
+        m.Map(Data + 15 * 4096, TestMachine.SparePage + 1);
+        m.Engine.SwitchSpace(1);
+#if RULIDOT_ANDROID_CPU
+        Assert.Equal(walks + (peers ? 34 : 3), m.Engine.ShadowWalks);
+#endif
+        Assert.Equal(CpuExit.Fault, Access(Data, write: true));
+        Assert.Equal(CpuExit.Fault, Access(Data + 4096));
+        Assert.Equal(CpuExit.Syscall, Access(Data + 15 * 4096));
+        Assert.Equal(22UL, m.X(0));
+        Assert.Equal(CpuExit.Syscall, Access(Data));
+        Assert.Equal(11UL, m.X(0));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void AReplacedSv48PathCannotKeepAnOldMapping(int level)
+    {
+        Assert.SkipUnless(AppleHypervisor.IsHost, "Hypervisor.framework shadow mappings");
+        using var m = NewMachine(Options(), sv48: true, 0xF9400020, Svc); // LDR X0, [X1]
+        *(ulong*)m.Page(TestMachine.DataPage) = 11;
+        *(ulong*)m.Page(TestMachine.SparePage + 1) = 22;
+        ulong Load()
+        {
+            m.Pc = At; m.X(1) = Data;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            return m.X(0);
+        }
+        m.Engine.SwitchSpace(1);
+        Assert.Equal(11UL, Load());
+        m.Engine.SwitchSpace(2);
+        m.Engine.SwitchSpace(1);
+        m.Engine.SwitchSpace(2);
+        m.ReplaceTables(Data, level);
+        m.Map(Data, TestMachine.SparePage + 1);
+        m.Engine.SwitchSpace(1);
+        Assert.Equal(22UL, Load());
+        m.Engine.FlushRange(Data, Data + 4096);
+        m.Map(Data, TestMachine.DataPage);
+        Assert.Equal(11UL, Load());
+        m.Engine.SwitchSpace(2);
+        m.Map(Data, TestMachine.SparePage + 1);
+        m.Engine.SwitchSpace(1);
+        Assert.Equal(22UL, Load());
+    }
+
+    [Fact]
+    public void ShadowDropsExecutableAccessWhenCodeMovesOrLosesPermission()
+    {
+        Assert.SkipUnless(AppleHypervisor.IsHost, "Hypervisor.framework shadow mappings");
+        using var m = NewMachine(Options(), sv48: true, 0xD2800020, Svc); // MOV X0, #1
+        const int other = TestMachine.SparePage + 1;
+        uint* code = (uint*)m.Page(other);
+        code[0] = 0xD2800040; // MOV X0, #2
+        code[1] = Svc;
+
+        m.Engine.SwitchSpace(1);
+        Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        Assert.Equal(1UL, m.X(0));
+        m.Engine.SwitchSpace(2);
+        m.Engine.SwitchSpace(1);
+        m.Engine.SwitchSpace(2);
+        m.Map(At, other, execute: true);
+        m.Engine.SwitchSpace(1);
+        m.Pc = At;
+        Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        Assert.Equal(2UL, m.X(0));
+        m.Engine.SwitchSpace(2);
+        m.Map(At, other, execute: false);
+        m.Engine.SwitchSpace(1);
+        m.Pc = At;
+        Assert.Equal(CpuExit.Fault, m.Run(out _));
+        Assert.True(m.Engine.FaultExec);
+    }
+
     [Fact]
     public void ColdPagesCanChangeWhileTwoAddressSpacesTakeShortTurns()
     {
-        using var m = NewMachine(Options(), 0xF9400020, Svc); // LDR X0, [X1]
+        using var m = NewMachine(Options(), sv48: true, 0xF9400020, Svc); // LDR X0, [X1]
         const ulong first = 0x100_0000, last = first + 511 * 4096;
         *(ulong*)m.Page(TestMachine.DataPage) = 11;
         *(ulong*)m.Page(TestMachine.SparePage + 1) = 22;
@@ -434,7 +555,7 @@ public unsafe class UnchangedTests
         // As when a process ends and another has its first table, and one of its pages at the same address: nothing
         // says so but that the address space is the CPU's again, and the entry is as it was. (The efficiency mode:
         // after the first run, each on the engine's own code, which must not run what it made of the page before)
-        using var m = NewMachine(Options(efficiency), 0xD2800020, Svc);
+        using var m = NewMachine(Options(efficiency), sv48: true, 0xD2800020, Svc);
         int wrong = 0;
         for (uint n = 1; n < 2000; n++)
         {

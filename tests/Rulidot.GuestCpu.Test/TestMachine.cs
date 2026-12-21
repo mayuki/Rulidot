@@ -21,7 +21,7 @@ internal sealed unsafe class TestMachine : IGuestPages, IDisposable
     // (and where a virtual machine walks the guest's page tables itself, behind those the tables, as the kernel has them:
     // include/kw_emu.h. The memory is a reservation of its own there, which the virtual machine is given whole)
     private static readonly bool s_tables = OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
-    private static readonly ulong s_bytes = MemoryBytes + (s_tables ? 100UL << 20 : 0);
+    private readonly ulong _bytes;
     private readonly ulong[] _nextTable = [MemoryBytes + 4096];
     private readonly int _cpu;
     public readonly byte* Regs; // struct kw_regs
@@ -30,7 +30,7 @@ internal sealed unsafe class TestMachine : IGuestPages, IDisposable
     /// <summary>One more CPU of a machine: its memory and mappings, registers and an engine of its own.</summary>
     public TestMachine(TestMachine first, CpuEngineOptions options)
     {
-        _memory = first._memory; _map = first._map; _nextTable = first._nextTable; _another = true;
+        _memory = first._memory; _bytes = first._bytes; _map = first._map; _nextTable = first._nextTable; _another = true;
         _cpu = first._cpu + 1;
         Regs = _memory + (Pages + _cpu) * 4096;
         Engine = new CpuEngine(options, this);
@@ -38,11 +38,12 @@ internal sealed unsafe class TestMachine : IGuestPages, IDisposable
         X(31) = StackTop - 2 * 4096;
     }
 
-    public TestMachine(CpuEngineOptions? options = null)
+    public TestMachine(CpuEngineOptions? options = null, bool sv48 = false)
     {
-        _memory = s_tables ? (byte*)VirtualAlloc(0, (nuint)s_bytes, 0x3000, 0x04) : (byte*)NativeMemory.AlignedAlloc((nuint)MemoryBytes, HostPage);
+        _bytes = MemoryBytes + (s_tables ? 100UL << 20 : sv48 ? HostPage : 0UL);
+        _memory = s_tables ? (byte*)VirtualAlloc(0, (nuint)_bytes, 0x3000, 0x04) : (byte*)NativeMemory.AlignedAlloc((nuint)_bytes, HostPage);
         _map = [];
-        if (!s_tables) new Span<byte>(_memory, (int)MemoryBytes).Clear();
+        if (!s_tables) new Span<byte>(_memory, (int)_bytes).Clear();
         Regs = _memory + Pages * 4096;
         Engine = new CpuEngine(options ?? new CpuEngineOptions(), this);
         Engine.Flags = CpuEngine.FlagsFromNzcv(0);
@@ -55,39 +56,55 @@ internal sealed unsafe class TestMachine : IGuestPages, IDisposable
         X(31) = StackTop;
     }
 
-    public (nint Address, ulong Bytes) Memory => ((nint)_memory, s_bytes);
-    public (ulong Root, ulong PhysicalBase)? Tables => s_tables ? (MemoryBytes, 0) : null;
+    public (nint Address, ulong Bytes) Memory => ((nint)_memory, _bytes);
+    public (ulong Root, ulong PhysicalBase)? Tables => _bytes > MemoryBytes ? (MemoryBytes, 0) : null;
     public byte* Page(int page) => _memory + page * 4096;
 
     public void Map(ulong address, int page, bool write = false, bool execute = false)
     {
         _map[address >> 12] = (page, write, execute);
         // (valid, for reads, the user's, accessed; for writes, and written to; for code)
-        if (s_tables) *Entry(address) = (ulong)page << 10 | 0x53 | (write ? 0x84UL : 0) | (execute ? 8UL : 0);
+        if (Tables.HasValue) *Entry(address) = (ulong)page << 10 | 0x53 | (write ? 0x84UL : 0) | (execute ? 8UL : 0);
     }
 
     public void Unmap(ulong address)
     {
         _map.Remove(address >> 12);
-        if (s_tables) *Entry(address) = 0;
+        if (Tables.HasValue) *Entry(address) = 0;
     }
 
     /// <summary>The entry of a page in the tables, which are made as far as they lead there.</summary>
-    private ulong* Entry(ulong address)
+    private ulong* Entry(ulong address, int stop = 0)
     {
         ulong table = MemoryBytes;
-        for (int level = 3; level > 0; level--)
+        for (int level = 3; level > stop; level--)
         {
             ulong* entry = (ulong*)(_memory + table) + ((address >> (12 + 9 * level)) & 511);
-            if (*entry == 0)
-            {
-                *entry = _nextTable[0] >> 12 << 10 | 1;
-                _nextTable[0] += 4096;
-                if (_nextTable[0] > s_bytes) throw new InvalidOperationException("more page tables than the test machine has room for");
-            }
+            if (*entry == 0) *entry = NewTable() >> 12 << 10 | 1;
             table = *entry >> 10 << 12;
         }
-        return (ulong*)(_memory + table) + ((address >> 12) & 511);
+        return (ulong*)(_memory + table) + ((address >> (12 + 9 * stop)) & 511);
+    }
+
+    private ulong NewTable()
+    {
+        ulong at = _nextTable[0];
+        _nextTable[0] += 4096;
+        if (_nextTable[0] > _bytes) throw new InvalidOperationException("more page tables than the test machine has room for");
+        return at;
+    }
+
+    // Replace the path to a leaf while leaving the old tables and all their entries intact.
+    public void ReplaceTables(ulong address, int level)
+    {
+        for (; level > 0; level--)
+        {
+            ulong* link = Entry(address, level);
+            ulong old = *link >> 10 << 12;
+            ulong replacement = NewTable();
+            Buffer.MemoryCopy(_memory + old, _memory + replacement, 4096, 4096);
+            *link = replacement >> 12 << 10 | 1;
+        }
     }
 
     [DllImport("kernel32.dll")] private static extern nint VirtualAlloc(nint address, nuint size, uint type, uint protect);

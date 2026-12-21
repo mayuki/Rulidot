@@ -1,18 +1,32 @@
 --- a/CpuEngine.Unchanged.cs
 +++ b/CpuEngine.Unchanged.cs
-@@ -53,4 +53,5 @@
+@@ -2,4 +2,5 @@
+ // Copyright (C) 2026 Mayuki Sawatari
+ using System.Numerics;
++using System.Runtime.InteropServices;
+
+ namespace Rulidot.GuestCpu;
+@@ -53,4 +54,6 @@
          public ulong Key;
          public int Asid, Root;
 +        public long Rechecked;
++        public ShadowChecks? Checks;
          public readonly List<int> Tables = [], Leaves = []; // every table but the first; and of them, those of pages
          public long Used;
-@@ -74,4 +75,5 @@
+@@ -74,4 +77,5 @@
      private const int LeastSlice = 256;
      private const int AroundPages = 16;
 +    private ulong _nextDataPage = ulong.MaxValue;
 
      // ESR_EL1: the exception's class, and what an abort says
-@@ -412,4 +414,13 @@
+@@ -410,6 +414,20 @@
+         if (code && !wasCode) { sys_icache_invalidate(page, 4096); _unchangedCode++; }
+         Put(s, leaf, at, vpage, old, entry);
++        if (s.Checks is { } checks)
++        {
++            if (old != 0) checks.Forget(vpage, vpage);
++            checks.Add(vpage);
++        }
          _tlbFills++;
          if (need == PageRights.Execute) return Filled.Yes;
 +        // A Binder exchange touches scattered data. Speculative mappings cost
@@ -26,21 +40,29 @@
 +        _nextDataPage = (vpage | (AroundPages - 1UL)) + 1;
          // What is used next is mostly near: its pages with it, of the same table, as far as there is nothing of them yet
          for (ulong near = vpage & ~(AroundPages - 1UL), end = near + AroundPages; near < end; near++)
-@@ -507,4 +518,5 @@
+@@ -421,4 +439,5 @@
+             entries[n] = EntryFor(other, may, code: false);
+             _leafHas[leaf * 8 + (n >> 6)] |= 1UL << n;
++            s.Checks?.Add(near);
+             _unchangedAround++;
+         }
+@@ -507,4 +526,6 @@
          }
          if (any) apple.FlushSpace(s.Asid);
 +        s.Rechecked = 0;
++        s.Checks?.Reset();
      }
 
-@@ -530,4 +542,5 @@
+@@ -530,4 +551,5 @@
          }
          _faultedAt = ulong.MaxValue;
 +        _nextDataPage = ulong.MaxValue;
          _apple!.FlushCode();
          // (with stretches the engine's code of the guest's pages is what the machine's instruction cache is, and it goes
-@@ -560,6 +573,15 @@
+@@ -559,11 +581,138 @@
+         _shadow = NewShadow(key);
      }
-
++
 +    // Android switches between an app and system_server for synchronous Binder calls.
 +    // After a busy startup even a short call can then walk tens of thousands of cold
 +    // pages. Age a shadow by the work of bringing it back, so a small one lives longer.
@@ -48,24 +70,185 @@
 +    // and fault pages back in on demand. No mapping survives a switch without a check.
 +    private const int RecheckBudget = 128 * 1024;
 +
++    // Inactive address spaces receive no reliable flush notification. Compare the
++    // exact Sv48 words that justified the shadow before reusing any mapping.
++    // Single CPU only: the kernel cannot edit the tables while we inspect them.
++    private sealed class ShadowChecks
++    {
++        private readonly record struct Link(nint Address, ulong Value);
++        private readonly record struct Page(nint Address, ulong Value, ulong Vpage);
++
++        private readonly Dictionary<nint, ulong> _seen = [];
++        private readonly List<Link> _links = [];
++        private readonly List<Page> _pages = [];
++        private (ulong Root, ulong PhysicalBase) _tables;
++        private (nint Address, ulong Bytes) _memory;
++        // Bound the extra storage for very large or frequently remapped spaces.
++        private const int MaxPages = 16 * 1024;
++        private bool _ready;
++
++        public void Reset()
++        {
++            _ready = false;
++            _links.Clear();
++            _pages.Clear();
++            _seen.Clear();
++        }
+
++        public void Forget(ulong first, ulong last)
++        {
++            if (!_ready) return;
++            for (int i = _pages.Count - 1; i >= 0; i--)
++            {
++                if (_pages[i].Vpage < first || _pages[i].Vpage > last) continue;
++                _pages[i] = _pages[^1];
++                _pages.RemoveAt(_pages.Count - 1);
++            }
++        }
++
++        public void Begin(IGuestPages pages, (ulong Root, ulong PhysicalBase) tables)
++        {
++            if (_pages.Count >= MaxPages || _links.Count >= MaxPages) { _ready = false; return; }
++            Reset();
++            _tables = tables;
++            _memory = pages.Memory;
++            _ready = _memory.Bytes >= 4096 && _memory.Address != 0 && (tables.PhysicalBase & 4095) == 0;
++        }
++
++        // Record newly resolved mappings, including read-ahead. A shared parent is
++        // recorded once. If the kernel replaced it during this turn, start over
++        // with a full check next time, even if it puts the old value back (ABA).
++        public void Add(ulong vpage)
++        {
++            if (!_ready) return;
++            if (_pages.Count >= MaxPages || _links.Count >= MaxPages) { _ready = false; return; }
++            ulong table = _tables.Root;
++            for (int level = 3; ; level--)
++            {
++                ulong start = _tables.PhysicalBase + table;
++                if (start < table || start > _memory.Bytes - 4096 || (start & 4095) != 0)
++                {
++                    _ready = false;
++                    return;
++                }
++                ulong* slot = (ulong*)((byte*)_memory.Address + start) + ((vpage >> (9 * level)) & 511);
++                ulong word = *slot;
++                if (level == 0)
++                {
++                    _pages.Add(new Page((nint)slot, word, vpage));
++                    return;
++                }
++                // KernelCpu.Core.Walk: V set, R/W/X clear, 44-bit physical page number.
++                if ((word & 0xf) != 1) { _ready = false; return; }
++                ref ulong prior = ref CollectionsMarshal.GetValueRefOrAddDefault(_seen, (nint)slot, out bool known);
++                if (!known)
++                {
++                    prior = word;
++                    _links.Add(new Link((nint)slot, word));
++                }
++                else if (prior != word) { _ready = false; return; }
++                table = ((word >> 10) & ((1UL << 44) - 1)) << 12;
++            }
++        }
++
++        public bool TryRecheck(CpuEngine cpu, Shadow shadow, (ulong Root, ulong PhysicalBase) tables)
++        {
++            if (!_ready || _tables != tables || _memory != cpu._pages.Memory) return false;
++            // Parents precede children, so never follow a detached table.
++            foreach (ref readonly Link link in CollectionsMarshal.AsSpan(_links))
++                if (*(ulong*)link.Address != link.Value) return false;
++
++            Span<Page> pages = CollectionsMarshal.AsSpan(_pages);
++            int count = pages.Length, unchanged = count;
++            for (int i = 0; i < count; i++)
++            {
++                ref Page page = ref pages[i];
++                ulong word = *(ulong*)page.Address;
++                if (word == page.Value) continue;
++                unchanged--;
++                int leaf = cpu.LeafOf(shadow, page.Vpage, make: false);
++                if (cpu.RecheckPage(shadow, leaf, page.Vpage)) page = page with { Value = word };
++                else
++                {
++                    page = pages[--count]; // No mapping left. Check the moved entry too.
++                    i--;
++                }
++            }
++            _pages.RemoveRange(count, pages.Length - count);
++            cpu.ShadowUnchanged += unchanged;
++            shadow.Rechecked += count;
++            return true;
++        }
++    }
++
++    internal long ShadowUnchanged { get; private set; }
++    internal long ShadowWalks => _unchangedRechecked + _unchangedGone;
++
      private void RecheckShadow(Shadow s)
      {
+-        AppleProcessor apple = _apple!;
 +        if (s.Rechecked >= RecheckBudget) { ClearShadow(s); return; }
-+        long rechecked = 0;
-         AppleProcessor apple = _apple!;
++        if (Opt.Peers == null && Opt.HypervisorProcessors == 1 && _pages.Tables is { } tables)
++        {
++            ShadowChecks checks = s.Checks ??= new();
++            if (checks.TryRecheck(this, s, tables)) return;
++            checks.Begin(_pages, tables);
++        }
++        else s.Checks = null;
          foreach (int leaf in s.Leaves)
-@@ -577,5 +599,5 @@
-                     ulong entry = page == null ? 0
-                         : EntryFor(page, rights, IsCode(old) && (rights & PageRights.Execute) != 0 && AppleProcessor.SamePage(old, apple.EntryOf(page, 0)));
+         {
+-            ulong* entries = apple.Table(leaf);
+             ulong first = _leafRegion[leaf] << 9;
+             for (int word = 0; word < 8; word++)
+@@ -572,12 +721,8 @@
+                 {
+                     int at = word << 6 | BitOperations.TrailingZeroCount(left);
+-                    ulong vpage = first + (ulong)at, old = entries[at];
+-                    byte* page = _pages.Resolve(vpage, out PageRights rights);
+-                    // (another page than it was is not run before its code is asked for)
+-                    ulong entry = page == null ? 0
+-                        : EntryFor(page, rights, IsCode(old) && (rights & PageRights.Execute) != 0 && AppleProcessor.SamePage(old, apple.EntryOf(page, 0)));
 -                    if (entry == old) { _unchangedRechecked++; continue; }
-+                    if (entry == old) { rechecked++; continue; }
-                     Put(s, leaf, at, vpage, old, entry);
-                     _unchangedGone++;
-@@ -583,5 +605,7 @@
+-                    Put(s, leaf, at, vpage, old, entry);
+-                    _unchangedGone++;
++                    ulong vpage = first + (ulong)at;
++                    if (!RecheckPage(s, leaf, vpage)) continue;
++                    s.Rechecked++;
++                    s.Checks?.Add(vpage);
+                 }
              }
-         }
-+        s.Rechecked += rechecked;
-+        _unchangedRechecked += rechecked;
+@@ -585,4 +730,21 @@
      }
 
++    private bool RecheckPage(Shadow s, int leaf, ulong vpage)
++    {
++        int at = (int)(vpage & 511);
++        ulong old = _apple!.Table(leaf)[at];
++        byte* page = _pages.Resolve(vpage, out PageRights rights);
++        // A different physical page needs a fresh instruction fault before execution.
++        ulong entry = page == null ? 0
++            : EntryFor(page, rights, IsCode(old) && (rights & PageRights.Execute) != 0 && AppleProcessor.SamePage(old, _apple.EntryOf(page, 0)));
++        if (entry == old) _unchangedRechecked++;
++        else
++        {
++            Put(s, leaf, at, vpage, old, entry);
++            _unchangedGone++;
++        }
++        return entry != 0;
++    }
++
      /// <summary>Any mapping may have changed: those of the address space that is the CPU's go; the others are looked up when they are the CPU's again.</summary>
+     private void FlushUnchanged()
+@@ -615,4 +777,5 @@
+             }
+         }
++        if (cleared != 0) _shadow.Checks?.Forget(first, last);
+     }
+
+@@ -627,5 +790,5 @@
+         + $"{_apple.Entries:N0} entries for {_unchangedSystemCalls:N0} system calls, {_unchangedFaults:N0} faults ({_faults:N0} the guest's) and {_apple.Interrupts:N0} interrupts; {_unchangedSingle:N0} instructions by the interpreter; "
+         + $"{_tlbFills:N0} pages mapped for an access, {_unchangedAround:N0} around them and {_unchangedAhead:N0} before the guest asked again, {_unchangedCode:N0} with code new to the instruction cache; "
+-        + $"{_unchangedRechecked:N0} looked up again with their address space and {_unchangedGone:N0} found changed, the tables dropped {_unchangedDropped:N0} times; "
++        + $"{ShadowUnchanged:N0} unchanged by direct PTE comparison, {_unchangedRechecked:N0} looked up again with their address space and {_unchangedGone:N0} found changed, the tables dropped {_unchangedDropped:N0} times; "
+         + $"the engine slept {_apple.EngineSleeps:N0} times and the processor {_apple.ProcessorSleeps:N0}, {_apple.Stops:N0} stops of the timer, {_apple.Kicks:N0} kicks";
+ }
