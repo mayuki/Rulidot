@@ -1458,14 +1458,22 @@ the result of its first program, and a restore of a snapshot 80 ms. Of those:
   the first container resumed from a template records them and the next ones have them written ahead of the
   guest by a thread of their own (`SnapshotMemory.WrittenPages`; containers.md, The sandbox, The pages a resumed
   machine writes): `rulic run --rm alpine:3.21 true`, 80 runs of each in turns, 61.3 ms before and 56.5 after.
-- 3 ms of a container's start resumed from its template were the agent's two starts through kwtty (its session,
-  its fork, the agent's exec, in a guest whose code was not translated yet). The template keeps the agent running
-  (`rulidoc serve`), which the resumed machine's host asks on kwtty's protocol, and which runs its own commands
-  without an exec (containers.md, The guest agent): 56.1 ms where it was 59.1, 80 runs of each in turns.
   On macOS, where the restore copies the template rather than maps it, the list was some 270 pages of 16 KiB,
   written before the guest is entered, and the start did not change with it (48.1 ms without, 48.9 with), so none
   is recorded there. Nor on Windows, where the restore copies it too: 1,665 pages of 4 KiB, which saved about 1 ms
   of a container's start of 107 ms in one process.
+- 3 ms of a container's start resumed from its template were the agent's two starts through kwtty (its session,
+  its fork, the agent's exec, in a guest whose code was not translated yet). The template keeps the agent running
+  (`rulidoc serve`), which the resumed machine's host asks on kwtty's protocol, and which runs its own commands
+  without an exec (containers.md, The guest agent): 56.1 ms where it was 59.1, 80 runs of each in turns.
+- 4 ms of `run --rm` came after its command, deleting the container: its disk's blocks freed, which a file system
+  that discards online trims before the unlink returns (ext4 mounted with `discard`: a wait for each of its 31
+  extents), and as long again for each anonymous volume. The directory is moved into the store's `trash/` (a
+  rename) and deleted on the thread pool while the helper reports the exit (`StoreTrash`; containers.md,
+  milestone 3), and an AutoRemove container's exit is not recorded before it goes (0.4 ms). 40 runs of each in
+  turns, against the executable before: `run --rm alpine:3.21 true` 41.1 ms where it was 44.7,
+  `cat /etc/alpine-release` 47.7 where it was 52.9, and with an anonymous volume (`-v /data`) 52.0 where it was
+  63.0.
 
 What is left is the guest. Its kernel is at `/init` 27 ms after it is entered, of which 5 to 10 ms are the CPU
 engine's start (below). User space then takes 70 ms to the first program's result: the base's init and its

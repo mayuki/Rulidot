@@ -469,6 +469,7 @@ pulls/<random>.txt          the blobs of a pull in progress, which garbage colle
 containers/<id>/            container.json (spec and state), rw.img, layers (its root is made of them), log (JSON
                             lines), archives to apply at start
 volumes/<name>/             volume.json, volume.img
+trash/<name>.<random>/      a container's or volume's directory that was removed, until it is deleted (StoreTrash)
 networks/<id>.json
 run/docker.sock             the daemon's socket (Linux, macOS)
 ```
@@ -771,7 +772,15 @@ step, and an Ethernet switch between the stacks the one after.
 - `volume.lock` is held by the machine that has the volume attached: a second container that starts with a volume
   in use fails with `VolumeInUseException`, as `volume rm` of a volume a container (running or not) refers to does.
   A container's exit is recorded only after its machine has synced and let go of its disks, so whoever waits for
-  it can start it again or use its volumes at once.
+  it can start it again or use its volumes at once. An AutoRemove container's exit is not recorded: it is removed
+  at its end while it is still listed as running, and whoever waits for it gets the exit from its run.
+- Removing a container or a volume moves its directory into the store's `trash/` (a rename, some 30 µs) and
+  deletes it after, on the thread pool (`StoreTrash`); the process waits for it before it ends (its engine's
+  disposal), a helper once it has reported the exit, so `run --rm` does not wait for it. Deleting a disk image
+  frees its blocks, which a file system that discards online trims before the unlink returns: 4 ms for a
+  container's disk on ext4 mounted with `discard`, and as much for each anonymous volume. What cannot be moved
+  (Windows renames no directory with an open file in it) is deleted in place, as before; what a process left in
+  the trash (it ended first) goes with the next deletion of any process.
 - Anonymous volumes (`-v /path`, `ContainerMount.Volume(null, ...)`) have 64-digit names and go with their
   container on `rm -v` and with `--rm`; named ones stay.
 - Copying into a container that is not running is kept in `containers/<id>/archives/` and extracted at its next
