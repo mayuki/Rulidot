@@ -538,6 +538,24 @@ instead of 373 MiB (the unpacked root's files went through it). The loop devices
 cache (BusyBox's `losetup` cannot ask for direct I/O), so a file's data can be cached twice; that has not shown in
 the numbers.
 
+**Loading an archive** (`rulic load`, `docker load` against the daemon: `ImageService.LoadAsync`,
+`Images/ImageArchive.cs`). An archive is read once from its start (a file, standard input, a request's body),
+plain or compressed with gzip or zstd (xz and bzip2 are refused: the runtime has neither), and extracted into
+`loads/` of the store, where nothing outside it is written (an entry with `..` is refused, a link is followed only
+inside it). Two forms: `docker save`'s, by its `manifest.json` (each image's config and layers by their files, a
+layer that an earlier image had as a link to it, and its tags; Docker 25 and later name the files by their digests,
+which are then checked), and an OCI image layout, by its `index.json` (an index per platform resolved to
+linux/arm64 as a pull resolves one, and the tag from containerd's annotation or the OCI one where that is a whole
+reference). Every image is checked before any is taken: one without linux/arm64 is refused, and with it the
+archive. Each blob is then checked against its digest where the archive gives one, each layer against the config's
+diff ID (a plain tar is its own), and the files are moved into the blob store, not copied, the blobs kept by
+garbage collection while the load lasts as a pull's are. An image that `docker save` gives without a manifest gets a
+Docker manifest made for it. It is recorded and tagged as a pull records it (the same code: a tag taken from any
+other image that had it), with no repository digest (as `docker load`), and its layers are made erofs images. Output
+as Docker's: `Loaded image: alpine:3.21` for each tag, or `Loaded image ID: sha256:...`; the daemon answers with them
+as `{"stream": ...}` messages and an image event `load` each. `nginx:alpine`'s 29 MB archive of eight layers loads in
+0.5 s with the Native AOT `rulic`.
+
 **What the engine keeps per image:** the config's `Env`, `Entrypoint`, `Cmd`, `WorkingDir`, `User`,
 `ExposedPorts`, `Volumes`, `Labels`, `StopSignal`, `Healthcheck`, for inspect and for creating containers.
 
@@ -934,12 +952,12 @@ the foreground; `rulic context` prints the `DOCKER_HOST` line and the `docker co
 | Area | Endpoints |
 |---|---|
 | System | `GET/HEAD /_ping`, `GET /version`, `GET /info`, `GET /events` (stream; filters `type`, `container`, `label`, `event`), `GET /system/df` |
-| Images | `GET /images/json`, `GET /images/{name}/json`, `POST /images/create` (`fromImage`, `tag`, `platform`; progress as JSON messages), `DELETE /images/{name}`, `POST /images/{name}/tag`, `POST /images/prune` |
+| Images | `GET /images/json`, `GET /images/{name}/json`, `POST /images/create` (`fromImage`, `tag`, `platform`; progress as JSON messages), `POST /images/load` (an archive in the body; `Loaded image:` messages), `DELETE /images/{name}`, `POST /images/{name}/tag`, `POST /images/prune` |
 | Containers | `GET /containers/json` (`all`, filters `label` (both forms), `name`, `id`, `network`, `status`), `POST /containers/create` (`name`, `platform`), `GET /containers/{id}/json`, `POST /containers/{id}/start`, `stop` (`t`, `signal`), `restart`, `kill` (`signal`), `pause`, `unpause`, `wait` (`condition`), `rename`, `DELETE /containers/{id}` (`force`, `v`), `GET /containers/{id}/logs`, `POST /containers/{id}/attach`, `PUT/GET/HEAD /containers/{id}/archive`, `GET /containers/{id}/top`, `GET /containers/{id}/stats` (`stream=false`), `POST /containers/{id}/resize`, `POST /containers/prune` |
 | Exec | `POST /containers/{id}/exec`, `POST /exec/{id}/start`, `GET /exec/{id}/json`, `POST /exec/{id}/resize` |
 | Networks | `GET /networks`, `GET /networks/{id}`, `POST /networks/create`, `POST /networks/{id}/connect`, `disconnect`, `DELETE /networks/{id}`, `POST /networks/prune` |
 | Volumes | `GET /volumes`, `GET /volumes/{name}`, `POST /volumes/create`, `DELETE /volumes/{name}`, `POST /volumes/prune` |
-| Later | `POST /build` and BuildKit's `/session` and `/grpc`, `GET /images/{name}/get`, `POST /images/load`, `POST /images/{name}/push` |
+| Later | `POST /build` and BuildKit's `/session` and `/grpc`, `GET /images/{name}/get`, `POST /images/{name}/push` |
 
 - **Create.** The body's `Image`, `Cmd`, `Entrypoint`, `Env`, `WorkingDir`, `User`, `Hostname`, `Labels`,
   `ExposedPorts`, `Tty`, `OpenStdin`, `StopSignal`, `Healthcheck`; `HostConfig.PortBindings`, `Binds` and `Mounts`
@@ -1054,7 +1072,7 @@ the foreground; `rulic context` prints the `DOCKER_HOST` line and the `docker co
 what they would type for `docker`:
 
 ```text
-rulic pull IMAGE                      rulic images | rmi | image inspect | image prune
+rulic pull IMAGE                      rulic images | rmi | image inspect | image prune | load [-i FILE] [-q]
 rulic run [-d] [-it] [--rm] [--name N] [-e K=V] [-p [IP:]HOST:PORT[/udp]] [-v SRC:DST[:ro]] [--network N]
          [--network-alias A] [--ip IP] [--entrypoint E] [-w DIR] [-u USER] [--memory M] [--cpus N]
          [--detach-keys K] [--restart P] [--health-cmd C] [--health-interval D] [--health-timeout D]
@@ -1533,8 +1551,8 @@ Docker shapes (inspect JSON, filters) in `Rulidot.Containers.DockerApi` rather t
    containers on a network, in process and through helpers. Tested in process, through helpers, over the Engine
    API, and by hand with `rulic` and the `docker` CLI (the receiver sees the sender's network address and port).
 10. **Later.** Stats, `NetStack` subnets, anonymous volumes for an image's `VOLUME`s, crun or a
-   Native AOT agent, several containers in one machine, `docker build` (BuildKit in a sandbox, or a builder of our own for simple Dockerfiles), image save and
-   load, push.
+   Native AOT agent, several containers in one machine, `docker build` (BuildKit in a sandbox, or a builder of our own for simple Dockerfiles), image save
+   and push (load is built: Images, Loading an archive).
 
 ## Risks and open questions
 
