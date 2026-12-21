@@ -24,6 +24,11 @@ public sealed class AndroidLauncherTests
     }
 
     [Theory]
+    [InlineData("--components --chromium")]
+    [InlineData("--components --setup")]
+    [InlineData("--components --check")]
+    [InlineData("--components --no-webview")]
+    [InlineData("--webview --no-webview")]
     [InlineData("--api../")]
     [InlineData("--check --setup")]
     [InlineData("--accept-sdk-license --check")]
@@ -37,6 +42,57 @@ public sealed class AndroidLauncherTests
     [InlineData("--live-test --drop-apk")]
     public void RejectsInvalidCombinationsBeforeReadingFiles(string args) =>
         Assert.Throws<ArgumentException>(() => AndroidLauncher.Parse(args.Split(' ')));
+
+    [Fact]
+    public async Task ComponentsArePerCheckoutAndIndependentOfTheDemoAndNetwork()
+    {
+        var root = Directory.CreateTempSubdirectory("Rulidroid web ");
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            var launch = AndroidLauncher.Parse([]);
+            AndroidAssets Resolve(AndroidLauncher request) =>
+                AndroidAssets.Resolve(request, root.FullName, _ => null, Path.Combine(root.FullName, "cache"));
+            var assets = Resolve(launch);
+            var plan = await launch.PlanAsync(assets, token);
+            Assert.Equal(WebComponents.WebView, plan.Selection);
+            Assert.Contains(assets.WebView, plan.Pending);
+            Assert.DoesNotContain(assets.Browser, plan.Pending);
+            Assert.NotNull(plan.Choose);
+            var both = plan.Choose(WebComponents.Chromium);
+            Assert.Equal(4, both.Pending.Length);
+            Assert.Equal(3, AndroidImageCache.Downloads(both.Pending).Length);
+            Assert.Null(assets.ReadComponents());
+            assets.SaveComponents(both.Selection);
+            var next = await launch.PlanAsync(Resolve(launch), token);
+            Assert.Null(next.Choose);
+            Assert.Equal(both.Selection, next.Selection);
+            var session = launch.SessionEnvironment(assets, null, null, next.Selection);
+            Assert.NotNull(session["CHROMIUM_DIR"]);
+            Assert.NotNull(session["WEBVIEW_DIR"]);
+            Assert.Null(session["CHROMIUM"]);
+            Assert.Null(session["WEBVIEW"]);
+            Assert.Null(session["NETWORK"]);
+            var edit = await AndroidLauncher.Parse(["--components"]).PlanAsync(assets, token);
+            Assert.NotNull(edit.Choose);
+            assets.SaveComponents(edit.Choose(WebComponents.None).Selection);
+            var stock = await launch.PlanAsync(assets, token);
+            Assert.Null(stock.Choose);
+            Assert.Equal(2, stock.Pending.Length);
+            Assert.Equal(WebComponents.WebView, AndroidLauncher.Parse(["--setup"]).SelectComponents(null));
+            Assert.Equal(WebComponents.None, AndroidLauncher.Parse(["--setup", "--no-webview"]).SelectComponents(both.Selection));
+            var demo = AndroidLauncher.Parse(["--chromium"]);
+            Assert.Equal(assets.Guest, Resolve(demo).Guest);
+            Assert.Equal(WebComponents.Chromium, demo.SelectComponents(assets.ReadComponents()));
+            var archive = Path.Combine(root.FullName, "artifacts", "android", "chromium", Api37Images.ChromiumRevision + ".zip");
+            Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
+            File.WriteAllBytes(archive, []);
+            var local = Resolve(demo);
+            Assert.Equal(archive, local.WebView.LocalZip);
+            Assert.Equal(archive, local.Browser.LocalZip);
+        }
+        finally { root.Delete(recursive: true); }
+    }
 
     [Fact]
     public void GraphicsAndNetworkModesAreIndependentOfArgumentOrder()

@@ -176,6 +176,13 @@ internal sealed class AndroidSession
         var sdk = DirectoryFrom("RULIDOT_ANDROID_IMAGE_DIR");
         var vendor = DirectoryFrom("RULIDOT_ANDROID_WAYDROID_DIR");
         var demo = DirectoryFrom("RULIDOT_ANDROID_DEMO_DIR");
+        var mounts = new List<HostMount> { new(demo, "/demo", true), new(vendor, "/vendor-sdk", true) };
+        // Keep the shared cache and staging files outside the VM. Only the
+        // selected, verified APK directories are needed on boot and restore.
+        var provider = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_WEBVIEW_DIR");
+        var browser = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CHROMIUM_DIR");
+        if (provider != null) mounts.Add(new(provider, "/webview-sdk", true));
+        if (browser != null) mounts.Add(new(browser, "/chromium-sdk", true));
         var keyPath = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_ADB_KEY");
         var adbKey = string.IsNullOrEmpty(keyPath) ? null : AdbPublicKey(await File.ReadAllTextAsync(keyPath, stop));
         using var session = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -216,7 +223,7 @@ internal sealed class AndroidSession
             DistroImage = Path.Combine(sdk, "system.img"),
             DataDiskPath = Persistent ? _data : null,
             Restore = saved,
-            RestoreMounts = saved == null ? [] : [new HostMount(demo, "/demo", true), new HostMount(vendor, "/vendor-sdk", true)],
+            RestoreMounts = saved == null ? [] : mounts,
             EnableShm = true,
             Network = network,
             Log = Report
@@ -239,8 +246,8 @@ internal sealed class AndroidSession
         Report($"Guest CPU: {machine.GuestCodeRunner}");
         if (saved == null)
         {
-            await machine.MountAsync(demo, "/demo", readOnly: true, cancellationToken: token);
-            await machine.MountAsync(vendor, "/vendor-sdk", readOnly: true, cancellationToken: token);
+            foreach (var mount in mounts)
+                await machine.MountAsync(mount.HostDirectory, mount.GuestPath, mount.ReadOnly, token);
         }
         // Pin private guest files. No host directory is writable, and
         // the Android SDK disk is read-only.
@@ -267,6 +274,8 @@ internal sealed class AndroidSession
             args.Add("--webview");
         else if (NetworkEnabled)
             args.Add(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_HTTPS") == "1" ? "--https" : "--network");
+        if (provider != null) args.Add("--with-webview");
+        if (browser != null) args.Add("--with-chromium");
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_TIMING") == "stock") args.Add("--stock-timing");
         if (_virgl) args.Add("--virgl");
         if (_layers) args.Add("--gpu");

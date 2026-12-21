@@ -16,4 +16,14 @@ internal static class Api37Images
             "lineage-20.0-20261022-MAINLINE-waydroid_arm64-vendor.zip"),
         147676229, "89d5fb9a5c977adcc9fc7755483d3762c397b9c8579524f9d1df052b51c83fb3",
         "vendor.img", 421629952, AndroidAssets.Setting("script.graphics.sh", "vendor_sha256"));
+
+    // The developer builder and the .NET launcher use the same ARM64 snapshot.
+    public static readonly string ChromiumRevision = AndroidAssets.Setting("chromium.sh", "revision");
+    public static readonly AndroidImageSource WebView = ChromiumApk("SystemWebView", 323575163, "webview_sha");
+    public static readonly AndroidImageSource Browser = ChromiumApk("ChromePublic", 396757425, "browser_sha");
+
+    private static AndroidImageSource ChromiumApk(string name, long size, string hash) => new(
+        new Uri($"https://storage.googleapis.com/chromium-browser-snapshots/Android_Arm64/{ChromiumRevision}/chrome-android.zip"),
+        449718118, AndroidAssets.Setting("chromium.sh", "zip_sha"),
+        $"chrome-android/apks/{name}.apk", size, AndroidAssets.Setting("chromium.sh", hash));
 }

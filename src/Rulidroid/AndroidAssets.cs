@@ -3,13 +3,18 @@ using Rulidot;
 
 namespace Rulidroid;
 
+// The browser uses the matching WebView provider and guest compatibility libraries.
+internal enum WebComponents { None, WebView, Chromium }
+
 // Resolve only local files. A checkout, its build output and its mutable data
 // directory have different lifetimes. Never mount the checkout as /demo.
-internal sealed record AndroidAssets(string Root, AndroidImage SystemDisk, AndroidImage VendorDisk, string Guest, bool CanvasBenchmark)
+internal sealed record AndroidAssets(string Root, AndroidImage SystemDisk, AndroidImage VendorDisk,
+    AndroidImage WebView, AndroidImage Browser, string Guest, bool CanvasBenchmark)
 {
     public string SystemImage => SystemDisk.FilePath;
     public string Vendor => Path.GetDirectoryName(VendorDisk.FilePath)!;
     public string Output => Path.Combine(Root, "artifacts", "android", AndroidTarget.Current.Bundle);
+    private string WebPreference => Path.Combine(Output, "web-components.txt");
     public string Kernel => Path.Combine(Root, "kernel", "android", "unkernel.wasm");
     private static string ShippedGuest => Path.Combine(AppContext.BaseDirectory, "guest");
 
@@ -49,11 +54,37 @@ internal sealed record AndroidAssets(string Root, AndroidImage SystemDisk, Andro
         var canvas = get("RULIDOT_ANDROID_BENCHMARK") == "canvas";
         if (canvas && (request.App != "--counter" || request.Persistent))
             throw new ArgumentException("The Canvas benchmark requires --counter and temporary data.");
-        // Browser packages and the special benchmark APK are optional developer builds.
         var guest = canvas ? Path.Combine(output, "canvas-demo") :
-            get("RULIDOT_ANDROID_DEMO_DIR") is { Length: > 0 } custom ? Path.GetFullPath(custom) :
-            request.Browser ? Path.Combine(output, "demo") : ShippedGuest;
-        return new(root, system, vendor, guest, canvas);
+            get("RULIDOT_ANDROID_DEMO_DIR") is { Length: > 0 } custom ? Path.GetFullPath(custom) : ShippedGuest;
+        var chromium = Path.Combine(shared, "chromium");
+        var archive = Path.Combine(chromium, Api37Images.ChromiumRevision + ".zip");
+        AndroidImage Apk(AndroidImageSource source)
+        {
+            var apk = AndroidImage.Select(source, cache, null, Path.Combine(guest, AndroidTarget.Current.Bundle), chromium);
+            return apk.Cache != null && File.Exists(archive) ? apk with { LocalZip = archive } : apk;
+        }
+        return new(root, system, vendor, Apk(Api37Images.WebView), Apk(Api37Images.Browser), guest, canvas);
+    }
+
+    public WebComponents? ReadComponents() => !File.Exists(WebPreference) ? null :
+        File.ReadAllText(WebPreference).Trim() switch
+        {
+            "WebView" => WebComponents.WebView,
+            "Chromium" => WebComponents.Chromium,
+            "None" => WebComponents.None,
+            _ => null
+        };
+
+    public void SaveComponents(WebComponents selection)
+    {
+        Directory.CreateDirectory(Output);
+        string temp = WebPreference + "." + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllText(temp, selection.ToString());
+            File.Move(temp, WebPreference, overwrite: true);
+        }
+        finally { File.Delete(temp); }
     }
 
     public string CreateCaptureDirectory()
@@ -70,8 +101,19 @@ internal sealed record AndroidAssets(string Root, AndroidImage SystemDisk, Andro
         VerifyGuest(request);
     }
 
-    public AndroidImage[] RequiredImages(AndroidLauncher request) =>
-        request.Live || request.Mode == "--boot" ? [SystemDisk, VendorDisk] : [SystemDisk];
+    public void VerifyWebSupport() =>
+        Require(Path.Combine(Guest, AndroidTarget.Current.Bundle, "chromium-memfd.so"));
+
+    public AndroidImage[] RequiredImages(AndroidLauncher request, WebComponents components = WebComponents.None)
+    {
+        if (!request.Live) return request.Mode == "--boot" ? [SystemDisk, VendorDisk] : [SystemDisk];
+        return components switch
+        {
+            WebComponents.Chromium => [SystemDisk, VendorDisk, WebView, Browser],
+            WebComponents.WebView => [SystemDisk, VendorDisk, WebView],
+            _ => [SystemDisk, VendorDisk]
+        };
+    }
 
     internal void VerifyGuest(AndroidLauncher request)
     {
@@ -106,14 +148,6 @@ internal sealed record AndroidAssets(string Root, AndroidImage SystemDisk, Andro
             if (request.Renderer == "--gpu-canvas") Required("canvas.so");
             if (request.Mode == "--binder") Required("binder-context");
         }
-        if (request.Browser)
-        {
-            Required("chromium-memfd.so");
-            VerifyFile(Path.Combine(directory, "SystemWebView.apk"), Setting("chromium.sh", "webview_sha"), "Chromium SystemWebView");
-            if (request.App == "--chromium")
-                VerifyFile(Path.Combine(directory, "ChromePublic.apk"), Setting("chromium.sh", "browser_sha"), "Chromium browser");
-        }
-
         void Required(string name) => Require(Path.Combine(directory, name));
     }
 

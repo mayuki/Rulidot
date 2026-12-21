@@ -37,7 +37,7 @@ mount_android_image() {
 mount_webview_provider() {
     test -f /product/app/webview/webview.apk
     mkdir -m 755 /run/android/provider
-    cp "$bundle/SystemWebView.apk" /run/android/provider/webview.apk
+    cp "$webview_dir/SystemWebView.apk" /run/android/provider/webview.apk
     chmod 644 /run/android/provider/webview.apk
     mount --bind /run/android/provider /product/app/webview
     echo "Mounted Chromium SystemWebView in guest tmpfs"

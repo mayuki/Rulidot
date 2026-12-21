@@ -5,11 +5,12 @@ using Rulidot.Devices;
 
 namespace Rulidroid;
 
-internal sealed record AndroidSetupPlan(AndroidImage[] Pending, Action Configure);
+internal sealed record AndroidSetupPlan(AndroidImage[] Pending, Action Configure,
+    WebComponents Selection = WebComponents.None, Func<WebComponents, AndroidSetupPlan>? Choose = null);
 
 // The desktop, disposable tests and boot probes all select the same Android guest.
 internal sealed record AndroidLauncher(string Mode, string? App, string? Renderer, bool Adb,
-    bool Persistent, bool Snapshot, bool Check, bool Setup, bool AcceptSdkLicense)
+    bool Persistent, bool Snapshot, bool Check, bool Setup, bool AcceptSdkLicense, bool Components, bool NoWebView)
 {
     public const string Usage = """
         dotnet run --project src/Rulidroid -c Release -- [options]
@@ -21,6 +22,8 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
           --snapshot               Keep the disk and suspend on close (except VirGL)
           --drop-apk               Test an APK drop with --live-test and persistent storage
           --setup                  Fetch and verify missing images without booting
+          --components             Choose WebView and Chromium again in the desktop setup
+          --no-webview             Use the stock SDK provider, skip Chromium downloads
           --accept-sdk-license     Accept https://developer.android.com/studio/terms for this download
           --check                  Verify local files only, without downloading or booting
         """;
@@ -35,6 +38,7 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
     {
         string? mode = null, app = null, renderer = null;
         bool adb = false, persist = false, snapshot = false, check = false, setup = false, accept = false;
+        bool components = false, noWebView = false;
         foreach (var arg in args)
         {
             switch (arg)
@@ -51,11 +55,18 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
                 case "--snapshot": snapshot = true; break;
                 case "--check": check = true; break;
                 case "--setup": setup = true; break;
+                case "--components": components = true; break;
+                case "--no-webview": noWebView = true; break;
                 case "--accept-sdk-license": accept = true; break;
                 default: throw new ArgumentException($"Unknown option '{arg}'. See --help.");
             }
         }
-        var request = new AndroidLauncher(mode ?? "--live", app, renderer, adb, persist || snapshot, snapshot, check, setup, accept);
+        var request = new AndroidLauncher(mode ?? "--live", app, renderer, adb, persist || snapshot, snapshot,
+            check, setup, accept, components, noWebView);
+        if (components && (!request.Desktop || request.Browser || noWebView))
+            throw new ArgumentException("--components opens the desktop chooser. Omit --webview, --chromium and --no-webview.");
+        if (noWebView && (!request.Live || request.Browser))
+            throw new ArgumentException("--no-webview requires a desktop mode without a browser demo.");
         if (check && (setup || accept))
             throw new ArgumentException("--check is offline. Use --setup separately to download images.");
         if (!request.Live && (app != null || renderer != null || adb || request.Persistent))
@@ -79,25 +90,54 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         return assets;
     }
 
-    public async Task<AndroidSetupPlan> PlanAsync(CancellationToken token)
+    internal WebComponents SelectComponents(WebComponents? saved) => App switch
     {
-        var assets = ResolveAssets();
-        var pending = await AndroidImageCache.FindMissingAsync(assets.RequiredImages(this), false, token);
-        return new(pending, () => ConfigureSession(assets));
+        "--chromium" => WebComponents.Chromium,
+        "--webview" => WebComponents.WebView,
+        _ when !Live || NoWebView => WebComponents.None,
+        _ => saved ?? (Desktop || Setup ? WebComponents.WebView : WebComponents.None)
+    };
+
+    public Task<AndroidSetupPlan> PlanAsync(CancellationToken token) => PlanAsync(ResolveAssets(), token);
+
+    internal async Task<AndroidSetupPlan> PlanAsync(AndroidAssets assets, CancellationToken token)
+    {
+        var saved = assets.ReadComponents();
+        bool choose = Components || (saved == null && !Browser && !NoWebView && !AcceptSdkLicense && !assets.CanvasBenchmark);
+        var selection = assets.CanvasBenchmark ? WebComponents.None : SelectComponents(saved);
+        var candidates = assets.RequiredImages(this, choose ? WebComponents.Chromium : selection);
+        var missing = await AndroidImageCache.FindMissingAsync(candidates, false, token);
+        return Plan(selection);
+
+        // Recompute the approved subset without rehashing gigabytes on a checkbox change.
+        AndroidSetupPlan Plan(WebComponents web)
+        {
+            var pending = assets.RequiredImages(this, web).Intersect(missing).ToArray();
+            return new(pending, () =>
+            {
+                ConfigureSession(assets, web);
+                if (choose) assets.SaveComponents(web);
+            }, web, choose ? Plan : null);
+        }
     }
 
     public int RunCommand()
     {
         var assets = ResolveAssets();
-        PrepareImages(assets.RequiredImages(this));
+        var web = assets.CanvasBenchmark ? WebComponents.None : SelectComponents(Live ? assets.ReadComponents() : null);
+        PrepareImages(assets.RequiredImages(this, web));
         if (Check || Setup)
         {
+            if (web != WebComponents.None) assets.VerifyWebSupport();
+            if (Setup && Live) assets.SaveComponents(web);
             Console.WriteLine($"{AndroidTarget.Current.Name} · {assets.SystemImage}");
             if (Live || Mode == "--boot") Console.WriteLine($"Vendor image at {assets.Vendor}");
+            if (web != WebComponents.None) Console.WriteLine($"Verified System WebView at {assets.WebView.FilePath}");
+            if (web == WebComponents.Chromium) Console.WriteLine($"Verified Chromium at {assets.Browser.FilePath}");
             Console.WriteLine($"Verified kernel and guest at {assets.Guest}");
             return 0;
         }
-        ConfigureSession(assets);
+        ConfigureSession(assets, web);
         if (!Live) return ProbeAsync(assets).GetAwaiter().GetResult();
 
         var start = new ProcessStartInfo("dotnet") { WorkingDirectory = assets.Root };
@@ -108,7 +148,7 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         return Run(start);
     }
 
-    private void ConfigureSession(AndroidAssets assets)
+    private void ConfigureSession(AndroidAssets assets, WebComponents web)
     {
         Console.WriteLine($"{AndroidTarget.Current.Name} · {assets.SystemImage}");
         Environment.SetEnvironmentVariable("RULIDOT_KERNEL", assets.Kernel);
@@ -117,9 +157,10 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
             Environment.SetEnvironmentVariable("RULIDOT_HYPERVISOR", "auto");
 
         if (!Live) return;
+        if (web != WebComponents.None) assets.VerifyWebSupport();
         var captures = Test ? assets.CreateCaptureDirectory() : null;
         string? key = Adb ? PrepareAdb(assets) : null;
-        foreach (var (name, value) in SessionEnvironment(assets, captures, key))
+        foreach (var (name, value) in SessionEnvironment(assets, captures, key, web))
             Environment.SetEnvironmentVariable("RULIDOT_ANDROID_" + name, value);
         if (assets.CanvasBenchmark) Environment.SetEnvironmentVariable("RULIDOT_ANDROID_BENCHMARK", "1");
     }
@@ -174,8 +215,8 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         else
         {
             if (Setup) return true;
-            if (input == null) throw new IOException("Run with --setup to download the missing vendor image.");
-            output.Write("Download the missing vendor image? [y/N] ");
+            if (input == null) throw new IOException("Run with --setup and the same app options to download the missing files.");
+            output.Write("Download the missing files? [y/N] ");
         }
         output.Flush();
         return input.ReadLine()?.Trim().ToLowerInvariant() is "yes" or "y";
@@ -183,7 +224,8 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
 
     // AndroidSession and the headless test runner consume the same environment.
     // Always clear unselected modes, including inherited disk and ADB settings.
-    internal Dictionary<string, string?> SessionEnvironment(AndroidAssets assets, string? captures, string? key)
+    internal Dictionary<string, string?> SessionEnvironment(AndroidAssets assets, string? captures, string? key,
+        WebComponents web = WebComponents.None)
     {
         if (Test != (captures != null)) throw new ArgumentException("Tests require a disposable capture directory.");
         var target = AndroidTarget.Current;
@@ -191,6 +233,8 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         {
             ["API"] = target.Api, ["IMAGE_DIR"] = Path.GetDirectoryName(assets.SystemImage),
             ["WAYDROID_DIR"] = assets.Vendor, ["DEMO_DIR"] = assets.Guest,
+            ["WEBVIEW_DIR"] = web != WebComponents.None ? Path.GetDirectoryName(assets.WebView.FilePath) : null,
+            ["CHROMIUM_DIR"] = web == WebComponents.Chromium ? Path.GetDirectoryName(assets.Browser.FilePath) : null,
             ["LIVE_TEST"] = captures, ["DROP_TEST"] = Flag(App == "--drop-apk"),
             ["ADB_KEY"] = key, ["ADB_TEST"] = Flag(Test && Adb && App == null),
             ["DATA"] = Persistent ? Path.Combine(captures ?? Path.Combine(assets.Output, "userdata"), $"android{target.Release}.img") : null,

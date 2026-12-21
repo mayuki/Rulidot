@@ -60,12 +60,14 @@ start_dns_proxy() {
 }
 
 prepare_network_libraries() {
-    cp "$bundle/ipv4.so" /data/
-    chmod 755 /data/ipv4.so
-    export LD_PRELOAD="/data/ipv4.so${LD_PRELOAD:+:$LD_PRELOAD}"
+    if [ -n "$network" ]; then
+        cp "$bundle/ipv4.so" /data/
+        chmod 755 /data/ipv4.so
+        export LD_PRELOAD="/data/ipv4.so${LD_PRELOAD:+:$LD_PRELOAD}"
+    fi
     if [ -n "$webview" ]; then
         cp "$bundle/chromium-memfd.so" /data/
         chmod 755 /data/chromium-memfd.so
-        export LD_PRELOAD="$LD_PRELOAD:/data/chromium-memfd.so"
+        export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}/data/chromium-memfd.so"
     fi
 }

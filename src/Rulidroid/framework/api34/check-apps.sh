@@ -219,7 +219,7 @@ check_boot() {
             grep -Fq 'Current WebView package (name, version): (com.android.webview, 162.0.8228.0)' /run/android/provider-info
             if [ -n "$chromium" ]; then
                 start_apk ChromePublic Chromium
-            else
+            elif [ "$web_demo" = webview ]; then
                 start_apk webview WebView
             fi
         fi
@@ -291,6 +291,7 @@ start_ethernet() {
 # Reuse identical APKs and let Android check the signer on upgrades.
 install_apk() {
     apk="$bundle/$1.apk"
+    if [ "$1" = ChromePublic ]; then apk="$chromium_dir/ChromePublic.apk"; fi
     installed=
     if [ -n "$persist" ]; then
         name=org.rulidot.$1
@@ -319,6 +320,13 @@ start_apk() {
             '--disable-android-native-fence-sync-for-testing' \
             '--disable-gpu-rasterization --disable-features=SkiaGraphite' >/data/local/tmp/chrome-command-line
         chmod 644 /data/local/tmp/chrome-command-line
+        # Setup installs the launcher entry. Only the explicit demo should
+        # open a browser tab or navigate to an external site.
+        if [ "$web_demo" != chromium ]; then
+            /system/bin/cmd package path "$package" | grep -F 'package:/data/app/'
+            echo "Chromium installed for user 0"
+            return
+        fi
         /system/bin/cmd activity start-activity --user 0 -p "$package" -a android.intent.action.VIEW \
             -d https://www.iana.org/help/example-domains
     else

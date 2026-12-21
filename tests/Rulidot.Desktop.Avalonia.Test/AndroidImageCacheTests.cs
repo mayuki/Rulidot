@@ -50,6 +50,55 @@ public abstract class AndroidImageFixture : IDisposable
 public sealed class AndroidImageCacheTests : AndroidImageFixture
 {
     [Fact]
+    public async Task OneDownloadVerifiesBothApksAndRepairsOnlyDamagedEntries()
+    {
+        var provider = Api37Images.WebView;
+        var browser = Api37Images.Browser;
+        Assert.Equal(provider.Url, browser.Url);
+        Assert.Equal(provider.ArchiveHash, browser.ArchiveHash);
+        using var buffer = new MemoryStream();
+        using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var source in new[] { provider, browser })
+            {
+                using var entry = archive.CreateEntry(source.Entry).Open();
+                entry.Write(System.Text.Encoding.UTF8.GetBytes(source.Name));
+            }
+        }
+        var zip = buffer.ToArray();
+        AndroidImage SelectApk(AndroidImageSource source)
+        {
+            var content = System.Text.Encoding.UTF8.GetBytes(source.Name);
+            return AndroidImage.Select(source with
+            {
+                ArchiveHash = Hash(zip), ArchiveSize = zip.Length, Hash = Hash(content), Size = content.Length
+            }, _root.FullName, null, _root.FullName, _root.FullName);
+        }
+        var web = SelectApk(provider);
+        var chrome = SelectApk(browser);
+        var requests = new Transport(zip);
+        using var http = new HttpClient(requests);
+        var cache = new AndroidImageCache(http, _ => { });
+        var token = TestContext.Current.CancellationToken;
+        await cache.PrepareAsync([web, chrome], false, downloads =>
+        {
+            Assert.Equal(web.Source, Assert.Single(downloads));
+            return true;
+        }, token);
+        Assert.Equal(1, requests.Requests);
+        Assert.Equal(provider.Name, File.ReadAllText(web.FilePath));
+        Assert.Equal(browser.Name, File.ReadAllText(chrome.FilePath));
+        File.WriteAllBytes(chrome.FilePath, new byte[chrome.Source.Size]);
+        Assert.Equal(chrome, Assert.Single(await AndroidImageCache.FindMissingAsync([web, chrome], false, token)));
+        await cache.PrepareAsync([web], true, _ => false, token);
+        Assert.Equal(1, requests.Requests);
+        await cache.PrepareAsync([web, chrome], false, files => files.SequenceEqual([chrome.Source]), token);
+        Assert.Equal(2, requests.Requests);
+        Assert.Equal(browser.Name, File.ReadAllText(chrome.FilePath));
+        Assert.Empty(_root.GetFiles("*.part", SearchOption.AllDirectories));
+    }
+
+    [Fact]
     public void ConsentRequiresAnExplicitAnswerAndIsScopedToSdkDownloads()
     {
         var setup = AndroidLauncher.Parse(["--setup"]);

@@ -21,6 +21,9 @@ gles=
 https=
 webview=
 chromium=
+web_demo=
+webview_dir=$bundle
+chromium_dir=$bundle
 network=
 persist=
 if [ "${1:-}" = --live ]; then
@@ -28,17 +31,19 @@ if [ "${1:-}" = --live ]; then
         --counter) counter=1 ;;
         --gles) gles=1 ;;
         --https) network=1; https=1 ;;
-        --webview) network=1; webview=1 ;;
-        --chromium) network=1; webview=1; chromium=1 ;;
+        --webview) network=1; webview=1; web_demo=webview ;;
+        --chromium) network=1; webview=1; chromium=1; web_demo=chromium ;;
         --network) network=1 ;;
     esac
     for arg in "$@"; do
+        if [ "$arg" = --with-webview ]; then webview=1; webview_dir=/webview-sdk; fi
+        if [ "$arg" = --with-chromium ]; then chromium=1; chromium_dir=/chromium-sdk; fi
         if [ "$arg" = --persist ]; then persist=1; fi
         if [ "$arg" = --virgl ]; then export RULIDOT_VIRGL=1; fi
         if [ "$arg" = --gpu ]; then export RULIDOT_LAYERS=1; fi
     done
 fi
-export counter gles https webview chromium network persist
+export counter gles https webview chromium web_demo chromium_dir network persist
 
 if [ -n "$persist" ]; then
     # The base init mounts the kwdata disk. Never silently substitute tmpfs.

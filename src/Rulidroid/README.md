@@ -20,22 +20,50 @@ From the repository root on Windows, macOS or Linux, run
 dotnet run --project src/Rulidroid -c Release
 ```
 
-On first launch the **Set up Android 17** window shows the missing images,
-their sources and download sizes. A fresh setup downloads about 967 MiB
-and needs 3 GiB of free space, plus space for user data and snapshots.
+On first launch the **Set up Android 17** window shows the missing files,
+their sources and download sizes. The defaults download about 1.36 GiB.
+Allow 4 GiB of free space, plus space for user data and snapshots.
 
-1. If the Google system image needs downloading, select **Read terms** to
+1. **System WebView** is selected by default. Select **Chromium browser**
+   to add the browser to the app drawer as well. Both use the same 429 MiB
+   download. Clear both to keep the SDK's original WebView and skip this ZIP.
+2. If the Google system image needs downloading, select **Read terms** to
    review the [Android SDK License Agreement](https://developer.android.com/studio/terms).
-   Check the box only if you agree. A Waydroid-only download skips this step.
-2. Select **Download and start**. Rulidroid downloads the pinned archives
-   from Google and Waydroid's SourceForge project. The window shows progress
-   as Rulidroid verifies and extracts the images.
-3. Android opens automatically. Later launches verify and reuse the images
-   without showing setup. Apple silicon tries Hypervisor.framework automatically.
+   Check the box only if you agree.
+3. Select **Download and start**. Rulidroid verifies and extracts the files,
+   mounts the selected provider before Android scans system apps and installs
+   Chromium if selected. Android opens on the home screen. Later launches
+   reuse the verified files. Apple silicon tries Hypervisor.framework automatically.
 
 **Cancel** stops setup and removes partial files. Completed images remain
 in the cache. If setup fails, fix the problem or supply a [local ZIP](#use-existing-images-or-zips),
 then select **Try again** to recheck the files.
+
+### WebView and Chromium
+
+Run the following command to change the selection and start a connected
+desktop. Swipe up on Home to find Chromium. Guest networking stays off
+unless you request it with `--network` or run a network demo.
+
+```sh
+dotnet run --project src/Rulidroid -c Release -- --components --network
+```
+
+The selection is saved in `artifacts/android/api37/web-components.txt` in
+this checkout. Reuse the same components when resuming a snapshot. Changing
+the selection does not uninstall an existing browser from a persistent disk.
+The pinned [Chromium ARM64 snapshot](https://storage.googleapis.com/chromium-browser-snapshots/Android_Arm64/1778589/chrome-android.zip)
+is a development build. Use trusted test pages. Both APKs come from the
+Chromium project. The .NET launcher checks the ZIP and each selected APK
+against [pinned hashes](api34/chromium.sh).
+
+To run the network demos directly, use one of the following commands.
+Each requests its own components for this run without changing your preferences.
+
+```sh
+dotnet run --project src/Rulidroid -c Release -- --webview
+dotnet run --project src/Rulidroid -c Release -- --chromium
+```
 
 ### Prepare or check without booting
 
@@ -45,13 +73,17 @@ dotnet run --project src/Rulidroid -c Release -- --check
 ```
 
 * `--setup` uses the terminal to prepare missing or damaged cache entries and exits.
+  It uses the saved selection and defaults to System WebView on a fresh checkout.
+  Use `--setup --chromium` for both, `--setup --webview` for the provider only
+  or `--setup --no-webview` to skip both. These choices apply to later launches.
   For unattended setup, add `--accept-sdk-license` only if you agree to the
   SDK terms. This flag applies to the current invocation. Rulidroid does
   not change Android SDK license files. If only the vendor image is missing,
   `--setup` downloads it directly.
-* `--check` verifies the kernel, guest and images without downloading,
+* `--check` verifies the kernel, guest, images and saved components without downloading,
   extracting or modifying the image cache. The .NET SDK may still need to
-  restore NuGet packages when building from source.
+  restore NuGet packages when building from source. Use `--check --chromium`
+  to verify both APKs regardless of the saved choice.
 * The launcher verifies the size and SHA-256 of each archive and image.
   Downloads are temporary. Only complete images enter the cache. After an
   interruption, rerun the command. Completed images are reused.
@@ -77,8 +109,9 @@ setup. The launcher never overwrites these files.
 For offline setup, obtain the archives under their applicable terms and place
 `arm64-v8a-37.0_r06.zip` in `artifacts/android/api37/` and
 `lineage-20.0-20261022-MAINLINE-waydroid_arm64-vendor.zip` in
-`artifacts/android/waydroid/`. Start normally or run `--setup`. Each ZIP is used only when its
-image is missing from the local directories and the cache needs filling.
+`artifacts/android/waydroid/`. For either Chromium component, place the snapshot
+at `artifacts/android/chromium/1778589.zip` or `artifacts/android/chromium/chrome-android.zip`.
+Start normally or run `--setup`. Each ZIP is used only when the cache needs filling.
 Use a dedicated directory for a manually extracted vendor image since the
 guest can read its entire directory. Unset any old `RULIDOT_KERNEL` override.
 

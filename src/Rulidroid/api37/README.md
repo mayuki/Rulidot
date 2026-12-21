@@ -45,22 +45,18 @@ storage when testing a different build against an existing installation.
   `artifacts/android/api37/userdata/android17.img`. Never reuse an Android 14
   user disk or memory snapshot. Automated tests use disposable disks.
 * Append `--adb` to enable the authenticated, localhost-only [ADB bridge](../api34/README.md#android-debug-bridge).
-* The default desktop is offline. The included guest supports `--network`
-  and `--https` without rebuilding. The WebView and
-  browser builds use the same [Chromium ARM64 snapshot](../api34/README.md#chromium).
-  These optional builds fetch their dependencies. The .NET launcher uses
-  the resulting local guest for `--webview` and `--chromium`.
+* The default desktop is offline. The packaged guest supports `--network`,
+  `--https`, `--webview` and `--chromium` without rebuilding. The
+  [first-run chooser](../README.md#webview-and-chromium) installs the selected
+  Chromium components independently of the demo to launch.
 
 ```bash
-src/Rulidroid/build.sh --api37 --https
-src/Rulidroid/run.sh --api37 --live --https
-src/Rulidroid/build.sh --api37 --webview
-src/Rulidroid/run.sh --api37 --live --webview
-src/Rulidroid/build.sh --api37 --chromium
-src/Rulidroid/run.sh --api37 --live --chromium
+dotnet run --project src/Rulidroid -c Release -- --https
+dotnet run --project src/Rulidroid -c Release -- --webview
+dotnet run --project src/Rulidroid -c Release -- --chromium
 ```
 
-The Chromium build includes both SystemWebView and the standalone browser.
+Use `--setup --chromium` to prepare both SystemWebView and the standalone browser.
 Use `--network` with the packaged guest for a connected launcher.
 The guest uses the existing single IPv4 link and DNS proxy. Packet accounting,
 traffic filtering and network policy enforcement are incomplete.
@@ -138,8 +134,7 @@ Timings vary between runs. Neither benchmark measures physical scanout.
 ## Host composition and resume
 
 ```bash
-src/Rulidroid/build.sh --api37 --chromium
-src/Rulidroid/run.sh --api37 --live --chromium --gpu --snapshot
+dotnet run --project src/Rulidroid -c Release -- --chromium --gpu --snapshot
 ```
 
 * `--gpu` moves eligible opaque app and premultiplied UI layers to Avalonia.

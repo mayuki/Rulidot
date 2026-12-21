@@ -52,15 +52,37 @@ public sealed class AndroidSetupTests : AndroidImageFixture
     public Task FirstRunRequiresConsentBeforeAnyRequest() => Desk.RunAsync(async () =>
     {
         var handler = new Transport([]);
-        AndroidImage Missing(AndroidImageSource source) => new(source, Path.Combine(_root.FullName, source.Name), _root.FullName, null);
         bool launched = false;
-        var plan = new AndroidSetupPlan([Missing(Api37Images.System), Missing(Api37Images.Vendor)], () => { });
+        var request = AndroidLauncher.Parse([]);
+        var assets = AndroidAssets.Resolve(request, _root.FullName, _ => null, _root.FullName);
+        var plan = await request.PlanAsync(assets, TestContext.Current.CancellationToken);
         var window = new AndroidSetupWindow(NoRetry, () => launched = true, false, plan, http: new HttpClient(handler));
         window.Show();
         Capture(window, "first-run");
         var button = Button(window, "Download and start");
         Assert.False(button.IsEnabled);
-        Assert.False(Assert.Single(Visible<CheckBox>(window)).IsChecked);
+        var boxes = Visible<CheckBox>(window).ToArray();
+        Assert.Equal(3, boxes.Length);
+        var (provider, browser, license) = (boxes[0], boxes[1], boxes[2]);
+        Assert.True(provider.IsChecked);
+        Assert.False(browser.IsChecked);
+        Assert.False(license.IsChecked);
+        var download = Assert.Single(Visible<TextBlock>(window), t => t.Text?.StartsWith("Download ") == true && t.Text.Contains("MiB"));
+        string? initial = download.Text;
+        Click(window, browser);
+        Assert.True(provider.IsChecked);
+        Assert.True(browser.IsChecked);
+        Assert.Equal(initial, download.Text);
+        Capture(window, "both");
+        Click(window, provider);
+        Assert.False(provider.IsChecked);
+        Assert.False(browser.IsChecked);
+        Assert.NotEqual(initial, download.Text);
+        Click(window, browser);
+        Assert.True(provider.IsChecked);
+        Assert.True(browser.IsChecked);
+        Assert.False(license.IsChecked);
+        Assert.False(button.IsEnabled);
         Assert.Equal(new Uri(Api37Images.System.SdkTerms!), Assert.Single(Visible<HyperlinkButton>(window)).NavigateUri);
         Click(window, button);
         Click(window, Button(window, "Cancel"));
@@ -68,6 +90,7 @@ public sealed class AndroidSetupTests : AndroidImageFixture
         Assert.False(window.IsVisible);
         Assert.False(launched);
         Assert.Equal(0, handler.Requests);
+        Assert.Null(assets.ReadComponents());
         Assert.Empty(_root.GetFiles());
     });
 
@@ -99,6 +122,42 @@ public sealed class AndroidSetupTests : AndroidImageFixture
         }
         Assert.Equal(1, handler.Requests);
         Assert.Equal(Payload, File.ReadAllBytes(image.FilePath));
+        Assert.Equal(1, launches);
+        Assert.False(window.IsVisible);
+    });
+
+    [Fact]
+    public Task ComponentRetryRemembersTheChoiceAndWaitsForApproval() => Desk.RunAsync(async () =>
+    {
+        var zip = Archive();
+        var missing = Select(zip);
+        var handler = new Transport(zip) { Status = HttpStatusCode.ServiceUnavailable };
+        WebComponents? saved = null;
+        int launches = 0;
+        // WebView and the system images are already verified.
+        AndroidSetupPlan Choose(WebComponents selection) => new(
+            selection == WebComponents.Chromium ? [missing] : [], () => saved = selection, selection, Choose);
+        AndroidSetupPlan Resolve() => Choose(WebComponents.WebView);
+        var window = new AndroidSetupWindow(_ => Task.FromResult(Resolve()), () => launches++, false,
+            Resolve(), http: new HttpClient(handler));
+        window.Show();
+        Desk.Pump();
+        Assert.True(Button(window, "Start Android").IsEnabled);
+        Click(window, Visible<CheckBox>(window).Last());
+        Click(window, Button(window, "Download and start"));
+        await window.Operation;
+        Assert.Null(saved);
+        Assert.Equal(0, launches);
+        handler.Status = HttpStatusCode.OK;
+        Click(window, Button(window, "Try again"));
+        await window.Operation;
+        Desk.Pump();
+        Assert.Equal(1, handler.Requests);
+        Assert.All(Visible<CheckBox>(window), box => Assert.True(box.IsChecked));
+        Click(window, Button(window, "Download and start"));
+        await window.Operation;
+        Assert.Equal(2, handler.Requests);
+        Assert.Equal(WebComponents.Chromium, saved);
         Assert.Equal(1, launches);
         Assert.False(window.IsVisible);
     });

@@ -799,6 +799,17 @@ public class AndroidLiveTests
         }
         Assert.DoesNotContain(events, s => s.StartsWith("PackageManager Failed to migrate "));
         Assert.DoesNotContain(events, s => s.Contains("Process: com.android.devicelockcontroller,"));
+        if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_WEBVIEW_DIR") != null)
+        {
+            Assert.Contains("Mounted Chromium SystemWebView in guest tmpfs", boot);
+            Assert.Contains(boot, s => s.Contains("Current WebView package (name, version): (com.android.webview, 162.0.8228.0)"));
+        }
+        if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CHROMIUM_DIR") != null &&
+            Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CHROMIUM") != "1")
+        {
+            Assert.Contains("Chromium installed for user 0", boot);
+            Assert.DoesNotContain(boot, s => s.StartsWith("Chromium APK PID="));
+        }
         Assert.Contains("DeviceLock service registered in system_server", boot);
         Assert.Contains(AndroidTarget.Current.Api == "37"
             ? "DeviceLockControllerApplication onCreate"

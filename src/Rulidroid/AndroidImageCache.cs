@@ -63,7 +63,8 @@ internal sealed class AndroidImageCache(HttpClient http, Action<string> log, Act
     }
 
     public static AndroidImageSource[] Downloads(AndroidImage[] pending) =>
-        pending.Where(image => image.LocalZip == null).Select(image => image.Source).ToArray();
+        pending.Where(image => image.LocalZip == null).Select(image => image.Source)
+            .DistinctBy(source => source.ArchiveHash).ToArray();
 
     public static string? SdkTerms(AndroidImageSource[] downloads) =>
         downloads.Select(source => source.SdkTerms).FirstOrDefault(url => url != null);
@@ -83,13 +84,13 @@ internal sealed class AndroidImageCache(HttpClient http, Action<string> log, Act
     // resolve the files again since a download may now be a local image.
     public async Task InstallAsync(AndroidImage[] missing, CancellationToken token)
     {
-        foreach (var image in missing)
+        // SystemWebView and ChromePublic share a ZIP. Serialize the entire
+        // archive, including concurrent requests for different subsets.
+        foreach (var group in missing.GroupBy(image => (image.Cache, image.LocalZip, image.Source.ArchiveHash)))
         {
             token.ThrowIfCancellationRequested();
-            if (image.Cache == null) throw new InvalidOperationException("Cannot replace a user image.");
-            report?.Invoke(new(image.Source, ImageStep.Waiting));
-            await InstallOneAsync(image, token);
-            report?.Invoke(new(image.Source, ImageStep.Ready));
+            if (group.Key.Cache == null) throw new InvalidOperationException("Cannot replace a user image.");
+            await InstallArchiveAsync(group.ToArray(), group.Key.Cache, token);
         }
     }
 
@@ -101,14 +102,18 @@ internal sealed class AndroidImageCache(HttpClient http, Action<string> log, Act
             Convert.ToHexStringLower(await SHA256.HashDataAsync(file, token)) == image.Source.Hash;
     }
 
-    private async Task InstallOneAsync(AndroidImage image, CancellationToken token)
+    private async Task InstallArchiveAsync(AndroidImage[] images, string cache, CancellationToken token)
     {
-        var source = image.Source;
-        Directory.CreateDirectory(image.Cache!);
-        var prefix = Path.Combine(image.Cache!, source.Hash);
+        Directory.CreateDirectory(cache);
+        var prefix = Path.Combine(cache, images[0].Source.ArchiveHash);
+        foreach (var image in images) report?.Invoke(new(image.Source, ImageStep.Waiting));
         await using var lease = await LockAsync(prefix + ".lock", token);
         // Another process may have finished while we waited for consent or the lock.
-        if (await ValidAsync(image, token)) return;
+        var pending = await FindMissingAsync(images, false, token);
+        foreach (var ready in images.Except(pending)) report?.Invoke(new(ready.Source, ImageStep.Ready));
+        if (pending.Length == 0) return;
+        var source = pending[0].Source;
+        var localZip = pending[0].LocalZip;
         var archive = prefix + ".zip.part";
         var extracted = prefix + ".img.part";
         try
@@ -116,7 +121,7 @@ internal sealed class AndroidImageCache(HttpClient http, Action<string> log, Act
             // Recover interrupted writes under the per-image lock.
             File.Delete(archive);
             File.Delete(extracted);
-            if (image.LocalZip == null)
+            if (localZip == null)
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(TimeSpan.FromMinutes(30));
@@ -128,27 +133,33 @@ internal sealed class AndroidImageCache(HttpClient http, Action<string> log, Act
                 await using var body = await response.Content.ReadAsStreamAsync(timeout.Token);
                 await CopyVerifiedAsync(body, archive, source, ImageStep.Downloading, timeout.Token);
             }
-            await using var file = File.OpenRead(image.LocalZip ?? archive);
-            if (image.LocalZip != null)
+            await using var file = File.OpenRead(localZip ?? archive);
+            if (localZip != null)
             {
                 report?.Invoke(new(source, ImageStep.Verifying));
-                log($"Using local archive {image.LocalZip}");
+                log($"Using local archive {localZip}");
                 if (file.Length != source.ArchiveSize || Convert.ToHexStringLower(await SHA256.HashDataAsync(file, token)) != source.ArchiveHash)
-                    throw new InvalidDataException($"Unexpected size or SHA-256 for {image.LocalZip}.");
+                    throw new InvalidDataException($"Unexpected size or SHA-256 for {localZip}.");
                 file.Position = 0;
             }
 
             using var zip = new ZipArchive(file, ZipArchiveMode.Read);
-            var entry = zip.GetEntry(source.Entry);
-            if (entry == null || entry.Length != source.Size)
-                throw new InvalidDataException($"Missing or invalid {source.Entry} in {source.ArchiveName}.");
-            await using (var contents = entry.Open())
-                await CopyVerifiedAsync(contents, extracted, source, ImageStep.Extracting, token);
+            foreach (var image in pending)
+            {
+                token.ThrowIfCancellationRequested();
+                var item = image.Source;
+                var entry = zip.GetEntry(item.Entry);
+                if (entry == null || entry.Length != item.Size)
+                    throw new InvalidDataException($"Missing or invalid {item.Entry} in {item.ArchiveName}.");
+                await using (var contents = entry.Open())
+                    await CopyVerifiedAsync(contents, extracted, item, ImageStep.Extracting, token);
 
-            token.ThrowIfCancellationRequested();
-            Directory.CreateDirectory(Path.GetDirectoryName(image.FilePath)!);
-            File.Move(extracted, image.FilePath, overwrite: true);
-            log($"Verified {image.FilePath}");
+                token.ThrowIfCancellationRequested();
+                Directory.CreateDirectory(Path.GetDirectoryName(image.FilePath)!);
+                File.Move(extracted, image.FilePath, overwrite: true);
+                log($"Verified {image.FilePath}");
+                report?.Invoke(new(item, ImageStep.Ready));
+            }
         }
         catch (HttpRequestException ex)
         {
