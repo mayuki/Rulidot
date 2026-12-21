@@ -18,7 +18,7 @@ public sealed record Workload
     public string Tier { get; init; } = "standard";
     /// <summary>container (a container of an image), base (the base system or a distro image of the CLI) or host.</summary>
     public string Kind { get; init; } = "container";
-    /// <summary>For host: what runs it (inproc, start-containers, count, count-parts, alloc, cpu-bench, http, redis-net).</summary>
+    /// <summary>For host: what runs it (inproc, start-containers, count, count-parts, alloc, cpu-bench, http, network, redis-net).</summary>
     public string? Handler { get; init; }
     /// <summary>The image, by its name in inputs.json.</summary>
     public string? Image { get; init; }
@@ -42,7 +42,7 @@ public sealed record Workload
     public int[]? CpusSweep { get; init; }
     /// <summary>The name of a value that is the host's wall time of the whole command.</summary>
     public string? HostTime { get; init; }
-    /// <summary>Inputs to prepare first: tools, guest-apps, vp9, chromium, speedometer.</summary>
+    /// <summary>Inputs to prepare first: tools, net-client, guest-apps, vp9, chromium, speedometer.</summary>
     public string[] Requires { get; init; } = [];
     /// <summary>The implementations that can run it; null: every one whose driver can.</summary>
     public string[]? Implementations { get; init; }

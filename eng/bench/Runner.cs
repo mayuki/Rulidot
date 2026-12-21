@@ -10,6 +10,9 @@ public sealed class Runner(Context context, IReadOnlyList<Subject> subjects, IRe
 
     public async Task RunAsync(CancellationToken cancel)
     {
+        var network = subjects.Where(s => workloads.Any(w => w.Handler == "network" && CannotRun(s, w) is null));
+        foreach (var s in network.DistinctBy(s => (s.Checkout, s.Spec.Executable == "aot")))
+            await NetworkBench.BuildAsync(context, s, cancel);
         if (!context.Options.NoPull) await PullAsync(cancel);
         if (!context.Options.NoWarmup) await WarmUpAsync(cancel);
         var clock = Stopwatch.StartNew();
@@ -45,7 +48,7 @@ public sealed class Runner(Context context, IReadOnlyList<Subject> subjects, IRe
         if (w.Engines is { } engines && !engines.Contains(s.Spec.Engine == "default" ? "jit" : s.Spec.Engine)) return $"{w.Id} is for the {string.Join(", ", engines)} engine";
         if (w.Kind == "base" && s.Driver.Base(s, new BaseRun { Command = "true" }) is null) return "no command for the base system";
         if (w.Kind == "host" && w.Handler is "inproc" && s.Driver.InProcessStartup(s, context) is null) return "no in-process start-up program for it";
-        if (w.Kind == "host" && w.Handler is "count-parts" or "start-containers" or "cpu-bench" && s.Checkout is null) return "needs a checkout";
+        if (w.Kind == "host" && w.Handler is "count-parts" or "start-containers" or "cpu-bench" or "network" && s.Checkout is null) return "needs a checkout";
         foreach (var mount in w.Mounts.Values)
             if (mount.StartsWith("env:", StringComparison.Ordinal) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable(mount[4..])))
                 return $"{mount[4..]} is not set";
@@ -69,10 +72,12 @@ public sealed class Runner(Context context, IReadOnlyList<Subject> subjects, IRe
             }
     }
 
+    internal static bool NeedsContainer(Workload w) => w.Kind == "container" || (w.Kind == "host" && w.Handler != "network");
+
     static IEnumerable<string> ImagesOf(Workload w)
     {
         if (w.Image is { } i) yield return i;
-        if (w.Kind == "container" || w.Kind == "host") yield return "alpine";
+        if (NeedsContainer(w)) yield return "alpine";
         if (w.Options.TryGetValue("images", out var more))
             foreach (var e in more.EnumerateArray()) yield return e.GetString()!;
     }
@@ -89,7 +94,7 @@ public sealed class Runner(Context context, IReadOnlyList<Subject> subjects, IRe
     /// template is not measured.</summary>
     async Task WarmUpAsync(CancellationToken cancel)
     {
-        bool containers = workloads.Any(w => w.Kind is "container" or "host");
+        bool containers = workloads.Any(NeedsContainer);
         bool bases = workloads.Any(w => w.Kind == "base" || w.Handler is "count" or "alloc");
         bool inproc = workloads.Any(w => w.Handler == "inproc");
         foreach (var s in subjects)
@@ -109,6 +114,11 @@ public sealed class Runner(Context context, IReadOnlyList<Subject> subjects, IRe
             {
                 context.Log($"{s.Id}: warm-up, the in-process start-up");
                 await WarmAsync(s, program with { Env = Merge(program.Env, Builds.DotnetEnv) }, cancel);
+            }
+            foreach (var w in workloads.Where(w => w.Handler == "network" && CannotRun(s, w) is null))
+            {
+                context.Log($"{s.Id}: warm-up, {w.Id}");
+                await WarmAsync(s, NetworkBench.Command(context, s, w), cancel);
             }
         }
     }

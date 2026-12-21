@@ -45,7 +45,4 @@ __attribute__((used)) static void run(long *sp)
 	call(93, transfer((char **)(sp + 1)), 0, 0);
 }
 
-__attribute__((naked)) void _start(void)
-{
-	asm volatile("mov x0, sp\n b run");
-}
+__asm__(".globl _start\n_start:\n mov x0, sp\n b run\n");

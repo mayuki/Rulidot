@@ -15,7 +15,7 @@ public sealed class Subject
     /// <summary>The CLI that boots a machine (rulidot; cs-linux's CLI).</summary>
     public string? Cli { get; init; }
     /// <summary>The CLI that runs containers (rulic; golinux; cslinux).</summary>
-    public required string ContainerCli { get; init; }
+    public string? ContainerCli { get; init; }
     /// <summary>Where its commands run (Rulidot: its checkout, so that it finds its own kernel).</summary>
     public required string WorkingDirectory { get; init; }
     /// <summary>Its container store (RULIDOT_CONTAINERS_DIR).</summary>
@@ -91,9 +91,9 @@ public interface IDriver
 
 public static class Drivers
 {
-    public static IDriver For(string implementation) => implementation switch
+    public static IDriver For(string implementation, bool needCli) => implementation switch
     {
-        "rulidot" => new RulidotDriver(),
+        "rulidot" => new RulidotDriver(needCli),
         "go-linux" => new GoLinuxDriver(),
         "cs-linux" => new CsLinuxDriver(),
         _ => throw new BenchException($"unknown implementation {implementation} (rulidot, go-linux or cs-linux)"),
@@ -138,7 +138,7 @@ sealed class StoppedBySignal(Task<ProcessResult> running, Func<int?> pid, TimeSp
 }
 
 /// <summary>Rulidot: builds of a checkout (or released executables), rulidot and rulic.</summary>
-public sealed class RulidotDriver : IDriver
+public sealed class RulidotDriver(bool needCli = true) : IDriver
 {
     public string Implementation => "rulidot";
 
@@ -146,7 +146,8 @@ public sealed class RulidotDriver : IDriver
     {
         var repo = context.Repo;
         string? checkout, commit;
-        string cli, rulic, workdir, description;
+        string? cli = null, rulic = null;
+        string workdir, description;
         if (spec.Build.StartsWith("exe:", StringComparison.Ordinal))
         {
             string dir = Path.GetFullPath(spec.Build[4..]);
@@ -162,17 +163,21 @@ public sealed class RulidotDriver : IDriver
         else
         {
             (checkout, commit) = await Builds.CheckoutAsync(context, spec.Build, cancel);
-            (cli, rulic) = await Builds.BuildAsync(context, checkout, spec.Executable, cancel);
             workdir = checkout;
-            description = spec.Executable switch
+            if (needCli || spec.Engine.StartsWith("hypervisor", StringComparison.Ordinal))
             {
-                "single-file" => "single file (-p:RulidotSingleFile=true)",
-                "aot" => "Native AOT (-p:RulidotAot=true)",
-                _ => "Release build, the app's own executable",
-            } + (spec.Precompile && spec.Executable != "aot" ? ", --precompile" : "");
+                (cli, rulic) = await Builds.BuildAsync(context, checkout, spec.Executable, cancel);
+                description = spec.Executable switch
+                {
+                    "single-file" => "single file (-p:RulidotSingleFile=true)",
+                    "aot" => "Native AOT (-p:RulidotAot=true)",
+                    _ => "Release build, the app's own executable",
+                } + (spec.Precompile && spec.Executable != "aot" ? ", --precompile" : "");
+            }
+            else description = spec.Executable == "aot" ? "NetworkBench, Native AOT" : "NetworkBench, CoreCLR";
         }
         if (spec.Executable == "aot" && spec.Engine is "il") throw new BenchException($"{spec.Id}: a Native AOT build cannot run the il engine");
-        if (spec.Engine.StartsWith("hypervisor", StringComparison.Ordinal)) CheckHypervisor(spec, context.Host, cli, rulic);
+        if (spec.Engine.StartsWith("hypervisor", StringComparison.Ordinal)) CheckHypervisor(spec, context.Host, cli!, rulic!);
         string store = Path.Combine(repo.Stores, Slug(spec.Id + "-" + (commit ?? spec.Build)));
         Directory.CreateDirectory(store);
         return new Subject
@@ -243,7 +248,8 @@ public sealed class RulidotDriver : IDriver
 
     public string? CannotRun(Subject s, Workload w) => null;
 
-    ProcessSpec Spec(Subject s, string exe, List<string> args) => new(exe, args) { WorkingDirectory = s.WorkingDirectory, Env = s.Environment() };
+    ProcessSpec Spec(Subject s, string? exe, List<string> args) => new(exe ?? throw new BenchException($"{s.Id}: CLI was not built"), args)
+        { WorkingDirectory = s.WorkingDirectory, Env = s.Environment() };
 
     public ProcessSpec Pull(Subject s, string image) => Spec(s, s.ContainerCli, ["pull", image]);
 
@@ -450,7 +456,7 @@ static class Others
         };
     }
 
-    public static ProcessSpec Spec(Subject s, List<string> args) => new(s.ContainerCli, args) { WorkingDirectory = s.WorkingDirectory, Env = s.Environment() };
+    public static ProcessSpec Spec(Subject s, List<string> args) => new(s.ContainerCli!, args) { WorkingDirectory = s.WorkingDirectory, Env = s.Environment() };
 
     /// <summary>run with the memory in MiB (-m 1024), as docs/perf ran go-linux and cs-linux.</summary>
     public static List<string> RunArgs(ContainerRun run, IEnumerable<string> extra)
