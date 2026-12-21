@@ -2,10 +2,34 @@ select_apex_modules() {
     modules="runtime art i18n tzdata sdkext os.statsd conscrypt tethering"
     if [ -n "$probe" ]; then modules="$modules adbd"; fi
     if [ "$probe" = --system-server ]; then
+        if [ "$trace" = --live ] && [ "${android_software_codecs:-}" = 1 ]; then
+            modules="$modules media.swcodec"
+            swcodec=/apex/com.android.media.swcodec
+            codec_buffers=/run/android/codec/codec-buffers.so
+        fi
         modules="$modules adservices appsearch bt configinfrastructure devicelock healthfitness"
         modules="$modules ipsec media mediaprovider ondevicepersonalization permission scheduling uwb wifi"
         modules="$modules virt rkpd extservices cellbroadcast resolv neuralnetworks crashrecovery nfcservices npumanager profiling telephonycore uprobestats webapp"
     fi
+}
+
+# Use the APEX's own isolated namespaces. In particular its libstagefright
+# and the platform copy must not resolve one another's private dependencies.
+configure_swcodec_linker() {
+    sed -n '/^\[swcodec\]/,$p' "$swcodec/etc/ld.config.txt"
+    echo "namespace.default.permitted.paths += /run/android/codec"
+    echo "namespace.platform.search.paths += $LD_LIBRARY_PATH:/apex/com.android.media/lib64"
+    echo "namespace.sphal.search.paths += /vendor/lib64/hw"
+}
+
+start_swcodec() {
+    mkdir /run/android/codec
+    cp "$bundle/codec-buffers.so" "$codec_buffers"
+    # The guest's Codec2 clients and service both export shared buffers.
+    chmod 444 /dev/udmabuf
+    # Match the image's media service identity and keep its seccomp policy.
+    start /system/xbin/su mediacodec,camera,drmrpc,mediadrm /system/bin/env \
+        -u LD_LIBRARY_PATH LD_PRELOAD="$codec_buffers" "$swcodec/bin/mediaswcodec"
 }
 
 # The SDK ships these HALs as vendor APEX packages. They must be visible
@@ -100,7 +124,7 @@ prepare_platform_zygotes() {
     if [ "$trace" = --live ]; then start_native_zygote; fi
     cp "$bundle/kernel-config.so" "$bundle/config.gz" /run/android/
     chmod 444 /run/android/config.gz
-    export LD_PRELOAD=/run/android/kernel-config.so
+    export LD_PRELOAD="/run/android/kernel-config.so${codec_buffers:+:$codec_buffers}"
     # The browser may also be launched from a persistent home screen.
     if [ "${RULIDOT_VIRGL:-}" = 1 ]; then
         cp "$bundle/browser-angle.so" /run/android/

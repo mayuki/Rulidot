@@ -139,6 +139,8 @@ dotnet run --project src/Rulidroid -c Release -- --help
   Use `/sdcard/Download` to exchange files with the Android file picker.
 * `--gpu` enables host layer composition. See the [Android 17 guide](api37/README.md)
   for `--gpu-canvas`, optional `--virgl`, Chromium, WebView and test commands.
+* Apps can read [media metadata and decode audio and video](api37/README.md#media-apis)
+  with the SDK's software codecs. No extra setup or browser download is required.
 
 ## Changing the Android target
 

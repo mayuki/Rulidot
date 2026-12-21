@@ -109,12 +109,10 @@ start_apps_support() {
     done
     echo "$previous" >"$queue"
     # Let the bounded app test inspect the live APKs at phase 600.
-    # Starting GNSS lets LocationManager proceed to the home intent.
     if [ -n "$trace" ]; then
         skip_image_setup
         start /data/zygote --lmkd
         export lmkd=$!
-        start_boot_hals
     fi
     chown 1017:1017 /data/misc/keystore
     start_keymint_hal

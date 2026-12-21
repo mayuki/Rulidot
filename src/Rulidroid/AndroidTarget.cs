@@ -2,7 +2,8 @@ namespace Rulidroid;
 
 // Each host embeds the same target metadata as its staged guest.
 // Never construct a guest command from a CLI path.
-internal sealed record AndroidTarget(string Api, string Release, bool VirtioGpu = false, bool EmulatedStorage = false)
+internal sealed record AndroidTarget(string Api, string Release, bool VirtioGpu = false,
+    bool EmulatedStorage = false, bool SoftwareCodecs = false)
 {
     public static AndroidTarget Current { get; } = Load();
 
@@ -26,6 +27,7 @@ internal sealed record AndroidTarget(string Api, string Release, bool VirtioGpu 
             .Select(line => line.Split('=', 2)).ToDictionary(pair => pair[0], pair => pair[1]);
         return new(values["android_api"], values["android_release"],
             values.GetValueOrDefault("android_virtio_gpu") == "1",
-            values.GetValueOrDefault("android_emulated_storage") == "1");
+            values.GetValueOrDefault("android_emulated_storage") == "1",
+            values.GetValueOrDefault("android_software_codecs") == "1");
     }
 }

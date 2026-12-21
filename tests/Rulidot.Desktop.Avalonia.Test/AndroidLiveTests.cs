@@ -353,6 +353,15 @@ public class AndroidLiveTests
                         string marker = Guid.NewGuid().ToString("N");
                         await Device("shell", "log", "-t", "RulidotAdbTest", marker);
                         Assert.Contains(marker, await Device("logcat", "-d", "-s", "RulidotAdbTest"));
+                        if (target.SoftwareCodecs)
+                        {
+                            Assert.Contains("/system/apex/com.android.media.swcodec.apex=com.android.media.swcodec", apex);
+                            if (!restoring)
+                                Assert.Contains("Success", await Device("install", "-r", Path.Combine(demo, target.Bundle, "media.apk")));
+                            var result = await Device("shell", "am", "instrument", "-w", "org.rulidot.media/.MediaTest");
+                            Assert.True(result.Contains("media=WAV G711 VP8 MediaPlayer") && result.Contains("INSTRUMENTATION_CODE: -1"), result);
+                            Console.WriteLine($"Media verified WAV, MediaPlayer, G.711 and VP8 at {clock.Elapsed.TotalSeconds:F3}s");
+                        }
                         if (target.EmulatedStorage)
                         {
                             Assert.Contains("emulated;0 mounted", await Device("shell", "sm", "list-volumes"));

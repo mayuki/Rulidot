@@ -14,7 +14,8 @@ Use trusted apps and test data. SELinux is permissive.
 
 Only guest developers need Bash, JDK 17 or 21, Zig 0.13.0, zip, gzip and Android
 SDK tools. Set `JAVA_HOME` and `ANDROID_HOME` and put the tools on PATH.
-The demos compile against the public API 23 jar and target API 34.
+The demos compile against the public API 23 jar. The storage and media
+instrumentation APKs target API 37.
 
 ```bash
 export BUILD_TOOLS=35.0.1
@@ -160,6 +161,22 @@ data. Closing the window discards that disk. Use `--persist` or `--snapshot`
 to keep downloads and app files. Old ADB transfers on a persistent disk remain
 at `/data/local/adb-storage`. Copy files you want to share to `/sdcard/Download`.
 
+## Media APIs
+
+The Android 17 desktop starts `media.extractor`, `media.player` and the SDK's
+software Codec2 service even with `--no-webview`. Apps can use
+`MediaExtractor`, `MediaMetadataRetriever`, `MediaCodec` and `MediaPlayer` offline. The codecs
+run on the guest CPU. Host speaker output and hardware decoding are outside
+this path.
+
+The [platform script](../framework/api37/platform.sh) mounts the image's
+`com.android.media.swcodec` APEX and uses its linker configuration. The
+Goldfish store stays hidden because it requires the Android Emulator transport.
+The bundled kernel has no system DMA heap. The [buffer adapter](../framework/api37/codec-buffers.cpp)
+exports fixed-size memfd storage through the guest's `/dev/udmabuf` for
+ordinary Codec2 linear buffers. It depends on the pinned arm64 allocator ABI
+and the kernel's 4 KiB pages. Review both when updating the image or kernel.
+
 ## Host composition and resume
 
 ```bash
@@ -252,6 +269,12 @@ without storage permissions on a disposable guest. It checks the mounted
 volume, app files, cache and a published MediaStore download. ADB reads the
 same download. With `--persist` or `--snapshot`, a second run verifies the
 original contents after a cold boot or resume.
+
+The same test runs a [media test APK](../apps/media/MediaTest.java). It reads
+the first PCM sample and duration from a WAV file, waits for
+`MediaPlayer` to complete playback, verifies every decoded G.711 μ-law
+sample and checks the dimensions and color of a decoded VP8 frame.
+It repeats these checks on the installed APK after a cold boot or resume.
 
 The Chromium test checks that Android starts a native isolated renderer service.
 It opens IANA over HTTPS, edits the address bar with the IME and clipboard,

@@ -23,10 +23,11 @@ start_offline() {
     # service each Binder lookup blocks for five seconds, even offline.
     start env LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$media_libs" /system/bin/mediametrics
     start env LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$media_libs" /system/bin/audioserver
-    if [ -n "$webview" ]; then
-        # Resolve media capability queries before starting the browser.
+    if [ -n "${swcodec:-}" ]; then start_swcodec; fi
+    if [ -n "$webview${swcodec:-}" ]; then
+        # Apps also use these Binder services without a WebView provider.
         start_drm_hal
-        start env LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$media_libs" /system/bin/mediaserver
+        start env LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$media_libs" LD_PRELOAD="${codec_buffers:-}" /system/bin/mediaserver
         start env LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$media_libs" /system/bin/mediaextractor
     fi
     net_classpath="$CLASSPATH:$SYSTEMSERVERCLASSPATH:/apex/com.android.tethering/javalib/service-connectivity.jar"

@@ -142,6 +142,11 @@ internal sealed record AndroidAssets(string Root, AndroidImage SystemDisk, Andro
             if (request.Adb) Required("adb-init");
             if (request.Network) { Required("ethernet.dex"); Required("dnsproxy"); Required("ipv4.so"); }
             bool adbTest = request.Test && request.Adb && request.App == null;
+            if (AndroidTarget.Current.SoftwareCodecs)
+            {
+                Required("codec-buffers.so");
+                if (adbTest) Required("media.apk");
+            }
             if (request.App is "--counter" or "--drop-apk" || adbTest) Required("counter.apk");
             if (adbTest && AndroidTarget.Current.EmulatedStorage) Required("storage.apk");
             if (request.App is "--gles" or "--https" or "--webview") Required(request.App[2..] + ".apk");

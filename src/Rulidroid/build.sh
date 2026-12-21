@@ -119,6 +119,7 @@ if [[ $target == api37 ]]; then
     bash apps/build.sh counter --api37
     bash apps/build.sh gles --api37
     bash apps/build.sh storage --api37
+    bash apps/build.sh media --api37
     if [[ -n $network ]]; then
         bash api34/build-ethernet.sh --api37
         bash apps/build.sh https --api37
@@ -129,6 +130,11 @@ if [[ $target == api37 ]]; then
         fi
     fi
     build_library framework/api37/kernel-config
+    # Use libc++ v1 headers for the SDK's std::string ABI. Link to bionic at runtime.
+    zig c++ -target aarch64-linux-musl -O2 -fPIC -fno-stack-protector -fno-exceptions -fno-rtti \
+        -c framework/api37/codec-buffers.cpp -o "$out/codec-buffers.o"
+    zig cc -target aarch64-linux-musl -nostdlib -shared -s -Wl,--hash-style=both \
+        "$out/codec-buffers.o" -o "$bundle/codec-buffers.so"
     build_library framework/api37/browser-angle
     # The loader resolves the real stable-C mapper on the vendor partition.
     # Link against its SONAME without copying an SDK library to the host.
@@ -177,9 +183,9 @@ if [[ $target == api37 && $network == --prebuilt ]]; then
     dest=api37/prebuilt
     mkdir -p "$dest"
     files=(adb-init apex.dex binder-context bootlog browser-angle.so canvas.so
-           chromium-memfd.so config.gz counter.apk dnsproxy ethernet.dex gles.apk
+           chromium-memfd.so codec-buffers.so config.gz counter.apk dnsproxy ethernet.dex gles.apk
            gralloc.so https.apk installd-storage.so ipv4.so kernel-config.so
-           keyboard.apk layers.so offline.so properties storage.apk webview.apk zygote)
+           keyboard.apk layers.so media.apk offline.so properties storage.apk webview.apk zygote)
     cp "$out/demo/classes.dex" "$dest/"
     for file in "${files[@]}"; do cp "$bundle/$file" "$dest/"; done
     (cd "$dest" && sha256sum classes.dex "${files[@]}" > SHA256SUMS)

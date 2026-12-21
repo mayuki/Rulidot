@@ -153,6 +153,8 @@ else
         if [ -n "$network" ]; then start_dns_proxy; fi
         if [ -n "$apps" ]; then start_apps_support; fi
         if [ -n "$offline" ]; then start_offline; fi
+        # Start the lazy GNSS service close to LocationManager's first lookup.
+        if [ -n "$trace" ]; then start_boot_hals; fi
         export framework offline apps trace settings
     fi
     if [ "$probe" = --system-server ] && [ -n "${platform_script:-}" ]; then prepare_platform_zygotes; fi

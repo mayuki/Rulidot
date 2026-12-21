@@ -58,7 +58,10 @@ configure_linker() {
         ns=com_android_$(echo "$module" | tr . _)
         namespaces="${namespaces:+$namespaces,}$ns"
     done
-    cat >/linkerconfig/ld.config.txt <<CONF
+    # Specific APEX binaries must be matched before the general /apex rule.
+    : >/linkerconfig/ld.config.txt
+    if [ -n "${swcodec:-}" ]; then echo "dir.swcodec = $swcodec/bin" >>/linkerconfig/ld.config.txt; fi
+    cat >>/linkerconfig/ld.config.txt <<CONF
 dir.sample = /system/bin
 dir.sample = /apex
 dir.sample = /vendor/bin
@@ -78,6 +81,7 @@ namespace.$ns.links = default
 namespace.$ns.link.default.allow_all_shared_libs = true
 CONF
     done
+    if [ -n "${swcodec:-}" ]; then configure_swcodec_linker >>/linkerconfig/ld.config.txt; fi
 }
 
 # Only the system server tests run a property service. Desktop and standalone

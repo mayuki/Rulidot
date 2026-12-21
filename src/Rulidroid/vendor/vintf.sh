@@ -25,11 +25,12 @@ configure_gralloc_manifest() {
 
 configure_codec_manifests() {
     # MediaCodecList waits indefinitely for every declared Codec2 store.
-    # There is no Goldfish transport, and this guest does not mount the
-    # media.swcodec APEX. Leave Chromium's built-in decoders available.
+    # There is no Goldfish transport. Keep the software store declaration
+    # only for guests that mount and start the media.swcodec APEX.
     echo '<manifest version="1.0" type="device"/>' > /run/android/no-goldfish-codecs.xml
     mount --bind /run/android/no-goldfish-codecs.xml \
         "/vendor/etc/vintf/manifest/${codec_manifest:-android.hardware.media.c2@1.0-service-goldfish.xml}"
+    if [ -n "${swcodec:-}" ]; then return; fi
     echo '<manifest version="1.0" type="framework"/>' > /run/android/no-software-codecs.xml
     mount --bind /run/android/no-software-codecs.xml \
         /system/etc/vintf/manifest/manifest_media_c2_software.xml
