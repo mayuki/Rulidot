@@ -12,6 +12,21 @@ public class DeviceTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task TheInMemoryDataDiskIsFreshForEachMachine()
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            await using var machine = BootedMachine.CreateOrSkip(o => o with { InMemoryDataDisk = true });
+            await machine.StartAsync(Token);
+            var result = await machine.ExecuteAsync("sh",
+                ["-c", "grep -q ' /data ext4 rw,' /proc/mounts && test ! -e /data/note && echo test > /data/note && sync && cat /data/note"],
+                cancellationToken: Token);
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal("test\n", result.StandardOutput);
+        }
+    }
+
+    [Fact]
     public async Task TheDataDiskPersistsAcrossBoots()
     {
         string dir = Directory.CreateTempSubdirectory("rulidot-test-").FullName;

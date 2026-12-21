@@ -64,6 +64,11 @@ public sealed record LinuxMachineOptions
     /// is created from the kernel's bundled template.
     /// </summary>
     public string? DataDiskPath { get; init; }
+    /// <summary>
+    /// Attach a fresh kwdata disk from the bundled template in memory. Written blocks live only for
+    /// this machine's lifetime. Mutually exclusive with <see cref="DataDiskPath"/> and snapshot restore.
+    /// </summary>
+    public bool InMemoryDataDisk { get; init; }
     /// <summary>Offer the vsock device, which <see cref="LinuxMachine.ExecuteAsync"/> and <see cref="LinuxMachine.SpawnAsync"/> need.</summary>
     public bool EnableVsock { get; init; } = true;
     /// <summary>
@@ -250,6 +255,8 @@ public sealed class LinuxMachine : IAsyncDisposable
     {
         _options = options;
         KernelPath = kernelPath;
+        if (options.InMemoryDataDisk && (options.DataDiskPath != null || options.Restore != null))
+            throw new ArgumentException("An in-memory data disk cannot use a file or restore a snapshot.", nameof(options));
         if (options.Commands.Count > 0 && !options.EnableVsock)
             throw new HostCommandException("ENODEV", "host commands need the vsock device (LinuxMachineOptions.EnableVsock)");
         if (options.Commands.GroupBy(c => c.Name, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1) is { } twice)
@@ -273,6 +280,14 @@ public sealed class LinuxMachine : IAsyncDisposable
                 disks.Add(image);
             }
             disks.AddRange(options.Disks);
+            if (options.InMemoryDataDisk)
+            {
+                var template = KernelHost.GetBundledDataDiskTemplate(module)
+                    ?? throw new InvalidOperationException("The kernel has no data disk template.");
+                var disk = KwsparseImage.Parse(template).ToMemoryDevice();
+                _ownedDisks.Add(disk);
+                disks.Add(disk);
+            }
             if (options.DataDiskPath is { } data)
             {
                 if (!File.Exists(data) && options.Restore is not null)
