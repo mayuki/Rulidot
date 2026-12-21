@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 using System.Reflection;
 using Rulidot.GuestCpu;
-using Rulidot.Kernel.Modules;
+using Rulidot.Kernel.Modules.Input;
+using Rulidot.Kernel.Modules.Net;
 using Rulidot.Runtime.Wasm;
 
 /// <summary>
@@ -12,6 +13,7 @@ internal sealed record KernelModule(string Name, Type Provider)
 {
     public static readonly KernelModule Cpu = new(KernelCpu.ImportModule, typeof(KernelCpu));
     public static readonly KernelModule Input = new(InputProvider.ImportModule, typeof(InputProvider));
+    public static readonly KernelModule Net = new(NetProvider.ImportModule, typeof(NetProvider));
 
     public IReadOnlyDictionary<string, FuncType> Signatures { get; } =
         Provider.GetMethod("Open", BindingFlags.Public | BindingFlags.Static, Type.EmptyTypes)!.ReturnType
@@ -48,6 +50,8 @@ internal sealed record KernelModule(string Name, Type Provider)
             Export("rulidot_input_read", new([], [i64]));
             Export("rulidot_input_report", new([i32, i32, i32, i32], []));
         }
+        if (Name == NetProvider.ImportModule)
+            NetProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
         Check("words", new([], [ValType.I64]));
         Check("option", new([], [ValType.I32]));
         Check("text", new([ValType.I32, ValType.I32], [ValType.I32]));

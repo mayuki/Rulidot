@@ -2845,7 +2845,7 @@ C. Whether that costs anything was the first thing to measure, on the workloads 
 
 **What that says of each.**
 
-- *The network's checksums* are not computed: kwnet tells Linux that its device computes them
+- *The network's checksums* are not computed: rulidot-net tells Linux that its device computes them
   (`NETIF_F_HW_CSUM`, with segmentation, and received packets come marked as checked), and the host's network is
   C# that has no wire to protect. What is left is the IPv4 header's (`ip_fast_csum`, 0.37%).
 - *Ciphers.* The kernel is configured with next to none (no IPsec, no WireGuard, no dm-crypt, no fscrypt, no kTLS);

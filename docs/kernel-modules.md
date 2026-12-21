@@ -1,7 +1,7 @@
 # Built-in C# kernel modules
 
-The standard Rulidot kernel includes two C# modules, the AArch64 CPU engine and the Linux input
-driver. The CPU keeps its dedicated call path. A library can use the public module API to
+The standard Rulidot kernel includes the AArch64 CPU engine and Linux input and Ethernet
+drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
 replace the input driver, run Linux initialization callbacks or register read-only procfs files.
 Modules share per-CPU setup, memory attachment and shutdown. The guest needs no .NET installation.
 
@@ -19,7 +19,7 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 Expect `2`, `aarch64` and the Linux build number. Use `--cpus 1` for the uniprocessor kernel.
 Add `--cpu-engine interpreter` before `--exec` to disable translation of guest instructions into
-host code. The shipped assemblies already contain both modules. Setting
+host code. The shipped assemblies already contain all three modules. Setting
 `LinuxMachineOptions.UseKernelAssembly = false` compiles Wasm at startup and uses
 `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll` beside the application.
 
@@ -34,7 +34,24 @@ dotnet run --project src/Rulidot.Cli -c Release -p:RulidotKernelModules=standard
 ```
 
 The old `--cpu-only` option and `RulidotKernelModules=cpu-only` still work with their original
-output directory. They also include the standard input driver.
+output directory. They also include the standard input and network drivers.
+
+## Use Ethernet
+
+Set `LinuxMachineOptions.Network` to a `NetStack` or another `INetworkDevice` to
+create `eth0`. Without a host device, the driver leaves the interface absent.
+The guest IRQ is named `rulidot-net`. The initial MTU can be set with
+`rulidot_net.mtu=` on the Linux command line.
+
+The shared API, including `IInputDriver`, remains in `Rulidot.Kernel.Modules`.
+The built-in implementations live in the `Input` and `Net` subnamespaces of
+that assembly. [RulidotNetDriver](../kernel/modules/Net/RulidotNetDriver.cs) handles
+registration, interface lifecycle, NAPI, packet ordering and delivery.
+[Linux bindings](../kernel/patches/0014-kernel-managed-net.patch) provide
+access to Linux structures, macros and callbacks. Driver state lives in
+Linux memory and survives snapshot restore. The host reattaches the network
+device, with fresh connections. See [the packet path](architecture.md#network-rulidot-net)
+and [the comparison with the previous driver](../eng/network/README.md).
 
 ## Use virtual input
 
@@ -159,9 +176,9 @@ can still translate AArch64 user code at runtime independently of .NET's JIT.
    memory. The generated CIL calls
    methods such as `Seat.Run` directly. ILRepack combines the kernel and module implementations.
 4. Compiling the Wasm at startup uses the same `KernelCpu.Open()` and `Seat.Imports`. This
-   path needs both standalone providers. Old Wasm files importing `kw_emu` need relinking.
+   path needs both standalone assemblies. Old Wasm files importing `kw_emu` need relinking.
 
-The standard assemblies keep the pinned kernel's identity and both providers' source hashes. Adding
+The standard assemblies keep the pinned kernel's identity and the source hashes of both assemblies. Adding
 callback imports shifts Wasm function indices while preserving the original table slots. The custom
 kernel identity includes the selected assemblies' hashes. Its Linux build number changes so that
 a snapshot from another build cannot silently reuse a different callback table. Recheck symbols
@@ -284,7 +301,7 @@ public sealed class MyInput : IInputDriver
 }
 ```
 
-The linker selects one driver for both UP and SMP. [RulidotInputDriver](../kernel/modules/RulidotInputDriver.cs)
+The linker selects one driver for both UP and SMP. [RulidotInputDriver](../kernel/modules/Input/RulidotInputDriver.cs)
 is the standard implementation. It keeps the device IDs, capabilities and event codes of
 unkernel's `kwinput.c` by Pooya Parsa. Linux patch `0013` selects `CONFIG_INPUT_RULIDOT`
 and builds `rulidot_input.c`, which owns Linux objects, routes calls to CPU 0 and exports typed operations.
@@ -307,10 +324,11 @@ Run `dotnet test --project tests/Rulidot.Kernel.Modules.Test -c Release` for reg
 and buffer checks. The [integration tests](../tests/Rulidot.Test/KernelModuleTests.cs) run the
 built-in modules from both the saved assemblies and Wasm. [Input tests](../tests/Rulidot.Test/InputTests.cs)
 read real evdev records and exercise snapshot restore. Build the example above to enable the
-optional procfs tests.
+optional procfs tests. [Ethernet tests](../tests/Rulidot.Test/ManagedNetTests.cs)
+exercise interface restart and snapshot restore.
 
 ```sh
-dotnet test --project tests/Rulidot.Test -c Release -- --filter-class Rulidot.Test.KernelModuleTests --filter-class Rulidot.Test.InputTests
+dotnet test --project tests/Rulidot.Test -c Release -- --filter-class Rulidot.Test.KernelModuleTests --filter-class Rulidot.Test.InputTests --filter-class Rulidot.Test.ManagedNetTests
 ```
 
 ## Startup with the built-in input driver

@@ -4,10 +4,10 @@ using Rulidot.Runtime.Execution;
 namespace Rulidot.Networking;
 
 /// <summary>
-/// The kernel's end of kwnet (drivers/net/kwnet.c; upstream js/core/kernel.ts netImports): frames from the guest go
+/// The host side of the rulidot-net driver. Frames from the guest go
 /// to the attached <see cref="INetworkDevice"/>, frames for the guest are queued and announced with the net IRQ.
 /// </summary>
-internal sealed class NetDevice
+internal sealed partial class NetDevice
 {
     public const int Irq = 2;
 
@@ -32,12 +32,17 @@ internal sealed class NetDevice
     /// <summary>Queues a frame for the guest. Callable from any thread.</summary>
     private void Deliver(byte[] frame)
     {
+        if (frame.Length == 0) return;
+        bool notify;
         lock (_lock)
         {
             if (_closed) return;
+            notify = _rx.Count == 0;
             _rx.Enqueue(frame);
         }
-        _raiseIrq(Irq);
+        // One wake per empty-to-nonempty transition. NAPI drains to its budget
+        // and rechecks the queue after completion, including on interface up.
+        if (notify) _raiseIrq(Irq);
     }
 
     public void Close()

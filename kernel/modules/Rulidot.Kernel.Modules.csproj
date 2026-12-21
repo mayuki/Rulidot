@@ -6,19 +6,19 @@
   </PropertyGroup>
   <Import Project="../SourceHash.targets" />
 
-  <Target Name="AddInputProviderSourceHash" BeforeTargets="CoreCompile">
+  <Target Name="AddModuleSourceHash" BeforeTargets="CoreCompile">
     <ItemGroup>
-      <_InputProviderHashedSource Include="**/*.cs" Exclude="$(DefaultItemExcludes);$(DefaultExcludesInProjectFolder)" />
-      <_InputProviderHashedSource Include="$(MSBuildProjectFullPath)" />
+      <_ModuleHashedSource Include="**/*.cs" Exclude="$(DefaultItemExcludes);$(DefaultExcludesInProjectFolder)" />
+      <_ModuleHashedSource Include="$(MSBuildProjectFullPath)" />
     </ItemGroup>
-    <ComputeRulidotSourceHash Root="$(MSBuildProjectDirectory)" Files="@(_InputProviderHashedSource)">
-      <Output TaskParameter="Hash" PropertyName="InputProviderSourceHash" />
+    <ComputeRulidotSourceHash Root="$(MSBuildProjectDirectory)" Files="@(_ModuleHashedSource)">
+      <Output TaskParameter="Hash" PropertyName="ModuleSourceHash" />
     </ComputeRulidotSourceHash>
-    <WriteLinesToFile File="$(IntermediateOutputPath)InputProvider.SourceHash.g.cs" Overwrite="true" WriteOnlyWhenDifferent="true"
-                      Lines="namespace Rulidot.Kernel.Modules%3B;public static partial class InputProvider { public const string SourceHash = &quot;$(InputProviderSourceHash)&quot;%3B }" />
+    <WriteLinesToFile File="$(IntermediateOutputPath)Module.SourceHash.g.cs" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="namespace Rulidot.Kernel.Modules%3B;internal static class ModuleSources { public const string SourceHash = &quot;$(ModuleSourceHash)&quot;%3B }" />
     <ItemGroup>
-      <Compile Include="$(IntermediateOutputPath)InputProvider.SourceHash.g.cs" />
-      <FileWrites Include="$(IntermediateOutputPath)InputProvider.SourceHash.g.cs" />
+      <Compile Include="$(IntermediateOutputPath)Module.SourceHash.g.cs" />
+      <FileWrites Include="$(IntermediateOutputPath)Module.SourceHash.g.cs" />
     </ItemGroup>
   </Target>
 

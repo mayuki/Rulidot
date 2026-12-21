@@ -711,6 +711,10 @@ public sealed class LinuxMachine : IAsyncDisposable
                     string key = named.Exists ? $"{named.FullName}|{named.Length}|{named.LastWriteTimeUtc.Ticks}|smp={smp}" : $"{file.FullName}|linked|smp={smp}";
                     if (s_parsed.FindIndex(p => p.Key == key) is var found and >= 0) return s_parsed[found].Kernel;
                     ParsedKernel kernel;
+                    // Linked and precompiled kernels have their own metadata notes.
+                    var reader = notes is null && options.UseKernelAssembly && file.Exists && Environment.ProcessorCount > 1
+                        ? KernelAssembly.ReadAhead(smp ? KernelAssembly.GetSmpPath(file.FullName) : KernelAssembly.GetPath(file.FullName))
+                        : null;
                     try
                     {
                         kernel = Parse(file, smp, key, notes, options);
@@ -720,6 +724,7 @@ public sealed class LinuxMachine : IAsyncDisposable
                         // (the file was replaced between its being found and its being read: the one that is there now)
                         continue;
                     }
+                    finally { reader?.Join(); }
                     if (s_parsed.Count == Kept) s_parsed.RemoveAt(0);
                     s_parsed.Add((key, kernel));
                     return kernel;

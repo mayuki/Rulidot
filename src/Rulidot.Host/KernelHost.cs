@@ -147,7 +147,7 @@ public sealed record KernelOptions
     /// the size of its memory. The kernel needs the <c>virtio_balloon</c> driver; a kernel without it ignores the device.
     /// </summary>
     public bool FreePageReporting { get; init; } = true;
-    /// <summary>The guest's Ethernet device (kwnet), e.g. a <see cref="NetStack"/>; null for no network.</summary>
+    /// <summary>The guest's Ethernet device (rulidot-net), e.g. a <see cref="NetStack"/>; null for no network.</summary>
     public INetworkDevice? Network { get; init; }
     /// <summary>
     /// Offer a sound card (kwsnd, <see cref="SoundDevice"/>: ALSA card 0 and OSS /dev/dsp in the guest) whose playback
@@ -1294,11 +1294,14 @@ public sealed class KernelHost : IDisposable
             imports.AddFunction(M, "wasm_driver_input_state", new Action<int>(input.State));
         }
 
-        // kwnet
+        // rulidot-net
         imports.AddFunction(M, "wasm_driver_net_init", new Func<long, long>(_net.Init));
         imports.AddFunction(M, "wasm_driver_net_send", new Func<long, long, long>(_net.Send));
         imports.AddFunction(M, "wasm_driver_net_rx_len", new Func<long>(_net.RxLength));
         imports.AddFunction(M, "wasm_driver_net_recv", new Func<long, long, long>(_net.Receive));
+        imports.AddFunction(M, "wasm_driver_net_batch", new Func<long, long, long>(_net.BeginBatch));
+        imports.AddFunction(M, "wasm_driver_net_fill", new Func<long, long, long>(_net.FillBatch));
+        imports.AddFunction(M, "wasm_driver_net_sendv", new Func<long, long, long, long>(_net.SendVector));
 
         // kwshm
         imports.AddFunction(M, "wasm_driver_shm_init", new Func<int, int>(_shm.Init));

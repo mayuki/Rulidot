@@ -55,7 +55,8 @@ internal sealed class KernelLinker
             int index = _imports.FindIndex(f => f.Module == module.Name && f.Name == method);
             if (index < 0)
             {
-                if ((module == KernelModule.Cpu || module == KernelModule.Input) && method is not ("Option" or "Text" or "Close"))
+                if ((module == KernelModule.Cpu || module == KernelModule.Input || module == KernelModule.Net)
+                    && method is not ("Option" or "Text" or "Close"))
                     throw new InvalidDataException($"Missing Linux binding for {module.Name}.{method}");
                 index = _imports.Count;
                 _imports.Add(new Import(module.Name, method, ExternalKind.Function) { TypeIndex = TypeIndex(signature) });

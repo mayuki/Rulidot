@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Device capabilities and host protocol derived from unkernel's drivers/input/kwinput.c.
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-namespace Rulidot.Kernel.Modules;
+namespace Rulidot.Kernel.Modules.Input;
 
 /// <summary>The standard keyboard, relative mouse and absolute pointer for Linux evdev.</summary>
 internal sealed class RulidotInputDriver : IInputDriver

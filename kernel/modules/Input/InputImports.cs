@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 using System.Text;
 
-[assembly: System.Reflection.AssemblyMetadata("Rulidot.ImportProvider", "rulidot_input=Rulidot.Kernel.Modules.InputProvider")]
+[assembly: System.Reflection.AssemblyMetadata("Rulidot.ImportProvider", "rulidot_input=Rulidot.Kernel.Modules.Input.InputProvider")]
 
-namespace Rulidot.Kernel.Modules;
+namespace Rulidot.Kernel.Modules.Input;
 
 /// <summary>The provider for both the standard saved kernel and startup compilation.</summary>
-public static partial class InputProvider
+public static class InputProvider
 {
+    public const string SourceHash = ModuleSources.SourceHash;
     public const string ImportModule = "rulidot_input";
     public static bool IsSupported => true;
     public static string Unsupported => "";

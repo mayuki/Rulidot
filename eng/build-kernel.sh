@@ -11,7 +11,7 @@
 #   eng/build-kernel.sh [WORK]    WORK: where upstream is cloned and built (default: artifacts/kernel-build)
 #
 # The .NET 10 module linker generates the Linux ABI from the patched include/kw_emu.h, then adds
-# the CPU and input control exports to each lowered kernel. Upstream's KWEMU and KWEMU_SMP select
+# the CPU, input and network control exports to each lowered kernel. Upstream's KWEMU and KWEMU_SMP select
 # those generated archives. No emulator or Zig build is needed.
 #
 # Linux only. It needs what upstream's ./setup.sh --check asks of a kernel build but Zig: clang >= 21 with clang++,
@@ -99,7 +99,7 @@ export KBUILD_BUILD_VERSION="${KBUILD_BUILD_VERSION:-$({
   clang --version | head -1
   sha256sum < "$abi/imports.c"
   cat "$root"/eng/kernel-modules/*.cs | sha256sum
-  cat "$root"/kernel/modules/*.cs | sha256sum
+  cat "$root"/kernel/modules/{*.cs,Input/*.cs,Net/*.cs,*.csproj} | sha256sum
 } | sha256sum | cut -c1-12)}"
 # The kernel's release (uname -r, and the banner's "Linux version ...") names the commit of this repository it was
 # built from: 7.3.8-rulidot-g<12 hex digits of HEAD>, with -dirty when the kernel's sources here (kernel/patches,

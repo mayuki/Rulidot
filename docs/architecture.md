@@ -18,7 +18,7 @@ WasmInstance.Instantiate           … host-allocated memory, imports, table, da
   ▼
 KernelHost                         … runs _start on a dedicated thread; WASI and unkernel imports in C#
   │                                   every wasm_switch_to wakes a task thread and parks the caller
-  │                                   devices: kwblk (BlockHost), kwvsock (VsockDevice/VsockHost, P9Server), kwnet (NetDevice),
+  │                                   devices: kwblk (BlockHost), kwvsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice),
   │                                   kwshm (ShmDevice), kwvirtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
   │                                   the kernel's CPU for guest code (KernelPart → kernel/cpu): the imports of rulidot_cpu
   ▼
@@ -300,7 +300,9 @@ A machine takes the kept module in place of the kernel file's in two cases (`Lin
   is needed (`AMachineRunsWithItsSavedAssemblyAloneWhereThereIsNoKernelFile`).
 
 A process that neither precompiles nor has the kernel linked in keeps no notes, and opens the kernel file when
-there is one.
+there is one. When it can use a saved assembly and has at least two host processors, it reads the
+candidate assembly's metadata alongside the first parse of the Wasm file. The start checks the
+file key again and validates the compilation ID and memory mode before using the assembly.
 
 The SMP kernel that the kernel file carries as a patch (see Several CPUs) is another module, so it has an assembly
 of its own beside the UP kernel's: `kernel/unkernel.smp.cil.dll` (`KernelAssembly.GetSmpPath`; `eng/update-kernel`
@@ -422,7 +424,7 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_snapshot_point` | A snapshot's consistent point: the host copies the memory there (see Snapshots) |
 | `wasm_driver_block_*` | kwblk: `BlockHost` (below) |
 | `wasm_driver_vsock_*` | kwvsock: `VsockDevice` (below) |
-| `wasm_driver_net_*` | kwnet: `NetDevice` (below) |
+| `wasm_driver_net_*` | rulidot-net: `NetDevice` (below) |
 | `wasm_driver_shm_*` | kwshm: `ShmDevice` (below; offered with `EnableShm`) |
 | `wasm_driver_virtio_*` | kwvirtio: `VirtioHost` (below; its one device is the graphics card of `Gpu`) |
 | `wasm_driver_sound_*` | kwsnd, with `Sound`: `SoundDevice` ([sound.md](sound.md)); without it the probe answers `-ENODEV` |
@@ -609,10 +611,21 @@ which the table keeps, with the names, for removals and for snapshots (`VsockSna
 its commands and makes the guest match them. `SpawnAsync`, `ExecuteAsync` and `ConnectGuestAsync` wait for the first
 sync. The design, the protocol and what was verified: [host-commands.md](host-commands.md).
 
-### Network (kwnet)
+### Network (rulidot-net)
 
-`NetDevice` is the kernel's end: Ethernet frames from the guest go to an `INetworkDevice`, frames for the guest are queued
-and announced with IRQ 2. `NetStack` is a port of upstream's user-mode stack ("slirp-lite", without its tunnel support):
+[The linked C# driver](../kernel/modules/Net/RulidotNetDriver.cs) exchanges Ethernet frames with an
+`INetworkDevice` through `NetDevice`. An empty queue becoming nonempty raises IRQ 2 on CPU 0.
+A NAPI poll detaches up to 64 frames under one lock within the remaining budget. The driver
+allocates skbs and replaces the frame lengths with destination addresses. The host copies directly
+to these addresses outside the lock. Drops consume budget. The driver checks for new arrivals
+after completing NAPI.
+
+TX from other CPUs is queued for CPU 0. A linear skb uses a single buffer. For scatter/gather,
+the host copies the header and page fragments into one owned array while the skb is valid.
+Nested lists and unmapped pages use the Linux copy fallback. The built-in socket backend
+can retain a slice of the owned frame until the write completes. No guest pointer escapes.
+
+`NetStack` is a port of upstream's user-mode stack ("slirp-lite", without its tunnel support).
 
 | | |
 |---|---|
@@ -936,7 +949,7 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   the restored machine's engine may make other code than the saved one's did); kwvsock resets its connections; kwparkd steps the realtime clock and reseeds the random generator
   (`random: crng reseeded due to virtual machine fork`).
 - **Devices.** `DeviceSnapshots` keeps what the kernel told a device's host side once and does not tell a restored
-  host again: kwvsock's guest CID and largest packet, kwnet's MAC (the network is attached to the restored device),
+  host again: kwvsock's guest CID and largest packet, rulidot-net's MAC (the network is attached to the restored device),
   kwshm's exports with their pages (the kernel keeps the pages held), and the mounts (below). A device is in the snapshot when it was
   configured, null inside when its driver had not started (it starts after the restore, as at boot); a restore needs
   the same devices configured. The graphics card is refused.

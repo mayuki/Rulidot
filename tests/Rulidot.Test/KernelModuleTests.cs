@@ -2,11 +2,12 @@ using System.Globalization;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using Rulidot.Host;
+using Rulidot.Networking;
 using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Test;
 
-/// <summary>The standard CPU and input modules and the optional procfs module.</summary>
+/// <summary>The standard CPU, input and network modules and the optional procfs module.</summary>
 public class KernelModuleTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -30,10 +31,10 @@ public class KernelModuleTests
     private static void CheckBindings(string path, int cpus, bool proc)
     {
         string assembly = cpus == 1 ? KernelAssembly.GetPath(path) : KernelAssembly.GetSmpPath(path);
-        string? input = KernelAssembly.InputSources(Path.Combine(AppContext.BaseDirectory, "Rulidot.Kernel.Modules.dll"));
-        Assert.NotNull(input);
-        Assert.Equal(input, KernelAssembly.InputSources(assembly));
-        Assert.NotEqual(input, KernelAssembly.CpuSources(assembly));
+        string? modules = KernelAssembly.ModuleSources(Path.Combine(AppContext.BaseDirectory, "Rulidot.Kernel.Modules.dll"));
+        Assert.NotNull(modules);
+        Assert.Equal(modules, KernelAssembly.ModuleSources(assembly));
+        Assert.NotEqual(modules, KernelAssembly.CpuSources(assembly));
         var kernel = KernelHost.KeptModule(assembly);
         Assert.NotNull(kernel);
         Assert.DoesNotContain(kernel.FunctionImports, f => f.Module == "kw_emu");
@@ -44,6 +45,11 @@ public class KernelModuleTests
         Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kwinput_", StringComparison.Ordinal));
         foreach (string call in new[] { "Init", "Change", "Interrupt" })
             Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_input" && f.Name == call);
+        foreach (string call in new[] { "Init", "Up", "Down", "Interrupt", "Poll", "Transmit", "Drain" })
+            Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_net" && f.Name == call);
+        foreach (string call in new[] { "batch", "fill", "sendv" })
+            Assert.Contains(kernel.FunctionImports, f => f.Name == "wasm_driver_net_" + call);
+        Assert.DoesNotContain(kernel.FunctionImports, f => f.Name == "wasm_driver_net_recv");
         var initrd = KernelHost.GetBundledBoot(kernel).Initrd;
         Assert.NotNull(initrd);
         foreach (string name in new[] { "Rulidot keyboard", "Rulidot mouse", "Rulidot tablet" })
@@ -52,8 +58,9 @@ public class KernelModuleTests
             Assert.True(initrd.AsSpan().IndexOf(label) >= 0, $"Missing X.Org identifier for {name}");
         }
         Assert.Equal(proc, kernel.FunctionImports.Any(f => f.Module == "rulidot_modules"));
+        foreach (string module in new[] { "rulidot_cpu", "rulidot_input", "rulidot_net" })
         foreach (string suffix in new[] { "words", "option", "text", "close" })
-            Assert.Contains(kernel.Exports, e => e.Name == $"rulidot_cpu_{suffix}");
+            Assert.Contains(kernel.Exports, e => e.Name == $"{module}_{suffix}");
 
         using var pe = new PEReader(File.OpenRead(assembly));
         var md = pe.GetMetadataReader();
@@ -61,6 +68,7 @@ public class KernelModuleTests
         Assert.Contains("KernelCpu", types);
         Assert.DoesNotContain("KwEmu", types);
         Assert.Contains("InputImports", types);
+        Assert.Contains("RulidotNetDriver", types);
         Assert.Contains("RulidotInputDriver", types);
         Assert.Equal(proc, types.Contains("Hooks"));
         Assert.Equal(proc, types.Contains("Example"));
@@ -93,16 +101,19 @@ public class KernelModuleTests
     {
         var (_, stock) = KernelsOrSkip(proc: false);
         if (saved) CheckBindings(stock, cpus, proc: false);
+        using var network = new NetStack();
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions
         {
             KernelPath = stock, UseKernelAssembly = saved, MemoryMiB = 128, Cpus = cpus, CpuEngine = GuestCpuEngine.Interpreter,
-            Hypervisor = GuestCpuHypervisor.Off,
+            Hypervisor = GuestCpuHypervisor.Off, Network = network,
         });
         await machine.StartAsync(Token);
         Assert.Equal("aarch64\n500500\n", await ReadAsync(machine,
             "test ! -e /proc/rulidot_clock && uname -m && seq 1 1000 | awk '{ s += $1 } END { print s }'"));
         Assert.Equal(cpus, machine.CpusStarted);
         Assert.Equal(saved, machine.GuestCpuIsOfTheKernelsAssembly);
+        await ReadAsync(machine, "ping -c 1 -W 3 10.0.2.2");
+        Assert.True(network.Statistics.FramesToGuest > 0);
         Assert.Null(machine.Input);
         Assert.Equal("", await ReadAsync(machine, "test ! -e /dev/input/event0"));
         Assert.Contains("interpreter alone", machine.GuestCodeRunner);

@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.InteropServices;
+using Rulidot.Kernel.Modules.Input;
 
 namespace Rulidot.Kernel.Modules.Test;
 

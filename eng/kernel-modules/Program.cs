@@ -9,7 +9,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Rulidot.GuestCpu;
 using Rulidot.Host;
-using Rulidot.Kernel.Modules;
+using Rulidot.Kernel.Modules.Input;
 using Rulidot.Kernel.Samples;
 using Rulidot.Runtime.Compilation;
 using Rulidot.Runtime.Wasm;
@@ -24,11 +24,11 @@ if (args is ["--emit-cpu", var header, var c])
 if (args is ["--link-builtins", var wasm, var destination])
 {
     var raw = WasmModule.Parse(File.ReadAllBytes(wasm));
-    var linker = new KernelLinker(raw, MessagePage(raw), KernelModule.Cpu, KernelModule.Input);
+    KernelModule[] builtins = [KernelModule.Cpu, KernelModule.Input, KernelModule.Net];
+    var linker = new KernelLinker(raw, MessagePage(raw), builtins);
     byte[] linked = linker.Finish([]);
     var built = WasmModule.Parse(linked);
-    KernelModule.Cpu.Validate(built);
-    KernelModule.Input.Validate(built);
+    foreach (var module in builtins) module.Validate(built);
     File.WriteAllBytes(destination, linked);
     return;
 }
@@ -49,11 +49,6 @@ catch (Exception e) when (e is ArgumentException or InvalidDataException or IOEx
     return;
 }
 Directory.CreateDirectory(output);
-var implementations = new List<string> { typeof(KernelCpu).Assembly.Location, typeof(InputProvider).Assembly.Location };
-implementations.AddRange(libraries.Select(library => library.Location));
-using var identity = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-foreach (string path in implementations) identity.AppendData(SHA256.HashData(File.ReadAllBytes(path)));
-byte[] hash = identity.GetHashAndReset();
 byte[] bundle = File.ReadAllBytes("kernel/unkernel.wasm");
 using var manifest = JsonDocument.Parse(File.ReadAllBytes("upstream/manifest.json"));
 var pinned = manifest.RootElement.GetProperty("kernel");
@@ -62,6 +57,12 @@ if (Convert.ToHexStringLower(SHA256.HashData(bundle)) != pinned.GetProperty("sha
 var build = Regex.Match(pinned.GetProperty("linuxBanner").GetString()!, @"#[a-f0-9]{12} ");
 if (!build.Success) throw new InvalidDataException("Missing kernel build number");
 byte[] original = Encoding.ASCII.GetBytes(build.Value);
+var up = WasmModule.Parse(bundle);
+var implementations = new List<string> { typeof(KernelCpu).Assembly.Location, typeof(InputProvider).Assembly.Location };
+implementations.AddRange(libraries.Select(library => library.Location));
+using var identity = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+foreach (string path in implementations) identity.AppendData(SHA256.HashData(File.ReadAllBytes(path)));
+byte[] hash = identity.GetHashAndReset();
 // Finish both builds before replacing either kernel. ILRepack names the assembly after its
 // output without the final extension, so keep the .cil.dll portion before .tmp.
 var stage = Directory.CreateDirectory(Path.Combine(output, Guid.NewGuid().ToString("N")));
@@ -76,19 +77,20 @@ try
         input = catalog.EmitInputProvider(inputFactory);
         implementations.Add(inputFactory);
     }
-    KernelModule[] modules = hooks is null ? [KernelModule.Cpu, input] : [KernelModule.Cpu, input, hooks];
+    KernelModule[] modules = [KernelModule.Cpu, input, KernelModule.Net];
+    if (hooks is not null) modules = [.. modules, hooks];
     var providers = modules.ToDictionary(m => m.Name, m => m.Provider);
     // The factory is derived from the inputs. Its generated MVID must not change snapshot identity.
     if (hooks is not null) implementations.Add(factory);
-    Build("unkernel", bundle);
-    Build("unkernel.smp", KernelPatch.SmpKernelFromBundle(bundle) ?? throw new InvalidDataException("Missing SMP kernel"));
+    Build("unkernel", up);
+    var smp = KernelPatch.SmpKernelFromBundle(bundle) ?? throw new InvalidDataException("Missing SMP kernel");
+    Build("unkernel.smp", WasmModule.Parse(smp));
     foreach (string file in new[] { "unkernel.cil.dll", "unkernel.smp.cil.dll" })
         File.Move(Path.Combine(stage.FullName, file + ".tmp"), Path.Combine(output, file), overwrite: true);
 
-    void Build(string name, byte[] source)
+    void Build(string name, WasmModule kernel)
     {
         Console.WriteLine($"Linking {name}.cil.dll...");
-        var kernel = WasmModule.Parse(source);
         long words = MessagePage(kernel);
         if (catalog is not null)
         {

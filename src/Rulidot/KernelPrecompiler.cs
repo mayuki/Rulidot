@@ -118,7 +118,7 @@ public static class KernelPrecompiler
             .Append("memory=").Append(Guarded(options) ? "guarded" : "checked").Append('\n')
             // The saved assembly can change independently of Linux when a built-in module changes.
             .Append("cpu=").Append(saved is null ? null : KernelAssembly.CpuSources(saved)).Append('\n')
-            .Append("input=").Append(saved is null ? null : KernelAssembly.InputSources(saved)).Append('\n');
+            .Append("modules=").Append(saved is null ? null : KernelAssembly.ModuleSources(saved)).Append('\n');
         string id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToString())))[..32];
         return Path.Combine(CacheRoot(options), "kernels", $"kernel-{id}.dll");
     }

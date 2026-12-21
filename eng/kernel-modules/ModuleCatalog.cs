@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.Loader;
 using Rulidot.Kernel.Modules;
+using Rulidot.Kernel.Modules.Input;
 
 /// <summary>
 /// Inspect trusted module assemblies once, at link time. Both Linux variants and the generated

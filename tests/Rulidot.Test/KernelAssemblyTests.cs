@@ -194,6 +194,32 @@ public class KernelAssemblyTests
         }
     }
 
+    [Fact]
+    public async Task StartupRechecksAnAssemblyReplacedAfterTheMetadataRead()
+    {
+        string repository = RepositoryKernelOrSkip();
+        string saved = KernelAssembly.GetPath(repository);
+        var kernel = WasmModule.Parse(File.ReadAllBytes(repository));
+        Assert.SkipUnless(KernelAssembly.Check(kernel, saved) == KernelAssemblyStatus.Current, "Requires a current saved kernel");
+        string dir = CreateDirectory();
+        try
+        {
+            string path = Path.Combine(dir, "unkernel.wasm");
+            File.Copy(repository, path);
+            string candidate = KernelAssembly.GetPath(path);
+            File.WriteAllText(candidate, "incomplete");
+            await using var machine = LinuxMachine.Create(new LinuxMachineOptions { KernelPath = path, MemoryMiB = 128 });
+            File.Copy(saved, candidate, overwrite: true);
+            await machine.StartAsync(Token);
+            Assert.True(machine.Timings!.Precompiled);
+            Assert.True(machine.GuestCpuIsOfTheKernelsAssembly);
+        }
+        finally
+        {
+            DeleteDirectory(dir);
+        }
+    }
+
     private static string RepositoryKernelOrSkip()
     {
         string? kernelPath = null;
@@ -342,7 +368,7 @@ public class KernelAssemblyTests
             Assert.StartsWith(first + "|", lines[1]);
             Assert.Equal(expected, KernelAssembly.Check(kernel, first));
             Assert.Equal(KernelAssembly.CpuSources(saved) ?? "", lines[5]);
-            Assert.Equal(KernelAssembly.InputSources(saved) ?? "", lines[6]);
+            Assert.Equal(KernelAssembly.ModuleSources(saved) ?? "", lines[6]);
 
             // A note of the file as it is stands for the file: here one that says another kernel's ID
             string second = Copy("second.cil.dll");

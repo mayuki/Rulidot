@@ -783,7 +783,7 @@ public sealed record DeviceSnapshots
 {
     /// <summary>kwvsock, or null when the machine had no vsock device.</summary>
     public VsockSnapshot? Vsock { get; init; }
-    /// <summary>kwnet, or null when the machine had no network.</summary>
+    /// <summary>rulidot-net, or null when the machine had no network.</summary>
     public NetworkSnapshot? Network { get; init; }
     /// <summary>Virtual evdev input, separate from the console byte queue.</summary>
     public InputSnapshot? Input { get; init; }
@@ -1238,7 +1238,7 @@ public sealed record HostMount(string HostDirectory, string GuestPath, bool Read
     public ManagedFileSystem? FileSystem { get; init; }
 }
 
-/// <summary>kwnet's host side in a snapshot: the MAC the guest's driver got, or null if it had not started.</summary>
+/// <summary>rulidot-net's host side in a snapshot: the MAC the guest's driver got, or null if it had not started.</summary>
 public sealed record NetworkSnapshot(byte[]? Mac);
 
 /// <summary>kwshm's host side in a snapshot: whether its driver started, and the exports and their pages (the kernel keeps the pages held).</summary>
