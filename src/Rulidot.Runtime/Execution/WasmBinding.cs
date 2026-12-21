@@ -38,9 +38,8 @@ public abstract unsafe class WasmBinding
     public abstract bool SetImportStub(object? state, int import, string message, long value, bool returns);
 
     /// <summary>
-    /// With a state object: the instance's object of each import module whose functions the code calls as methods of
-    /// a type (<see cref="Compilation.WasmCompilerOptions.StaticImports"/>), opened and kept in the state, by the
-    /// module's name into <paramref name="opened"/>. Nothing where the state is static fields.
+    /// Opens each instance provider, stores it in the generated state (including static fields)
+    /// and records it by module name in <paramref name="opened"/>. Static methods require no object.
     /// </summary>
     public abstract void OpenStaticImports(object? state, Dictionary<string, object> opened);
 
