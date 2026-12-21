@@ -547,6 +547,38 @@ public sealed class KernelHost : IDisposable
     private static (ReadOnlyMemory<byte>? Initrd, string? CommandLine) BundledBootInPlace(WasmModule module)
         => (module.GetCustomSection("unkernel.initrd")?.Data, module.GetCustomSectionString("unkernel.cmdline"));
 
+    internal static string BootCommandLine(KernelOptions options, string? bundled, int cpus, bool linked)
+    {
+        string cmdline = options.CommandLine ?? bundled ?? "";
+        if (!string.IsNullOrWhiteSpace(options.ExtraCommandLine)) cmdline = $"{cmdline} {options.ExtraCommandLine}".Trim();
+        if (!linked || cpus <= 1 || options.Restore is not null) return cmdline;
+
+        // On Native AOT, short timers can keep CPU 0 below the kernel's 20 ms idle threshold
+        // for hundreds of ms while kwtty waits for the other CPUs. Try a 5 ms idle instead.
+        const string idle = "kw.smp=5000000";
+        if (cmdline.Length == 0) return idle;
+        // Leave room for the caller's entire line and its NUL (arch/wasm COMMAND_LINE_SIZE).
+        if (Encoding.UTF8.GetByteCount(cmdline) + 1 + idle.Length >= 512) return cmdline;
+
+        // Linux accepts double-quoted arguments and passes everything after -- to init.
+        ReadOnlySpan<char> rest = cmdline.AsSpan().TrimStart();
+        while (!rest.IsEmpty)
+        {
+            bool quoted = false;
+            int end = 0;
+            while (end < rest.Length && (quoted || !char.IsWhiteSpace(rest[end])))
+            {
+                if (rest[end] == '"') quoted = !quoted;
+                end++;
+            }
+            var arg = rest[..end].Trim('"');
+            if (arg is "--") break;
+            if (arg.StartsWith("kw.smp=", StringComparison.Ordinal)) return cmdline;
+            rest = rest[end..].TrimStart();
+        }
+        return $"{idle} {cmdline}";
+    }
+
     /// <summary>The module that the kernel linked into the application keeps, when it was saved from the kernel of this length and these digests (<see cref="LinkedKernel.KeptModule"/>).</summary>
     public static WasmModule? LinkedModule(long length, string pieceDigests) => LinkedKernel.KeptModule(length, pieceDigests);
 
@@ -589,8 +621,6 @@ public sealed class KernelHost : IDisposable
         var bundled = BundledBootInPlace(_module);
         ReadOnlyMemory<byte>? initrd = restore is not null ? null : _options.Initrd is { } given ? given : bundled.Initrd;
         if (initrd is { Length: 0 }) initrd = null;
-        string cmdline = _options.CommandLine ?? bundled.CommandLine ?? "";
-        if (!string.IsNullOrWhiteSpace(_options.ExtraCommandLine)) cmdline = $"{cmdline} {_options.ExtraCommandLine}".Trim();
 
         if (!_smp && _options.Cpus > 1) Log($"[host] this kernel is not an SMP kernel: one CPU, not {_options.Cpus}");
         var memImport = _module.Imports.FirstOrDefault(i => i.Kind == ExternalKind.Memory)
@@ -699,6 +729,7 @@ public sealed class KernelHost : IDisposable
         var compile = sw.Elapsed - parse;
         StartTrace.Mark(precompiled ? "kernel: assembly loaded" : "kernel: compiled");
 
+        string cmdline = BootCommandLine(_options, bundled.CommandLine, Cpus, _linked);
         var args = string.IsNullOrEmpty(cmdline) ? new[] { "vmlinux" } : ["vmlinux", cmdline];
         var files = new Dictionary<string, ReadOnlyMemory<byte>>();
         if (initrd is { } ramfs) files["initrd"] = ramfs;

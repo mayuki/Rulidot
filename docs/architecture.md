@@ -859,9 +859,13 @@ per CPU on one shared memory (upstream `.agents/kernel/smp.md`, `js/core/cpu.ts`
   `wasm_cpu_start(cpu, idle)` starts the CPU's first thread
   (`SecondaryCpu`), which checks that the word behind `wasm_init_flag` reads 2 (the start function of an instance
   initialises the data segments unless it does), instantiates the copy on the same memory and enters
-  `kw_secondary_entry(idle)`. The kernel asks for the other CPUs after boot, the first time CPU 0 idles for 20 ms
-  once init runs (`kw.smp=boot`: in `smp_init()`), and `kwtty serve` listens only once every CPU is online, so a
-  guest program sees all of them.
+  `kw_secondary_entry(idle)`. Once init runs, the kernel asks for the other CPUs when CPU 0 expects to idle for
+  at least 20 ms. Repeated short timers can delay that request by hundreds of milliseconds. On Native AOT with
+  more than one CPU, the host supplies `kw.smp=5000000` (5 ms, in nanoseconds) to bring the CPUs up sooner.
+  An explicit `kw.smp` takes precedence. For example, `kw.smp=20000000` selects the kernel's usual threshold
+  and `kw.smp=boot` brings the CPUs up in `smp_init()`. The host skips the default if adding it would exceed
+  the kernel's 511-byte command line limit. With deferred startup, `kwtty serve` waits for all CPUs to come
+  online so that the first guest program sees them all.
 - **Tasks.** Each CPU has a `TaskSwitcher`: a task's stack is a thread that runs that CPU's copy of the code, so a
   task stays on its CPU, as upstream's stays in the thread that holds its JSPI stack (`ARCH_TASKS_STAY_ON_CPU`). The
   kernel moves a task only where its stack holds nothing: it starts the task afresh on the other CPU, and the old
