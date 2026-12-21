@@ -512,7 +512,7 @@ public sealed class KernelHost : IDisposable
     /// <summary>The kernel has kwvirtio and asked for the host's virtio devices.</summary>
     internal bool VirtioProbed => _virtio.Probed;
 
-    /// <summary>Loads a kernel Wasm (unkernel.wasm or vmlinux32.wasm).</summary>
+    /// <summary>Loads a kernel Wasm (unkernel.wasm, vmlinux, or the vmlinux32.wasm that upstream lowers it to).</summary>
     public static KernelHost Load(string path, KernelOptions options)
         => new(WasmModule.OpenFile(path), options);
 
@@ -640,11 +640,15 @@ public sealed class KernelHost : IDisposable
         if (!_smp && _options.Cpus > 1) Log($"[host] this kernel is not an SMP kernel: one CPU, not {_options.Cpus}");
         var memImport = _module.Imports.FirstOrDefault(i => i.Kind == ExternalKind.Memory)
             ?? throw new InvalidOperationException("vmlinux must import its memory");
-        if (memImport.Memory!.Limits.Is64)
-            throw new NotSupportedException("the memory64 kernel is not supported; use the lowered vmlinux32.wasm or the bundle");
+        var limits = memImport.Memory!.Limits;
 
-        // The memory first: whether it is guarded decides how the kernel is compiled
+        // The memory first: whether it is guarded decides how the kernel is compiled. A kernel lowered to a 32-bit
+        // memory (vmlinux32.wasm, upstream's bundle) has at most 4 GiB; the memory64 kernel as much as the host gives
         ulong pages = restore is not null ? (ulong)restore.Memory.Size / LinearMemory.PageSize : (ulong)_options.MemoryMiB * 1024 * 1024 / LinearMemory.PageSize;
+        if (pages < limits.Min || (limits.Max is { } max && pages > max))
+            throw new InvalidOperationException(!limits.Is64 && pages > 65536
+                ? $"{pages * LinearMemory.PageSize >> 20} MiB of memory is more than the 4 GiB this kernel can have: its memory is a 32-bit one (more needs the memory64 kernel)"
+                : $"this kernel has from {limits.Min * LinearMemory.PageSize >> 20} MiB to {(limits.Max is { } most ? $"{most * LinearMemory.PageSize >> 20} MiB" : "any amount")} of memory, not {pages * LinearMemory.PageSize >> 20} MiB");
         if (_options.GuardedMemory)
         {
             _memory = LinearMemory.TryAllocateGuarded(pages);
@@ -1140,6 +1144,7 @@ public sealed class KernelHost : IDisposable
         {
             Fingerprint = Banner ?? "",
             Cpus = Cpus,
+            Memory64 = _module.IsMemory64,
             // (every task is parked here, each on a thread of its CPU's switcher; the idle tasks are on the CPUs' own)
             Tasks = (_tasks?.ParkedCount ?? 0) + Secondaries.Sum(cpu => cpu.Tasks?.ParkedCount ?? 0),
             Memory = SnapshotMemory.Copy(Memory, free, freeBits, out long freeBytes),
@@ -1233,6 +1238,8 @@ public sealed class KernelHost : IDisposable
     {
         if (snapshot.Cpus != Cpus)
             throw new SnapshotException($"snapshot: the snapshot has {snapshot.Cpus} CPU{(snapshot.Cpus == 1 ? "" : "s")}, this machine has {Cpus}{(_smp ? "" : " (the kernel is not an SMP kernel)")}");
+        if (snapshot.Memory64 != _module.IsMemory64)
+            throw new SnapshotException($"snapshot: the snapshot is of a kernel with a {(snapshot.Memory64 ? "64" : "32")}-bit memory, this machine's kernel has a {(_module.IsMemory64 ? "64" : "32")}-bit one");
         if (DiskSnapshots.Mismatch(snapshot.Disks, _options.Disks) is { } disks) throw new SnapshotException($"snapshot: {disks}");
         var network = _options.Network;
         if (snapshot.Devices.Mismatch(_options.EnableVsock, network is not null, network is not null ? network.MacAddress : default, _options.EnableShm,

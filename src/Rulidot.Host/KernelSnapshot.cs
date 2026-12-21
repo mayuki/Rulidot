@@ -32,6 +32,9 @@ public sealed class KernelSnapshot
     /// <summary>The CPUs the machine had. A restore needs as many: each task is held on its CPU.</summary>
     public int Cpus { get; init; } = 1;
 
+    /// <summary>Whether the kernel's memory was a memory64 one (the kernel as it is built, not lowered to a 32-bit memory). A restore needs a kernel of the same kind.</summary>
+    public bool Memory64 { get; init; }
+
     /// <summary>
     /// The tasks the machine had parked, each on a thread of the host's, which a restore starts again all at once:
     /// it has as many threads started ahead (<see cref="KernelHost.PrepareRestore"/>). 0 where it is not known (a
@@ -84,7 +87,7 @@ public sealed class KernelSnapshot
             json.WriteString("fingerprint", Fingerprint);
             json.WriteNumber("cpus", Cpus);
             json.WriteNumber("tasks", Tasks);
-            json.WriteBoolean("memory64", false);
+            json.WriteBoolean("memory64", Memory64);
             json.WriteNumber("memoryBytes", Memory.Size);
             json.WriteNumber("freeBytes", FreeBytes);
             json.WriteNumber("monotonicMs", MonotonicNanoseconds / 1e6);
@@ -142,8 +145,7 @@ public sealed class KernelSnapshot
         var h = json.RootElement;
         int version = h.GetProperty("version").GetInt32();
         if (version is not (1 or CurrentVersion)) throw new InvalidDataException($"unsupported snapshot version {version}");
-        if (h.TryGetProperty("memory64", out var m64) && m64.ValueKind == JsonValueKind.True)
-            throw new InvalidDataException("the snapshot is of the memory64 kernel, which this host does not run");
+        bool memory64 = h.TryGetProperty("memory64", out var m64) && m64.ValueKind == JsonValueKind.True;
         long size = h.GetProperty("memoryBytes").GetInt64();
         if (size <= 0 || size % SnapshotMemory.ChunkSize != 0) throw new InvalidDataException($"bad memory size {size}");
         int inputBytes = h.GetProperty("inputBytes").GetInt32();
@@ -181,6 +183,7 @@ public sealed class KernelSnapshot
         {
             Fingerprint = h.GetProperty("fingerprint").GetString() ?? "",
             Cpus = h.TryGetProperty("cpus", out var cpus) && cpus.TryGetInt32(out int c) && c > 1 ? c : 1,
+            Memory64 = memory64,
             Tasks = h.TryGetProperty("tasks", out var tasks) && tasks.TryGetInt32(out int t) && t > 0 ? t : 0,
             Memory = memory,
             FreeBytes = h.TryGetProperty("freeBytes", out var fb) && fb.TryGetInt64(out long f) ? f : 0,

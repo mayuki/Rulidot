@@ -5,7 +5,8 @@ using Rulidot.Runtime.Wasm;
 using static Rulidot.Runtime.Wasm.ValType;
 
 /// <summary>
-/// The pinned kernel's lowered Wasm format. Adding imports shifts defined function indices. Move
+/// The pinned kernel's Wasm format: the wasm64 module upstream builds (a memory64 and a table64), or
+/// the same lowered to a 32-bit memory and table. Adding imports shifts defined function indices. Move
 /// references in calls, exports, start, the element segment and the name section together. Linux
 /// function pointers in data are table slots, which never move. No kernel addresses are hardcoded.
 /// </summary>
@@ -19,15 +20,20 @@ internal sealed class KernelLinker
     private readonly List<(string Name, int Index)> _exports = [];
     private readonly List<int> _table;
 
+    /// <summary>Whether the kernel's memory is a memory64: its addresses are i64 (else the lowered kernel's i32).</summary>
+    public bool Memory64 => _kernel.IsMemory64;
+
     public KernelLinker(WasmModule kernel, long words, params KernelModule[] modules)
     {
         _kernel = kernel;
         _imports = [.. kernel.FunctionImports];
         _types = [.. kernel.Types];
+        // (a table64's element segment has an i64 offset)
         if (kernel.Tables is not [{ ElementType: ValType.FuncRef, Limits: var limits }]
             || kernel.Elements is not [{ Mode: SegmentMode.Active, TableIndex: 0, Items: var entries, Offset: var offset }]
-            || offset != ConstExpr.I32(1) || limits.Min != (ulong)entries.Length + 1 || limits.Max != limits.Min
-            || limits.Is64 || limits.Shared || kernel.ImportedTableCount != 0
+            || offset != (limits.Is64 ? new ConstExpr(ConstExprKind.I64Const, 1, -1) : ConstExpr.I32(1))
+            || limits.Min != (ulong)entries.Length + 1 || limits.Max != limits.Min
+            || limits.Is64 != kernel.IsMemory64 || limits.Shared || kernel.ImportedTableCount != 0
             || entries.Any(e => e.Kind != ConstExprKind.RefFunc)
             || kernel.Globals.Any(g => g.Init.Kind == ConstExprKind.RefFunc)
             || kernel.Imports.Count != _imports.Count + 1 || kernel.Imports[0].Memory is null)
@@ -171,13 +177,13 @@ internal sealed class KernelLinker
                     }
                     break;
                 case 2:
-                    // First the original memory import (including shared limits for SMP).
+                    // First the original memory import (including shared limits for SMP, and a memory64's flag).
                     var memory = _kernel.Imports[0];
                     var limits = memory.Memory!.Limits;
-                    if (limits.Is64 || limits.Max is null) throw new InvalidDataException("Expected bounded wasm32 memory");
+                    if (limits.Max is null) throw new InvalidDataException("Expected a bounded memory");
                     body.U(_imports.Count + 1);
                     body.Name(memory.Module); body.Name(memory.Name);
-                    body.Op((byte)ExternalKind.Memory, limits.Shared ? (byte)3 : (byte)1);
+                    body.Op((byte)ExternalKind.Memory, (byte)(1 | (limits.Shared ? 2 : 0) | (limits.Is64 ? 4 : 0)));
                     body.U(checked((int)limits.Min)); body.U(checked((int)limits.Max));
                     foreach (var import in _imports)
                     {
@@ -190,7 +196,7 @@ internal sealed class KernelLinker
                     foreach (var f in _functions) body.U(f.Type);
                     break;
                 case 4:
-                    body.Op(1, (byte)ValType.FuncRef, 1);
+                    body.Op(1, (byte)ValType.FuncRef, (byte)(Memory64 ? 5 : 1)); // a table64 with the memory64
                     body.U(_table.Count + 1); body.U(_table.Count + 1);
                     break;
                 case 7:
@@ -210,7 +216,7 @@ internal sealed class KernelLinker
                     body.U(Move(_kernel.StartFunction!.Value));
                     break;
                 case 9:
-                    body.Op(1, 0, 0x41, 1, 0x0b); // one active segment at i32.const 1
+                    body.Op(1, 0, Memory64 ? (byte)0x42 : (byte)0x41, 1, 0x0b); // one active segment at i64.const 1 of a table64, i32.const 1 of a table
                     body.U(_table.Count);
                     foreach (int index in _table) body.U(index);
                     break;

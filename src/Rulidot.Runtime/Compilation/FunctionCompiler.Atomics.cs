@@ -34,7 +34,7 @@ internal sealed partial class FunctionCompiler
         switch (kind)
         {
             case AtomicKind.Load:
-                Pop(ValType.I32);
+                PopAddress();
                 EmitAddress(ins.Imm, size);
                 _il.Emit(OpCodes.Call, CompilationContext.Op("AtomicLoad" + bits));
                 if (narrow) _il.Emit(OpCodes.Conv_U8);
@@ -43,7 +43,7 @@ internal sealed partial class FunctionCompiler
             case AtomicKind.Store:
                 {
                     Pop(type);
-                    Pop(ValType.I32);
+                    PopAddress();
                     var value = Temp(type, 0);
                     _il.Emit(OpCodes.Stloc, value);
                     EmitAddress(ins.Imm, size);
@@ -56,7 +56,7 @@ internal sealed partial class FunctionCompiler
                 {
                     Pop(type);
                     Pop(type);
-                    Pop(ValType.I32);
+                    PopAddress();
                     LocalBuilder expected = Temp(type, 0), replacement = Temp(type, 1);
                     _il.Emit(OpCodes.Stloc, replacement);
                     _il.Emit(OpCodes.Stloc, expected);
@@ -73,7 +73,7 @@ internal sealed partial class FunctionCompiler
             case AtomicKind.Notify:
                 {
                     Pop(ValType.I32);
-                    Pop(ValType.I32);
+                    PopAddress();
                     var count = Temp(ValType.I32, 0);
                     _il.Emit(OpCodes.Stloc, count);
                     EmitAddress(ins.Imm, size);
@@ -86,7 +86,7 @@ internal sealed partial class FunctionCompiler
                 {
                     Pop(ValType.I64);
                     Pop(type);
-                    Pop(ValType.I32);
+                    PopAddress();
                     LocalBuilder expected = Temp(type, 0), timeout = Temp(ValType.I64, 1);
                     _il.Emit(OpCodes.Stloc, timeout);
                     _il.Emit(OpCodes.Stloc, expected);
@@ -102,7 +102,7 @@ internal sealed partial class FunctionCompiler
                 {
                     // The read-modify-writes: the old value comes back
                     Pop(type);
-                    Pop(ValType.I32);
+                    PopAddress();
                     var value = Temp(type, 0);
                     _il.Emit(OpCodes.Stloc, value);
                     EmitAddress(ins.Imm, size);

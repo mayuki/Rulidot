@@ -44,6 +44,7 @@ internal sealed partial class FunctionCompiler
     private readonly Dictionary<(ValType, int), LocalBuilder> _temps = [];
     private LocalBuilder? _ea;
     private LocalBuilder? _memBase; // of a guarded memory, loaded at the method's entry
+    private LocalBuilder? _memMask; // of a guarded memory64 (LinearMemory.AddressMask), loaded with the base
     private int _stateArg = -1; // WasmStateMode.Argument: the index of the method's last parameter, the instance's state
     private bool _unreachable;
     private int _skipDepth;
@@ -563,15 +564,22 @@ internal sealed partial class FunctionCompiler
 
     /// <summary>
     /// For a guarded memory: keeps the memory's base in a local of the method (the first one declared, for the
-    /// shortest IL). The memory never moves, and a local is what the JIT keeps in a register: a static field it would
-    /// load again after every store.
+    /// shortest IL), and for a memory64 the mask of its addresses in the second. The memory never moves, and a local
+    /// is what the JIT keeps in a register: a static field it would load again after every store.
     /// </summary>
     private void EmitMemoryBase()
     {
         _memBase = _il.DeclareLocal(typeof(nint));
         EmitLoadState(_ctx.MemField);
         _il.Emit(OpCodes.Stloc, _memBase);
+        if (!_ctx.Memory64) return;
+        _memMask = _il.DeclareLocal(typeof(ulong));
+        EmitLoadState(_ctx.MemMaskField);
+        _il.Emit(OpCodes.Stloc, _memMask);
     }
+
+    /// <summary>Pops a memory access's address: an i64 of a memory64, else an i32.</summary>
+    private void PopAddress() => Pop(_ctx.AddressType);
 
     /// <summary>Whether code accesses memory with loads and stores (on a guarded memory, those need the base).</summary>
     private static bool UsesMemory(ReadOnlySpan<byte> code)
@@ -602,22 +610,36 @@ internal sealed partial class FunctionCompiler
     private static int SizeLog2(int size) => size switch { 1 => 0, 2 => 1, 4 => 2, 8 => 3, _ => throw new ArgumentOutOfRangeException(nameof(size)) };
 
     /// <summary>
-    /// Computes the effective address from the i32 address on the stack and pushes the native pointer: checked against
-    /// the bounds first, or, for a guarded memory, unchecked (base + address + offset lies in the memory's reservation
-    /// whatever the address is, and faults there when it is out of bounds).
+    /// Computes the effective address from the address on the stack (an i32, or the i64 of a memory64) and pushes the
+    /// native pointer: checked against the bounds first, or, for a guarded memory, unchecked (base + address + offset
+    /// lies in the memory's reservation whatever the address is, and faults there when it is out of bounds; a
+    /// memory64's address is masked to the reservation's span first, <see cref="Execution.LinearMemory.AddressMask"/>).
     /// </summary>
     private void EmitAddress(long offset, int size)
     {
         if (_ctx.GuardedMemory)
         {
-            _il.Emit(OpCodes.Conv_U); // zero-extends
+            if (_ctx.Memory64)
+            {
+                // The reservation holds a 32-bit offset past the span. A larger one, which no compiler makes of a
+                // field or an array, is added before the mask
+                if ((ulong)offset > uint.MaxValue)
+                {
+                    _il.Emit(OpCodes.Ldc_I8, offset);
+                    _il.Emit(OpCodes.Add);
+                    offset = 0;
+                }
+                _il.Emit(OpCodes.Ldloc, _memMask!);
+                _il.Emit(OpCodes.And);
+            }
+            _il.Emit(OpCodes.Conv_U); // zero-extends an i32
             _il.Emit(OpCodes.Ldloc, _memBase!);
             _il.Emit(OpCodes.Add);
             EmitOffset(offset);
             return;
         }
         var ea = EaTemp;
-        _il.Emit(OpCodes.Conv_U8);
+        if (!_ctx.Memory64) _il.Emit(OpCodes.Conv_U8);
         if (offset != 0)
         {
             _il.Emit(OpCodes.Ldc_I8, offset);
@@ -625,6 +647,14 @@ internal sealed partial class FunctionCompiler
         }
         _il.Emit(OpCodes.Stloc, ea);
         var ok = _il.DefineLabel();
+        var fail = _il.DefineLabel();
+        if (_ctx.Memory64 && offset != 0)
+        {
+            // A memory64's address plus the offset can wrap around 2^64
+            _il.Emit(OpCodes.Ldloc, ea);
+            _il.Emit(OpCodes.Ldc_I8, offset);
+            _il.Emit(OpCodes.Blt_Un, fail);
+        }
         _il.Emit(OpCodes.Ldloc, ea);
         if (size == 16)
         {
@@ -636,6 +666,7 @@ internal sealed partial class FunctionCompiler
         }
         EmitLoadState(_ctx.MemLimitFields[SizeLog2(size)]);
         _il.Emit(OpCodes.Ble_Un, ok);
+        _il.MarkLabel(fail);
         _il.Emit(OpCodes.Ldloc, ea);
         _il.Emit(OpCodes.Call, CompilationContext.Op("OutOfBounds"));
         _il.Emit(OpCodes.Throw);
@@ -648,7 +679,7 @@ internal sealed partial class FunctionCompiler
 
     private void EmitLoad(in Instruction ins, int size, OpCode load, OpCode? convert, ValType result)
     {
-        Pop(ValType.I32);
+        PopAddress();
         EmitAddress(ins.Imm, size);
         _il.Emit(load);
         if (convert is { } c) _il.Emit(c);
@@ -658,7 +689,7 @@ internal sealed partial class FunctionCompiler
     private void EmitStore(in Instruction ins, int size, OpCode store, ValType valueType, OpCode? convert)
     {
         Pop(valueType);
-        Pop(ValType.I32);
+        PopAddress();
         var tmp = Temp(valueType, 0);
         _il.Emit(OpCodes.Stloc, tmp);
         EmitAddress(ins.Imm, size);
@@ -1020,18 +1051,18 @@ internal sealed partial class FunctionCompiler
             case 0x3D: EmitStore(in ins, 2, OpCodes.Stind_I2, I64, OpCodes.Conv_I4); break;
             case 0x3E: EmitStore(in ins, 4, OpCodes.Stind_I4, I64, OpCodes.Conv_I4); break;
 
-            case 0x3F: // memory.size
+            case 0x3F: // memory.size (pages: an i64 of a memory64)
                 EmitLoadState(_ctx.MemSizeField);
                 _il.Emit(OpCodes.Ldc_I4_S, (sbyte)16);
                 _il.Emit(OpCodes.Shr_Un);
-                _il.Emit(OpCodes.Conv_I4);
-                Push(I32);
+                if (!_ctx.Memory64) _il.Emit(OpCodes.Conv_I4);
+                Push(_ctx.AddressType);
                 break;
             case 0x40: // memory.grow
-                Pop(I32);
+                PopAddress();
                 EmitLoadState(_ctx.MemSizeField);
-                _il.Emit(OpCodes.Call, CompilationContext.Op("MemoryGrow"));
-                Push(I32);
+                _il.Emit(OpCodes.Call, CompilationContext.Op(_ctx.Memory64 ? "MemoryGrow64" : "MemoryGrow"));
+                Push(_ctx.AddressType);
                 break;
 
             case 0x41: IntConst(I32, ins.Imm); break;
@@ -1198,14 +1229,14 @@ internal sealed partial class FunctionCompiler
             case 0xFC07: UnaryCall(F64, I64, CompilationContext.Op("I64TruncSatF64U")); break;
 
             // bulk memory
-            case 0xFC08: // memory.init
-                Pop(I32); Pop(I32); Pop(I32);
+            case 0xFC08: // memory.init (the destination: an i64 of a memory64; the segment's offset and the count: i32)
+                Pop(I32); Pop(I32); PopAddress();
                 EmitLoadState(_ctx.PassiveDataField);
                 _il.Emit(OpCodes.Ldc_I4, (int)ins.Imm);
                 _il.Emit(OpCodes.Ldelem_Ref);
                 EmitLoadState(_ctx.MemField);
                 EmitLoadState(_ctx.MemSizeField);
-                _il.Emit(OpCodes.Call, CompilationContext.Op("MemoryInit"));
+                _il.Emit(OpCodes.Call, CompilationContext.Op(_ctx.Memory64 ? "MemoryInit64" : "MemoryInit"));
                 break;
             case 0xFC09: // data.drop
                 EmitLoadState(_ctx.PassiveDataField);
@@ -1213,17 +1244,17 @@ internal sealed partial class FunctionCompiler
                 _il.Emit(OpCodes.Ldnull);
                 _il.Emit(OpCodes.Stelem_Ref);
                 break;
-            case 0xFC0A: // memory.copy
-                Pop(I32); Pop(I32); Pop(I32);
+            case 0xFC0A: // memory.copy (i64 operands of a memory64)
+                PopAddress(); PopAddress(); PopAddress();
                 EmitLoadState(_ctx.MemField);
                 EmitLoadState(_ctx.MemSizeField);
-                _il.Emit(OpCodes.Call, CompilationContext.Op("MemoryCopy"));
+                _il.Emit(OpCodes.Call, CompilationContext.Op(_ctx.Memory64 ? "MemoryCopy64" : "MemoryCopy"));
                 break;
-            case 0xFC0B: // memory.fill
-                Pop(I32); Pop(I32); Pop(I32);
+            case 0xFC0B: // memory.fill (the destination and the count: i64 of a memory64; the byte: i32)
+                PopAddress(); Pop(I32); PopAddress();
                 EmitLoadState(_ctx.MemField);
                 EmitLoadState(_ctx.MemSizeField);
-                _il.Emit(OpCodes.Call, CompilationContext.Op("MemoryFill"));
+                _il.Emit(OpCodes.Call, CompilationContext.Op(_ctx.Memory64 ? "MemoryFill64" : "MemoryFill"));
                 break;
 
             default:
@@ -1280,8 +1311,10 @@ internal sealed partial class FunctionCompiler
     {
         if (tableIndex != 0) throw new WasmCompileException($"{_name}: call_indirect on table {tableIndex} is not supported");
         var ft = _ctx.Module.Types[typeIndex];
-        Pop(ValType.I32);
-        var idx = Temp(ValType.I32, Math.Max(15, ft.Params.Length)); // past the slots a stack adjustment uses
+        // (the index of a table64 is an i64)
+        var indexType = _ctx.Table64 ? ValType.I64 : ValType.I32;
+        Pop(indexType);
+        var idx = Temp(indexType, Math.Max(15, ft.Params.Length)); // past the slots a stack adjustment uses
         _il.Emit(OpCodes.Stloc, idx);
         if (tail) EmitTailCallArguments(ft);
         else for (int i = ft.Params.Length - 1; i >= 0; i--) Pop(ft.Params[i]);
@@ -1298,7 +1331,8 @@ internal sealed partial class FunctionCompiler
         _il.Emit(OpCodes.Shl);
         _il.Emit(OpCodes.Add);
         _il.Emit(OpCodes.Ldloc, idx);
-        _il.Emit(OpCodes.Ldc_I4, _ctx.TableSize);
+        if (_ctx.Table64) _il.Emit(OpCodes.Ldc_I8, (long)_ctx.TableSize);
+        else _il.Emit(OpCodes.Ldc_I4, _ctx.TableSize);
         _il.Emit(OpCodes.Bge_Un, fail);
         _il.Emit(OpCodes.Dup);
         _il.Emit(OpCodes.Ldc_I4_8); // FunctionTable.TypeIdOffset
@@ -1311,7 +1345,7 @@ internal sealed partial class FunctionCompiler
         _il.Emit(OpCodes.Ldloc, idx);
         EmitLoadState(_ctx.TableField);
         _il.Emit(OpCodes.Ldc_I4, _ctx.TableSize);
-        _il.Emit(OpCodes.Call, CompilationContext.Op("IndirectCallTrap"));
+        _il.Emit(OpCodes.Call, CompilationContext.Op(_ctx.Table64 ? "IndirectCallTrap64" : "IndirectCallTrap"));
         _il.Emit(OpCodes.Throw);
         _il.MarkLabel(ok);
         _il.Emit(OpCodes.Ldind_I);

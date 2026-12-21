@@ -145,6 +145,21 @@ public sealed class WasmModule
 
     public IEnumerable<Import> FunctionImports => Imports.Where(i => i.Kind == ExternalKind.Function);
 
+    /// <summary>The limits of the module's memory, imported or its own; null: it has none.</summary>
+    public Limits? MemoryLimits => Imports.FirstOrDefault(i => i.Memory is not null)?.Memory!.Limits ?? (Memories.Count > 0 ? Memories[0].Limits : null);
+
+    /// <summary>
+    /// Whether the module's memory is a 64-bit one (memory64): its addresses, the operands of memory.size, memory.grow
+    /// and the bulk memory instructions and its data segments' offsets are i64.
+    /// </summary>
+    public bool IsMemory64 => MemoryLimits?.Is64 == true;
+
+    /// <summary>The limits of the module's table, imported or its own; null: it has none.</summary>
+    public Limits? TableLimits => Imports.FirstOrDefault(i => i.Table is not null)?.Table!.Limits ?? (Tables.Count > 0 ? Tables[0].Limits : null);
+
+    /// <summary>Whether the module's table is a 64-bit one (table64): call_indirect's index and its element segments' offsets are i64.</summary>
+    public bool IsTable64 => TableLimits?.Is64 == true;
+
     private int[]? _funcTypeIndices;
     private GlobalType[]? _globalTypes;
 

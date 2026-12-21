@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the repository's kernel, kernel/unkernel.wasm, from source: upstream unkernel at the commit pinned in
 # upstream/manifest.json (kernel.commit) with kernel/patches/*.patch applied, built by upstream's own
-# kernel/build.sh (the UP kernel and the SMP kernel, lowered to a 32-bit memory and table), and bundled by
+# kernel/build.sh (the UP kernel and the SMP kernel: wasm64 modules, of a memory64 and a table64, which this
+# script optimizes as upstream's lowering to a 32-bit memory does, without the lowering), and bundled by
 # upstream's bundler with the base initramfs (X.Org labels updated), command line and data disk template of the
 # pinned release (release.bundle, fetched by eng/fetch-unkernel.sh) and the patch that turns the UP kernel into
 # the SMP one, which several CPUs run. It then records the file's SHA-256 and the kernel's banner in
@@ -11,7 +12,7 @@
 #   eng/build-kernel.sh [WORK]    WORK: where upstream is cloned and built (default: artifacts/kernel-build)
 #
 # The .NET 10 module linker generates the Linux ABI from the patched include/kw_emu.h, then adds
-# the CPU, input and network control exports to each lowered kernel. Upstream's KWEMU and KWEMU_SMP select
+# the CPU, input and network control exports to each kernel. Upstream's KWEMU and KWEMU_SMP select
 # those generated archives. No emulator or Zig build is needed.
 #
 # Linux only. It needs what upstream's ./setup.sh --check asks of a kernel build but Zig: clang >= 21 with clang++,
@@ -71,8 +72,9 @@ if [[ -e "$ksrc/.git" ]] && git -C "$ksrc" rev-parse -q --verify kw-arm64-user >
   git -C "$ksrc" branch -q -M kw-arm64-user kw-arm64-user-old
 fi
 
-# The toolchain and the kernel tree when they are missing, then the UP kernel (vmlinux and vmlinux32.wasm) and the
-# SMP kernel of the same tree. No base initramfs is built here, so upstream's script makes no bundle.
+# The toolchain and the kernel tree when they are missing, then the UP kernel (vmlinux, and the vmlinux32.wasm that
+# upstream lowers it to, which is not used) and the SMP kernel of the same tree. No base initramfs is built here, so
+# upstream's script makes no bundle.
 # The module linker generates the CPU imports. Linux links archives twice, so use a library
 # for each variant and enable the features required by the SMP kernel's shared memory.
 dotnet build "$root/eng/kernel-modules" -c Release
@@ -116,10 +118,22 @@ echo "kernel release: <Linux version>$LOCALVERSION"
 (cd "$src" && export KWEMU="$abi/up/libcpu.a" KWEMU_SMP="$abi/smp/libcpu.a" &&
   kernel/build.sh kernel && kernel/build.sh smp)
 git -C "$ksrc" config rulidot.series "$series"
+
+# The kernels as upstream builds them, wasm64 modules whose memory is a memory64 (and whose table is a table64): only
+# a memory64 can be larger than 4 GiB. Upstream lowers each to a 32-bit memory and table for the engines without
+# memory64 (vmlinux32.wasm: wasm-opt --memory64-lowering --table64-lowering -O2); Rulidot's host runs a memory64 of
+# any size, its guarded memory masking an address where the lowered kernel wraps it to 32 bits (docs/architecture.md,
+# Guarded memory). The same wasm-opt optimizes them as the lowering does, the name section kept, without lowering
+# them (the pinned Binaryen that upstream's lowering fetched, or WASM_OPT), and the module linker links the built-in
+# modules into the optimized ones
+wasm_opt="${WASM_OPT:-$src/vendor/toolchain/binaryen/bin/wasm-opt}"
+[[ -x "$wasm_opt" ]] || { echo "no wasm-opt at $wasm_opt (upstream's kernel/build.sh binaryen fetches it; or set WASM_OPT)" >&2; exit 1; }
+"$wasm_opt" "$src/vendor/build/kernel/vmlinux" -g -O2 -o "$abi/up/vmlinux.wasm"
+"$wasm_opt" "$src/vendor/build/kernel-smp/vmlinux" -g -O2 -o "$abi/smp/vmlinux.wasm"
 vmlinux="$abi/up/kernel.wasm"
 smp="$abi/smp/kernel.wasm"
-"${linker[@]}" --link-builtins "$src/vendor/build/kernel/vmlinux32.wasm" "$vmlinux"
-"${linker[@]}" --link-builtins "$src/vendor/build/kernel-smp/vmlinux32.wasm" "$smp"
+"${linker[@]}" --link-builtins "$abi/up/vmlinux.wasm" "$vmlinux"
+"${linker[@]}" --link-builtins "$abi/smp/vmlinux.wasm" "$smp"
 
 # The pinned release's bundle, for the parts of it that go with the distro images of that release
 bundle="$work/upstream-unkernel.wasm"
@@ -181,7 +195,7 @@ EOF
 # Rulidot applies for several CPUs). It refuses kernels that are not the two builds of one tree. The release
 # bundle's own patch is left out: it fits only the kernel it was made from.
 node "$src/kernel/tools/bundle.mjs" "$vmlinux" "$parts/initrd" -o "$out" --no-gzip --cmdline "$(cat "$parts/cmdline")" \
-  --datadisk "$parts/datadisk" --smp "$smp" --smp-patch "$work/up.kwpatch"
+  --datadisk "$parts/datadisk" --smp "$smp" --smp-patch "$abi/up.kwpatch"
 
 sha=$(sha256sum "$out" | cut -d' ' -f1)
 banner=$(LC_ALL=C grep -a -o 'Linux version [ -~]*' "$vmlinux" | head -1)

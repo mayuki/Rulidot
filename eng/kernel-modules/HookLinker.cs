@@ -40,10 +40,11 @@ internal static class HookLinker
 
                 // wasm64 varargs: a pointer to the first argument. Keep the format constant
                 // so a '%' in the hook's output can never direct printk to read more arguments.
-                // Linux passes 64-bit pointers, but stores address the lowered 32-bit memory.
-                register.Global(sp); register.Op(0xa7); register.Global(sp);
+                // Linux passes 64-bit pointers; stores address a memory64 with them, and the lowered
+                // 32-bit memory with their low half.
+                register.Global(sp); Address(register); register.Global(sp);
                 register.Op(0x37, 3); register.U(ModuleImports.Capacity); // i64.store buffer pointer
-                register.Global(sp); register.Op(0xa7); register.Const32(0x000a7325); // "%s\n\0"
+                register.Global(sp); Address(register); register.Const32(0x000a7325); // "%s\n\0"
                 register.Op(0x36, 2); register.U(ModuleImports.Capacity + 8); // i32.store
                 register.Global(sp); register.Const64(ModuleImports.Capacity + 8); register.Op(0x7c);
                 register.Global(sp); register.Const64(ModuleImports.Capacity); register.Op(0x7c);
@@ -83,6 +84,12 @@ internal static class HookLinker
         }
         Release(register);
         register.Const32(0);
+
+        // A pointer as a store's address: wrapped to the lowered kernel's 32-bit memory (i32.wrap_i64)
+        void Address(WasmBytes code)
+        {
+            if (!link.Memory64) code.Op(0xa7);
+        }
 
         void Invoke(WasmBytes code, int index)
         {

@@ -39,8 +39,10 @@ of `kernel/cpu` ([guest-cpu-engine.md](guest-cpu-engine.md)). `kernel/patches/` 
 kwemu fills with its tables (9 MiB), is one page. What this document says of kwemu (its interpreter, the kernel's
 functions that were too large because of it, its JIT) was written and measured when the kernel had kwemu in it and
 the host served its JIT: Performance and Next steps above all, which are left as they were measured. `kernel/SOURCE.md` says where the GPL source is and how
-the file is built. It has the layout of upstream's `dist/unkernel.wasm`: the UP `vmlinux32.wasm` (32-bit memory and
-table, i64 pointers in the code) with these custom sections:
+the file is built. It has the layout of upstream's `dist/unkernel.wasm`, but where upstream's has the UP
+`vmlinux32.wasm` (the kernel lowered to a 32-bit memory and table, i64 pointers in the code) it has the UP `vmlinux`
+as upstream builds it, a wasm64 module of a memory64 and a table64, which can be given more than 4 GiB (up to 1 TiB,
+`kernel/patches/0016`; see Guarded memory for what its addresses cost), with these custom sections:
 
 | Custom section | Contents |
 |---|---|
@@ -104,7 +106,12 @@ WACS and the other existing compilers were not evaluated. They remain candidates
 - The Wasm operand stack maps onto the CIL evaluation stack. Values are spilled to temporary locals only when a branch must drop extra operands.
 - Memory accesses, checked (`WasmCompilerOptions.GuardedMemory` off, the compiler's default): they compute
   `ea = (ulong)(uint)addr + offset`, compare it with `MemLimitN` and trap when out of bounds; nothing wraps around.
-- Memory accesses on a guarded memory (below): `base + (nuint)(uint)addr + offset`, with no check. A method that
+- A memory64 (the kernel as it is built, before upstream lowers it to a 32-bit memory) has i64 addresses, which are not widened,
+  and a checked access also traps when the address plus the offset wraps around 2^64. memory.size and memory.grow
+  take and give i64 pages, the bulk memory instructions i64 addresses and counts (`WasmOps.MemoryCopy64` and the
+  others), data segments i64 offsets; a table64's `call_indirect` takes an i64 index.
+- Memory accesses on a guarded memory (below): `base + (nuint)(uint)addr + offset`, with no check; a memory64's
+  `base + (addr & mask) + offset` (below). A method that
   accesses memory loads the base from `Wasm.State` into a local once, at its entry.
 - The function table (`FunctionTable`) is an array of 16-byte entries on the pinned object heap, aligned to their
   size: a function's entry point and, beside it, its canonical type ID (structurally equal function types share an ID; an empty entry has
@@ -153,6 +160,36 @@ A 32-bit index plus a 32-bit offset plus the bytes accessed stays inside the res
 never touch anything else: out of bounds, it faults. A module compiled with `WasmCompilerOptions.GuardedMemory` forms
 its addresses that way and can only be instantiated on such a memory (a saved assembly records the mode in a literal
 field of `Wasm.State`; `WasmInstance.Instantiate` refuses a memory without guards).
+
+A memory64's index can reach anywhere, so no reservation holds what it can form. Its code masks the index first,
+`base + (addr & mask) + offset`: the mask is the memory's address span less one (`LinearMemory.AddressSpan`, the
+power of two that holds the memory, and at least 4 GiB), kept in a field of the state (`MemMask`) that a method
+loads into a local with the base, and the reservation is the span, a 32-bit offset past it and a page
+(`LinearMemory.GuardedReservationOf`). Up to 4 GiB that is the 32-bit memory's 8 GiB and a page, so any guarded
+memory runs either kind of code. An address past the memory's size and inside the span faults as before; one past
+the span wraps around inside it, as upstream's lowering to a 32-bit memory wraps every address of the kernel to 32
+bits (an offset past 32 bits, which no compiler makes of a field or an array, is added before the mask). The mask
+is one `and` per access where the lowered kernel had the truncation of its i64 address (`i32.wrap_i64`) and its
+widening again (`conv.u`), which the JIT folds into a 32-bit load or a move that costs nothing.
+
+That `and` is what the memory64 kernel costs. Measured against the lowered kernel of the same build (one x64 host,
+saved assemblies of both, the third to sixth of six rounds in a boot), process starts and a pipe's throughput, which
+are the kernel's code more than anything, took about 5% longer (by the lower quartiles and the minimums; the spread
+from boot to boot is larger than that). In containers, the workloads of [perf/README.md](perf/README.md) (the shell
+script, Node.js, the .NET SDK's new, restore and builds, PostgreSQL's pgbench and redis-benchmark through a port
+forward), each repeated in its container and the best warm run taken, in four rounds of either order, differed by
+no more than they did from round to round (from 20 to 40% on that host), but for the loop that reads `/proc/uptime`,
+which is system calls and nothing else: 4% longer, in every round. With the kernel modules of `kernel/modules` linked
+in, [eng/bench](../eng/bench/README.md) ran both kernels of one build as two subjects of the same build of Rulidot
+(`RULIDOT_KERNEL`), five rounds: its check tier, and its `osb`, `proc`, `9p`, `ext4`, `http`, `redis.net`,
+`postgres`, `sdk` and `memory.reclaim`. It marked nothing beyond its noise. Some values of `osb` and `proc` were
+apart in every round of one run and the other way round in the next: by 36% for page faults, one run slower, the
+next faster. The exact counts of host instructions for each guest instruction were the same, as they should be: the
+guest's own code does not run in the kernel. The same memory64 kernel compiled with its addresses wrapped to 32 bits as
+the lowered kernel's are was as fast as the lowered one, and a mask read from the state at each access in place of
+a local was no faster. A machine of up to 4 GiB could run code of that kind, which a 32-bit index never leaves the
+reservation of, but it would be a second saved assembly of each kernel and a choice by the memory's size, and the
+repository keeps one: every machine runs the masked code.
 
 The price is how a bug shows: a fault in generated code is an access violation, which the runtime does not let
 managed code catch, so the process ends there ("Fatal error. System.AccessViolationException", with the stack) instead
@@ -2333,7 +2370,6 @@ Features:
   hosts it needs GL contexts that are not WGL's (EGL on Linux). The KMS scanout has no window of its own yet (the
   API gives its picture), and the cursor queue is ignored.
 - Disks over HTTP (range requests) and persistent copy-on-write overlays.
-- The memory64 kernel.
 - Guest programs and port forwards across a snapshot's restore (upstream keeps its detachable terminal sessions: see
   Snapshots).
 - Windows x64 / Arm64 testing and CI.

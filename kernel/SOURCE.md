@@ -111,7 +111,8 @@ them much ([../docs/guest-cpu-engine.md](../docs/guest-cpu-engine.md), The kerne
 
 And `0012` gives the kernel its memory barriers again, by a patch added to unkernel's Linux series. They were
 `__atomic_thread_fence()`, which is `atomic.fence` in Wasm, and upstream's build lowers the kernel to a 32-bit
-memory with `wasm-opt -O2`, whose optimizer takes every `atomic.fence` out: the kernel for several CPUs had 6,869
+memory with `wasm-opt -O2` (as this one optimizes the kernel with it, without the lowering), whose optimizer takes
+every `atomic.fence` out: the kernel for several CPUs had 6,869
 before the lowering and none after it. `smp_mb()` then did nothing on any host, and on a host that does not order
 stores (arm64) `smp_wmb()` and `smp_rmb()` did nothing either, so a seqcount's reader could see new data under the
 old count: on four CPUs of a Mac a clock that the guest reads from the vDSO went back by a tick's 10 ms now and
@@ -144,6 +145,13 @@ The Wasm defconfig selects `CONFIG_RULIDOT_NET` and builds `drivers/net/rulidot_
 Linux keeps the netdev, NAPI and skb structures and supplies the scatter/gather
 array address to the linked driver. The driver calls the host through typed
 delegates for batch RX and scatter/gather TX. IRQ 2 is unchanged.
+
+`0016` lets the kernel have more than 16 GiB. The kernel as upstream builds it is a wasm64 module, whose memory
+is a memory64 (and whose table is a table64); upstream lowers it to a 32-bit memory and table for the engines
+without memory64, and this repository runs it as it is built, since only a memory64 can be larger than 4 GiB (see
+Building). Upstream's linker wrapper (`kernel/tools/fake-llvm`) gives a wasm64 module's memory a maximum of 16 GiB,
+the usual limit of a JavaScript engine; the patch makes it 1 TiB. The maximum is all it changes: the kernel takes the
+memory's size for its RAM, and Rulidot's host gives it the memory a machine is given.
 
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next
@@ -185,8 +193,11 @@ The Linux source build requires the .NET 10 SDK. `eng/build-kernel.sh` checks ou
 `kernel.commit`, applies `patches/*.patch` and generates the Linux CPU imports from
 `include/kw_emu.h`. Clang compiles this code into UP and SMP archives. The upstream
 `KWEMU` and `KWEMU_SMP` variables select those archives for `kernel/build.sh kernel` and
-`kernel/build.sh smp`. The linker adds the CPU, input and network control exports to both lowered Wasm files
-before upstream's `kernel/tools/bundle.mjs` generates the SMP patch. The script records the
+`kernel/build.sh smp`. The script takes the `vmlinux` of each build, the wasm64 module whose memory is a memory64
+and whose table is a table64, and optimizes it with Binaryen's `wasm-opt -g -O2` as upstream's lowering to a 32-bit
+memory and table does (`vmlinux32.wasm`, which upstream's script makes too and which is not used), without the
+lowering: the kernel can have more than 4 GiB of memory. The linker adds the CPU, input and network control exports
+to both before upstream's `kernel/tools/bundle.mjs` generates the SMP patch. The script records the
 bundle hash and Linux banner in the manifest.
 
 The other prerequisites are clang 21 or later, lld and the LLVM tools, cmake, ninja, gcc, make,
@@ -195,11 +206,9 @@ have the AArch64 target as well as the WebAssembly one, and `ld.lld` beside it o
 (LLVM's release binaries and the distributions' packages do). The first run
 builds unkernel's patched wasm-ld, about 20 minutes on 4 cores; a run after that takes a few minutes.
 
-The committed build used Clang 22.1.8 from [LLVM's Debian packages](https://apt.llvm.org/)
-and Binaryen 133. Its `wasm-ld` was built from `lld/wasm` at `llvmorg-22.1.8` with all
-three patches in unkernel's `kernel/patches/llvm/`, linked with the Debian packages'
-`liblldCommon` and `libLLVM` 22.1.8. The default toolchain build compiles LLVM from
-source. Different compiler or linker version strings change the Linux banner and the
+The committed build used Clang 22.1.8 from [LLVM's Ubuntu 24.04 packages](https://apt.llvm.org/)
+and Binaryen 133. Its `wasm-ld` was built by the default toolchain build, which compiles LLVM from
+source: `lld` at `llvmorg-22.1.8` with all three patches in unkernel's `kernel/patches/llvm/`. Different compiler or linker version strings change the Linux banner and the
 bundle hash even when the kernel sources are the same.
 
 Fresh builds derive a common build number for UP and SMP from the upstream commit,
