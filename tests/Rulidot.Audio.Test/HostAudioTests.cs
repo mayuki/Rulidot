@@ -8,7 +8,7 @@ namespace Rulidot.Audio.Test;
 /// <summary>The sink and the source of the host's devices, on a backend whose device the test drives.</summary>
 public class HostAudioTests
 {
-    private sealed class FakeStream(bool output, Action<Exception> onError, TimeSpan startTime) : IAudioStream
+    private sealed class FakeStream(bool output, Action<Exception> onError, TimeSpan startTime, bool failStart) : IAudioStream
     {
         public bool Output => output;
         public Delegate? Handler { get; private set; }
@@ -18,6 +18,7 @@ public class HostAudioTests
 
         public void Start(Delegate handler)
         {
+            if (failStart) throw new AudioException("device missing at start");
             // (a device that takes its time to start: the handler is the thread's once Start returns)
             if (startTime > TimeSpan.Zero) Thread.Sleep(startTime);
             Handler = handler;
@@ -42,6 +43,7 @@ public class HostAudioTests
     {
         public ConcurrentQueue<FakeStream> Opened { get; } = new();
         public volatile bool FailOpen;
+        public volatile bool FailStart;
         public TimeSpan StartTime { get; init; }
         public string Name => "fake";
         public int PreferredRate => 44100;
@@ -52,7 +54,7 @@ public class HostAudioTests
         private FakeStream Open(bool output, Action<Exception> onError)
         {
             if (FailOpen) throw new AudioException("no device");
-            var stream = new FakeStream(output, onError, StartTime);
+            var stream = new FakeStream(output, onError, StartTime, FailStart);
             Opened.Enqueue(stream);
             return stream;
         }
@@ -149,6 +151,21 @@ public class HostAudioTests
         var device = Assert.Single(backend.Opened);
         sink.Write(Tone(4800), S16Stereo);
         Assert.True(Energy(device.Render()) > 1);
+    }
+
+    [Fact]
+    public void ARejectedOutputIsClosedAndTheNextStartOpensANewDevice()
+    {
+        var backend = new FakeBackend { FailStart = true };
+        using var output = new HostAudioOutput(backend, new HostAudioOptions());
+        output.OnStateChanged(new SoundState(true, false, null), SoundEvent.Open);
+        Eventually(() => backend.Opened.TryPeek(out var failed) && failed.Disposed, "failed stream closed");
+        Assert.False(output.Statistics.DeviceOpen);
+        Assert.Equal(1, output.Statistics.DeviceErrors);
+        backend.FailStart = false;
+        output.OnStateChanged(new SoundState(true, true, S16Stereo), SoundEvent.Start);
+        Eventually(() => output.Statistics.DeviceOpen, "new output opened");
+        Assert.Equal(2, backend.Opened.Count);
     }
 
     [Fact]

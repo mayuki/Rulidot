@@ -173,7 +173,6 @@ public sealed class HostAudioOutput : ISoundSink, IAsyncDisposable, IDisposable
             _failLogged = true;
             return;
         }
-        _failLogged = false;
         var format = stream.Format;
         // The ring is empty and nothing writes it (the state is Opening) when the pump takes it; the kernel's thread
         // writes from Running on, and the pump begins with the stream as it is after that, so that a change in
@@ -186,7 +185,21 @@ public sealed class HostAudioOutput : ISoundSink, IAsyncDisposable, IDisposable
         pump.Begin(info?.Format, info?.Running == true);
         _stream = stream;
         Volatile.Write(ref _pump, pump);
-        stream.Start(new RenderHandler(pump.Render));
+        try
+        {
+            stream.Start(new RenderHandler(pump.Render));
+        }
+        catch (Exception ex)
+        {
+            // AudioQueue may accept a device UID but reject it at start.
+            // A failed stream must not be reused on the guest's next open.
+            Interlocked.Increment(ref _deviceErrors);
+            Fail(_failLogged ? null : $"[audio] {_backend.Name}: the output device cannot start: {ex.Message}");
+            _failLogged = true;
+            CloseDevice();
+            return;
+        }
+        _failLogged = false;
         // (the statistics have the device as open from here: once its thread has the handler, not from Running on)
         _device = new DeviceInfo(format, stream.Latency);
         _trace($"[audio] {_backend.Name}: output {format.Rate} Hz, {format.Channels} ch, {stream.Latency.TotalMilliseconds:F0} ms");

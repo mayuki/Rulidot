@@ -27,6 +27,33 @@ internal sealed unsafe class AudioQueueBackend : IAudioBackend
     private static readonly delegate* unmanaged<nint, byte, int> s_stop = (delegate* unmanaged<nint, byte, int>)NativeLibrary.GetExport(s_lib, "AudioQueueStop");
     private static readonly delegate* unmanaged<nint, byte, int> s_dispose = (delegate* unmanaged<nint, byte, int>)NativeLibrary.GetExport(s_lib, "AudioQueueDispose");
 
+    // Pin just this output queue when the user supplies a Core Audio device
+    // UID. Leave the system default, other applications and capture alone.
+    private static class OutputDevice
+    {
+        private static readonly nint s_cf = NativeLibrary.Load("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation");
+        private static readonly delegate* unmanaged<nint, char*, nint, nint> s_create =
+            (delegate* unmanaged<nint, char*, nint, nint>)NativeLibrary.GetExport(s_cf, "CFStringCreateWithCharacters");
+        private static readonly delegate* unmanaged<nint, void> s_release =
+            (delegate* unmanaged<nint, void>)NativeLibrary.GetExport(s_cf, "CFRelease");
+        private static readonly delegate* unmanaged<nint, uint, nint*, uint, int> s_set =
+            (delegate* unmanaged<nint, uint, nint*, uint, int>)NativeLibrary.GetExport(s_lib, "AudioQueueSetProperty");
+
+        public static void Select(nint queue, string uid)
+        {
+            const uint CurrentDevice = 0x61716364; // kAudioQueueProperty_CurrentDevice ('aqcd')
+            nint device;
+            fixed (char* text = uid) device = s_create(0, text, uid.Length);
+            if (device == 0) throw new AudioException("Could not create the Core Audio device UID.");
+            try
+            {
+                int status = s_set(queue, CurrentDevice, &device, (uint)sizeof(nint));
+                if (status != 0) throw new AudioException($"Cannot select RULIDOT_AUDIO_OUTPUT_UID (OSStatus {status}).");
+            }
+            finally { s_release(device); }
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct StreamDescription
     {
@@ -84,16 +111,22 @@ internal sealed unsafe class AudioQueueBackend : IAudioBackend
                 throw new AudioException($"AudioQueueNew{(output ? "Output" : "Input")}: OSStatus {status}");
             }
             _queue = queue;
-            for (int i = 0; i < Buffers; i++)
+            try
             {
-                nint buffer;
-                status = s_allocateBuffer(_queue, (uint)(_frames * Channels * 4), &buffer);
-                if (status != 0)
+                if (output && Environment.GetEnvironmentVariable("RULIDOT_AUDIO_OUTPUT_UID") is { Length: > 0 } uid)
+                    OutputDevice.Select(queue, uid);
+                for (int i = 0; i < Buffers; i++)
                 {
-                    Dispose();
-                    throw new AudioException($"AudioQueueAllocateBuffer: OSStatus {status}");
+                    nint buffer;
+                    status = s_allocateBuffer(_queue, (uint)(_frames * Channels * 4), &buffer);
+                    if (status != 0) throw new AudioException($"AudioQueueAllocateBuffer: OSStatus {status}");
+                    _buffers[i] = buffer;
                 }
-                _buffers[i] = buffer;
+            }
+            catch
+            {
+                Dispose();
+                throw;
             }
         }
 

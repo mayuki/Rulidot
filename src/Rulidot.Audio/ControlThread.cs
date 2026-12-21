@@ -56,7 +56,9 @@ internal sealed class ControlThread : IDisposable
     public void Dispose()
     {
         _work.CompleteAdding();
-        if (Thread.CurrentThread != _thread) _thread.Join(TimeSpan.FromSeconds(5));
-        _work.Dispose();
+        // A driver may still be inside Start after the timeout. Leave its
+        // queued close intact so it can finish when the driver returns.
+        if (Thread.CurrentThread != _thread && _thread.Join(TimeSpan.FromSeconds(5)))
+            _work.Dispose();
     }
 }

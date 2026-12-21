@@ -8,7 +8,7 @@ namespace Rulidot.Audio;
 /// <see cref="Devices.SoundOptions.Output"/>, <see cref="OpenInput"/> for <see cref="Devices.SoundOptions.Input"/>.
 /// The host's audio system is WASAPI on Windows, AudioQueue on macOS, and on Linux PulseAudio (which PipeWire's Pulse
 /// server answers too) or else ALSA; <c>RULIDOT_AUDIO</c> names one (<c>wasapi</c>, <c>audioqueue</c>, <c>pulse</c>,
-/// <c>alsa</c>) or <c>none</c>.
+/// <c>alsa</c>) or <c>none</c>. On macOS, <c>RULIDOT_AUDIO_OUTPUT_UID</c> can select a specific Core Audio output.
 /// </summary>
 public static class HostAudio
 {
