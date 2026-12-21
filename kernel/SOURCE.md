@@ -185,8 +185,18 @@ as above, with the optional Binder patch and [configuration](android/linux.confi
 The saved assembly includes Android CPU patches for [tagged pointers](../src/Rulidroid/api34/tbi.patch)
 and [Hypervisor.framework shadow mappings](../src/Rulidroid/api34/shadow.patch).
 The Wasm was built with Debian Clang/LLD 22.1.8, Linux 7.3.8-rulidot-binder,
-build number binder02. The toolchain, timestamps and
-build paths affect the bytes. See [COPYING](COPYING) and the source instructions above.
+build number binder02. The toolchain, timestamps and build paths affect the bytes.
+See [COPYING](COPYING) and the source instructions above.
+
+Android Settings shows *Unavailable* for the bundled `#binder02` build. For new
+`--binder` builds, `eng/build-kernel.sh` writes the 48-bit build ID in decimal
+and keeps upstream's reproducible English UTC timestamp. Settings looks for
+both the numeric build number and the weekday in `uname -v` before displaying
+the release from `uname -r`. Numeric `KBUILD_BUILD_VERSION` overrides are kept,
+and other labels become deterministic numbers derived from their SHA-256.
+An explicit `KBUILD_BUILD_TIMESTAMP` is parsed by GNU date and formatted in
+UTC. The script checks the resulting Linux banner before bundling. Changing
+the banner requires a cold boot because snapshots identify the kernel by it.
 
 `eng/build-kernel.sh --binder` adds the patch under `patches/android/` to the series for a separate single-CPU kernel with Android Binder IPC (separate /dev/binder and /dev/hwbinder contexts). This configuration includes Linux audit, the security hooks and SELinux in permissive mode. The API 34 base guest can load its SDK policy to enable per-transaction Binder sender labels. No policy is embedded in the kernel. The build writes `artifacts/android/kernel/unkernel.wasm` and leaves the bundled kernel, saved assemblies and manifest alone. See the [Rulidroid Binder test](../src/Rulidroid/README.md#run-the-binder-ipc-test) for the service and client test. The [API 34 build](../src/Rulidroid/api34/kernel.sh) also builds a private copy of kernel/cpu with the AArch64 Top Byte Ignore experiment and saves it with the Binder kernel.
 

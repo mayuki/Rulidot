@@ -97,12 +97,12 @@ rm -rf "$work/kw_emu" && mkdir -p "$work/kw_emu/up" "$work/kw_emu/smp"
 "${cc[@]}" -matomics -mbulk-memory -o "$work/kw_emu/smp/kw_emu.o"
 llvm-ar rcsD "$work/kw_emu/up/libkw_emu.a" "$work/kw_emu/up/kw_emu.o"
 llvm-ar rcsD "$work/kw_emu/smp/libkw_emu.a" "$work/kw_emu/smp/kw_emu.o"
-# The build's number in the kernel's banner (#<12 hex digits>, which a snapshot is matched against). Upstream
+# The build's number in the kernel's banner (48 bits, which a snapshot is matched against). Upstream
 # makes it of the kernel tree and of kwemu's sources, which are not in this kernel: here it is made of upstream's
 # commit, Rulidot's patches to it, the Linux patch series, the wasm-ld patches, the compiler and the kernel's
 # end, so that it is another than that of a kernel with kwemu from the same commit, and the same for the same
 # sources
-export KBUILD_BUILD_VERSION="${KBUILD_BUILD_VERSION:-$({
+build_id="${KBUILD_BUILD_VERSION:-$({
   echo "unkernel $commit"
   echo "series $series"
   cat "$src"/kernel/patches/llvm/*.patch | sha256sum
@@ -110,6 +110,23 @@ export KBUILD_BUILD_VERSION="${KBUILD_BUILD_VERSION:-$({
   clang --version | head -1
   sha256sum < "$end"
 } | sha256sum | cut -c1-12)}"
+if (( binder )); then
+  # Settings' DeviceInfoUtils expects uname -v to start with #<decimal> and
+  # finds the timestamp by its English weekday. Keep all 48 bits of the ID.
+  if [[ -z ${KBUILD_BUILD_VERSION:-} ]]; then
+    build_id=$((16#$build_id))
+  elif [[ $build_id == *[!0-9]* ]]; then
+    # Give custom labels such as binder02 a stable number too.
+    digest=$(printf '%s' "$build_id" | sha256sum | cut -c1-12)
+    build_id=$((16#$digest))
+  fi
+  # Without an override, upstream already formats the source date this way.
+  if [[ -n ${KBUILD_BUILD_TIMESTAMP:-} ]]; then
+    KBUILD_BUILD_TIMESTAMP=$(LC_ALL=C date -u -d "$KBUILD_BUILD_TIMESTAMP")
+    export KBUILD_BUILD_TIMESTAMP
+  fi
+fi
+export KBUILD_BUILD_VERSION="$build_id"
 # The kernel's release (uname -r, and the banner's "Linux version ...") names the commit of this repository it was
 # built from: 7.3.8-rulidot-g<12 hex digits of HEAD>, with -dirty when the kernel's sources here (kernel/patches,
 # kernel/cpu/kw_emu.c, this script) differ from HEAD. Not Rulidot's version: that is decided when a release is
@@ -132,6 +149,12 @@ echo "kernel release: <Linux version>$LOCALVERSION"
 git -C "$ksrc" config rulidot.series "$series"
 vmlinux="$src/vendor/build/kernel/vmlinux32.wasm"
 smp="$src/vendor/build/kernel-smp/vmlinux32.wasm"
+
+# Check the actual Linux banner before replacing an existing Android bundle.
+if (( binder )) && ! LC_ALL=C grep -aqE 'Linux version [ -~]+ #[0-9]+ [ -~]*(Sun|Mon|Tue|Wed|Thu|Fri|Sat)[ -~]+' "$vmlinux"; then
+  echo "$vmlinux: Android Settings needs a numeric kernel build number and an English weekday in the timestamp" >&2
+  exit 1
+fi
 
 # The pinned release's bundle, for the parts of it that go with the distro images of that release
 bundle="$work/upstream-unkernel.wasm"
