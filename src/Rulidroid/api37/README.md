@@ -335,16 +335,34 @@ Check for `INSTRUMENTATION_CODE: -1` each time. After 30 warmups per operation,
 process. `missing` measures 200 unsuccessful lookups of an unregistered
 authority through ContentResolver, including the framework work. Both report
 mean, p50 and p95 in whole microseconds on the guest's monotonic clock.
-Compare the three `TotalTime` values for MyDeviceInfoActivity in milliseconds
-separately. These include layout and drawing and exclude host presentation.
 
-On an Apple M4, the [Android CPU patch](../api34/shadow.patch) reduced the
-median of the six `echo` p50s from 1,415 to 293 µs and `missing` from 5,068
-to 1,238 µs compared with `f1d1397`. Median device info time fell from
-12.23 to 5.08 seconds. Each version used two fresh boots and three runs per
-boot. The CPU discards a process's shadow mappings on the next switch after
+On Apple silicon the [Android CPU patch](../api34/shadow.patch) discards
+a process's shadow mappings on the next switch after
 131,072 successful page checks. This lets small working sets stay mapped
 longer while limiting repeated checks of pages used only during startup.
+
+### Timing About emulated device
+
+The commands above open `Settings$MyDeviceInfoActivity` directly. Record its
+`TotalTime` in milliseconds separately from the IPC timings. For the normal
+UI path, open Settings from Launcher3, scroll to **About emulated device**
+and tap it. Check the corresponding `ActivityTaskManager Displayed` line in
+the Rulidroid console. The list opens `.SubSettings`, which hosts multiple
+screens. Confirm the title or look for `MyDeviceInfoFragment` in logcat.
+Both timings cover Android's launch through first draw. They exclude
+scrolling to the item and presentation on the host display.
+
+Keep results from different sessions separate. On one Apple M4 the median
+direct launch time was 5.08 seconds over six runs with `4415ddb`. In a later
+session with the same build, five taps took 501–674 ms and four direct
+launches took 573–624 ms.
+The cause of the session-to-session difference is unknown. Record the
+individual times and compare both paths in the same guest.
+
+In a separate repeat of the automated sequence, the median of three `echo`
+p50s fell from 220 µs with `f1d1397` to 31 µs with `4415ddb`. Median direct
+launch time was 751 ms and 797 ms respectively. Faster IPC alone does not
+predict the time to display this screen.
 
 ### Measuring input to draw
 
