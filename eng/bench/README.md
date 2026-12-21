@@ -20,6 +20,65 @@ dotnet run --project eng/bench -c Release -- report artifacts/bench/results/DIR 
 
 `-- --help` lists the options.
 
+## The workloads
+
+`list` prints them; each is a file of `workloads/`. Each tier has the workloads of the one before: `check` (about six
+minutes for two subjects and five rounds on a 4-core x64 host), `standard` (tens of minutes for two subjects, hours
+for docs/perf's nine with the interpreters), `full` (hours). Where a workload runs only on Rulidot, the others' values
+are left empty with the reason.
+
+**check**
+
+| Workload | What it measures | Where | Values |
+|---|---|---|---|
+| `start.cli` | an alpine container from the CLI, its start to its exit on the host's clock, four times a round | alpine | `cli_alpine` (ms) |
+| `start.base` | the base system from the CLI (`uname -r`), three times a round | the base system (not go-linux) | `cli_uname` (ms) |
+| `kb` | seven integer kernels without a C library (`eng/a64x/bench/kb.c`), twice in one boot | alpine | mem, fib, sha, interp, sieve, sort, hash (ms) |
+| `shell` | BusyBox's shell and tools (`docs/perf/workloads/shell.sh`, `os/shell-work.sh`), twice in one boot | alpine | loop, uptime, sort, sha256, md5, dd, true, awk, gzip (ms) |
+| `kv` | AdvSIMD kernels (`eng/a64x/bench/kv.c`) | alpine | strlen, memchr, count, auto, sad, zip (ms) |
+| `osb` | system calls, faults, fork, exec, threads, signals (`os/osb.c`), fewer modes than in standard | alpine | getppid, read, stat, mmap, fault, pipe, fork, forkexec, thread, signal (ns/op) |
+| `redis` | Redis 7 and redis-benchmark (50 clients) in one container | redis:7-alpine | ready (ms); ping_mbulk, set, get, incr, lpush, lrange_100 (req/s); mem.peak |
+| `node` | Node.js 22 (`eng/a64x/bench/node`): the version and bench.js; also npm, crypto, zlib, compile and workers out of the check tier | node:22-alpine | version, bench (ms) |
+| `count` | host instructions for each guest instruction of kb in the base shell (`RULIDOT_CPU_COUNT=1`, `-v`): exact | Rulidot's jit | host-per-guest (instr), host-instructions (M instr) |
+| `count-parts` | the same by kb's part, with the software TLB and at a fixed offset (`eng/a64x`, Linux): exact | Rulidot's jit | mem, fib, ... and mem.fixed, ... (instr) |
+| `alloc` | what the host's runtime allocated and collected while the base shell ran loops (`RULIDOT_PROFILE=1`) | Rulidot | allocated (MiB), gc.collections |
+
+**standard**
+
+| Workload | What it measures | Where | Values |
+|---|---|---|---|
+| `start.inproc` | in one process (`docs/perf/startup`): the first machine, three more, a snapshot, three restores; the Native AOT build of the program for an `aot` subject | each implementation's program | first, warm, exec, snapshot, restore (ms) |
+| `start.containers` | containers one after another in one process, from templates (`eng/start-bench.cs`) | Rulidot | start, run (ms) |
+| `cold` | 40,000 different small functions, sixteen passes (`gen-cold.py`) | alpine | first, later (ms) |
+| `dotnet.simd` | .NET in the guest (`guest/simd`): Vector128 loops, IndexOf, SequenceEqual, Base64, UTF-8, AES-GCM and SHA-256 (OpenSSL) | runtime-deps:10.0 | vector.sum, vector.dot, span.indexof, span.equal, base64, utf8, aes-gcm, sha256 (ms) |
+| `vp9` | libvpx's VP9 encoder, 24 frames, one thread (`docs/perf`, VP9 video encoding) | alpine | encode (ms) |
+| `proc` | loops of process starts by BusyBox's shell (`os/shell-loops.sh`) | alpine | true, subshell, cmdsubst, pipe (µs/op) |
+| `proc.debian` | the same with Debian's dynamically linked programs from bash (`os/deb-loops.sh`) | debian:bookworm-slim | true, subshell, cmdsubst, ls, sh-c, bash-c, pipe, sed, perl (µs/op) |
+| `9p` | a host directory over 9P2000.L: 256 MiB written and read, 2,000 small files made and listed, `/usr` copied, all removed | alpine | write, read, small, stat, tree, remove (ms) |
+| `ext4` | an ext4 volume: 20,000 small files made, renamed, read again, removed; a tree copied (`os/ext4-work.sh`) | debian, a volume (Rulidot) | make, rename, tree, reread, remove (ms) |
+| `postgres` | PostgreSQL 17 and pgbench in one container: the start to its answer (initdb included), `pgbench -i -s 10`, read-only (`-S`) and TPC-B-like transactions, four clients, 30 s each | postgres:17-alpine | ready, init (ms); select, tpcb (tps); mem.peak |
+| `http` | tests/guest/Rulidot.GuestWeb (Kestrel) behind a published port, `GET /sum/1000` from eight clients of the runner | runtime-deps:10.0 | ready (ms), rps (req/s), p50, p99 (ms) |
+| `redis.net` | Redis's server in one container, redis-benchmark in another: over a network between them, and through the published port by way of the host | redis:7-alpine (Rulidot) | net.set, net.get, port.set, port.get (req/s) |
+| `sdk` | the .NET SDK (`eng/a64x/bench/sdk-bench.sh`): csc three times, a program, new, restore (NuGet over the network), build, build --no-incremental, the app | sdk:10.0 | version, csc1–3, hello, new, restore, build, rebuild, app, total (ms) |
+| `memory.idle` | what the host's processes hold for an idle container | alpine | mem.peak, mem.last (MiB) |
+| `memory.reclaim` | 400 MB taken in the guest and given back, then 8 s for free page reporting to return it to the host | alpine | take (ms); mem.peak, mem.last (MiB) |
+
+**full**
+
+| Workload | What it measures | Where | Values |
+|---|---|---|---|
+| `pages` | six pages in Debian's headless Chromium, each in a browser started anew (`eng/a64x/bench/browser`) | the Debian image (Rulidot) | hello, js, dom, canvas, shot, js2, total (ms) |
+| `speedometer` | Speedometer, one iteration (`eng/browser-bench`), three rounds at most | the Debian image and its data disk (Rulidot) | score, total (s) |
+| `smp.postgres` | pgbench's read-only transactions with four clients on 1, 2 and 4 guest CPUs | postgres:17-alpine | 1cpu.select, 2cpu.select, 4cpu.select (tps) |
+| `smp.node` | Node.js's workers and bench.js on 1, 2 and 4 guest CPUs | node:22-alpine | 1cpu.workers, 1cpu.bench, ... (ms) |
+| `smp.sdk` | the .NET SDK's script on 1, 2 and 4 guest CPUs | sdk:10.0 | 1cpu.build, ... (ms) |
+| `cpu-bench` | eng/cpu-bench (BenchmarkDotNet, `--job short`) of each subject's checkout: medians, and allocations as exact values | Rulidot | Type.Method(Parameters) (ns), .alloc (B) |
+
+Every run also records `host.ms` (the host's wall time of the command) and its process tree's memory (`mem.peak`,
+`mem.process`, `mem.last`; `mem.commit` on Windows); the report and the summary show them where a workload names them
+in `metrics`. `first.*` values (a first run in one boot, with the engine's translation in it) are kept in `runs.jsonl`
+and left out of the report.
+
 ## check: before a commit
 
 `check` checks out the base (`--base`, default `HEAD`) in a worktree outside the checkout (`RULIDOT_BENCH_BUILDS`, else
@@ -72,7 +131,7 @@ entitlement, which the runner checks), and a container store of its own (`artifa
 cs-linux are built outside the suite, as docs/perf says; `compare.json` names them by `GOLINUX`, `CSLINUX`,
 `CSLINUX_JIT`, `GOLINUX_DIR` and `CSLINUX_DIR`.
 
-## Workloads
+## A workload's manifest
 
 | Field | |
 |---|---|
