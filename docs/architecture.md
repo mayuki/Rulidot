@@ -179,7 +179,13 @@ from boot to boot is larger than that). In containers, the workloads of [perf/RE
 script, Node.js, the .NET SDK's new, restore and builds, PostgreSQL's pgbench and redis-benchmark through a port
 forward), each repeated in its container and the best warm run taken, in four rounds of either order, differed by
 no more than they did from round to round (from 20 to 40% on that host), but for the loop that reads `/proc/uptime`,
-which is system calls and nothing else: 4% longer, in every round. The same memory64 kernel compiled with its addresses wrapped to 32 bits as
+which is system calls and nothing else: 4% longer, in every round. With the kernel modules of `kernel/modules` linked
+in, [eng/bench](../eng/bench/README.md) ran both kernels of one build as two subjects of the same build of Rulidot
+(`RULIDOT_KERNEL`), five rounds: its check tier, and its `osb`, `proc`, `9p`, `ext4`, `http`, `redis.net`,
+`postgres`, `sdk` and `memory.reclaim`. It marked nothing beyond its noise. Some values of `osb` and `proc` were
+apart in every round of one run and the other way round in the next: by 36% for page faults, one run slower, the
+next faster. The exact counts of host instructions for each guest instruction were the same, as they should be: the
+guest's own code does not run in the kernel. The same memory64 kernel compiled with its addresses wrapped to 32 bits as
 the lowered kernel's are was as fast as the lowered one, and a mask read from the state at each access in place of
 a local was no faster. A machine of up to 4 GiB could run code of that kind, which a 32-bit index never leaves the
 reservation of, but it would be a second saved assembly of each kernel and a choice by the memory's size, and the
