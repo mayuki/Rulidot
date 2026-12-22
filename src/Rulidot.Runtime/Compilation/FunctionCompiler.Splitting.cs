@@ -691,6 +691,7 @@ internal sealed partial class FunctionCompiler
         }
 
         _ctrl.Add(new Ctrl { Kind = CtrlKind.Outline, Height = 0 });
+        (_codeStart, _codeEnd) = (region.Start, region.Stop);
         var code = _body.Code.Span[region.Start..region.Stop];
         var reader = new InstructionReader(code);
         while (reader.Read(out var ins))

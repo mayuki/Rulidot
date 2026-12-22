@@ -552,6 +552,26 @@ public class KernelAssemblyTests
         Assert.True(machine.GuestCpuIsOfTheKernelsAssembly, $"guest code ran by {machine.GuestCodeRunner}, which is not the CPU in the kernel's assembly");
     }
 
+    /// <summary>
+    /// The kernel is linked at 64 KiB and has nothing below (CONFIG_KERNEL_START), which the compiler of its code is
+    /// told (<see cref="WasmCompilerOptions.UnusedLowMemory"/>): the host reads it off where the module's data
+    /// begins, the active segments of the kernel of one CPU and what the SMP kernel's start function places.
+    /// </summary>
+    [Fact]
+    public void TheKernelsLeaveTheirFirst64KiBUnused()
+    {
+        string kernelPath = RepositoryKernelOrSkip();
+        byte[] bundle = File.ReadAllBytes(kernelPath);
+        var kernel = WasmModule.Parse(bundle);
+        Assert.Equal(65536ul, kernel.GetLowestDataAddress());
+        Assert.Equal(65536, KernelHost.UnusedLowMemoryOf(kernel));
+        byte[]? smp = KernelPatch.SmpKernelFromBundle(bundle);
+        Assert.SkipWhen(smp is null, "the repository's kernel carries no SMP kernel");
+        var smpKernel = WasmModule.Parse(smp);
+        Assert.DoesNotContain(smpKernel.Data, d => d.Mode == SegmentMode.Active);
+        Assert.Equal(65536, KernelHost.UnusedLowMemoryOf(smpKernel));
+    }
+
     /// <summary>The same for kernel/unkernel.smp.cil.dll, the assembly of the SMP kernel that the kernel file carries.</summary>
     [Fact]
     public void TheRepositorysSmpKernelAssemblyIsCurrent()

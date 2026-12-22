@@ -372,6 +372,19 @@ public sealed class KernelHost : IDisposable
     /// </summary>
     public static WasmStateMode StateModeOf(WasmModule kernel) => IsSmpKernel(kernel) ? WasmStateMode.Argument : WasmStateMode.Static;
 
+    /// <summary>
+    /// How much of its memory's start a kernel never accesses, for the compiler of its code
+    /// (<see cref="WasmCompilerOptions.UnusedLowMemory"/>, which makes its accesses of a structure's fields cheaper
+    /// with it). The kernel is linked at CONFIG_KERNEL_START (arch/wasm; 64 KiB unless configured otherwise: "to
+    /// leave a small area at the beginning of the memory to avoid dangling NULL pointers wreaking too much
+    /// havoc"), and that address is also where its memory begins for it (memory_start, from which the allocators
+    /// have it): nothing of the kernel is below. The module says where that is by where its data begins. At most
+    /// 64 KiB are taken for it, and none of a kernel whose data begins in the first 4 KiB or is not placed by
+    /// constants (<see cref="WasmModule.GetLowestDataAddress"/>).
+    /// </summary>
+    public static long UnusedLowMemoryOf(WasmModule kernel)
+        => kernel.GetLowestDataAddress() is { } lowest and >= 4096 ? (long)Math.Min(lowest, 65536) : 0;
+
     /// <summary>Whether the kernel's CPU for guest code is the one in the kernel's own assembly, and not of an assembly beside it (once the kernel has started).</summary>
     public bool GuestCpuIsOfTheKernelsAssembly => _parts.Count > 0 && _parts.All(p => p.InTheKernelsAssembly);
 
@@ -733,7 +746,7 @@ public sealed class KernelHost : IDisposable
             // keeps are data that the executable rehydrates at every start, before Main)
             if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
                 throw new PlatformNotSupportedException("this process can neither load nor compile a kernel (Native AOT): it runs the one linked into it");
-            var compilerOptions = (_options.CompilerOptions ?? new WasmCompilerOptions()) with { GuardedMemory = _memory.IsGuarded, StateMode = StateModeOf(_module) };
+            var compilerOptions = (_options.CompilerOptions ?? new WasmCompilerOptions()) with { GuardedMemory = _memory.IsGuarded, StateMode = StateModeOf(_module), UnusedLowMemory = UnusedLowMemoryOf(_module) };
             if (_options.SplitKernelFunctions) compilerOptions = compilerOptions with { SplitFunctions = compilerOptions.SplitFunctions ?? FunctionSplitOptions.OutsideLoops };
             another = () => WasmCompiler.Compile(_module, compilerOptions);
             if (compilerOptions.StateMode == WasmStateMode.Argument)

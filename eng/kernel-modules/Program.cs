@@ -111,6 +111,7 @@ try
                 SplitFunctions = FunctionSplitOptions.OutsideLoops,
                 // UP needs no state argument on each call. Both modes open fresh module objects.
                 StateMode = KernelHost.StateModeOf(kernel),
+                UnusedLowMemory = KernelHost.UnusedLowMemoryOf(kernel),
                 OpenImportProviders = true,
                 KeepModule = true,
                 KeepCustomSection = static name => name != KernelPatch.SmpPatchSection,

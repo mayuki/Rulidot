@@ -259,6 +259,7 @@ public static class KernelAssembly
                     SplitFunctions = splitFunctions ? FunctionSplitOptions.OutsideLoops : null,
                     StaticImports = staticImports,
                     StateMode = Host.KernelHost.StateModeOf(kernel),
+                    UnusedLowMemory = Host.KernelHost.UnusedLowMemoryOf(kernel),
                     OpenImportProviders = cpuInAssembly,
                     // (the assembly is all a start takes of the kernel; the SMP kernel's patch is of no use to it)
                     KeepModule = true,

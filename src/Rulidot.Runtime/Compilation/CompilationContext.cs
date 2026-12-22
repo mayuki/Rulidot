@@ -35,6 +35,8 @@ internal sealed class CompilationContext
     /// loads into a local at its entry with the memory's base.
     /// </summary>
     public required FieldInfo MemMaskField { get; init; }
+    /// <summary>The bytes at the memory's start that the module never accesses (<see cref="WasmCompilerOptions.UnusedLowMemory"/>).</summary>
+    public long UnusedLowMemory { get; init; }
     /// <summary>The module's memory is a memory64 one: addresses are i64.</summary>
     public bool Memory64 => _memory64 ??= Module.IsMemory64;
     private bool? _memory64;

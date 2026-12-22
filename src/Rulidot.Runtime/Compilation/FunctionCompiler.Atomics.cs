@@ -35,7 +35,7 @@ internal sealed partial class FunctionCompiler
         {
             case AtomicKind.Load:
                 PopAddress();
-                EmitAddress(ins.Imm, size);
+                EmitAddress(in ins, size);
                 _il.Emit(OpCodes.Call, CompilationContext.Op("AtomicLoad" + bits));
                 if (narrow) _il.Emit(OpCodes.Conv_U8);
                 Push(type);
@@ -46,7 +46,7 @@ internal sealed partial class FunctionCompiler
                     PopAddress();
                     var value = Temp(type, 0);
                     _il.Emit(OpCodes.Stloc, value);
-                    EmitAddress(ins.Imm, size);
+                    EmitAddress(in ins, size);
                     _il.Emit(OpCodes.Ldloc, value);
                     if (narrow) _il.Emit(OpCodes.Conv_I4);
                     _il.Emit(OpCodes.Call, CompilationContext.Op("AtomicStore" + bits));
@@ -60,7 +60,7 @@ internal sealed partial class FunctionCompiler
                     LocalBuilder expected = Temp(type, 0), replacement = Temp(type, 1);
                     _il.Emit(OpCodes.Stloc, replacement);
                     _il.Emit(OpCodes.Stloc, expected);
-                    EmitAddress(ins.Imm, size);
+                    EmitAddress(in ins, size);
                     _il.Emit(OpCodes.Ldloc, expected);
                     if (narrow) _il.Emit(OpCodes.Conv_I4);
                     _il.Emit(OpCodes.Ldloc, replacement);
@@ -76,7 +76,7 @@ internal sealed partial class FunctionCompiler
                     PopAddress();
                     var count = Temp(ValType.I32, 0);
                     _il.Emit(OpCodes.Stloc, count);
-                    EmitAddress(ins.Imm, size);
+                    EmitAddress(in ins, size);
                     _il.Emit(OpCodes.Ldloc, count);
                     _il.Emit(OpCodes.Call, CompilationContext.Op("AtomicNotify"));
                     Push(ValType.I32);
@@ -90,7 +90,7 @@ internal sealed partial class FunctionCompiler
                     LocalBuilder expected = Temp(type, 0), timeout = Temp(ValType.I64, 1);
                     _il.Emit(OpCodes.Stloc, timeout);
                     _il.Emit(OpCodes.Stloc, expected);
-                    EmitAddress(ins.Imm, size);
+                    EmitAddress(in ins, size);
                     _il.Emit(OpCodes.Ldloc, expected);
                     _il.Emit(OpCodes.Ldloc, timeout);
                     // Only a shared memory can be waited on: nobody else could ever notify
@@ -105,7 +105,7 @@ internal sealed partial class FunctionCompiler
                     PopAddress();
                     var value = Temp(type, 0);
                     _il.Emit(OpCodes.Stloc, value);
-                    EmitAddress(ins.Imm, size);
+                    EmitAddress(in ins, size);
                     _il.Emit(OpCodes.Ldloc, value);
                     if (narrow) _il.Emit(OpCodes.Conv_I4);
                     string name = kind switch
