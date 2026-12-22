@@ -37,6 +37,8 @@ patch --batch -d "$cpu" -p1 < "$sample/tbi.patch"
 patch --batch -d "$cpu" -p1 < "$sample/shadow.patch"
 patch --batch -d "$cpu" -p1 < "$sample/efficiency.patch"
 patch --batch -d "$cpu" -p1 < "$sample/counter.patch"
+patch --batch -d "$cpu" -p1 < "$sample/crc32.patch"
+patch --batch -d "$cpu" -p1 < "$sample/spaces.patch"
 dotnet build "$cpu" -c Release -m:1
 # Save from a private CLI directory. The compiler discovers every provider
 # beside it and the assembly must contain exactly the ones this Wasm uses.

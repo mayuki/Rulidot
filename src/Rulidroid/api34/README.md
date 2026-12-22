@@ -68,6 +68,18 @@ The [efficiency patch](efficiency.patch) lets the shared
 processor wait briefly for another run when all thread-local processors
 are in use. The [counter patch](counter.patch) handles Android clock reads
 inside the virtual CPU on compatible Apple silicon hosts.
+Two patches are for generated code on x64, above all in a virtual machine
+(Windows Hypervisor Platform or KVM), where each way out of it is an exit.
+The [CRC patch](crc32.patch) translates CRC32 and CRC32C, which Android runs
+all the time, instead of leaving them to the interpreter. The
+[address space patch](spaces.patch) keeps the virtual machine's page tables for
+up to 64 address spaces. When a process gets the CPU back, each of its
+mapped pages is checked against the guest page tables. Every 16 turns of a
+process the pages that it did not use in them are counted. Such a page is
+unmapped the fourth time in a row, or the first time if it was mapped only
+because it lies near a page that was used. Set `RULIDOT_CPU_WHP_SPACES` or
+`RULIDOT_CPU_KVM_SPACES` for another number of address spaces (0 starts every
+turn with nothing mapped, as before).
 The [Android 17 IPC benchmark](../api37/README.md#measuring-binder-round-trips)
 exercises both a direct transaction and a framework lookup.
 
@@ -84,10 +96,10 @@ dotnet run --project tests/Rulidot.GuestCpu.Test -c Release -p:RulidotTestAndroi
 ```
 
 On an x64 host with the Windows Hypervisor Platform or KVM, test tagged
-addresses and generated code in the virtual machine instead.
+addresses, CRCs, address spaces and generated code in the virtual machine instead.
 
 ```bash
-dotnet run --project tests/Rulidot.GuestCpu.Test -c Release -p:RulidotTestAndroidCpu=true -- -class Rulidot.GuestCpu.Test.TaggedAddressTests -class Rulidot.GuestCpu.Test.HypervisorTests
+dotnet run --project tests/Rulidot.GuestCpu.Test -c Release -p:RulidotTestAndroidCpu=true -- -class Rulidot.GuestCpu.Test.TaggedAddressTests -class Rulidot.GuestCpu.Test.CrcTests -class Rulidot.GuestCpu.Test.MachineAddressSpaceTests -class Rulidot.GuestCpu.Test.KernelContractTests -class Rulidot.GuestCpu.Test.HypervisorTests
 ```
 
 Run one command at a time. The last command opens the interactive desktop. The desktop fetches the Debian image on first use and enables guest networking. The service tests use the base initramfs with networking disabled.

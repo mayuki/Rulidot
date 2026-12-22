@@ -398,6 +398,90 @@ public unsafe class KernelContractTests
     }
 
     /// <summary>
+    /// Address spaces that take turns, on x64 with generated code in a virtual machine and without one: the same loads
+    /// and stores and the same faults, whatever an entry says and whatever the kernel changed in an address space while it
+    /// was away (an entry, or a table on the way to it).
+    /// </summary>
+    [Theory]
+    [InlineData("efficiency", 1)]
+    [InlineData("efficiency", 2)]
+    [InlineData("latency", 1)]
+    [InlineData("latency", 2)]
+    public void AddressSpacesInAnX64MachineAreWhatTheirPageTablesSay(string mode, int seed)
+    {
+        Assert.SkipWhen(CpuEngine.HypervisorUnsupported is not null, $"generated code cannot run in a virtual machine here: {CpuEngine.HypervisorUnsupported}");
+        using Machine outside = new("engine"), inside = new("engine", "hypervisor=required", "hypervisor_mode=" + mode);
+        var random = new Random(seed);
+        ulong[] flags = [Data, Data, Data, ReadOnly, Code, Data & ~D, Data & ~A, ReadOnly & ~A, V | X | U | A, V | W | U | A | D, Data & ~U, Data & ~V, 0];
+        ulong[] places = [.. Enumerable.Range(0, 6).Select(i => DataAt + (ulong)i * 4096), DataAt + 0x3F_F000, DataAt - 0x4000_0000, 0x5555_5555_4000, 0xFFFF_9C66_7000, 0xFFFF_9C66_8000];
+
+        void Both(Action<Machine> what) { what(outside); what(inside); }
+        ulong Page() { inside.Page(); return outside.Page(); }
+        Both(m => m.Program(LdrX1AtX2, Svc, StrX1AtX2, Svc));
+        ulong code = *outside.Entry(CodeAt) >> 10 << 12;
+        ulong[] pages = [.. Enumerable.Range(0, 6).Select(_ => Page())], roots = [outside.Root, .. Enumerable.Range(0, 5).Select(_ => Page())];
+        void Change(ulong root, ulong place)
+        {
+            ulong page = pages[random.Next(pages.Length)], entry = flags[random.Next(flags.Length)];
+            Both(m => m.Map(place, entry, page, root));
+        }
+        foreach (ulong root in roots)
+        {
+            Both(m => m.Map(CodeAt, Code, code, root));
+            foreach (ulong place in places) Change(root, place);
+        }
+
+        ulong now = outside.Root;
+        int faults = 0, done = 0, tables = 0;
+        for (int step = 0; step < 15_000; step++)
+        {
+            ulong place = places[random.Next(places.Length)], root = roots[random.Next(roots.Length)];
+            int what = random.Next(100);
+            if (what < 20) { now = root; Both(m => m.SetSpace(root)); continue; }
+            if (what < 35)
+            {
+                if (what < 22 && root != now && tables++ < 500)
+                {
+                    // (another table on the way, with the same entries but this place's)
+                    int level = 1 + random.Next(3);
+                    Both(m =>
+                    {
+                        ulong* link = m.Entry(place, level, root);
+                        ulong table = m.Page();
+                        if ((*link & V) != 0) m.Bytes(*link >> 10 << 12, 4096).CopyTo(m.Bytes(table, 4096));
+                        *link = table >> 12 << 10 | V;
+                    });
+                }
+                Change(root, place);
+                if (root == now) Both(m => m.Flush(place, place + 4096));
+                else if (what == 34) Both(m => m.FlushAll());
+                continue;
+            }
+            bool store = what < 65;
+            ulong address = place + (ulong)random.Next(4) * 8, value = (ulong)random.NextInt64();
+            (int, int, ulong, ulong, ulong, ulong) One(Machine m)
+            {
+                m.Pc = CodeAt + (store ? 8UL : 0);
+                m.X[1] = value; m.X[2] = address;
+                int kind = m.RunOn();
+                // (the marks may differ: with a machine the engine maps, and marks, the page of a fault before the instruction
+                // runs again, which it does not here)
+                return (kind, kind == Fault ? m.EventAccess : 0, kind == Fault ? m.EventAddress : 0, m.X[1], *m.Entry(place, 0, now) & ~(A | D), m.Pc);
+            }
+            var expected = One(outside);
+            var actual = One(inside);
+            Assert.True(expected == actual, $"step {step}, a {(store ? "store" : "load")} at {address:x}: {actual} in the machine, {expected} outside");
+            if (expected.Item1 == Fault) { faults++; continue; }
+            // (what was read is marked accessed, what was written also dirty: the kernel would lose what it does not know of)
+            ulong marks = store ? A | D : A, entry = *inside.Entry(place, 0, now);
+            Assert.True((entry & marks) == marks, $"step {step}, a {(store ? "store" : "load")} at {address:x} in the machine left the entry {entry:x}");
+            done++;
+        }
+        foreach (ulong page in pages) Assert.True(outside.Bytes(page, 4096).SequenceEqual(inside.Bytes(page, 4096)));
+        Assert.True(faults > 1000 && done > 1000, $"{faults} faults, {done} accesses");
+    }
+
+    /// <summary>
     /// The pages at the two ends of the address space are no page's until they are mapped: an access at the address 0,
     /// and one of the last page that ends in the first, are faults (an entry of the TLBs that is zero would be the
     /// first page's), and the first page, once mapped, is read and is gone again after a flush.

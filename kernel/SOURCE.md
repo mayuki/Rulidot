@@ -237,8 +237,10 @@ host's single-frame network callbacks.
 
 The saved assembly includes Android CPU patches for [tagged pointers](../src/Rulidroid/api34/tbi.patch),
 [Hypervisor.framework shadow mappings](../src/Rulidroid/api34/shadow.patch),
-[shared processor handovers](../src/Rulidroid/api34/efficiency.patch) and
-[guest clock reads at EL1](../src/Rulidroid/api34/counter.patch).
+[shared processor handovers](../src/Rulidroid/api34/efficiency.patch),
+[guest clock reads at EL1](../src/Rulidroid/api34/counter.patch),
+[CRC32 and CRC32C on x64](../src/Rulidroid/api34/crc32.patch) and
+[page tables kept for each address space in an x64 virtual machine](../src/Rulidroid/api34/spaces.patch).
 The bundled kernel is `7.3.8-rulidot-gfc0a9b33bf32-binder`, build `#47075204504382`.
 It was built on Ubuntu 26.04 arm64 with Ubuntu Clang and LLVM 22.1.2, Binaryen 133
 and the patched LLD sources at `llvmorg-22.1.8` built standalone against that LLVM.
