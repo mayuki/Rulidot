@@ -14,19 +14,37 @@ public sealed partial class VirtioGpu
     {
         // The tag cannot collide with a valid 2D display width. The transport
         // can still have no features when saved before driver negotiation.
-        bool recorded = snapshot.State.AsSpan().StartsWith("VGL1"u8) || snapshot.State.AsSpan().StartsWith("VGL2"u8);
+        bool recorded = snapshot.State.AsSpan().StartsWith("VGL1"u8) || snapshot.State.AsSpan().StartsWith("VGL2"u8)
+            || snapshot.State.AsSpan().StartsWith("VGL3"u8);
         if (Is3D != recorded || (recorded && !RecordsVirgl) ||
             (snapshot.Transport.Features != 0 && Is3D != ((snapshot.Transport.Features & FeatureVirgl) != 0)))
             throw new SnapshotException("snapshot: use the same graphics mode and VirGL recording settings");
     }
 
-    internal string? SnapshotBlocker()
+    internal string? SnapshotBlocker() => SnapshotBlocker(out _);
+
+    internal string? SnapshotBlocker(out bool recordingLost)
     {
+        recordingLost = false;
         if (_renderer is not { } renderer)
             return StateBytes > GpuSnapshot.MaxBytes ? "2D graphics state exceeds 512 MiB" : null;
         if (_journal == null) return "virgl contexts";
         string? reason = null;
-        renderer.Invoke(() => reason = _journal.Failure ?? (_held.Count != 0 ? "VirGL fences in flight" : null));
+        bool lost = false;
+        renderer.Invoke(() =>
+        {
+            if (_journal.Failure == null && _held.Count != 0)
+            {
+                reason = "VirGL fences in flight";
+                return;
+            }
+            if (_journal.MissingHistory != null) CompactReplay();
+            reason = _journal.Failure;
+            if (_journal.MissingHistory is { } missing)
+                reason = $"VirGL recording stopped: {missing} ({_journal.LastBlocker})";
+            lost = reason != null;
+        });
+        recordingLost = lost;
         return reason;
     }
 
@@ -44,7 +62,8 @@ public sealed partial class VirtioGpu
             writer.Write(mode.Dpi);
         }
 
-        if (_journal != null) writer.Write(_journal.HasImages ? "VGL2"u8 : "VGL1"u8);
+        if (_journal != null)
+            writer.Write(_journal.SavedBytes > 0 ? "VGL3"u8 : _journal.HasImages ? "VGL2"u8 : "VGL1"u8);
         lock (_displayLock)
         {
             Mode(_display);

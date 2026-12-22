@@ -1373,6 +1373,9 @@ public class SnapshotException : Exception
     public SnapshotException(string message, Exception? inner = null) : base(message, inner) { }
 }
 
+/// <summary>The current VirGL state cannot be reconstructed from its recording.</summary>
+public sealed class VirglRecordingException(string message) : SnapshotException(message);
+
 /// <summary>A snapshot's <see cref="SnapshotOptions.Commit"/> failed or timed out: the kernel runs on.</summary>
 public sealed class SnapshotCommitException : SnapshotException
 {

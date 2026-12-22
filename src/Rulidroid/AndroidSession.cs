@@ -434,11 +434,11 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
             {
                 if (Persistent) await SyncDataAsync(machine);
             }
-            if (suspend) await SaveSnapshotAsync(machine);
+            if (suspend) await SaveSnapshotAsync(machine.SnapshotAsync);
         }
     }
 
-    private async Task SaveSnapshotAsync(LinuxMachine machine)
+    internal async Task SaveSnapshotAsync(Func<SnapshotOptions, CancellationToken, Task<KernelSnapshot>> save)
     {
         Report("Saving Android snapshot");
         var clock = Stopwatch.StartNew();
@@ -451,7 +451,7 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
                 {
                     // Commit while all tasks are parked. No subsequent guest
                     // write can invalidate the disk generation in the snapshot.
-                    var snapshot = await machine.SnapshotAsync(new SnapshotOptions
+                    var snapshot = await save(new SnapshotOptions
                     {
                         Commit = (state, ct) => state.SaveAsync(SnapshotPath, ct)
                     }, limit.Token);
@@ -459,6 +459,13 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
                         Report($"Android VirGL recording: {gpu.State.Length / 1024} KiB");
                     Report($"Android snapshot saved ({snapshot.Memory.StoredBytes / 1048576} MiB, " +
                         $"{snapshot.Tasks} tasks, {clock.Elapsed.TotalSeconds:F2} s)");
+                    return;
+                }
+                catch (VirglRecordingException ex)
+                {
+                    // SyncDataAsync has succeeded. A missing GPU recording cannot
+                    // be repaired by parking the same guest again.
+                    Report($"Android snapshot skipped ({ex.Message}). User data synced. Next launch will cold boot.");
                     return;
                 }
                 catch (SnapshotException ex) when (attempt < 3 && ex is not SnapshotCommitException)

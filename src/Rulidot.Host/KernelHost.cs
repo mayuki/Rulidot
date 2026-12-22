@@ -1129,11 +1129,18 @@ public sealed class KernelHost : IDisposable
         // A mount's connection survives the restore, so neither it nor the packets queued for the guest may hold data
         var fileServer = Volatile.Read(ref _fileServer);
         bool mounts = fileServer?.HasExports == true;
+        bool recordingLost = false;
+        var gpuBlocker = Gpu?.SnapshotBlocker(out recordingLost);
+        if (recordingLost)
+        {
+            FailSnapshot(waiter, new VirglRecordingException($"snapshot: {gpuBlocker}"));
+            return -EBUSY;
+        }
         string[] busy = [.. new[]
         {
             _block.Busy ? "block requests in flight" : null,
             _shm.SnapshotBlocker() is { } shm ? $"{shm} in flight" : null,
-            Gpu?.SnapshotBlocker(),
+            gpuBlocker,
             _virtio.SnapshotBlocker() is { } virtio ? $"{virtio} in flight" : null,
             mounts ? fileServer!.SnapshotBlocker() : null,
             mounts && _vsockDevice.HasQueued ? "vsock packets on the way to the guest" : null,

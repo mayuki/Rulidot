@@ -1120,8 +1120,8 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   without transferring them yet.
 - **VirGL replay.** With `VirglSnapshots` enabled, the renderer thread records state-changing commands and
   changes in upload buffers, including the transfers embedded in Mesa's command streams. The GPU section
-  starts with `VGL1` (ordinary journal) or `VGL2` (checkpoint and subsequent commands), followed by
-  the display state, renderer identity, a checksum and the recording. Both formats can be restored.
+  starts with `VGL1` (ordinary journal), `VGL2` (checkpoint and subsequent commands) or `VGL3`
+  (compressed history), followed by the display state, renderer identity, a checksum and the recording.
   On save and after 96 MiB of new history, the renderer thread tries to replace the journal with the
   definitions of live contexts, resources, objects and bindings, plus their current GPU contents.
   The checkpoint uses the same request framing, with a negative length of `-1` for a resource ID,
@@ -1129,8 +1129,14 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   from newer guest writes. The renderer uploads the blocks before binding the resources. A retained
   sampler view or vertex, index or uniform binding can outlive its resource name, so a checkpoint can
   temporarily recreate a released resource. Reused names, unsupported commands, active scanouts and
-  other cases that cannot be reconstructed safely keep the prior journal. A smaller, complete checkpoint
-  replaces it atomically, and subsequent upload deltas start from zero.
+  other cases that cannot be reconstructed safely keep the prior journal. A complete checkpoint
+  can replace a longer replay atomically. Subsequent upload deltas start from zero.
+  When a checkpoint is blocked, `VGL3` can pack whole sequences of records into a `-2` record
+  with decoded and encoded byte counts followed by a Brotli block. Blocks never nest and decode
+  to at most 128 MiB each, with a 4 GiB limit across the expanded journal. The renderer replays
+  them in order, preserving pending uploads and fence boundaries. After overflow the journal
+  no longer supplies replay data. The live index can still produce a complete checkpoint once
+  the blocking state is released. Saving an incomplete tail is never allowed.
   The snapshot waits for queued work and refuses outstanding fences. On restore, replay builds new native
   contexts and textures using private pinned backing so old readbacks cannot overwrite saved guest pages.
   After the final fence the device reconnects the resources to guest memory and continues recording.

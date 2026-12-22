@@ -235,12 +235,16 @@ WGL renderer instead. The Android path has been verified on Apple M4 only.
   and upload data, Rulidroid tries to replace history with the live GPU state.
   Look for `VirGL checkpoint` (old and new sizes) and `VirGL restore` (GPU
   time) in the log. `VirGL kept` explains why an attempt kept the existing
-  history. Capturing textures can briefly pause rendering. Older
-  recordings still load. Compacted snapshots require a build with `VGL2`
-  support. Unsupported state such as mipmaps or queries keeps the previous
-  history, which can still grow across resumes. The GPU section and active
-  3D backing each have a 512 MiB limit. If recording fails or exceeds a
-  limit the disk is synced but no new snapshot is saved. See
+  history. Capturing textures can briefly pause rendering.
+* For unsupported state such as mipmaps or queries, the recorder compresses
+  batches of commands and uploads losslessly. These snapshots require
+  `VGL3` support. The current build also reads `VGL1` and `VGL2`.
+  The GPU section and active 3D backing each have a 512 MiB limit.
+  Replay is limited to 4 GiB of decoded commands and data. On overflow,
+  Rulidroid tries to rebuild the GPU state at shutdown. If this still fails,
+  look for `Android snapshot skipped`. The window closes once the user disk
+  is synced. Next launch boots Android with your apps and files intact.
+  No reset or profile change is needed. See
   [the library notes](../../../docs/library.md)
   for other limits. The tested workloads cover GLES and the Android UI.
   This is experimental and GPU timing and query results can change on replay.

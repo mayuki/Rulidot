@@ -341,8 +341,10 @@ public sealed class VirtioGpu3DTests : IDisposable
         Assert.True(gpu.SaveState(_host!.SaveState(0)).State.Length < 64 * 1024, Log);
     }
 
-    [Fact]
-    public void CheckpointsWhileRunningAndReplaysLaterUploads()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CheckpointsWhileRunningAndReplaysLaterUploads(bool exceedLimit)
     {
         const int start = 1 << 20, size = 1 << 20;
         var gpu = Start(record: true);
@@ -362,19 +364,40 @@ public sealed class VirtioGpu3DTests : IDisposable
         // A mip chain needs full replay. Keep the existing checkpoint and its
         // subsequent deltas instead of losing the last uploads on fallback.
         Ok(VirtioGpu.CmdResourceCreate3D, Context, Picture + 1, Texture2D, FormatBgra, BindPicture, 64, 64, 1, 1, 1, 0, 0, 0);
+        if (exceedLimit)
+        {
+            for (int i = 1; i <= 520; ++i)
+            {
+                pixels.Fill((byte)i);
+                Ok(VirtioGpu.CmdTransferToHost3D, Context, 0, 0, 0, 512, 512, 1, 0, 0, Picture, 0, 0, 0);
+            }
+        }
         var snapshot = gpu.SaveState(_host!.SaveState(0));
-        Assert.True(snapshot.State.AsSpan().StartsWith("VGL2"u8));
-        Assert.True(snapshot.State.Length < 96 << 20);
+        Assert.True(snapshot.State.AsSpan().StartsWith(exceedLimit ? "VGL3"u8 : "VGL2"u8), Log);
+        Assert.True(snapshot.State.Length < (exceedLimit ? 8 : 96) << 20);
         var expected = pixels.ToArray();
         pixels.Clear();
         gpu.Dispose();
         gpu = Start(record: true);
+        if (exceedLimit)
+        {
+            // Even a correctly checksummed frame must not request an unbounded allocation.
+            byte[] bad = [.. snapshot.State];
+            const int header = 96;
+            Assert.Equal(-2, BinaryPrimitives.ReadInt32LittleEndian(bad.AsSpan(header)));
+            BinaryPrimitives.WriteInt32LittleEndian(bad.AsSpan(header + 4), int.MaxValue);
+            SHA256.HashData(bad.AsSpan(header), bad.AsSpan(header - 32, 32));
+            Assert.Contains("block length", Assert.Throws<SnapshotException>(() =>
+                gpu.RestoreState(snapshot with { State = bad })).Message);
+        }
         gpu.RestoreState(snapshot);
         byte[]? read = null;
         Assert.NotNull(gpu.ReadResource(Picture, ref read));
         Assert.Equal(expected, read);
         Ok(VirtioGpu.CmdResourceUnref, 0, Picture + 1, 0);
-        Assert.True(gpu.SaveState(_host!.SaveState(0)).State.Length < 64 * 1024);
+        var compact = gpu.SaveState(_host!.SaveState(0));
+        Assert.True(compact.State.AsSpan().StartsWith("VGL2"u8));
+        Assert.True(compact.State.Length < 64 * 1024);
     }
 
     [Theory]
@@ -422,6 +445,8 @@ public sealed class VirtioGpu3DTests : IDisposable
     {
         var gpu = Start(record: true);
         Ok(VirtioGpu.CmdResourceCreate2D, 0, Picture, FormatBgra, Width, Height);
+        Assert.NotNull(gpu.SnapshotBlocker(out bool lost));
+        Assert.True(lost);
         Assert.Contains("mixed", Assert.Throws<SnapshotException>(() => gpu.SaveState(_host!.SaveState(0))).Message);
         Ok(VirtioGpu.CmdResourceUnref, 0, Picture, 0);
         _driver!.Start(queues: 2, features: (1L << 32) | (long)(VirtioGpu.FeatureEdid | VirtioGpu.FeatureVirgl));

@@ -1,9 +1,38 @@
 using Rulidroid;
+using Rulidot.Host;
 
 namespace Rulidot.Desktop.Avalonia.Test;
 
 public sealed class AndroidLauncherTests
 {
+    [Fact]
+    public async Task MissingVirglHistorySkipsSuspendWithoutRetryingOrHidingDiskErrors()
+    {
+        var session = new AndroidSession();
+        List<string> events = [];
+        session.Log += events.Add;
+        int calls = 0;
+        await session.SaveSnapshotAsync((_, _) =>
+        {
+            calls++;
+            throw new VirglRecordingException("missing history");
+        });
+        Assert.Equal(1, calls);
+        Assert.Contains(events, line => line.Contains("missing history") && line.Contains("cold boot"));
+        Assert.DoesNotContain(events, line => line.StartsWith("Android snapshot saved"));
+
+        // A transient blocker can still clear, and a real commit failure
+        // must reach the window rather than look like a clean shutdown.
+        calls = 0;
+        await Assert.ThrowsAsync<SnapshotCommitException>(() => session.SaveSnapshotAsync((_, _) =>
+        {
+            if (++calls == 1) throw new SnapshotException("VirGL fences in flight");
+            throw new SnapshotCommitException("disk full", timedOut: false);
+        }));
+        Assert.Equal(2, calls);
+        Assert.Single(events, line => line.StartsWith("Retrying Android snapshot"));
+    }
+
     [Fact]
     public void BenchmarkActivityIsOptInAndLimitedToMacOS()
     {
