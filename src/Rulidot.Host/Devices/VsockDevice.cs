@@ -1,12 +1,10 @@
 using Rulidot.Host;
-using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Devices;
 
 /// <summary>
-/// The kernel's end of kwvsock (net/vmw_vsock/kwvsock.c; upstream js/core/vsock.ts VsockDevice): a packet pipe.
-/// The guest's packets are read in <c>wasm_driver_vsock_send</c> and handed to <see cref="PacketFromGuest"/>;
-/// <see cref="Deliver"/> queues a packet for the guest and raises the vsock IRQ. No import blocks.
+/// Host services for the rulidot-vsock driver. <see cref="Send"/> borrows the guest's packet for
+/// a synchronous call. <see cref="Deliver"/> queues a packet for the guest and raises the vsock IRQ.
 /// </summary>
 internal sealed class VsockDevice
 {
@@ -14,7 +12,6 @@ internal sealed class VsockDevice
     private const int ENODEV = 19;
 
     private readonly bool _enabled;
-    private readonly Func<LinearMemory> _memory;
     private readonly Action<int> _raiseIrq;
     private readonly Lock _lock = new();
     // (Pooled: the array is ArrayPool's, longer than the packet, and goes back there once the guest has the packet)
@@ -26,12 +23,25 @@ internal sealed class VsockDevice
     private bool _started;
     private uint _guestCid, _rxMax;
 
-    public VsockDevice(bool enabled, Func<LinearMemory> memory, Action<int> raiseIrq)
+    public VsockDevice(bool enabled, Action<int> raiseIrq)
     {
         _enabled = enabled;
-        _memory = memory;
         _raiseIrq = raiseIrq;
     }
+
+    private const string Module = "rulidot_vsock";
+
+    internal void RegisterServices(KernelHostServices services) => services.Register(Module, cpu: 0, Resolve);
+
+    private Delegate Resolve(string name) => name switch
+    {
+        nameof(Init) => new Func<int, int, int>(Init),
+        nameof(Send) => new Func<ReadOnlySpan<byte>, ReadOnlySpan<byte>, int>(Send),
+        nameof(RxLength) => new Func<int>(RxLength),
+        nameof(Receive) => new Func<Span<byte>, int>(Receive),
+        nameof(Keep) => new Func<int, int, int>(Keep),
+        _ => throw new MissingMethodException($"Unknown {Module} host service: {name}"),
+    };
 
     /// <summary>The payload borrows guest memory for this call on the kernel thread only.</summary>
     public Action<VsockHeader, ReadOnlySpan<byte>>? PacketFromGuest { get; set; }
@@ -97,11 +107,9 @@ internal sealed class VsockDevice
         Ready?.Invoke(state.GuestCid, state.RxMax);
     }
 
-    public int Send(long header, long data, int length)
+    public int Send(ReadOnlySpan<byte> header, ReadOnlySpan<byte> payload)
     {
-        var mem = _memory();
-        var h = VsockHeader.Read(mem.GetSpan((ulong)header, VsockHeader.Size));
-        ReadOnlySpan<byte> payload = length == 0 ? [] : mem.GetSpan((ulong)data, length);
+        var h = VsockHeader.Read(header);
         Interlocked.Increment(ref PacketsFromGuest);
         PacketFromGuest?.Invoke(h, payload);
         return 0;
@@ -133,16 +141,17 @@ internal sealed class VsockDevice
         lock (_lock) return _toGuest.TryPeek(out var p) ? p.Length : 0;
     }
 
-    public int Receive(long buffer, int max)
+    /// <summary>Dequeue one packet. An empty destination discards it.</summary>
+    public int Receive(Span<byte> destination)
     {
         (byte[] Packet, int Length, bool Pooled) p;
         lock (_lock)
         {
             if (!_toGuest.TryDequeue(out p)) return 0;
         }
-        if (buffer != 0)
+        if (destination.Length >= p.Length)
         {
-            _memory().Write((ulong)buffer, p.Packet.AsSpan(0, Math.Min(p.Length, (int)(uint)max)));
+            p.Packet.AsSpan(0, p.Length).CopyTo(destination);
             Interlocked.Increment(ref PacketsToGuest);
         }
         if (p.Pooled) System.Buffers.ArrayPool<byte>.Shared.Return(p.Packet);

@@ -1,0 +1,37 @@
+Subject: [PATCH] guest: group early mounts and common rc setup in kwbox
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Based on unkernel, Copyright (C) 2026 Pooya Parsa.
+
+--- a/init
++++ b/init
+@@ -3,8 +3,5 @@
+ umask 022
+ msg=/run/kw-overlay.msg
+-mount -t devtmpfs devtmpfs /dev
+-mount -t proc -o nosuid,nodev,noexec proc /proc
+-mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
+-mount -t tmpfs -o nosuid,nodev,mode=755 tmpfs /run
++/usr/bin/kwbox init early
+ 
+ say() { echo "$*" >> $msg; }
+--- a/rc
++++ b/rc
+@@ -1,16 +1,5 @@
+ #!/run/kw-lower/bin/busybox sh
+ PATH=/run/kw-lower/bin
+-m() { mountpoint -q "$2" || mount -t "$1" ${3:+-o "$3"} "$1" "$2"; }
+-m cgroup2 /sys/fs/cgroup nosuid,nodev,noexec
+-mkdir -p /dev/pts /dev/shm
+-m devpts /dev/pts gid=5,mode=620,ptmxmode=666
+-m tmpfs /dev/shm nosuid,nodev,mode=1777
+-[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
+-for f in 0:stdin 1:stdout 2:stderr; do [ -e /dev/${f#*:} ] || ln -s /proc/self/fd/${f%:*} /dev/${f#*:}; done
+-mkdir -p -m 1777 /run/lock
+-h=
+-IFS= read -r h 2>/dev/null < /etc/hostname
+-case $h in '' | localhost | localhost.*) h=unkernel ;; esac
+-hostname "$h"
++/run/kw-lower/kw/layer/usr/bin/kwbox init devices
+ echo '0 2147483647' > /proc/sys/net/ipv4/ping_group_range
+ d=/proc/sys/fs/binfmt_misc

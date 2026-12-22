@@ -3,8 +3,8 @@
 # upstream/manifest.json (kernel.commit) with kernel/patches/*.patch applied, built by upstream's own
 # kernel/build.sh (the UP kernel and the SMP kernel: wasm64 modules, of a memory64 and a table64, which this
 # script optimizes as upstream's lowering to a 32-bit memory does, without the lowering), and bundled by
-# upstream's bundler with the base initramfs (X.Org labels updated), command line and data disk template of the
-# pinned release (release.bundle, fetched by eng/fetch-unkernel.sh) and the patch that turns the UP kernel into
+# upstream's bundler with the base initramfs (kwbox rebuilt, init and rc patched, X.Org labels updated), command line and data disk
+# template of the pinned release (release.bundle, fetched by eng/fetch-unkernel.sh) and the patch that turns the UP kernel into
 # the SMP one, which several CPUs run. It then records the file's SHA-256 and the kernel's banner in
 # upstream/manifest.json. Run eng/update-kernel.sh after it (kernel/unkernel.cil.dll and unkernel.smp.cil.dll) and
 # commit kernel/ and upstream/manifest.json.
@@ -12,10 +12,10 @@
 #   eng/build-kernel.sh [WORK]    WORK: where upstream is cloned and built (default: artifacts/kernel-build)
 #
 # The .NET 10 module linker generates the Linux ABI from the patched include/kw_emu.h, then adds
-# the CPU, input and network control exports to each kernel. Upstream's KWEMU and KWEMU_SMP select
-# those generated archives. No emulator or Zig build is needed.
+# the CPU, input, Ethernet and vsock control exports to each kernel. Upstream's KWEMU and KWEMU_SMP select
+# those generated archives. Zig 0.16 is used only as the C cross-compiler for the guest's kwbox.
 #
-# Linux only. It needs what upstream's ./setup.sh --check asks of a kernel build but Zig: clang >= 21 with clang++,
+# Linux only. It needs Zig 0.16 (zig on PATH or ZIG), tar, clang >= 21 with clang++,
 # ld.lld and the llvm-* tools, cmake, ninja, gcc, make, flex, bison, bc, m4, perl, python3, git, curl, and Node.js
 # for upstream's bundler. The same clang, with ld.lld, also builds the kernel's vDSO, which is the guest's code and
 # so AArch64 (kernel/patches, 0010): LLVM's release binaries and the distributions' packages have that target.
@@ -59,6 +59,16 @@ for patch in "$root"/kernel/patches/*.patch; do
   git -C "$src" apply --whitespace=nowarn "$patch"
 done
 
+# Build the guest multicall binary from the same release as the initramfs.
+release=$(sed -n '/^  "release": {/,/^  }/s/.*"commit": "\([0-9a-f]\{40\}\)".*/\1/p' "$manifest")
+[[ -n "$release" ]] || { echo "upstream/manifest.json: missing release.commit" >&2; exit 1; }
+if ! git -C "$src" cat-file -e "$release^{commit}" 2>/dev/null; then
+  git -C "$src" fetch -q --depth 1 "$repo" "$release"
+fi
+parts="$work/release-parts"
+mkdir -p "$parts"
+"$root/eng/build-kwbox.sh" "$src" "$release" "$parts/kwbox"
+
 # Upstream's build applies its series to Linux once and keeps the tree (the branch kw-arm64-user). After a bump
 # that changes the series, or with a tree this script did not make, the branch is set aside so that the series is
 # applied again: a kernel must not come from another commit's tree.
@@ -101,7 +111,7 @@ export KBUILD_BUILD_VERSION="${KBUILD_BUILD_VERSION:-$({
   clang --version | head -1
   sha256sum < "$abi/imports.c"
   cat "$root"/eng/kernel-modules/*.cs | sha256sum
-  cat "$root"/kernel/modules/{*.cs,Input/*.cs,Net/*.cs,*.csproj} | sha256sum
+  cat "$root"/kernel/modules/{*.cs,Input/*.cs,Net/*.cs,Vsock/*.cs,*.csproj} | sha256sum
 } | sha256sum | cut -c1-12)}"
 # The kernel's release (uname -r, and the banner's "Linux version ...") names the commit of this repository it was
 # built from: 7.3.8-rulidot-g<12 hex digits of HEAD>, with -dirty when the kernel's sources here (kernel/patches,
@@ -143,53 +153,7 @@ if [[ ! -f "$bundle" ]] || [[ "$(sha256sum "$bundle" | cut -d' ' -f1)" != "$want
 fi
 
 # The release bundle's base initramfs, command line and data disk template, out of its custom sections
-parts="$work/release-parts"
-mkdir -p "$parts"
-python3 -I - "$bundle" "$parts" <<'EOF'
-import sys
-
-def leb(data, at):
-    value = shift = 0
-    while True:
-        byte = data[at]; at += 1
-        value |= (byte & 0x7F) << shift; shift += 7
-        if byte < 0x80: return value, at
-
-def custom_sections(data):
-    """(name, contents) for each custom section of a module."""
-    if data[:8] != b"\0asm\1\0\0\0": sys.exit("not a WebAssembly module")
-    at = 8
-    while at < len(data):
-        kind = data[at]
-        size, at = leb(data, at + 1)
-        if kind == 0:
-            length, name_at = leb(data, at)
-            yield data[name_at:name_at + length].decode(), data[name_at + length:at + size]
-        at += size
-
-bundle, out = sys.argv[1:3]
-found = dict(custom_sections(open(bundle, "rb").read()))
-for name in ("initrd", "cmdline", "datadisk"):
-    if "unkernel." + name not in found: sys.exit(f"{bundle}: no unkernel.{name} section")
-    data = found["unkernel." + name]
-    if name == "initrd":
-        # The pinned initramfs is a newc archive. Keep the X.Org identifiers in sync with
-        # evdev without changing file sizes, archive offsets or the /dev/input/eventN paths.
-        path = b"kw/layer/etc/X11/xorg.conf.d/20-kw-input.conf\0"
-        pos = data.index(path)
-        header = data[pos - 110:pos]
-        if not header.startswith(b"070701"): sys.exit("unexpected X.Org config header in initramfs")
-        size = int(header[54:62], 16)  # c_filesize
-        start = (pos + len(path) + 3) & ~3
-        config = data[start:start + size]
-        for device in (b"keyboard", b"mouse", b"tablet"):
-            old = b'Identifier "kwinput ' + device + b'"'
-            if config.count(old) != 1: sys.exit(f"unexpected X.Org input configuration for {device!r}")
-            config = config.replace(old, b'Identifier "Rulidot ' + device + b'"')
-        if len(config) != size: sys.exit("X.Org input configuration changed size")
-        data = data[:start] + config + data[start + size:]
-    open(f"{out}/{name}", "wb").write(data)
-EOF
+python3 -I "$root/eng/guest-init/prepare.py" "$bundle" "$parts/kwbox" "$parts"
 
 # Upstream's bundler adds the patch that turns the UP kernel into the SMP kernel (unkernel.kernel.smp.kwpatch, which
 # Rulidot applies for several CPUs). It refuses kernels that are not the two builds of one tree. The release

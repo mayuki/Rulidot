@@ -1,0 +1,287 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Mon, 21 Dec 2026 16:55:00 +0000
+Subject: [PATCH] kernel: link the Rulidot C# vsock transport
+
+---
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -35,3 +35,3 @@
+ wasm-kwsnd-ALSA-playback-and-capture-with-the-JavaSc.patch
+-wasm-kwvsock-an-AF_VSOCK-transport-to-the-JavaScript.patch
++wasm-managed-vsock.patch
+ wasm-kwshm-host-access-to-the-pages-of-shmem-files.patch
+diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+--- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
++++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+@@ -130,7 +130,7 @@
+ +CONFIG_NETLINK_DIAG=y
+-+# AF_VSOCK to the host (kwvsock, when the host offers it); ss --vsock
+++# AF_VSOCK to the host via rulidot-vsock
+ +CONFIG_VSOCKETS=y
+ +CONFIG_VSOCKETS_DIAG=y
+ +# CONFIG_VSOCKETS_LOOPBACK is not set
+-+CONFIG_KWVSOCK=y
+++CONFIG_RULIDOT_VSOCK=y
+ +# Bluetooth: hci0 while the host has a controller attached (kwbt); the
+diff --git a/kernel/patches/linux/wasm-managed-vsock.patch b/kernel/patches/linux/wasm-managed-vsock.patch
+new file mode 100644
+--- /dev/null
++++ b/kernel/patches/linux/wasm-managed-vsock.patch
+@@ -0,0 +1,255 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Codex <codex@openai.com>
++Date: Mon, 21 Dec 2026 16:55:00 +0000
++Subject: [PATCH] wasm: bind virtio-vsock to the Rulidot transport
++
++---
++diff --git a/net/vmw_vsock/Kconfig b/net/vmw_vsock/Kconfig
++--- a/net/vmw_vsock/Kconfig
+++++ b/net/vmw_vsock/Kconfig
++@@ -40,2 +40,10 @@ config VSOCKETS_LOOPBACK
++
+++config RULIDOT_VSOCK
+++	bool "Rulidot host transport for Virtual Sockets"
+++	depends on VSOCKETS && WASM
+++	select VIRTIO_VSOCKETS_COMMON
+++	help
+++	  Provide the Linux virtio-vsock bindings for the linked Rulidot
+++	  transport driver. The host can disable the device at boot.
+++
++ config VMWARE_VMCI_VSOCKETS
++diff --git a/net/vmw_vsock/Makefile b/net/vmw_vsock/Makefile
++--- a/net/vmw_vsock/Makefile
+++++ b/net/vmw_vsock/Makefile
++@@ -8,2 +8,3 @@
++ obj-$(CONFIG_VSOCKETS_LOOPBACK) += vsock_loopback.o
+++obj-$(CONFIG_RULIDOT_VSOCK) += rulidot_vsock.o
++
++diff --git a/net/vmw_vsock/rulidot_vsock.c b/net/vmw_vsock/rulidot_vsock.c
++new file mode 100644
++--- /dev/null
+++++ b/net/vmw_vsock/rulidot_vsock.c
++@@ -0,0 +1,223 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * Linux bindings for the Rulidot C# vsock transport. Based on unkernel
+++ * net/vmw_vsock/kwvsock.c, Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>.
+++ * Linux owns the work items, queued skbs and scratch buffer across restores.
+++ */
+++#include <linux/init.h>
+++#include <linux/interrupt.h>
+++#include <linux/kw_park.h>
+++#include <linux/module.h>
+++#include <linux/notifier.h>
+++#include <linux/skbuff.h>
+++#include <linux/slab.h>
+++#include <linux/virtio_vsock.h>
+++#include <linux/workqueue.h>
+++#include <asm/irq.h>
+++#include "kwrelay.h"
+++
+++#define GUEST_CID 3
+++#define RX_MAX SKB_WITH_OVERHEAD(PAGE_SIZE << PAGE_ALLOC_COSTLY_ORDER)
+++#define WORK_CPU (IS_ENABLED(CONFIG_SMP) ? 0 : WORK_CPU_UNBOUND)
+++
+++#define DRIVER(name) __attribute__((import_module("rulidot_vsock"), import_name(#name)))
+++#define API(ret, name, ...) \
+++	ret rv_##name(__VA_ARGS__) __attribute__((export_name("rulidot_vsock_" #name), used)); \
+++	ret rv_##name(__VA_ARGS__)
+++
+++int rv_driver_init(u32, u32) DRIVER(Init);
+++void rv_driver_irq(void) DRIVER(Interrupt);
+++void rv_driver_rx(u32) DRIVER(Receive);
+++void rv_driver_tx(struct sk_buff *, u32, int) DRIVER(Transmit);
+++void rv_driver_drain(void) DRIVER(Drain);
+++int rv_driver_keep(u32, u32) DRIVER(Keep);
+++
+++static struct sk_buff_head tx_queue;
+++static void *tx_bounce;
+++
+++static void tx_worker(struct work_struct *work) { rv_driver_drain(); }
+++static void rx_worker(struct work_struct *work) { rv_driver_rx(RX_MAX); }
+++static DECLARE_WORK(tx_work, tx_worker);
+++static DECLARE_DELAYED_WORK(rx_work, rx_worker);
+++
+++static irqreturn_t interrupt(int irq, void *data)
+++{
+++	rv_driver_irq();
+++	return IRQ_HANDLED;
+++}
+++
+++static u32 local_cid(void) { return GUEST_CID; }
+++
+++static int send_pkt(struct sk_buff *skb, struct net *net)
+++{
+++	int len = skb->len;
+++
+++	rv_driver_tx(skb, len, smp_processor_id());
+++	return len;
+++}
+++
+++static int cancel_pkt(struct vsock_sock *vsk)
+++{
+++	virtio_transport_purge_skbs(vsk, &tx_queue);
+++	return 0;
+++}
+++
+++static bool stream_allow(struct vsock_sock *vsk, u32 cid, u32 port)
+++{
+++	return vsock_net_mode_global(vsk);
+++}
+++
+++static bool seqpacket_allow(struct vsock_sock *vsk, u32 cid)
+++{
+++	return false;
+++}
+++
+++static struct virtio_transport rv_transport = {
+++	.transport = {
+++		.module                   = THIS_MODULE,
+++
+++		.get_local_cid            = local_cid,
+++
+++		.init                     = virtio_transport_do_socket_init,
+++		.destruct                 = virtio_transport_destruct,
+++		.release                  = virtio_transport_release,
+++		.connect                  = virtio_transport_connect,
+++		.shutdown                 = virtio_transport_shutdown,
+++		.cancel_pkt               = cancel_pkt,
+++
+++		.dgram_bind               = virtio_transport_dgram_bind,
+++		.dgram_dequeue            = virtio_transport_dgram_dequeue,
+++		.dgram_enqueue            = virtio_transport_dgram_enqueue,
+++		.dgram_allow              = virtio_transport_dgram_allow,
+++
+++		.stream_dequeue           = virtio_transport_stream_dequeue,
+++		.stream_enqueue           = virtio_transport_stream_enqueue,
+++		.stream_has_data          = virtio_transport_stream_has_data,
+++		.stream_has_space         = virtio_transport_stream_has_space,
+++		.stream_rcvhiwat          = virtio_transport_stream_rcvhiwat,
+++		.stream_is_active         = virtio_transport_stream_is_active,
+++		.stream_allow             = stream_allow,
+++
+++		.seqpacket_dequeue        = virtio_transport_seqpacket_dequeue,
+++		.seqpacket_enqueue        = virtio_transport_seqpacket_enqueue,
+++		.seqpacket_allow          = seqpacket_allow,
+++		.seqpacket_has_data       = virtio_transport_seqpacket_has_data,
+++
+++		.notify_poll_in           = virtio_transport_notify_poll_in,
+++		.notify_poll_out          = virtio_transport_notify_poll_out,
+++		.notify_recv_init         = virtio_transport_notify_recv_init,
+++		.notify_recv_pre_block    = virtio_transport_notify_recv_pre_block,
+++		.notify_recv_pre_dequeue  = virtio_transport_notify_recv_pre_dequeue,
+++		.notify_recv_post_dequeue = virtio_transport_notify_recv_post_dequeue,
+++		.notify_send_init         = virtio_transport_notify_send_init,
+++		.notify_send_pre_block    = virtio_transport_notify_send_pre_block,
+++		.notify_send_pre_enqueue  = virtio_transport_notify_send_pre_enqueue,
+++		.notify_send_post_enqueue = virtio_transport_notify_send_post_enqueue,
+++		.notify_buffer_size       = virtio_transport_notify_buffer_size,
+++		.notify_set_rcvlowat      = virtio_transport_notify_set_rcvlowat,
+++
+++		.unsent_bytes             = virtio_transport_unsent_bytes,
+++
+++		.read_skb                 = virtio_transport_read_skb,
+++	},
+++
+++	.send_pkt = send_pkt,
+++};
+++
+++API(int, queued, void) { return !skb_queue_empty_lockless(&tx_queue); }
+++API(void, enqueue, struct sk_buff *skb, int first)
+++{
+++	if (first)
+++		virtio_vsock_skb_queue_head(&tx_queue, skb);
+++	else
+++		virtio_vsock_skb_queue_tail(&tx_queue, skb);
+++}
+++API(struct sk_buff *, dequeue, void) { return virtio_vsock_skb_dequeue(&tx_queue); }
+++API(void, queue_tx, void) { queue_work_on(WORK_CPU, system_percpu_wq, &tx_work); }
+++API(void, queue_rx, unsigned int delay_ms)
+++{
+++	if (delay_ms)
+++		queue_delayed_work_on(WORK_CPU, system_percpu_wq, &rx_work, msecs_to_jiffies(delay_ms));
+++	else
+++		mod_delayed_work_on(WORK_CPU, system_percpu_wq, &rx_work, 0);
+++}
+++
+++API(u32, length, struct sk_buff *skb) { return skb->len; }
+++API(void *, header, struct sk_buff *skb) { return virtio_vsock_hdr(skb); }
+++API(void *, payload, struct sk_buff *skb)
+++{
+++	if (!skb_is_nonlinear(skb))
+++		return skb->data;
+++	if (skb->len > VIRTIO_VSOCK_MAX_PKT_BUF_SIZE || skb_copy_bits(skb, 0, tx_bounce, skb->len))
+++		return NULL;
+++	return tx_bounce;
+++}
+++API(void, consume, struct sk_buff *skb)
+++{
+++	virtio_transport_deliver_tap_pkt(skb);
+++	virtio_transport_consume_skb_sent(skb, true);
+++}
+++
+++API(struct sk_buff *, alloc, u32 len) { return virtio_vsock_alloc_linear_skb(len, GFP_KERNEL); }
+++API(void, drop, struct sk_buff *skb) { kfree_skb(skb); }
+++API(void, deliver, struct sk_buff *skb, u32 len)
+++{
+++	if (len)
+++		virtio_vsock_skb_put(skb, len);
+++	virtio_transport_deliver_tap_pkt(skb);
+++	virtio_transport_recv_pkt(&rv_transport, skb, NULL);
+++}
+++
+++/* Under vsock_table_lock, without sk_lock, as in virtio_vsock_reset_sock. */
+++static void reset_sock(struct sock *sk)
+++{
+++	struct vsock_sock *vsk = vsock_sk(sk);
+++
+++	if (sk->sk_state == TCP_ESTABLISHED &&
+++	    rv_driver_keep(vsk->local_addr.svm_port, vsk->remote_addr.svm_port))
+++		return;
+++	sk->sk_state = TCP_CLOSE;
+++	sk->sk_err = ECONNRESET;
+++	sk_error_report(sk);
+++}
+++
+++static int restored(struct notifier_block *nb, unsigned long action, void *data)
+++{
+++	vsock_for_each_connected_socket(&rv_transport.transport, reset_sock);
+++	return NOTIFY_OK;
+++}
+++
+++static struct notifier_block restore_nb = { .notifier_call = restored };
+++
+++API(int, prepare, void)
+++{
+++	BUILD_BUG_ON(sizeof(struct virtio_vsock_hdr) != 44);
+++	BUILD_BUG_ON(offsetof(struct virtio_vsock_hdr, len) != 24);
+++	skb_queue_head_init(&tx_queue);
+++	tx_bounce = kvmalloc(VIRTIO_VSOCK_MAX_PKT_BUF_SIZE, GFP_KERNEL);
+++	return tx_bounce ? 0 : -ENOMEM;
+++}
+++API(void, release, void) { kvfree(tx_bounce); }
+++API(int, request, void) { return request_irq(WASM_IRQ_VSOCK, interrupt, 0, "rulidot-vsock", &tx_queue); }
+++API(void, unrequest, void) { free_irq(WASM_IRQ_VSOCK, &tx_queue); }
+++API(int, register_transport, void)
+++{
+++	return vsock_core_register(&rv_transport.transport, VSOCK_TRANSPORT_F_G2H);
+++}
+++
+++static int __init rulidot_vsock_init(void)
+++{
+++	int err = rv_driver_init(GUEST_CID, RX_MAX);
+++
+++	if (err == -ENODEV) {
+++		pr_info("rulidot-vsock: no host vsock\n");
+++		return 0;
+++	}
+++	if (err)
+++		return err;
+++	kw_park_register_restore_notifier(&restore_nb);
+++	pr_info("rulidot-vsock: host vsock, guest CID %u\n", GUEST_CID);
+++	kwrelay_init();
+++	return 0;
+++}
+++device_initcall(rulidot_vsock_init);
