@@ -507,7 +507,8 @@ predict the time to display this screen.
 Use a disposable guest for this test. The example clears its log buffers.
 Open Settings first and wait for the list to settle. Capture one new
 activity per file pair, before pressing Back. For the UI path, replace
-the `am start` line with a tap on the visible list item.
+the `am start` line with a tap on the visible list item. Allow the new
+screen to settle before collecting logs, especially on slower boots.
 
 ```bash
 adb -s "$serial" logcat -b events -b main -b system -c
@@ -529,6 +530,16 @@ integer duration in `wm_on_create_called`. Optional input, focus, fragment
 and second-frame measurements can overlap these intervals. Missing
 landmarks leave empty cells. Focus indicates delivery of a window focus
 event to the app. It does not measure when a subsequent tap is handled.
+
+To check which window drew first, keep the Settings homepage in the
+framestats dump. `frame_interval_ms` gives the nominal period of the
+first target frame. A negative `intended_vsync_from_create_end_ms` means
+the target vsync preceded the end of `performCreate`. The actual draw
+can start much later. `homepage_minus_target_draw_ms` compares the two
+`DrawStart` timestamps. Negative values indicate the homepage drew first.
+This column stays empty unless exactly one homepage frame matches both
+`FrameTimelineVsyncId` and `IntendedVsync`. Compare these values with
+`theme_second_traversal` to identify repeated work on the second frame.
 
 On an Apple M4 at `0d6bc90` in efficiency mode, eight taps on one boot and
 six on a second boot gave median Android launch times of 394 and 382 ms.
