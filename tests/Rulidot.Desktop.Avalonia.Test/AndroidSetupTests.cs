@@ -38,6 +38,62 @@ public sealed class AndroidSetupTests : AndroidImageFixture
 
     private static Task<AndroidSetupPlan> NoRetry(CancellationToken token) => throw new InvalidOperationException();
 
+    [Fact]
+    public Task DevicesCanBeCreatedEditedStartedAndDeletedFromTheManager() => Desk.RunAsync(async () =>
+    {
+        var devices = new AndroidDevices(_root.FullName);
+        List<(string, bool)> launches = [];
+        var window = new AndroidDeviceWindow(devices, (name, cold) => launches.Add((name, cold)));
+        window.Show();
+        try
+        {
+            TextBox Field(string id) => Visible<TextBox>(window).Single(t => t.Name == id);
+            void Press(string text) => Click(window, Button(window, text));
+            Capture(window, "devices-new");
+            Field("DeviceName").Text = "Studio";
+            Field("MemoryMiB").Text = "2048";
+            Press("Create device");
+            Assert.Empty(devices.List(Assert.Fail));
+            Assert.Contains(Visible<TextBlock>(window), t => t.Text?.Contains(AndroidDevice.MemoryRange) == true &&
+                t.Text.StartsWith("Memory must"));
+            Field("MemoryMiB").Text = "4096";
+            Visible<ComboBox>(window).Last().SelectedIndex = 2;
+            Field("HostPorts").Text = "8080,5173";
+            foreach (var box in Visible<CheckBox>(window)) box.IsChecked = true;
+            Press("Create device");
+            Assert.Equal("8080,5173", devices.Load("Studio").HostLoopback);
+            Press("Start");
+            Assert.Equal(("Studio", false), Assert.Single(launches));
+            Press("Copy settings");
+            Field("DeviceName").Text = "Personal";
+            Capture(window, "devices-configured");
+            Press("Create device");
+            Press("Edit");
+            Field("MemoryMiB").Text = "3072";
+            Press("Save changes");
+            Assert.Equal(3072, devices.Load("Personal").MemoryMiB);
+            Assert.Equal(4096, devices.Load("Studio").MemoryMiB);
+            File.WriteAllText(devices.Disk("Personal") + ".snap", "suspended");
+            Press("Refresh");
+            Capture(window, "devices");
+            Press("Cold boot");
+            Press("Cold boot");
+            Assert.Equal(("Personal", true), launches.Last());
+            Press("Delete device");
+            Press("Cancel");
+            Assert.Equal(2, devices.List(Assert.Fail).Count());
+            Press("Reset data");
+            Press("Reset data");
+            Assert.False(File.Exists(devices.Disk("Personal") + ".snap"));
+            Assert.True(devices.Load("Personal").Snapshot);
+            Press("Delete device");
+            Press("Delete device");
+            Assert.Equal("Studio", Assert.Single(devices.List(Assert.Fail)).Profile.Name);
+        }
+        finally { window.Close(); }
+        await Task.CompletedTask;
+    });
+
     [Theory]
     [InlineData("--live", true)]
     [InlineData("--counter", true)]

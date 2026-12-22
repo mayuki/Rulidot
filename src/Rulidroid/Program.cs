@@ -25,13 +25,26 @@ internal sealed class App(Func<Action, Window>? setup) : Application
             AndroidLauncher? launcher = null;
             try
             {
-                launcher = AndroidLauncher.Parse(args);
-                if (!launcher.Desktop) return launcher.RunCommand();
+                if (args is ["device", .. var command])
+                {
+                    AndroidDevices.Current().Execute(command, Console.Out);
+                    return 0;
+                }
+                if (args is ["--devices"])
+                {
+                    var devices = AndroidDevices.Current();
+                    setupWindow = _ => new AndroidDeviceWindow(devices, AndroidDeviceWindow.Launch);
+                }
+                else
+                {
+                    launcher = AndroidLauncher.Parse(args);
+                    if (!launcher.Desktop) return launcher.RunCommand();
 
-                // Check once before starting the UI. A ready checkout opens directly into Android.
-                var plan = launcher.PlanAsync(CancellationToken.None).GetAwaiter().GetResult();
-                if (plan.Pending.Length == 0 && plan.Choose == null) plan.Configure();
-                else setupWindow = launch => new AndroidSetupWindow(launcher.PlanAsync, launch, launcher.AcceptSdkLicense, plan);
+                    // Check once before starting the UI. A ready checkout opens directly into Android.
+                    var plan = launcher.PlanAsync(CancellationToken.None).GetAwaiter().GetResult();
+                    if (plan.Pending.Length == 0 && plan.Choose == null) plan.Configure();
+                    else setupWindow = launch => new AndroidSetupWindow(launcher.PlanAsync, launch, launcher.AcceptSdkLicense, plan);
+                }
             }
             catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException
                 or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidDataException)

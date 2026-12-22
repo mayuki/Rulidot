@@ -12,7 +12,7 @@ internal sealed record AndroidSetupPlan(AndroidImage[] Pending, Action Configure
 internal sealed record AndroidLauncher(string Mode, string? App, string? Renderer, bool Adb,
     bool Persistent, bool Snapshot, bool Check, bool Setup, bool AcceptSdkLicense, bool Components, bool NoWebView)
 {
-    public const string Usage = """
+    public static string Usage => $"""
         dotnet run --project src/Rulidroid -c Release -- [options]
           --live (default) | --live-test | --binder | --zygote | --system-server | --boot
           --counter | --gles | --network | --https | --webview | --chromium
@@ -28,6 +28,22 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
           --no-webview             Use the stock SDK provider, skip Chromium downloads
           --accept-sdk-license     Accept https://developer.android.com/studio/terms for this download
           --check                  Verify local files only, without downloading or booting
+
+        Virtual devices
+          --devices                Open the device manager
+          --device NAME            Launch a named device with its saved settings
+          --cold-boot              Skip resume once, keep the user disk
+          device list | device show NAME
+          device create NAME [settings] | device edit NAME [settings]
+          device copy NAME NEW_NAME    Copy settings only
+          device reset NAME --yes      Erase apps, data and snapshots
+          device delete NAME --yes     Erase the device and its data
+
+        Settings for create and edit
+          --memory=MiB ({AndroidDevice.MemoryRange}, default {AndroidDevice.MinMemoryMiB})   --persist | --snapshot
+          --software | --gpu | --gpu-canvas | --virgl
+          --offline | --network | --host-loopback[=PORT,...]
+          --no-adb | --adb (automatic port) | --adb-port=PORT
         """;
 
     public bool Live => Mode is "--live" or "--live-test";
@@ -35,19 +51,29 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
     public bool Test => Mode == "--live-test";
     public bool Browser => App is "--webview" or "--chromium";
     public string? HostLoopback { get; private init; }
-    public bool Network => HostLoopback != null || Browser || App is "--network" or "--https";
+    public AndroidDevice? Device { get; private init; }
+    public bool ColdBoot { get; private init; }
+    public bool Network => Device?.Network == true || HostLoopback != null || Browser || App is "--network" or "--https";
     public bool AdbTest => Test && Adb && App is null or "--network";
 
-    public static AndroidLauncher Parse(string[] args)
+    public static AndroidLauncher Parse(string[] args, AndroidDevices? devices = null)
     {
         string? mode = null, app = null, renderer = null, loopback = null;
+        string? name = null;
+        bool coldBoot = false;
         bool adb = false, persist = false, snapshot = false, check = false, setup = false, accept = false;
         bool components = false, noWebView = false;
-        foreach (var arg in args)
+        for (int i = 0; i < args.Length; i++)
         {
+            string arg = args[i];
             switch (arg)
             {
                 case "--api37": break;
+                case "--device":
+                    if (name != null || ++i == args.Length) throw new ArgumentException("Specify --device NAME once.");
+                    name = args[i];
+                    break;
+                case "--cold-boot": coldBoot = true; break;
                 case "--live" or "--live-test" or "--binder" or "--zygote" or "--system-server" or "--boot":
                     mode = Select(mode, arg); break;
                 case "--network" or "--counter" or "--gles" or "--https" or "--webview" or "--chromium" or "--drop-apk":
@@ -71,8 +97,19 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
                 default: throw new ArgumentException($"Unknown option '{arg}'. See --help.");
             }
         }
-        var request = new AndroidLauncher(mode ?? "--live", app, renderer, adb, persist || snapshot, snapshot,
-            check, setup, accept, components, noWebView) { HostLoopback = loopback };
+        AndroidDevice? device = name == null ? null : (devices ?? AndroidDevices.Current()).Load(name);
+        if (device != null)
+        {
+            renderer ??= device.Renderer;
+            adb |= device.AdbPort != null;
+            if (app != "--network") loopback ??= device.HostLoopback;
+            if (!persist) snapshot |= device.Snapshot;
+        }
+        var request = new AndroidLauncher(mode ?? "--live", app, renderer, adb, device != null || persist || snapshot,
+            snapshot, check, setup, accept, components, noWebView)
+            { HostLoopback = loopback, Device = device, ColdBoot = coldBoot };
+        if (coldBoot && (!request.Desktop || !request.Persistent))
+            throw new ArgumentException("--cold-boot needs --device, --snapshot or --persist on the desktop.");
         if (components && (!request.Desktop || request.Browser || noWebView))
             throw new ArgumentException("--components opens the desktop chooser. Omit --webview, --chromium and --no-webview.");
         if (noWebView && (!request.Live || request.Browser))
@@ -171,6 +208,8 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         if (!Live) return;
         if (web != WebComponents.None) assets.VerifyWebSupport();
         var captures = Test ? assets.CreateCaptureDirectory() : null;
+        if (Device != null && Adb)
+            Environment.SetEnvironmentVariable("RULIDOT_ANDROID_ADB_PORT", Test ? "0" : (Device.AdbPort ?? 0).ToString());
         string? key = Adb ? PrepareAdb(assets) : null;
         foreach (var (name, value) in SessionEnvironment(assets, captures, key, web))
             Environment.SetEnvironmentVariable("RULIDOT_ANDROID_" + name, value);
@@ -247,6 +286,10 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
     {
         if (Test != (captures != null)) throw new ArgumentException("Tests require a disposable capture directory.");
         var target = AndroidTarget.Current;
+        // Even a named device's live tests must never boot its real disk.
+        var named = Test ? null : Device;
+        string? disk = named != null ? new AndroidDevices(assets.Output).Disk(named.Name) :
+            Persistent ? Path.Combine(captures ?? Path.Combine(assets.Output, "userdata"), $"android{target.Release}.img") : null;
         return new()
         {
             ["API"] = target.Api, ["IMAGE_DIR"] = Path.GetDirectoryName(assets.SystemImage),
@@ -255,7 +298,8 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
             ["CHROMIUM_DIR"] = web == WebComponents.Chromium ? Path.GetDirectoryName(assets.Browser.FilePath) : null,
             ["LIVE_TEST"] = captures, ["DROP_TEST"] = Flag(App == "--drop-apk"),
             ["ADB_KEY"] = key, ["ADB_TEST"] = Flag(AdbTest),
-            ["DATA"] = Persistent ? Path.Combine(captures ?? Path.Combine(assets.Output, "userdata"), $"android{target.Release}.img") : null,
+            ["DATA"] = disk, ["DEVICE"] = named?.Name, ["DEVICE_REVISION"] = named?.Revision.ToString("N"),
+            ["MEMORY_MIB"] = Device?.MemoryMiB.ToString(), ["COLD_BOOT"] = Flag(ColdBoot),
             ["SNAPSHOT"] = Flag(Snapshot), ["GPU"] = Flag(Renderer is "--gpu" or "--gpu-canvas"),
             ["CANVAS"] = Flag(Renderer == "--gpu-canvas"), ["VIRGL"] = Flag(Renderer == "--virgl"),
             ["COUNTER"] = Flag(App == "--counter"), ["GLES"] = Flag(App == "--gles"),

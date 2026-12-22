@@ -64,6 +64,7 @@ internal sealed class AndroidWindow : Window
             ScreenImage.Benchmark = new();
         var target = AndroidTarget.Current;
         Title = $"{App.ProductName} · {target.Name}";
+        if (_session.DeviceName != null) Title += $" · {_session.DeviceName}";
         if (_session.SnapshotEnabled) Title += " · Snapshot";
         else if (_session.Persistent) Title += " · Persistent";
         Width = 360;

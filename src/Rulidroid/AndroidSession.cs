@@ -28,6 +28,9 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
         ? $"10.0.2.2 → 127.0.0.1 (TCP/UDP, {(_network.HostLoopbackPorts == null ? "all ports" : string.Join(", ", _network.HostLoopbackPorts))})"
         : null;
     private readonly string? _data = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DATA");
+    public string? DeviceName { get; } = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DEVICE");
+    private readonly int _memoryMiB = int.Parse(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_MEMORY_MIB") ??
+        "3072", CultureInfo.InvariantCulture);
     public bool Persistent => !string.IsNullOrEmpty(_data);
     public bool SnapshotEnabled { get; } = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_SNAPSHOT") == "1";
     public event Action<string>? Log;
@@ -123,22 +126,6 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
         Log?.Invoke(line);
     }
 
-    private FileStream LockData()
-    {
-        var directory = Path.GetDirectoryName(Path.GetFullPath(_data!))!;
-        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(directory);
-        else Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        try
-        {
-            // Hold the lock across image creation, guest sync and disk disposal.
-            return new FileStream(_data + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        }
-        catch (IOException e)
-        {
-            throw new IOException($"Cannot lock Android user data. Is another VM using {_data}?", e);
-        }
-    }
-
     private string SnapshotPath => _data + ".snap";
 
     // Authorize one standard SDK public key. Never forward the comment,
@@ -177,16 +164,27 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
         if (_virgl && (!AndroidTarget.Current.VirtioGpu || _layers))
             throw new InvalidOperationException("--virgl requires Android 17 without --gpu or --gpu-canvas.");
         if (SnapshotEnabled && !Persistent) throw new InvalidOperationException("Snapshots require a user data disk.");
-        using var dataLock = Persistent ? LockData() : null;
+        using var dataLock = Persistent ? AndroidDevices.LockDisk(_data!) : null;
+        if (DeviceName != null)
+        {
+            // Setup can take minutes. Recheck the profile under the disk
+            // lock before touching a potentially deleted or replaced VM.
+            var store = AndroidDevices.Current();
+            if (_data != store.Disk(DeviceName) ||
+                !Guid.TryParse(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DEVICE_REVISION"), out var revision))
+                throw new IOException("Invalid virtual device configuration.");
+            store.CheckRevision(DeviceName, revision);
+            Report($"Android device: {DeviceName} ({_memoryMiB} MiB)");
+        }
         if (Persistent) Report($"Android user data: {_data}");
-        bool restore = SnapshotEnabled && File.Exists(SnapshotPath);
+        bool restore = SnapshotEnabled && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_COLD_BOOT") != "1" && File.Exists(SnapshotPath);
         try
         {
             await RunGuestAsync(restore, present, stop);
         }
         catch (Exception ex) when (restore && ex is not OperationCanceledException && File.Exists(SnapshotPath))
         {
-            throw new IOException($"Cannot resume Android. {ex.Message} To cold boot with the saved data, replace --snapshot with --persist.", ex);
+            throw new IOException($"Cannot resume Android. {ex.Message} Use --cold-boot to restart with the saved data.", ex);
         }
     }
 
@@ -233,6 +231,8 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
         {
             Report("Restoring Android snapshot");
             saved = await KernelSnapshot.LoadAsync(SnapshotPath, token);
+            if (saved.Memory.Size != (long)_memoryMiB << 20)
+                throw new IOException("Use the same memory size as the saved session.");
             if ((saved.Devices.Network != null) != NetworkEnabled)
                 throw new IOException("Use the same network mode as the saved session.");
             if (saved.Devices.Shm?.Exports is not [var display, ..] exports || display.Size != (ulong)FrameBytes)
@@ -256,7 +256,7 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
             ? HostAudio.OpenOutput(new HostAudioOptions { Log = Report, Trace = Report }) : null;
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions
         {
-            MemoryMiB = 3072,
+            MemoryMiB = _memoryMiB,
             Gpu = GuestGpu(),
             // The shipped Binder kernel's kauditd cannot park. Only the
             // opt-in snapshot guest boots without the kernel audit thread.

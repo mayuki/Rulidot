@@ -20,6 +20,9 @@ From the repository root on Windows, macOS or Linux, run
 dotnet run --project src/Rulidroid -c Release
 ```
 
+To keep several independent Android installations, open the
+[virtual device manager](#virtual-devices) with `--devices`.
+
 On first launch the **Set up Android 17** window shows the missing files,
 their sources and download sizes. The defaults download about 1.36 GiB.
 Allow 4 GiB of free space, plus space for user data and snapshots.
@@ -119,6 +122,68 @@ at `artifacts/android/chromium/1778589.zip` or `artifacts/android/chromium/chrom
 Start normally or run `--setup`. Each ZIP is used only when the cache needs filling.
 Use a dedicated directory for a manually extracted vendor image since the
 guest can read its entire directory. Unset any old `RULIDOT_KERNEL` override.
+
+## Virtual devices
+
+Open the manager from the repository root. Creating and editing profiles
+works offline. Starting a device opens a separate window and runs the usual
+first-time setup if any components are missing.
+
+```sh
+dotnet run --project src/Rulidroid -c Release -- --devices
+```
+
+Choose **New device**, enter a name and select **Create device**. **Start**
+boots Android with its own persistent disk. Install APKs by dropping them
+onto the Android window. Enable **Save a snapshot on close** to **Resume**
+the running session after a normal close. **Copy settings** creates a new
+device with an empty disk. Apps, accounts, files and snapshots stay with
+the original device.
+
+The CLI uses the same profiles. For example, create a connected device and
+an offline copy, then start the first device.
+
+```sh
+dotnet run --project src/Rulidroid -c Release -- device create Work --memory=4096 --network --adb --snapshot
+dotnet run --project src/Rulidroid -c Release -- device copy Work Offline
+dotnet run --project src/Rulidroid -c Release -- device edit Offline --offline --no-adb --persist
+dotnet run --project src/Rulidroid -c Release -- device list
+dotnet run --project src/Rulidroid -c Release -- device show Work
+dotnet run --project src/Rulidroid -c Release -- --device Work
+```
+
+Names are case-insensitive and may contain 1–48 letters, digits, hyphens
+or underscores. Start with a letter or digit. Use these settings with
+`device create` or `device edit`.
+
+| Setting | Default | Options |
+| --- | --- | --- |
+| Memory | 3072 MiB | `--memory=3072` through `--memory=4096` |
+| Graphics | `--software` | `--gpu`, `--gpu-canvas`, [`--virgl`](api37/README.md#virtual-gpu) |
+| Network | `--offline` | `--network`, [`--host-loopback=8080,5173`](api37/README.md#development-networking) |
+| ADB | `--no-adb` | `--adb` for an automatic port or `--adb-port=5556` for a fixed port |
+| On close | `--persist` | `--snapshot` also saves memory |
+
+The display defaults to 720 × 1280, 240 dpi. Distinct devices can run at
+the same time. Use automatic ADB ports or assign a different port to each.
+The window title shows the device name and the ADB address once ready.
+Close the device before editing, resetting or deleting it.
+
+After changing memory, graphics, networking, ADB or the guest build, a
+saved session may no longer resume. Select **Cold boot** or use
+`--device Work --cold-boot` once. This discards suspended memory, keeps the
+disk and saves a fresh checkpoint on close if enabled. Launch flags such as
+`--gpu`, `--network` and `--persist` override the profile for one run.
+Using `--persist` discards any saved memory and skips saving a new snapshot.
+
+**Reset data** (`device reset Work --yes`) permanently erases installed
+apps, user files and snapshots. **Delete device** (`device delete Work --yes`)
+also removes the profile. Each device keeps its JSON profile, disk and
+optional snapshot in `artifacts/android/api37/devices/`. Snapshots contain
+plaintext guest memory. System images, the WebView/Chromium selection and
+the host ADB key are shared. The unnamed desktop still uses temporary
+storage by default and its original disk with `--persist` or `--snapshot`.
+`--live-test --device Work` uses a disposable disk.
 
 ## Run an app
 

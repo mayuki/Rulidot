@@ -108,6 +108,9 @@ The host controls the separate authenticated ADB connection with `--adb`.
 
 * Use `--live --counter` to install and interact with the example app. Drag a
   standalone APK onto the desktop to install it for user 0.
+* Use the [virtual device manager](../README.md#virtual-devices) with
+  `--devices` to keep separate apps, data, settings and snapshots.
+  Launch a saved profile directly with `--device NAME`.
 * Append `--persist` for a fresh Android 17 user disk at
   `artifacts/android/api37/userdata/android17.img`. Never reuse an Android 14
   user disk or memory snapshot. Automated tests use disposable disks.

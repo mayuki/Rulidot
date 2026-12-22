@@ -13,21 +13,26 @@ internal sealed record AndroidAssets(string Root, AndroidImage SystemDisk, Andro
 {
     public string SystemImage => SystemDisk.FilePath;
     public string Vendor => Path.GetDirectoryName(VendorDisk.FilePath)!;
-    public string Output => Path.Combine(Root, "artifacts", "android", AndroidTarget.Current.Bundle);
+    public string Output => OutputAt(Root);
+    internal static string OutputAt(string root) => Path.Combine(root, "artifacts", "android", AndroidTarget.Current.Bundle);
     private string WebPreference => Path.Combine(Output, "web-components.txt");
     public string Kernel => Path.Combine(Root, "kernel", "android", "unkernel.wasm");
     private static string ShippedGuest => Path.Combine(AppContext.BaseDirectory, "guest");
 
     public static AndroidAssets Resolve(AndroidLauncher request)
     {
-        var root = FindCheckout(AppContext.BaseDirectory) ?? FindCheckout(Environment.CurrentDirectory)
-            ?? throw new IOException("Run Rulidroid from its checkout. See src/Rulidroid/README.md.");
-        var paths = Resolve(request, root, Environment.GetEnvironmentVariable, DistroImages.DefaultCacheDirectory);
+        var paths = Resolve(request, Checkout(), Environment.GetEnvironmentVariable, DistroImages.DefaultCacheDirectory);
         var kernel = Environment.GetEnvironmentVariable("RULIDOT_KERNEL");
         if (!string.IsNullOrEmpty(kernel) && !Path.GetFullPath(kernel).Equals(paths.Kernel,
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
             throw new ArgumentException("Android 17 requires kernel/android/unkernel.wasm. Unset RULIDOT_KERNEL.");
         return paths;
+    }
+
+    internal static string Checkout()
+    {
+        return FindCheckout(AppContext.BaseDirectory) ?? FindCheckout(Environment.CurrentDirectory)
+            ?? throw new IOException("Run Rulidroid from its checkout. See src/Rulidroid/README.md.");
 
         static string? FindCheckout(string path)
         {
