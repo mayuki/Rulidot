@@ -26,7 +26,7 @@ Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/p
 | `Rulidot.Aspire.Hosting` | Aspire without Docker: `builder.UseRulidotContainers()` runs AppHost containers in-process on Rulidot |
 | `Rulidot.Testcontainers` | Testcontainers without Docker: auto-starts Rulidot in the test process with zero test changes |
 | `Rulidot.Cli` | `rulidot` global .NET tool: boot Linux with an interactive or scripted console |
-| `rulic` | `rulic` global .NET tool: Docker-like CLI and Engine API daemon for containers |
+| `rulic` | `rulic` global .NET tool: Docker-like CLI and Engine API daemon for containers, and `rulic bundle` (an image as one executable) |
 
 ```bash
 # Run rulic directly without installing (.NET 10+):
@@ -35,6 +35,9 @@ dnx rulic -- run --rm -it alpine
 # Or install globally:
 dotnet tool install -g Rulidot.Cli   # rulidot
 dotnet tool install -g rulic         # rulic
+
+# Bundle an image and Rulidot into one executable (Native AOT rulic; not yet for macOS):
+rulic bundle nginx:alpine -p 8080:80 -o nginx.exe && ./nginx.exe
 ```
 
 ## Aspire Without Docker

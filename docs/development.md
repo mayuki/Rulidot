@@ -130,6 +130,8 @@ eng/pack-native-tool.sh linux-x64 artifacts/packages -p:Version=0.1.0
 # eng/pack.sh packs the pointer packages (Rulidot.Cli, rulic) and the framework-dependent fallbacks (<id>.any)
 ```
 
+A plain `dotnet publish -p:PublishAot=true src/Rulidot.Containers.Cli` (with or without `-r`) links the kernel in as well: a Native AOT process can neither load nor compile a kernel, so a `rulic` or `rulidot` without it would run no machine, and a bundle made of it none either (`rulic bundle` refuses such a `rulic`).
+
 The RIDs are `linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` and `win-arm64` (`RulidotAotRuntimeIdentifiers`). `dotnet tool install` (.NET SDK 10+) picks the package of the machine's RID and falls back to `<id>.any` (framework-dependent, with the kernel as files) elsewhere, e.g. `osx-x64`, where the CPU engine makes no machine code and needs the runtime's JIT. `RULIDOT_AOT=false eng/pack.sh` packs the tools as one framework-dependent package each, as before.
 
 They are compiled with a profile of what the kernel, its CPU engine and the host do (`eng/aot-pgo.mibc`, static PGO, which `eng/update-kernel` makes again with the kernel's saved assemblies; `-p:RulidotAotPgo=false` leaves it out): process starts and system calls take a tenth to a quarter less time with it. It is made on Linux x64 and serves every RID.
