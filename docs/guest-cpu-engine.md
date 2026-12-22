@@ -3529,7 +3529,7 @@ reading it to its caller.
   (`CpuEngine.HypervisorStretches.cs`). The engine makes blocks of two kinds for that, the machine's and, on the TLB,
   the host's, each with slots and a jump cache of its own; the TLB, the flushes and the write protection of code are
   one for both. Code that leaves the machine again and again for the engine's sake goes on outside it too. A system call
-  then costs nearly what it costs without a machine: 200,000 of them take 30 ms (33 without a machine, and 1,107 where
+  then costs nearly what it costs without a machine: 200,000 of them take 31 ms (33 without a machine, and 1,097 where
   each is an exit). [hypervisor-exits.md](hypervisor-exits.md), Stretches on Windows x64, has the measurements. (The
   tables here are from before.)
 

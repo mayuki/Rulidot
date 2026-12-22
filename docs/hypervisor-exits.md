@@ -37,12 +37,12 @@ Windows on Arm, Stretches on Windows x64). What it says of a way not tried is an
   and takes up to three times as long. With several CPUs the EL1 shim can tell all engines about new code without
   leaving the machine for each cache line.
 - **Done: stretches on Windows x64 (B5).** The engine has code of two kinds there, the machine's and the host's own,
-  and what comes after a return of the kernel's runs on the host's. 200,000 system calls take 30 ms (1,107 without
-  stretches, 55 in the latency mode, 33 on the engine alone), 300 processes 72 ms (441, 95 and 59), and the whole takes
-  10.3 s of the host's CPU time (20.4, 16.4 and 13.5), with no second core waiting. Code that leaves the machine for the
+  and what comes after a return of the kernel's runs on the host's. 200,000 system calls take 31 ms (1,097 without
+  stretches, 53 in the latency mode, 33 on the engine alone), 300 processes 71 ms (435, 93 and 54), and the whole takes
+  10.0 s of the host's CPU time (20.5, 16.0 and 12.9), with no second core waiting. Code that leaves the machine for the
   engine's sake (run for the first time, or reading the clock) goes on on the host's too: a .NET workload
-  takes a sixth less time than without stretches, and Redis answers ten to twelve times as many GETs and SETs. Code that
-  computes takes as long as without stretches, which on this host is up to twice the latency mode's time.
+  takes 7 to 17% less time than without stretches, and Redis answers ten to twelve times as many GETs and SETs. Code
+  that computes takes as long as without stretches, which on this host is up to twice the latency mode's time.
 - **Next** is answering page faults inside the machine (B1). Running the kernel itself inside the machine (D1) would
   remove both exits and hand-overs between threads.
 
@@ -376,39 +376,40 @@ Efficiency mode has stretches by default, for any number of CPUs, with the same 
 
 | | `jit` | latency | efficiency, no stretches | efficiency and stretches |
 |---|---|---|---|---|
-| `dd`, 200,000 system calls | 33.3 | 55.4 | 1,107 | 29.6 |
-| `dd` to `dd` through a pipe | 28.8 | 36.7 | 487 | 22.0 |
-| Shell loop | 140 | 57.7 | 111 | 87.8 |
-| awk | 893 | 403 | 777 | 778 |
-| sort | 464 | 479 | 440 | 422 |
-| md5sum of 32 MiB through a pipe | 143 | 171 | 176 | 159 |
-| gzip | 167 | 128 | 147 | 136 |
-| 300 processes | 58.9 | 94.5 | 441 | 72.0 |
-| The process's CPU time (user and system), boot and all | 13.5 s | 16.4 s | 20.4 s | 10.3 s |
+| `dd`, 200,000 system calls | 33.3 | 53.2 | 1,097 | 30.7 |
+| `dd` to `dd` through a pipe | 29.1 | 34.0 | 484 | 22.8 |
+| Shell loop | 157 | 56.0 | 110 | 86.7 |
+| awk | 887 | 399 | 764 | 770 |
+| sort | 463 | 425 | 439 | 413 |
+| md5sum of 32 MiB through a pipe | 142 | 169 | 175 | 157 |
+| gzip | 167 | 123 | 146 | 137 |
+| 300 processes | 54.3 | 92.9 | 435 | 71.4 |
+| The process's CPU time (user and system), boot and all | 12.9 s | 16.0 s | 20.5 s | 10.0 s |
 
-- **Four CPUs** (three rounds): 200,000 system calls took 35.0 ms (1,090 without stretches, 64.1 in the latency mode,
-  40.9 on the engine alone), the pipe 21.6 (288, 25.6, 36.2), processes 82.0 (383, 96.0, 77.2), and the process's CPU
-  time was 9.2 s (14.5, 13.2, 11.8).
-- **Other programs**, three boots each (Debian from the CLI; Redis 8 and nginx in containers with two CPUs, 50 and 8
-  clients):
+- **Four CPUs** (three rounds): 200,000 system calls took 36.8 ms (1,129 without stretches, 59.9 in the latency mode,
+  47.2 on the engine alone), the pipe 21.5 (274, 25.5, 35.7), processes 83.8 (387, 95.6, 85.0), and the process's CPU
+  time was 8.0 s (14.9, 11.7, 11.9).
+- **Other programs**, the median of three boots each, and of seven for .NET in the efficiency mode (Debian from the CLI;
+  Redis 8 and nginx in containers with two CPUs, 50 and 8 clients). The servers' figures vary from boot to boot, up to
+  twofold (GET with `jit` from 88,000 to 212,000):
 
 | | `jit` | latency | efficiency, no stretches | efficiency and stretches |
 |---|---|---|---|---|
-| Perl, 10,000 round trips over a pipe, ms | 173 | 374 | 2,300 | 202 |
-| The same over TCP on the loopback, ms | 210 | 315 | 2,701 | 200 |
-| Nine loops of 150 starts of Debian's programs (30 of Perl), ms | 855 | 1,098 | 6,310 | 1,093 |
-| Perl, a hash of strings, ms | 1,116 | 803 | 775 | 827 |
-| Perl, regular expressions, ms | 1,907 | 1,376 | 1,255 | 1,192 |
-| gzip -9, ms | 973 | 577 | 705 | 678 |
-| sort -rn of a million lines, ms | 992 | 799 | 1,243 | 1,034 |
-| .NET, two CPUs: JSON, regex, GC, threads, files, Kestrel, Roslyn; the whole, s | 14.9 | 12.5 | 22.9 | 19.0 |
-| of it, the first compilation by Roslyn, s | 7.0 | 6.0 | 8.6 | 9.2 |
-| Redis, GET, requests a second | 202,000 | 169,000 | 14,500 | 177,000 |
-| Redis, SET, 16 commands at a time, requests a second | 235,000 | 269,000 | 39,800 | 164,000 |
-| nginx through a published port, kept connections, requests a second | 11,400 | 11,600 | 6,300 | 11,200 |
+| Perl, 10,000 round trips over a pipe, ms | 173 | 436 | 2,294 | 191 |
+| The same over TCP on the loopback, ms | 206 | 329 | 2,726 | 164 |
+| Nine loops of 150 starts of Debian's programs (30 of Perl), ms | 865 | 1,109 | 6,375 | 1,131 |
+| Perl, a hash of strings, ms | 1,110 | 818 | 792 | 812 |
+| Perl, regular expressions, ms | 1,959 | 1,376 | 1,218 | 1,182 |
+| gzip -9, ms | 1,021 | 567 | 688 | 669 |
+| sort -rn of a million lines, ms | 1,003 | 778 | 1,216 | 1,042 |
+| .NET, two CPUs: JSON, regex, GC, threads, files, Kestrel, Roslyn; the whole, s | 14.6 | 12.9 | 21.7 | 20.1 |
+| of it, the first compilation by Roslyn, s | 7.0 | 6.3 | 8.4 | 9.3 |
+| Redis, GET, requests a second | 104,000 | 171,000 | 13,800 | 167,000 |
+| Redis, SET, 16 commands at a time, requests a second | 234,000 | 267,000 | 39,800 | 163,000 |
+| nginx through a published port, kept connections, requests a second | 10,300 | 13,100 | 8,000 | 10,400 |
 
 - **A system call every so many instructions.** A Perl loop with a system call after each 10 to 10,000 rounds (550
-  instructions each) took as long as without stretches or less, from 0.30 of the time at 10 rounds to 1.02 at 200 and
+  instructions each) took as long as without stretches or less, from 0.31 of the time at 10 rounds to 0.99 at 200 and
   300. Small files on 9P took 0.5 to 1.0 of the time.
 - **The most of a stretch.** With the base shell's programs, 4,096, 16,384 and 65,536 instructions differed in processes
   alone (256, 99 and 101 ms), and those are BusyBox's, linked statically. A start of one of Debian's programs is longer:
@@ -426,7 +427,7 @@ Efficiency mode has stretches by default, for any number of CPUs, with the same 
   `RULIDOT_HYPERVISOR=auto` and `RULIDOT_HYPERVISOR_MODE=efficiency`, CoreCLR's checks among them.
 - **What is left.** Code that computes is as slow as the efficiency mode is without stretches. A program's first run of
   much code (Roslyn's, above) takes 7 to 15% longer than without stretches, and 1.3 times as long as on the engine
-  alone; a .NET program that prints a line and ends takes 180 ms for 154.
+  alone; a .NET program that prints a line and ends takes 6 to 17% longer (188 ms for 177).
   Most of that is not the exits, and has not been found: with stretches without end, and 0.12 million runs of the
   machine, it took 9.6 s for the engine's 7.3. KVM has the same machine and the same code, and has stretches off: they
   have not been run there.
