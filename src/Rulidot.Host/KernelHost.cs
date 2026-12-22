@@ -1367,7 +1367,7 @@ public sealed class KernelHost : IDisposable
         imports.AddFunction(M, "wasm_driver_vsock_recv", new Func<long, int, int>(_vsockDevice.Receive));
         imports.AddFunction(M, "wasm_driver_vsock_keep", new Func<int, int, int>(_vsockDevice.Keep));
 
-        // The bundled Binder kernel predates the linked rulidot_net module.
+        // Older local Binder kernels predate the linked rulidot_net module.
         if (_module.FunctionImports.Any(f => f.Module == M && f.Name == "wasm_driver_net_init"))
         {
             imports.AddFunction(M, "wasm_driver_net_init", new Func<long, long>(_net.Init));

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using Rulidot.Host;
@@ -122,6 +123,40 @@ public class KernelModuleTests
         var counters = machine.GuestCpuCounters!;
         Assert.True(counters["runs"] > 0);
         Assert.Equal(0, counters["blocks"]);
+    }
+
+    [Fact]
+    public async Task AndroidKernelHasTheStandardModulesAndBothBinderDevices()
+    {
+        var (_, stock) = KernelsOrSkip(proc: false);
+        string directory = Path.Combine(Path.GetDirectoryName(stock)!, "android");
+        string kernel = Path.Combine(directory, "unkernel.wasm");
+        var module = Runtime.Wasm.WasmModule.Parse(File.ReadAllBytes(kernel));
+        Assert.True(module.IsMemory64);
+        Assert.Equal(KernelAssemblyStatus.Current, KernelAssembly.Check(module, KernelAssembly.GetPath(kernel)));
+        CheckBindings(kernel, 1, proc: false);
+        // This test host ships the stock CPU, whose source hash differs from Android's.
+        // Boot the Wasm with that CPU here. Rulidroid runs the embedded Android CPU.
+        await using var machine = LinuxMachine.Create(new LinuxMachineOptions
+        {
+            KernelPath = kernel, UseKernelAssembly = false, MemoryMiB = 192, Hypervisor = GuestCpuHypervisor.Off,
+        });
+        await machine.StartAsync(Token);
+        // Settings parses the build number and weekday before showing the kernel release.
+        string version = await ReadAsync(machine, "test -c /dev/binder && test -c /dev/hwbinder && uname -v");
+        Assert.Matches(@"^#[0-9]+ .*(Sun|Mon|Tue|Wed|Thu|Fri|Sat) ", version);
+    }
+
+    [Fact]
+    public void Android17ReportsTheBundledKernelConfiguration()
+    {
+        var (_, stock) = KernelsOrSkip(proc: false);
+        string directory = Path.GetDirectoryName(stock)!;
+        string guest = Path.Combine(directory, "..", "src", "Rulidroid", "api37", "prebuilt", "config.gz");
+        using var gzip = new GZipStream(File.OpenRead(guest), CompressionMode.Decompress);
+        using var config = new MemoryStream();
+        gzip.CopyTo(config);
+        Assert.Equal(File.ReadAllBytes(Path.Combine(directory, "android", "linux.config")), config.ToArray());
     }
 
     [Theory]

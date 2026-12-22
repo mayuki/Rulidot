@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Mayuki Sawatari
 namespace Rulidot.GuestCpu;
 
-// The checked-in Binder Wasm still imports the original kw_emu names.
+// Older local builds of the Binder Wasm import the original kw_emu names.
 // Only its saved assembly needs this adapter. New builds use rulidot_cpu.
 public sealed class KwEmu
 {

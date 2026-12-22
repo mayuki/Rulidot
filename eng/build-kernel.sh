@@ -9,7 +9,7 @@
 # upstream/manifest.json. Run eng/update-kernel.sh after it (kernel/unkernel.cil.dll and unkernel.smp.cil.dll) and
 # commit kernel/ and upstream/manifest.json.
 #
-#   eng/build-kernel.sh --binder [WORK]    experimental UP kernel in artifacts/android/kernel/unkernel.wasm
+#   eng/build-kernel.sh --binder [WORK]    experimental UP kernel and linux.config in artifacts/android/kernel/
 #       (default WORK: artifacts/android/kernel-build). Leaves the release kernel and manifest alone.
 #   eng/build-kernel.sh [WORK]    WORK: where upstream is cloned and built (default: artifacts/kernel-build)
 #
@@ -19,8 +19,9 @@
 #
 # Linux only. It needs what upstream's ./setup.sh --check asks of a kernel build but Zig: clang >= 21 with clang++,
 # ld.lld and the llvm-* tools, cmake, ninja, gcc, make, flex, bison, bc, m4, perl, python3, git, curl, and Node.js
-# for upstream's bundler. The same clang, with ld.lld, also builds the kernel's vDSO, which is the guest's code and
-# so AArch64 (kernel/patches, 0010): LLVM's release binaries and the distributions' packages have that target.
+# with TypeScript support for upstream's bundler. The same clang, with ld.lld, also builds the kernel's vDSO,
+# which is the guest's code and so AArch64 (kernel/patches, 0010). LLVM's release binaries and the distributions'
+# packages have that target.
 # Nothing is installed outside WORK. The first run builds upstream's patched wasm-ld (about 20 minutes on 4 cores)
 # and fetches Linux and Binaryen into WORK/unkernel/vendor; a run after that takes a few minutes (vendor may be a
 # link to another upstream checkout's, to share its toolchain). The same sources with the same toolchain give the
@@ -242,7 +243,9 @@ mkdir -p "$(dirname "$out")"
 node "$src/kernel/tools/bundle.mjs" "$vmlinux" "$parts/initrd" -o "$out" --no-gzip --cmdline "$(cat "$parts/cmdline")" \
   --datadisk "$parts/datadisk" "${smp_args[@]}"
 if (( binder )); then
-  echo "built $out (Binder, one CPU)"
+  # Rulidroid supplies this exact configuration to Android 17 as /proc/config.gz.
+  cp "$src/vendor/build/kernel/.config" "$(dirname "$out")/linux.config"
+  echo "built $out and linux.config (Binder, one CPU)"
   exit 0
 fi
 

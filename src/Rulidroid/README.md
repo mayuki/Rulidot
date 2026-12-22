@@ -138,6 +138,10 @@ dotnet run --project src/Rulidroid -c Release -- --help
   and **discards any suspended session** on that disk. `--snapshot` keeps the
   disk and resumes memory after a normal close. Repeat the same command and
   keep the same guest build. Snapshots contain plaintext guest memory.
+  After a kernel update (including the move to memory64), start once with
+  `--persist` in place of `--snapshot` to cold boot with the existing apps and data.
+  This discards the old suspended session. Close normally and switch back to
+  `--snapshot` on the next launch to create a new checkpoint.
 * `--adb` enables the [authenticated localhost bridge](api34/README.md#android-debug-bridge).
   Install SDK Platform-Tools for the client. Use the printed `adb connect` command.
   Android 17 apps and ADB share the guest's [emulated storage](api37/README.md#app-storage).

@@ -202,7 +202,8 @@ to both before upstream's `kernel/tools/bundle.mjs` generates the SMP patch. The
 bundle hash and Linux banner in the manifest.
 
 The other prerequisites are clang 21 or later, lld and the LLVM tools, cmake, ninja, gcc, make,
-flex, bison, bc, m4, perl, python3, git, curl and Node.js. Clang must
+flex, bison, bc, m4, perl, python3, git, curl and Node.js with TypeScript support
+(the bundler imports `kpatch.ts`, tested with the official Node.js 24 binary). Clang must
 have the AArch64 target as well as the WebAssembly one, and `ld.lld` beside it or on the path, for the vDSO
 (LLVM's release binaries and the distributions' packages do). The first run
 builds unkernel's patched wasm-ld, about 20 minutes on 4 cores; a run after that takes a few minutes.
@@ -228,23 +229,25 @@ Rulidroid runs Android 17 and 14 directly with the pair in [android/](android/).
 `(cd kernel/android && sha256sum -c SHA256SUMS)`. The stock kernel and NuGet package do not use them.
 This build uses the same pinned Linux and unkernel sources, base initramfs, command line and data template
 as above, with the optional Binder patch and [configuration](android/linux.config).
-The checked-in Android Wasm predates the linked CPU, input and network modules.
-When saving it again, [kernel.sh](../src/Rulidroid/api34/kernel.sh) includes a
-[CPU adapter](../src/Rulidroid/api34/KwEmu.cs.in) for its `kw_emu` imports.
-The host also supplies the single-frame network callbacks requested by this kernel.
-For a new `--binder` build the script packages the standard `rulidot_cpu`,
-`rulidot_input` and `rulidot_net` providers instead.
+The single-CPU memory64 kernel uses the standard `rulidot_cpu`, `rulidot_input`
+and `rulidot_net` modules. [kernel.sh](../src/Rulidroid/api34/kernel.sh) saves
+their providers into the Android assembly. Only older local builds importing
+`kw_emu` need the [CPU adapter](../src/Rulidroid/api34/KwEmu.cs.in) and the
+host's single-frame network callbacks.
 
 The saved assembly includes Android CPU patches for [tagged pointers](../src/Rulidroid/api34/tbi.patch),
 [Hypervisor.framework shadow mappings](../src/Rulidroid/api34/shadow.patch),
 [shared processor handovers](../src/Rulidroid/api34/efficiency.patch) and
 [guest clock reads at EL1](../src/Rulidroid/api34/counter.patch).
-The Wasm was built with Debian Clang/LLD 22.1.8, Linux 7.3.8-rulidot-binder,
-build number binder02. The toolchain, timestamps and build paths affect the bytes.
+The bundled kernel is `7.3.8-rulidot-gfc0a9b33bf32-binder`, build `#47075204504382`.
+It was built on Ubuntu 26.04 arm64 with Ubuntu Clang and LLVM 22.1.2, Binaryen 133
+and the patched LLD sources at `llvmorg-22.1.8` built standalone against that LLVM.
+The build used `LOCALVERSION=-rulidot-gfc0a9b33bf32` and
+`KBUILD_BUILD_TIMESTAMP=@1797902485` (the source commit's timestamp).
+The toolchain, timestamps and build paths affect the bytes.
 See [COPYING](COPYING) and the source instructions above.
 
-Android Settings shows *Unavailable* for the bundled `#binder02` build. For new
-`--binder` builds, `eng/build-kernel.sh` writes the 48-bit build ID in decimal
+For `--binder` builds, `eng/build-kernel.sh` writes the 48-bit build ID in decimal
 and keeps upstream's reproducible English UTC timestamp. Settings looks for
 both the numeric build number and the weekday in `uname -v` before displaying
 the release from `uname -r`. Numeric `KBUILD_BUILD_VERSION` overrides are kept,
@@ -253,7 +256,27 @@ An explicit `KBUILD_BUILD_TIMESTAMP` is parsed by GNU date and formatted in
 UTC. The script checks the resulting Linux banner before bundling. Changing
 the banner requires a cold boot because snapshots identify the kernel by it.
 
-`eng/build-kernel.sh --binder` adds the patch under `patches/android/` to the series for a separate single-CPU kernel with Android Binder IPC (separate /dev/binder and /dev/hwbinder contexts). This configuration includes Linux audit, the security hooks and SELinux in permissive mode. The API 34 base guest can load its SDK policy to enable per-transaction Binder sender labels. No policy is embedded in the kernel. The build writes `artifacts/android/kernel/unkernel.wasm` and leaves the bundled kernel, saved assemblies and manifest alone. See the [Rulidroid Binder test](../src/Rulidroid/README.md#run-the-binder-ipc-test) for the service and client test. The [API 34 build](../src/Rulidroid/api34/kernel.sh) also builds a private copy of kernel/cpu with the AArch64 Top Byte Ignore experiment and saves it with the Binder kernel.
+`eng/build-kernel.sh --binder` adds the patch under `patches/android/` for separate
+`/dev/binder` and `/dev/hwbinder` contexts. The configuration includes Linux audit,
+the security hooks and SELinux in permissive mode. The guest loads its SDK policy
+for per-transaction Binder sender labels. No policy is embedded in the kernel.
+See the [Rulidroid Binder test](../src/Rulidroid/README.md#run-the-binder-ipc-test).
+
+The Linux build writes `unkernel.wasm` and the matching `linux.config` into
+`artifacts/android/kernel/`. To update the checked-in Android build, run the
+following from the repository root after the Linux build. The API 37 guest
+serves a compressed copy of that exact configuration as `/proc/config.gz`.
+
+```bash
+src/Rulidroid/api34/kernel.sh
+cp artifacts/android/kernel/{unkernel.wasm,unkernel.cil.dll,linux.config} kernel/android/
+(cd kernel/android && sha256sum unkernel.wasm unkernel.cil.dll linux.config > SHA256SUMS)
+gzip -n -c kernel/android/linux.config > src/Rulidroid/api37/prebuilt/config.gz
+(cd src/Rulidroid/api37/prebuilt &&
+    sed "s/^.*  config[.]gz$/$(sha256sum config.gz)/" SHA256SUMS > SHA256SUMS.new &&
+    sha256sum -c SHA256SUMS.new && mv SHA256SUMS.new SHA256SUMS)
+dotnet run -c Release --project src/Rulidroid -- --binder
+```
 
 ## Updating
 
