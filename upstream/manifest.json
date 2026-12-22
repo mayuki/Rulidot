@@ -2,13 +2,13 @@
   "upstream": "https://github.com/pithings/unkernel",
   "kernel": {
     "file": "kernel/unkernel.wasm",
-    "sha256": "99eedf2d5fb566798452f4752feaba14c3d2724f557dc1c6022c9eb845e67d78",
-    "description": "UP and SMP Linux kernels built from the pinned source with kernel/patches as upstream builds them, wasm64 modules of a memory64 and a table64 (vmlinux, optimized by wasm-opt -O2 as upstream's lowering to vmlinux32.wasm is, without the lowering), and linked to the rulidot_cpu, rulidot_input and rulidot_net modules. Includes the release initramfs with Rulidot X.Org input identifiers and kwbox rebuilt with kernel/guest/kwtty.patch, the command line, disk template and an SMP patch.",
+    "sha256": "27755b93560507979ab323b4258a5378e1d7b6c64a5615f92730c60cd95bb0e6",
+    "description": "UP and SMP Linux kernels built from the pinned source with kernel/patches as upstream builds them, wasm64 modules of a memory64 and a table64 (vmlinux, optimized by wasm-opt -O2 as upstream's lowering to vmlinux32.wasm is, without the lowering), and linked to the rulidot_cpu, rulidot_input, rulidot_net and rulidot_vsock modules. Includes the release initramfs with Rulidot X.Org input identifiers and kwbox rebuilt with kernel/guest/kwtty.patch, the command line, disk template and an SMP patch.",
     "commit": "8a09fc177abc18a8b5b92dba0ddb2f1ee2a0ae2f",
     "patches": "kernel/patches",
     "cpu": "kernel/cpu",
     "modules": "kernel/modules",
-    "linuxBanner": "Linux version 7.3.8-rulidot-g6b3f3fdd94b0 (unkernel@unkernel) (Ubuntu clang version 22.1.8 (++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80), LLD 22.1.8 (https://github.com/llvm/llvm-project.git 69fabd125d44fe077bb690b3b92b794275101c64)) #1427bad2221a Mon Dec 21 02:55:00 UTC 2026",
+    "linuxBanner": "Linux version 7.3.8-rulidot-g186eef8b9f9a-dirty (unkernel@unkernel) (Debian clang version 22.1.8 (++20260613092233+e80beda6e255-1~exp1~20260613092250.77), Debian LLD 22.1.8) #221109f944b2 Mon Dec 21 16:55:00 UTC 2026",
     "kwAbiVersion": 7,
     "targetFeatures": ["mutable-globals", "nontrapping-fptoint", "bulk-memory", "sign-ext", "reference-types", "multivalue", "memory64", "bulk-memory-opt", "call-indirect-overlong"]
   },

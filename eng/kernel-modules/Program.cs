@@ -24,7 +24,7 @@ if (args is ["--emit-cpu", var header, var c])
 if (args is ["--link-builtins", var wasm, var destination])
 {
     var raw = WasmModule.Parse(File.ReadAllBytes(wasm));
-    KernelModule[] builtins = [KernelModule.Cpu, KernelModule.Input, KernelModule.Net];
+    var builtins = KernelModule.Builtins;
     var linker = new KernelLinker(raw, MessagePage(raw), builtins);
     byte[] linked = linker.Finish([]);
     var built = WasmModule.Parse(linked);
@@ -77,7 +77,7 @@ try
         input = catalog.EmitInputProvider(inputFactory);
         implementations.Add(inputFactory);
     }
-    KernelModule[] modules = [KernelModule.Cpu, input, KernelModule.Net];
+    KernelModule[] modules = [.. KernelModule.Builtins.Select(m => m == KernelModule.Input ? input : m)];
     if (hooks is not null) modules = [.. modules, hooks];
     var providers = modules.ToDictionary(m => m.Name, m => m.Provider);
     // The factory is derived from the inputs. Its generated MVID must not change snapshot identity.

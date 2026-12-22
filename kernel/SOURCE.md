@@ -2,13 +2,13 @@
 
 | File | What | License |
 |---|---|---|
-| `unkernel.wasm` | Linux with the `rulidot_cpu`, `rulidot_input` and `rulidot_net` imports, base initramfs, command line, disk template and SMP patch. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
-| `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input and network modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
+| `unkernel.wasm` | Linux with the `rulidot_cpu`, `rulidot_input`, `rulidot_net` and `rulidot_vsock` imports, base initramfs, command line, disk template and SMP patch. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
+| `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input, Ethernet and vsock modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
 | `unkernel.smp.cil.dll` | The SMP kernel that `unkernel.wasm` carries as a patch (its custom section `unkernel.kernel.smp.kwpatch`, applied by `KernelPatch`), compiled to CIL the same way | GPL-2.0-only |
 | `cpu/` | The AArch64 CPU engine built into both saved kernels and available as `Rulidot.Kernel.Cpu.dll` for startup compilation. | GPL-2.0-or-later |
 | `guest/` | Patch to the pinned release's `guest/src/kwtty.c` in the initramfs | GPL-2.0-or-later |
-| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
-| `modules/`, `samples/` | Standard evdev and Ethernet drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
+| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
+| `modules/`, `samples/` | Standard evdev, Ethernet and vsock drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
 | `COPYING` | The text of the GNU General Public License, version 2 | |
 
 The binaries are covered by the GNU General Public License, version 2 ([COPYING](COPYING)). See
@@ -39,18 +39,25 @@ See [the module API](../docs/kernel-modules.md) for device configuration and rep
 [RulidotNetDriver](modules/Net/RulidotNetDriver.cs) owns device setup, interrupts, NAPI polling and TX.
 [Linux](modules/Net/Linux.cs) binds calls to the current CPU's Linux instance.
 [NetHost](modules/Net/NetHost.cs) binds the machine's network operations on CPU 0.
-Both drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build 750bbf18ec55
+## Virtual sockets (`modules/Vsock/`)
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` at Rulidot commit
-`1fee8686bf4c`. Both include the in-kernel TCP relay. The Linux link used the generated CPU archives for UP and SMP.
-The module linker added CPU, input and network control exports to each lowered kernel before the upstream
+[RulidotVsockDriver](modules/Vsock/RulidotVsockDriver.cs) manages the guest's AF_VSOCK
+packet transport. [Linux](modules/Vsock/Linux.cs) provides per-CPU access to skbs and work queues.
+[VsockHostServices](modules/Vsock/VsockHostServices.cs) binds the machine's device on CPU 0.
+All three drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
+
+## Provenance of build 221109f944b2
+
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from the working tree
+based on Rulidot commit `186eef8b9f9a` with the managed vsock changes. Both include the in-kernel TCP relay.
+The Linux link used the generated CPU archives for UP and SMP.
+The module linker added CPU, input, Ethernet and vsock control exports to each memory64 kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
 from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and
 rebuilt the guest's `kwbox` as described below. The guest update kept the Native AOT
-profile. Rebuilding the UP and SMP assemblies before and after the initramfs change
-with .NET 10.0.16 produced identical IL for all method bodies.
+profile collected with the managed vsock driver. All method bodies in the saved UP
+and SMP assemblies had identical IL before and after the initramfs change.
 
 ## What is changed of upstream (`patches/`)
 
@@ -125,8 +132,8 @@ for one CPU is built without atomics and has nothing for it, as before.
 
 Rulidot's CPU implements the latest version of this contract.
 
-`0013` adds a TCP relay to the Linux series (`net/vmw_vsock/kwrelay.c`, `CONFIG_KWVSOCK_RELAY=y`). When
-kwvsock has a host, the relay listens on vsock port 1017. Only the host (CID 2) may request a connection to
+`0013` adds a TCP relay to the Linux series (`net/vmw_vsock/kwrelay.c`, `CONFIG_KWRELAY=y`). When
+rulidot-vsock has a host, the relay listens on vsock port 1017. Only the host (CID 2) may request a connection to
 `127.0.0.1` in the guest's initial network namespace. Each vsock stream carries `RLT1` and a TCP port, then the
 reply (zero or a positive Linux errno), then the TCP data in both directions. The port and reply are little-endian
 32-bit words. A work item wakes on either socket and buffers up to 64 KiB per direction, as kwtty does: a page at a
@@ -156,6 +163,12 @@ Building). Upstream's linker wrapper (`kernel/tools/fake-llvm`) gives a wasm64 m
 the usual limit of a JavaScript engine; the patch makes it 1 TiB. The maximum is all it changes: the kernel takes the
 memory's size for its RAM, and Rulidot's host gives it the memory a machine is given.
 
+`0017` replaces the upstream Linux patch for `kwvsock.c` by Pooya Parsa.
+The Wasm defconfig selects `CONFIG_RULIDOT_VSOCK` and builds `net/vmw_vsock/rulidot_vsock.c`.
+Linux owns the virtio-vsock transport table and socket state. The C# driver handles IRQ 6,
+packet ordering, receive validation, retries and the host query for each established socket
+on restore. The relay from `0013` starts after the transport registers.
+
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next
 block read ahead, shared data-TLB lookups in compiled code). They went with kwemu; the repository's history has
@@ -173,7 +186,7 @@ The complete corresponding source of `unkernel.wasm` is:
   `kernel/tools`) and the scripts that build the kernel (`kernel/build.sh`). (kwemu, in its `src/`, is no part of
   this kernel.)
 - [Rulidot's patches](patches/), [the CPU ABI generator and module linker](../eng/kernel-modules/),
-  [the CPU module](cpu/), [the input and Ethernet modules](modules/) and [the build script](../eng/build-kernel.sh).
+  [the CPU module](cpu/), [the input, Ethernet and vsock modules](modules/) and [the build script](../eng/build-kernel.sh).
 - **Linux** 7.3.8, the stable release from <https://www.kernel.org/>, to which unkernel's patches apply.
 - For the base initramfs, command line and data disk template from `dist/unkernel.wasm`
   of the pinned npm package `unkernel`, see **unkernel** at
@@ -203,7 +216,7 @@ The Linux source build requires the .NET 10 SDK. `eng/build-kernel.sh` checks ou
 `kernel/build.sh smp`. The script takes the `vmlinux` of each build, the wasm64 module whose memory is a memory64
 and whose table is a table64, and optimizes it with Binaryen's `wasm-opt -g -O2` as upstream's lowering to a 32-bit
 memory and table does (`vmlinux32.wasm`, which upstream's script makes too and which is not used), without the
-lowering: the kernel can have more than 4 GiB of memory. The linker adds the CPU, input and network control exports
+lowering: the kernel can have more than 4 GiB of memory. The linker adds the CPU, input, Ethernet and vsock control exports
 to both before upstream's `kernel/tools/bundle.mjs` generates the SMP patch. The script records the
 bundle hash and Linux banner in the manifest.
 
@@ -216,10 +229,9 @@ have the AArch64 target as well as the WebAssembly one, and `ld.lld` beside it o
 (LLVM's release binaries and the distributions' packages do). The first run
 builds unkernel's patched wasm-ld, about 20 minutes on 4 cores; a run after that takes a few minutes.
 
-The committed build used Clang 22.1.8 from [LLVM's Ubuntu 24.04 packages](https://apt.llvm.org/)
-and Binaryen 133. Its `wasm-ld` was built by the default toolchain build, which compiles LLVM from
-source: `lld` at `llvmorg-22.1.8` with all three patches in unkernel's `kernel/patches/llvm/`. Different compiler or linker version strings change the Linux banner and the
-bundle hash even when the kernel sources are the same.
+This build used Debian Clang 22.1.8, the patched wasm-ld built with Debian LLD 22.1.8
+and Binaryen 133. Different compiler or linker version strings change the Linux banner
+and bundle hash even when the kernel sources are the same.
 
 Fresh builds derive a common build number for UP and SMP from the upstream commit,
 Rulidot patches, Linux patch series, wasm-ld patches, compiler version, generated imports,

@@ -9,7 +9,7 @@ namespace Rulidot.Host;
 /// A part of a kernel that is not in the kernel's module and not the host's either: the kernel's side brings it,
 /// and it answers one of the kernel's import modules. The host discovers parts from the kernel's files.
 /// The import module identifies the control exports and the optional host services available to the part.
-/// The standard kernel has a CPU, an input driver and a network driver.
+/// The standard kernel has a CPU and drivers for input, Ethernet and vsock.
 /// </summary>
 /// <remarks>
 /// <para>
