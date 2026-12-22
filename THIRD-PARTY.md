@@ -107,7 +107,8 @@ its kernel:
   as calls of imports. (kwemu, unkernel's aarch64 user-mode emulator and its JIT, GPL-2.0-or-later, is in
   upstream's kernel; it is not in this file.)
 - the base initramfs: **BusyBox** 1.37.0 (Alpine Linux's `busybox-static`), GPL-2.0, and unkernel's own guest tools,
-  GPL-2.0-or-later
+  GPL-2.0-or-later. Rulidot rebuilds `kwbox` with [a patch](kernel/guest/kwtty.patch) to the CPU wait in
+  `guest/src/kwtty.c` (© 2026 Pooya Parsa, GPL-2.0-or-later).
 - the kernel command line and the data disk template
 
 `kernel/unkernel.cil.dll` is that kernel compiled to CIL (a .NET assembly) by Rulidot's Wasm-to-CIL compiler

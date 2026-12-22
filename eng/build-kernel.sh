@@ -3,8 +3,8 @@
 # upstream/manifest.json (kernel.commit) with kernel/patches/*.patch applied, built by upstream's own
 # kernel/build.sh (the UP kernel and the SMP kernel: wasm64 modules, of a memory64 and a table64, which this
 # script optimizes as upstream's lowering to a 32-bit memory does, without the lowering), and bundled by
-# upstream's bundler with the base initramfs (X.Org labels updated), command line and data disk template of the
-# pinned release (release.bundle, fetched by eng/fetch-unkernel.sh) and the patch that turns the UP kernel into
+# upstream's bundler with the base initramfs (kwbox rebuilt and X.Org labels updated), command line and data disk
+# template of the pinned release (release.bundle, fetched by eng/fetch-unkernel.sh) and the patch that turns the UP kernel into
 # the SMP one, which several CPUs run. It then records the file's SHA-256 and the kernel's banner in
 # upstream/manifest.json. Run eng/update-kernel.sh after it (kernel/unkernel.cil.dll and unkernel.smp.cil.dll) and
 # commit kernel/ and upstream/manifest.json.
@@ -13,9 +13,9 @@
 #
 # The .NET 10 module linker generates the Linux ABI from the patched include/kw_emu.h, then adds
 # the CPU, input and network control exports to each kernel. Upstream's KWEMU and KWEMU_SMP select
-# those generated archives. No emulator or Zig build is needed.
+# those generated archives. Zig 0.16 is used only as the C cross-compiler for the guest's kwbox.
 #
-# Linux only. It needs what upstream's ./setup.sh --check asks of a kernel build but Zig: clang >= 21 with clang++,
+# Linux only. It needs Zig 0.16 (zig on PATH or ZIG), tar, clang >= 21 with clang++,
 # ld.lld and the llvm-* tools, cmake, ninja, gcc, make, flex, bison, bc, m4, perl, python3, git, curl, and Node.js
 # for upstream's bundler. The same clang, with ld.lld, also builds the kernel's vDSO, which is the guest's code and
 # so AArch64 (kernel/patches, 0010): LLVM's release binaries and the distributions' packages have that target.
@@ -58,6 +58,16 @@ for patch in "$root"/kernel/patches/*.patch; do
   echo "applying ${patch#"$root"/}"
   git -C "$src" apply --whitespace=nowarn "$patch"
 done
+
+# Build the guest multicall binary from the same release as the initramfs.
+release=$(sed -n '/^  "release": {/,/^  }/s/.*"commit": "\([0-9a-f]\{40\}\)".*/\1/p' "$manifest")
+[[ -n "$release" ]] || { echo "upstream/manifest.json: missing release.commit" >&2; exit 1; }
+if ! git -C "$src" cat-file -e "$release^{commit}" 2>/dev/null; then
+  git -C "$src" fetch -q --depth 1 "$repo" "$release"
+fi
+parts="$work/release-parts"
+mkdir -p "$parts"
+"$root/eng/build-kwbox.sh" "$src" "$release" "$parts/kwbox"
 
 # Upstream's build applies its series to Linux once and keeps the tree (the branch kw-arm64-user). After a bump
 # that changes the series, or with a tree this script did not make, the branch is set aside so that the series is
@@ -143,10 +153,9 @@ if [[ ! -f "$bundle" ]] || [[ "$(sha256sum "$bundle" | cut -d' ' -f1)" != "$want
 fi
 
 # The release bundle's base initramfs, command line and data disk template, out of its custom sections
-parts="$work/release-parts"
-mkdir -p "$parts"
 python3 -I - "$bundle" "$parts" <<'EOF'
 import sys
+from pathlib import Path
 
 def leb(data, at):
     value = shift = 0
@@ -167,28 +176,41 @@ def custom_sections(data):
             yield data[name_at:name_at + length].decode(), data[name_at + length:at + size]
         at += size
 
-bundle, out = sys.argv[1:3]
-found = dict(custom_sections(open(bundle, "rb").read()))
+def replace_file(archive, path, update):
+    """Replace a regular file in the pinned newc archive, preserving its metadata and 4-byte alignment."""
+    pos = 0
+    while archive[pos:pos + 6] == b"070701":
+        header = archive[pos:pos + 110]
+        size = int(header[54:62], 16)
+        namesize = int(header[94:102], 16)
+        name = archive[pos + 110:pos + 110 + namesize]
+        start = (pos + 110 + namesize + 3) & ~3
+        end = (start + size + 3) & ~3
+        if name == path + b"\0":
+            if int(header[14:22], 16) & 0o170000 != 0o100000 or end > len(archive):
+                sys.exit(f"invalid initramfs file {path!r}")
+            data = update(archive[start:start + size])
+            length = f"{len(data):08x}".encode()
+            return archive[:pos + 54] + length + archive[pos + 62:start] + data + bytes(-len(data) % 4) + archive[end:]
+        pos = end
+    sys.exit(f"missing initramfs file {path!r}")
+
+def input_labels(config):
+    for device in (b"keyboard", b"mouse", b"tablet"):
+        old = b'Identifier "kwinput ' + device + b'"'
+        if config.count(old) != 1: sys.exit(f"unexpected X.Org input configuration for {device!r}")
+        config = config.replace(old, b'Identifier "Rulidot ' + device + b'"')
+    return config
+
+bundle, out = map(Path, sys.argv[1:3])
+found = dict(custom_sections(bundle.read_bytes()))
 for name in ("initrd", "cmdline", "datadisk"):
     if "unkernel." + name not in found: sys.exit(f"{bundle}: no unkernel.{name} section")
     data = found["unkernel." + name]
     if name == "initrd":
-        # The pinned initramfs is a newc archive. Keep the X.Org identifiers in sync with
-        # evdev without changing file sizes, archive offsets or the /dev/input/eventN paths.
-        path = b"kw/layer/etc/X11/xorg.conf.d/20-kw-input.conf\0"
-        pos = data.index(path)
-        header = data[pos - 110:pos]
-        if not header.startswith(b"070701"): sys.exit("unexpected X.Org config header in initramfs")
-        size = int(header[54:62], 16)  # c_filesize
-        start = (pos + len(path) + 3) & ~3
-        config = data[start:start + size]
-        for device in (b"keyboard", b"mouse", b"tablet"):
-            old = b'Identifier "kwinput ' + device + b'"'
-            if config.count(old) != 1: sys.exit(f"unexpected X.Org input configuration for {device!r}")
-            config = config.replace(old, b'Identifier "Rulidot ' + device + b'"')
-        if len(config) != size: sys.exit("X.Org input configuration changed size")
-        data = data[:start] + config + data[start + size:]
-    open(f"{out}/{name}", "wb").write(data)
+        data = replace_file(data, b"kw/layer/usr/bin/kwbox", lambda _: (out / "kwbox").read_bytes())
+        data = replace_file(data, b"kw/layer/etc/X11/xorg.conf.d/20-kw-input.conf", input_labels)
+    (out / name).write_bytes(data)
 EOF
 
 # Upstream's bundler adds the patch that turns the UP kernel into the SMP kernel (unkernel.kernel.smp.kwpatch, which

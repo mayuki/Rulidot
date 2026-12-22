@@ -6,6 +6,7 @@
 | `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input and network modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
 | `unkernel.smp.cil.dll` | The SMP kernel that `unkernel.wasm` carries as a patch (its custom section `unkernel.kernel.smp.kwpatch`, applied by `KernelPatch`), compiled to CIL the same way | GPL-2.0-only |
 | `cpu/` | The AArch64 CPU engine built into both saved kernels and available as `Rulidot.Kernel.Cpu.dll` for startup compilation. | GPL-2.0-or-later |
+| `guest/` | Patch to the pinned release's `guest/src/kwtty.c` in the initramfs | GPL-2.0-or-later |
 | `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
 | `modules/`, `samples/` | Standard evdev and Ethernet drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
 | `COPYING` | The text of the GNU General Public License, version 2 | |
@@ -46,8 +47,10 @@ Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` at Rulidot com
 `1fee8686bf4c`. Both include the in-kernel TCP relay. The Linux link used the generated CPU archives for UP and SMP.
 The module linker added CPU, input and network control exports to each lowered kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
-from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers as
-described below.
+from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and
+rebuilt the guest's `kwbox` as described below. The guest update kept the Native AOT
+profile. Rebuilding the UP and SMP assemblies before and after the initramfs change
+with .NET 10.0.16 produced identical IL for all method bodies.
 
 ## What is changed of upstream (`patches/`)
 
@@ -178,9 +181,13 @@ The complete corresponding source of `unkernel.wasm` is:
   1.37.0 as packaged by Alpine Linux (`busybox-static`, pinned in unkernel's `guest/base/pins.sh`):
   <https://busybox.net/> and Alpine's [aports](https://gitlab.alpinelinux.org/alpine/aports/-/tree/master/main/busybox).
 
-During bundling, `eng/build-kernel.sh` changes only the three X.Org device identifiers
-in the initramfs file `kw/layer/etc/X11/xorg.conf.d/20-kw-input.conf`. The evdev paths,
-command line and data disk template are unchanged.
+During bundling, `eng/build-kernel.sh` updates the three X.Org device identifiers
+in `kw/layer/etc/X11/xorg.conf.d/20-kw-input.conf` and replaces `kw/layer/usr/bin/kwbox`.
+[The guest build](../eng/build-kwbox.sh) uses the sources and build flags from `release.commit`
+with [a patch to kwtty](guest/kwtty.patch). On a two-CPU machine with a 5 ms idle threshold
+(`kw.smp=5000000`), `kwtty serve` checks CPU readiness every 15 ms. Other deferred starts retain
+the 25 ms interval.
+The evdev paths, command line and data disk template are unchanged.
 
 The corresponding source of `unkernel.cil.dll` and `unkernel.smp.cil.dll` is the source of `unkernel.wasm` above
 together with this repository at the same commit: they are built from `unkernel.wasm` (the SMP kernel is the same
@@ -201,7 +208,10 @@ to both before upstream's `kernel/tools/bundle.mjs` generates the SMP patch. The
 bundle hash and Linux banner in the manifest.
 
 The other prerequisites are clang 21 or later, lld and the LLVM tools, cmake, ninja, gcc, make,
-flex, bison, bc, m4, perl, python3, git, curl and Node.js. Clang must
+flex, bison, bc, m4, perl, python3, git, curl, tar and Node.js. Rebuilding `kwbox` also needs
+Zig 0.16.0 (`zig` on PATH or the path to the executable in `ZIG`) to cross-compile the guest C
+code for AArch64 Linux with musl. Using the bundled kernel and running `eng/update-kernel.sh`
+require no Zig installation. Clang must
 have the AArch64 target as well as the WebAssembly one, and `ld.lld` beside it or on the path, for the vDSO
 (LLVM's release binaries and the distributions' packages do). The first run
 builds unkernel's patched wasm-ld, about 20 minutes on 4 cores; a run after that takes a few minutes.
@@ -229,7 +239,8 @@ build of the same sources at another commit of this repository differs from the 
    again (`git format-patch`).
 2. For a newer upstream release (the base initramfs and the distro images that go with it): set `release` in the
    manifest (npm version, commit, hashes) and `DistroImages.DefaultReleaseUrl`, and update the versions above and in
-   [../THIRD-PARTY.md](../THIRD-PARTY.md).
+   [../THIRD-PARTY.md](../THIRD-PARTY.md). Check `guest/kwtty.patch` and the tool list and build
+   flags in `eng/build-kwbox.sh` against the new release's `guest/base/build.sh`.
 3. Run `eng/build-kernel.sh`, then `eng/update-kernel.sh` (or `eng/update-kernel.ps1`), which saves
    `unkernel.cil.dll` and `unkernel.smp.cil.dll` again, and makes the profile of the Native AOT executables of
    them (`../eng/aot-pgo.mibc`) again.

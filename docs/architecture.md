@@ -46,7 +46,7 @@ as upstream builds it, a wasm64 module of a memory64 and a table64, which can be
 
 | Custom section | Contents |
 |---|---|
-| `unkernel.initrd` | The base initramfs (BusyBox), the release's |
+| `unkernel.initrd` | The release's base initramfs (BusyBox) with Rulidot's X.Org input identifiers and rebuilt `kwbox` |
 | `unkernel.cmdline` | The kernel command line, the release's |
 | `unkernel.datadisk` | The data disk template (a gzipped kwsparse image), the release's |
 | `unkernel.kernel.smp.kwpatch` | The patch to the SMP kernel of the same build (applied for more than one CPU: see Several CPUs) |
@@ -946,8 +946,12 @@ per CPU on one shared memory (upstream `.agents/kernel/smp.md`, `js/core/cpu.ts`
   more than one CPU, the host supplies `kw.smp=5000000` (5 ms, in nanoseconds) to bring the CPUs up sooner.
   An explicit `kw.smp` takes precedence. For example, `kw.smp=20000000` selects the kernel's usual threshold
   and `kw.smp=boot` brings the CPUs up in `smp_init()`. The host skips the default if adding it would exceed
-  the kernel's 511-byte command line limit. With deferred startup, `kwtty serve` waits for all CPUs to come
-  online so that the first guest program sees them all.
+  the kernel's 511-byte command line limit. With deferred startup, `kwtty serve` checks that all CPUs are
+  online and available in its affinity mask so that the first guest program sees them all. The bundled
+  [guest patch](../kernel/guest/kwtty.patch) polls every 15 ms on two-CPU machines with `kw.smp=5000000`.
+  Other configurations keep the upstream 25 ms interval. More CPUs can require another poll at 15 ms,
+  and waking every 15 ms with the kernel's usual 20 ms threshold could keep CPU 0 from idling long
+  enough to start the other CPUs until the one-second fallback.
 - **Tasks.** Each CPU has a `TaskSwitcher`: a task's stack is a thread that runs that CPU's copy of the code, so a
   task stays on its CPU, as upstream's stays in the thread that holds its JSPI stack (`ARCH_TASKS_STAY_ON_CPU`). The
   kernel moves a task only where its stack holds nothing: it starts the task afresh on the other CPU, and the old
