@@ -108,9 +108,11 @@ public sealed unsafe partial class CpuEngine
         _whole = Opt.Complete && !Opt.FixedOffset;
         _tlbIndexMask = (long)(Opt.TlbEntries - 1) << 4;
         // (machine code: made the first time, or once code has been reached so often, CpuEngineOptions.NativeHot)
-        int nativeHot = !_managed && !Arm && _whole && _vm is null ? Opt.NativeHot : 0;
+        // (not a virtual machine's code, but the host's beside it: CpuEngine.HypervisorStretches.cs)
+        int nativeHot = !_managed && !Arm && _whole && (_vm is null || StretchesOnHost) ? Opt.NativeHot : 0;
         int hot = _il is not null ? Opt.IlHot : nativeHot;
-        _tiered = hot > 0;
+        foreach (CodeSide side in _sides) side.Tiered = hot > 0 && !side.InVm;
+        _tiered = _side.Tiered;
         // (a page's counts are four bits each up to 16 arrivals, a byte up to 256, the kernel's for blocks made as CIL, and two above)
         _heatBits = hot <= 16 ? 4 : hot <= 0x100 ? 8 : 16;
         _hotLess1 = Math.Clamp(hot, 1, _heatBits == 16 ? BlockThere - 1 : 1 << _heatBits) - 1;

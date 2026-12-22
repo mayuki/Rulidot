@@ -41,6 +41,7 @@ internal unsafe sealed partial class Translator : ITranslator
     private readonly CpuEngineOptions _opt;
     private readonly bool _soft;
     private readonly bool _shared; // other CPUs run on this memory
+    private readonly bool _inVm;   // the code runs in a virtual machine (the engine's side that this translator is of: CpuEngine.CodeSide)
     private readonly Dictionary<ulong, bool> _live = [];
     private readonly List<uint> _deps = [];
 
@@ -63,7 +64,7 @@ internal unsafe sealed partial class Translator : ITranslator
     /// </param>
     public Translator(CpuEngine e, bool everything = false)
     {
-        _e = e; a = e.A; _opt = e.Opt; _soft = !e.Direct; _shared = e.Opt.Peers is not null; _rb = e.BudgetReg;
+        _e = e; a = e.A; _opt = e.Opt; _soft = !e.Direct; _shared = e.Opt.Peers is not null; _rb = e.BudgetReg; _inVm = e.MakesForVm;
         _fma = everything || System.Runtime.Intrinsics.X86.Fma.IsSupported;
         _avx2 = everything || System.Runtime.Intrinsics.X86.Avx2.IsSupported;
         _bmi2 = everything || (System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported && Environment.GetEnvironmentVariable("RULIDOT_CPU_BMI2") != "0");
@@ -454,7 +455,7 @@ internal unsafe sealed partial class Translator : ITranslator
             _index = i;
             _insnStart = a.P;
             // (in a virtual machine: where a guest page fault in this instruction's code leaves for, and what it gives back)
-            if (_e.InVm) _e.NoteInstruction(a.P, pc + (ulong)i * 4, _segmentEnd + 1 - i, _hostFlags && !a.FlagsDirty && !_memFlags, _m.Id);
+            if (_inVm) _e.NoteInstruction(a.P, pc + (ulong)i * 4, _segmentEnd + 1 - i, _hostFlags && !a.FlagsDirty && !_memFlags, _m.Id);
             // (what the instruction before left in RCX, if it was an access of a group: the next one may want the same)
             _rcxWas = _rcxGroup; _rcxGroup = -1;
             int made = Emit(_insn[i], pc + (ulong)i * 4, i);
@@ -607,7 +608,7 @@ internal unsafe sealed partial class Translator : ITranslator
     {
         uint pageId = 0;
         nint host = _opt.NoChain ? 0 : _e.EntryAcross(target, out pageId);
-        byte* guard = a.CmpMI32(R13, CpuEngine.SSlots + (int)((target >> 12) & (CpuEngine.SlotCount - 1)) * 4, (int)pageId);
+        byte* guard = a.CmpMI32(R13, _e.SlotsAt + (int)((target >> 12) & (CpuEngine.SlotCount - 1)) * 4, (int)pageId);
         byte* fail = a.Jcc(CcNE);
         byte* at = call ? a.Call() : a.Jmp();
         if (host != 0) Patch32(at, (byte*)host);
@@ -620,15 +621,15 @@ internal unsafe sealed partial class Translator : ITranslator
         if (_opt.NoChain) { a.JmpTo(_m.IndirectMiss); return; }
         a.LeaScaled(true, RCX, RAX, 3, 0);
         a.AluI(AND, false, RCX, (CpuEngine.JcSize - 1) * CpuEngine.JcEntry);
-        a.AluRMIdx(CMP, true, RAX, R13, RCX, 0, CpuEngine.SJc);
+        a.AluRMIdx(CMP, true, RAX, R13, RCX, 0, _e.JumpsAt);
         a.JccTo(CcNE, _m.IndirectMiss);
         a.MovRR(true, RDX, RAX);
         a.Shift(SHR, true, RDX, 12);
         a.AluI(AND, false, RDX, CpuEngine.SlotCount - 1);
-        a.MovRMIdx32(RDX, R13, RDX, 2, CpuEngine.SSlots);
-        a.AluRMIdx(CMP, false, RDX, R13, RCX, 0, CpuEngine.SJc + 16);
+        a.MovRMIdx32(RDX, R13, RDX, 2, _e.SlotsAt);
+        a.AluRMIdx(CMP, false, RDX, R13, RCX, 0, _e.JumpsAt + 16);
         a.JccTo(CcNE, _m.IndirectMiss);
-        a.JmpMemIdx(R13, RCX, 0, CpuEngine.SJc + 8);
+        a.JmpMemIdx(R13, RCX, 0, _e.JumpsAt + 8);
     }
 
     /// <summary>Translates the instruction at index i; returns how many instructions it covered.</summary>

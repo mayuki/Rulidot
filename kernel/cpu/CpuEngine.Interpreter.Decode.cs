@@ -262,8 +262,7 @@ public sealed unsafe partial class CpuEngine
         if (_reached == null) return;
         foreach (PageCode p in of.Codes)
         {
-            int index = (int)(p.Vpage & (SlotCount - 1));
-            if (Slot(index) == p.Id) Slot(index) = 0;
+            if (SlotOf(p) == p.Id) SlotOf(p) = 0;
             Reached* r = _reached + (p.Vpage & (ReachedSets - 1));
             if (r->Source == p.Source) r->Id = 0;
             if (r[ReachedSets].Source == p.Source) r[ReachedSets].Id = 0;

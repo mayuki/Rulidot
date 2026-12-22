@@ -6,6 +6,7 @@ namespace Rulidot.GuestCpu.Test;
 /// the golden tests' random tests and the test programs against the engine outside a machine, and several CPUs of
 /// one machine. Where the process has no hypervisor to use (no /dev/kvm, the platform off) they are skipped.
 /// </summary>
+[Collection(nameof(OneVirtualMachine))]
 public unsafe class HypervisorTests
 {
     private const ulong Code = TestMachine.CodeAt, Data = TestMachine.DataAt;

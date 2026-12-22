@@ -10,8 +10,8 @@ microseconds.
 
 This document gathers the ways to make the efficiency mode's exits cheaper or fewer, the latency mode's own way left
 out, and says what has been done of them: on macOS, a virtual processor for each thread (Lanes on macOS, below), and the
-stretches between system calls on the engine's own code (Stretches on macOS), which Windows on Arm has too (Stretches on
-Windows on Arm). What it says of a way not tried is an estimate, and says so.
+stretches between system calls on the engine's own code (Stretches on macOS), which Windows has too (Stretches on
+Windows on Arm, Stretches on Windows x64). What it says of a way not tried is an estimate, and says so.
 
 ## In short
 
@@ -36,8 +36,15 @@ Windows on Arm). What it says of a way not tried is an estimate, and says so.
   waiting. Code that computes between calls of a pipe runs on the engine where the latency mode has it in the machine,
   and takes up to three times as long. With several CPUs the EL1 shim can tell all engines about new code without
   leaving the machine for each cache line.
-- **Next** are B5 on x64, which needs a second cache of the engine's code, and answering page faults inside the
-  machine (B1). Running the kernel itself inside the machine (D1) would remove both exits and hand-overs between threads.
+- **Done: stretches on Windows x64 (B5).** The engine has code of two kinds there, the machine's and the host's own,
+  and what comes after a return of the kernel's runs on the host's. 200,000 system calls take 31 ms (1,097 without
+  stretches, 53 in the latency mode, 33 on the engine alone), 300 processes 71 ms (435, 93 and 54), and the whole takes
+  10.0 s of the host's CPU time (20.5, 16.0 and 12.9), with no second core waiting. Code that leaves the machine for the
+  engine's sake (run for the first time, or reading the clock) goes on on the host's too: a .NET workload
+  takes 7 to 17% less time than without stretches, and Redis answers ten to twelve times as many GETs and SETs. Code
+  that computes takes as long as without stretches, which on this host is up to twice the latency mode's time.
+- **Next** is answering page faults inside the machine (B1). Running the kernel itself inside the machine (D1) would
+  remove both exits and hand-overs between threads.
 
 ## What an exit costs
 
@@ -46,7 +53,7 @@ Measured (guest-cpu-engine.md, `eng/whp-arm64/README.md`, and Lanes on macOS bel
 | Host | An exit and the run again | System calls, efficiency mode | latency mode | no machine |
 |---|---|---|---|---|
 | macOS, Apple M4 (Hypervisor.framework) | 0.62 to 0.65 µs | 5.4 µs each; 0.8 with lanes; 0.12 with stretches | 0.23 µs | 0.10 µs |
-| Windows x64, Ryzen 7 255 (WHP, VBS on) | 2.9 to 3.0 µs | 200,000 in 700 to 740 ms | 80 to 90 ms | 40 to 50 ms |
+| Windows x64, Ryzen 7 255 (WHP, VBS on) | 2.9 to 3.0 µs | 200,000 in 700 to 740 ms, 1,113 in a later session; 29 with stretches | 80 to 90 ms; 59 | 40 to 50 ms; 26 |
 | Windows on Arm, Snapdragon X Elite (WHP) | 22 to 26 µs, of which 12 setting the PC past the HVC | 200,000 in 6.3 s | 84 ms | 27 ms |
 | KVM nested in Azure's Hyper-V | 23 to 28 µs | the SDK's `dotnet build`: 20.7 s | 7.8 s | 6.2 s |
 | KVM on hardware | not measured | | | |
@@ -89,15 +96,16 @@ where a loop at CPL 0 reads them from the mailbox. On Windows on Arm the platfor
   nested KVM left the machine 1.4 million times, 237,000 of them for page faults.
 - **B4. The simplest system calls answered by the code at EL1** (`getpid`, `gettid`, `getuid`, `rt_sigprocmask` that
   changes nothing pending). It depends on the kernel's structures, and gains little.
-- **B5. Stretches of system calls run on the engine's own code.** Both macOS and Windows on Arm use this approach.
+- **B5. Stretches of system calls run on the engine's own code.** macOS and Windows, on Arm and on x64, use this
+  approach (below); KVM does not yet.
   After an exit the guest goes on in the engine's machine code or interpreter for a while instead of
   entering the machine again; a stretch with no system call in it enters the machine. A task's own record of how often
   it leaves chooses. Entering costs an exit E and the stretch's time T; the engine takes k·T for it. With E = 25 µs
   and k = 3.5 (Windows on Arm) the engine is ahead for stretches shorter than 10 µs; with E = 3 µs, 1.2 µs; with
   E = 0.65 µs, 0.26 µs. On an arm64 host the engine and the
   machine run on the same `struct kw_regs`, and snapshots already go from one to the other; a flush has to reach both.
-  On x64 the machine's code (memory at `[R15 + address]`) is not the engine's (memory through the TLB): a second cache
-  of code, or the interpreter for those stretches. Prior work: VMware's translation of instructions that exit, in
+  On x64 the machine's code (memory at `[R15 + address]`) is not the engine's (memory through the TLB): the engine
+  makes both. Prior work: VMware's translation of instructions that exit, in
   clusters (Agesen et al., USENIX ATC 2012). It does not help where system calls come every 10 to 50 µs, but it makes
   the efficiency mode never slower than no machine.
 - **B6. The mode chosen by an exit measured when the machine is made** (in Still to do too).
@@ -328,15 +336,111 @@ stretches on single-CPU machines only, or raise that limit to include larger mac
 - **What is left.** A guest that writes beside its code pays two calls of the platform's and an exit for
   each store, some 50 µs, until the stretches pause. Code between the calls of a pipe that computes runs on the engine.
 
+## Stretches on Windows x64
+
+Efficiency mode has stretches by default, for any number of CPUs, with the same two knobs as on Windows on Arm:
+`RULIDOT_CPU_WHP_STRETCH` (65,536 instructions by default, 0 for none) and `RULIDOT_CPU_WHP_STRETCH_CPUS`.
+`kernel/cpu/CpuEngine.HypervisorStretches.cs` has what is x64's own.
+
+- **Two kinds of code.** On the other hosts the machine runs the guest's code and the engine its own; here the machine
+  runs the engine's code too, made for it: memory at `[R15 + address]` by the machine's page tables, calls on the
+  machine's stack. The host cannot run that. So an engine whose machine leaves by exits makes a page's blocks for the
+  side that comes to run them (`CodeSide`): the machine's as before, and the host's as an engine without a machine
+  makes them, on the TLB. Each side has a translator, slots and a jump cache of its own, and its blocks belong to a
+  register map of its own, so neither side ever enters the other's code. Both are in the one code cache.
+- **What is shared needs no telling.** A fill of the TLB maps the page in the machine too, and a flush takes it from
+  both, as before. Code is made of a page only once neither the write TLB nor the machine's page tables let a store
+  there pass; a store of the machine's into such a page is a page fault that this engine answers, and it empties the
+  page's slots on both sides. There is no stage 2 to watch and no pause for stores, as on macOS and on Windows on Arm.
+  The guest's registers, flags and exclusive monitor have the same form on both sides when no code runs, which is when
+  they take turns.
+- **When.** As on the other hosts: after a system call or a fault the guest goes on on the host's code, and on in the
+  machine where the stretch is used up, and then the next returns of its address space go to the machine at once, up to
+  64 of them. Code that the host's side has not run yet is interpreted until it is hot (`RULIDOT_CPU_HOT`), as without a
+  machine; the machine's is made at once. Registers are chosen for each address space (`RULIDOT_CPU_ADAPT`) in the
+  machine only: a stretch is short.
+- **And where the machine is left again and again.** The machine's code leaves it for each jump that is not linked yet,
+  each indirect jump and page that is not known yet (B3), each read of the counter and each IC IVAU, wherever the
+  kernel's last return was. After four such exits in a row with fewer than 16,384 instructions before each (about an
+  exit's time) the guest goes on on the host's code, for as long as a stretch at first, and for twice as long each time
+  that the machine is left so again soon after (up to 2^24 instructions). The .NET workload below ran the machine 0.24
+  million times with it, 1.34 million times with stretches after the kernel's returns alone, and 2.0 million times with
+  none, and Redis answered 164,000 SETs a second for 41,000 before reads of the counter were counted (16 commands at a
+  time).
+- **The machine's page tables are made anew only when it is entered.** They are of one address space, so each change of
+  it cleared them and mapped again what the TLB brought back. With stretches they are left behind until the machine runs
+  next, and then made from the TLB (`VmCatchUp`): two processes that answer each other over a pipe took 230 ms for 395,
+  over a Unix socket 273 for 351 and over TCP 229 for 299 (five boots each).
+- **Measured** on a Ryzen 7 255 (Windows 11, VBS on): the base shell's programs (`programs.sh base 5`), the median of
+  five rounds in one boot, ms, one CPU; the same output from each:
+
+| | `jit` | latency | efficiency, no stretches | efficiency and stretches |
+|---|---|---|---|---|
+| `dd`, 200,000 system calls | 33.3 | 53.2 | 1,097 | 30.7 |
+| `dd` to `dd` through a pipe | 29.1 | 34.0 | 484 | 22.8 |
+| Shell loop | 157 | 56.0 | 110 | 86.7 |
+| awk | 887 | 399 | 764 | 770 |
+| sort | 463 | 425 | 439 | 413 |
+| md5sum of 32 MiB through a pipe | 142 | 169 | 175 | 157 |
+| gzip | 167 | 123 | 146 | 137 |
+| 300 processes | 54.3 | 92.9 | 435 | 71.4 |
+| The process's CPU time (user and system), boot and all | 12.9 s | 16.0 s | 20.5 s | 10.0 s |
+
+- **Four CPUs** (three rounds): 200,000 system calls took 36.8 ms (1,129 without stretches, 59.9 in the latency mode,
+  47.2 on the engine alone), the pipe 21.5 (274, 25.5, 35.7), processes 83.8 (387, 95.6, 85.0), and the process's CPU
+  time was 8.0 s (14.9, 11.7, 11.9).
+- **Other programs**, the median of three boots each, and of seven for .NET in the efficiency mode (Debian from the CLI;
+  Redis 8 and nginx in containers with two CPUs, 50 and 8 clients). The servers' figures vary from boot to boot, up to
+  twofold (GET with `jit` from 88,000 to 212,000):
+
+| | `jit` | latency | efficiency, no stretches | efficiency and stretches |
+|---|---|---|---|---|
+| Perl, 10,000 round trips over a pipe, ms | 173 | 436 | 2,294 | 191 |
+| The same over TCP on the loopback, ms | 206 | 329 | 2,726 | 164 |
+| Nine loops of 150 starts of Debian's programs (30 of Perl), ms | 865 | 1,109 | 6,375 | 1,131 |
+| Perl, a hash of strings, ms | 1,110 | 818 | 792 | 812 |
+| Perl, regular expressions, ms | 1,959 | 1,376 | 1,218 | 1,182 |
+| gzip -9, ms | 1,021 | 567 | 688 | 669 |
+| sort -rn of a million lines, ms | 1,003 | 778 | 1,216 | 1,042 |
+| .NET, two CPUs: JSON, regex, GC, threads, files, Kestrel, Roslyn; the whole, s | 14.6 | 12.9 | 21.7 | 20.1 |
+| of it, the first compilation by Roslyn, s | 7.0 | 6.3 | 8.4 | 9.3 |
+| Redis, GET, requests a second | 104,000 | 171,000 | 13,800 | 167,000 |
+| Redis, SET, 16 commands at a time, requests a second | 234,000 | 267,000 | 39,800 | 163,000 |
+| nginx through a published port, kept connections, requests a second | 10,300 | 13,100 | 8,000 | 10,400 |
+
+- **A system call every so many instructions.** A Perl loop with a system call after each 10 to 10,000 rounds (550
+  instructions each) took as long as without stretches or less, from 0.31 of the time at 10 rounds to 0.99 at 200 and
+  300. Small files on 9P took 0.5 to 1.0 of the time.
+- **The most of a stretch.** With the base shell's programs, 4,096, 16,384 and 65,536 instructions differed in processes
+  alone (256, 99 and 101 ms), and those are BusyBox's, linked statically. A start of one of Debian's programs is longer:
+  the loops above took 1,625, 1,274 and 1,187 ms with 16,384, 65,536 and 262,144. With 262,144 the Perl loop was slower
+  than with 16,384 by a sixth to a third at 200 to 600 rounds (110,000 to 330,000 instructions), as those then run on
+  the host's code to their end or nearly, and with 65,536 by an eighth at 100.
+- **What it costs.** What runs on both sides is translated twice (109 to 113 MiB of code for the .NET workload's two
+  CPUs against 87 to 91), and each CPU's state is 17 MiB larger, committed when the engine is made and in memory as it
+  is touched.
+- **Checked** by `HypervisorStretchTests` (what a call is followed by runs outside the machine, a longer stretch goes on
+  in it; code written on one side is new on the other, by the kernel and by another CPU too; faults; address spaces that
+  take turns; the machine's page tables after changes that came while it did not run; code that leaves the machine too
+  often; the test programs in short slices, each begun outside the machine and gone on with in it, register by
+  register against an engine without a machine) and by the tests that boot a kernel, with
+  `RULIDOT_HYPERVISOR=auto` and `RULIDOT_HYPERVISOR_MODE=efficiency`, CoreCLR's checks among them.
+- **What is left.** Code that computes is as slow as the efficiency mode is without stretches. A program's first run of
+  much code (Roslyn's, above) takes 7 to 15% longer than without stretches, and 1.3 times as long as on the engine
+  alone; a .NET program that prints a line and ends takes 6 to 17% longer (188 ms for 177).
+  Most of that is not the exits, and has not been found: with stretches without end, and 0.12 million runs of the
+  machine, it took 9.6 s for the engine's 7.3. KVM has the same machine and the same code, and has stretches off: they
+  have not been run there.
+
 ## Next, by host
 
 | Host | Next |
 |---|---|
 | macOS | B1; another CPU's interrupt by `hv_vcpus_exit` |
-| Windows x64 | B2 and B3; then B5, with a second cache of code; A3 measured |
-| Linux x64, KVM on hardware | an exit measured; B2 and B3 |
+| Windows x64 | B2 and B3; A3 measured |
+| Linux x64, KVM on hardware | an exit measured; B5 as on Windows x64; B2 and B3 |
 | Windows on Arm | Reduce the cost of writes to watched pages, A2, and D1 in the long run |
-| KVM nested | B5; D1 in the long run |
+| KVM nested | B5 as on Windows x64; D1 in the long run |
 
 ## References
 

@@ -35,8 +35,8 @@ public sealed unsafe partial class CpuEngine
     // The host's time with the machine's page faults: from the fault in the mailbox (or at the exit) to the answer
     private long _vmAnswerTicks;
 
-    /// <summary>Blocks reach guest memory at [R15 + address], with no look into the TLB: a fixed offset, or a virtual machine.</summary>
-    internal bool Direct => Opt.FixedOffset || _vm is not null;
+    /// <summary>Blocks as they are made now reach guest memory at [R15 + address], with no look into the TLB: a fixed offset, or a virtual machine.</summary>
+    internal bool Direct => Opt.FixedOffset || _side.InVm;
 
     /// <summary>Whether generated code runs in a virtual machine (<see cref="CpuEngineOptions.Hypervisor"/>, where the engine could have one).</summary>
     internal bool InVm => _vm is not null;
@@ -90,9 +90,11 @@ public sealed unsafe partial class CpuEngine
         vm.MapOwn(_state, StateSize, write: true, execute: false);
         // The whole cache, committed or not: it is committed as it fills, and what is committed is there
         vm.MapOwn(_code, (nuint)_codeBytes, write: false, execute: true);
-        // Guest calls push no further down than this
-        *(nuint*)(_state + SSpFloor) = (nuint)_vmStack + (64 << 10);
+        *(nuint*)(_state + SSpFloor) = VmStackFloor;
     }
+
+    /// <summary>Guest calls in the machine push no further down than this.</summary>
+    private nuint VmStackFloor => (nuint)_vmStack + (64 << 10);
 
     /// <summary>The translator's note of a guest instruction whose code starts here (blocks in a virtual machine).</summary>
     internal void NoteInstruction(byte* host, ulong pc, int giveBack, bool flagsInHost, int map)
@@ -136,6 +138,7 @@ public sealed unsafe partial class CpuEngine
         // (the register file is the kernel's, and each thread has its own: its pages at their own addresses)
         byte* file = regs - RegsBias;
         if (!vm.IsOwnMapped(file) || !vm.IsOwnMapped(file + 799)) vm.MapOwn(file, 800, write: true, execute: false);
+        if (_vmBehind) VmCatchUp();
         if (_vmLastFault != ulong.MaxValue)
         {
             if (FillTlb(_vmLastFault, _vmLastFaultWrite)) { _vmPrefilled++; VmFaultAround(_vmLastFault >> 12); }
@@ -251,6 +254,40 @@ public sealed unsafe partial class CpuEngine
 
     // ---- the machine's page tables, kept with the TLB ----
 
+    /// <summary>
+    /// The machine's page tables have nothing of the guest's any more. Where code runs outside the machine too
+    /// (CpuEngine.HypervisorStretches.cs), they are left as they are until it is entered next, and nothing is mapped or
+    /// unmapped there meanwhile: an address space's turn is often over without that, and making the tables anew for it
+    /// was a fifth to two fifths of the time of two processes that answer each other over a pipe or a socket.
+    /// </summary>
+    private void VmClear()
+    {
+        if (StretchesOnHost) _vmBehind = true;
+        else _vm?.ClearGuest();
+    }
+
+    /// <summary>The machine's page tables as the TLB is, before the machine runs.</summary>
+    private void VmCatchUp()
+    {
+        _vmBehind = false;
+        _vm!.ClearGuest();
+        Take(STlbR, _filledRead, write: false);
+        Take(STlbW, _filledWrite, write: true);
+
+        void Take(int tlb, List<int> filled, bool write)
+        {
+            foreach (int i in filled)
+            {
+                ulong* entry = (ulong*)(_state + tlb + (long)i * 16);
+                // (flushed since, or never filled: SetEntry)
+                if (entry[0] == ulong.MaxValue || entry[0] == 0 && i != 0) continue;
+                VmMap(entry[0] >> 12, (byte*)(entry[0] + entry[1]), write);
+            }
+        }
+    }
+
+    private bool _vmBehind;
+
     /// <summary>A TLB entry was set: the page is mapped in the machine too, until a flush.</summary>
     private void VmMap(ulong vpage, byte* page, bool write) => _vm!.MapGuest(vpage, page, write);
 
@@ -284,5 +321,6 @@ public sealed unsafe partial class CpuEngine
         ? _vmRefused is null ? null : $"[host] cpu: no virtual machine for generated code, which runs as ever: {_vmRefused}"
         : _vm.Report() + $"; {_vmGuestFaults:N0} guest faults, {_vmPrefilled:N0} of their pages mapped before the guest ran again, {_vmAround:N0} pages mapped around page faults; "
             + $"the host answered the machine's page faults in {System.Diagnostics.Stopwatch.GetElapsedTime(0, _vmAnswerTicks).TotalMilliseconds:F0} ms"
+            + StretchReport
             + (_vm.PlatformCounts() is { } counts ? "\n" + counts : "");
 }

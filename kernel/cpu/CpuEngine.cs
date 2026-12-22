@@ -181,7 +181,9 @@ public sealed class CpuEngineOptions
     /// <summary>
     /// With <see cref="Hypervisor"/>: every way out of generated code and every page fault is an exit (the
     /// efficiency mode); otherwise the virtual processor stays in the machine on a thread of its own and the two
-    /// hand calls and faults to each other through memory (the latency mode, Hypervisor.Mailbox.cs).
+    /// hand calls and faults to each other through memory (the latency mode, Hypervisor.Mailbox.cs). In the efficiency
+    /// mode on macOS and on Windows what comes after a return of the kernel's runs outside the machine for a stretch
+    /// (CpuEngine.Unchanged.cs, CpuEngine.HypervisorStretches.cs).
     /// </summary>
     public bool HypervisorEfficiency { get; init; }
     /// <summary>With <see cref="Hypervisor"/>: how many CPUs the machine may have, which is how many virtual processors its partition is made with.</summary>
@@ -868,6 +870,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     internal sealed class RegisterMap
     {
         public int Id;
+        public CodeSide Side = null!;              // where its code runs
         public uint Guests;                        // the guest registers held, as bits
         public readonly int[] Host = new int[32];  // by guest register: its host register, or -1 (in the register file)
         public byte* ExitCommon, ExitLinkCommon, ExitPlainCommon, IndirectMiss, TlbMiss, TlbMissJumped, FaultExit;
@@ -895,6 +898,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
 
     private readonly IGuestPages _pages;
     private readonly byte* _state, _code, _hotEnd, _codeEnd;
+    private int _stateBytes;
     internal byte* State => _state;
     private readonly int _codeBytes;
     private byte* _hotStart, _coldStart;
@@ -902,7 +906,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     // touches no managed memory, so a garbage collection must not wait for it (which SuppressGCTransition would have
     // it do: that is for calls of under a microsecond)
     private readonly bool _managed, _alone; // no machine code of the engine's own: blocks made as CIL, or no blocks at all
-    private readonly ITranslator _translator;
+    private ITranslator _translator; // (the side's: Turn)
     private readonly Translator? _classes; // (the x64 translator, for what it knows of every instruction: not on arm64)
     // The page that each slot holds, or held last (an emptied slot is mostly given its page again): by the page's
     // id, which is the slot's own while it is filled. Address space whose words are touched where a slot is used,
@@ -912,7 +916,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     // per write chain, a next link and a chain number per entry, then age and life for reads and writes.
     private const int WriteChains = 1 << 16;
     private nuint HistoryBytes => (nuint)((SlotCount + WriteChains + 2 * Opt.TlbEntries) * sizeof(int) + 2 * sizeof(TlbAge) * Opt.TlbEntries);
-    private readonly uint* _slotWas;
+    private readonly uint* _history;
     private readonly int* _writeFirst, _writeNext, _writeOn;
     private readonly TlbAge* _tlbAges;
     private PageCode[] _byId = new PageCode[256];
@@ -923,6 +927,33 @@ public sealed unsafe partial class CpuEngine : IDisposable
 
     /// <summary>The page that a slot holds, or held last.</summary>
     private PageCode? SlotPage(int index) => PageOfId(_slotWas[index]);
+
+    /// <summary>
+    /// What code has to itself that runs in one place: the engine's code is made for the host itself or for a virtual
+    /// machine of the host's hypervisor, and an engine whose machine leaves by exits has code of both kinds
+    /// (CpuEngine.Hypervisor.cs, stretches). Code of one kind enters no other: it goes on where a slot holds the page it
+    /// was made for, and the slots and the jump cache are each side's own, as the pages' blocks are
+    /// (<see cref="PageCode.Map"/>). Everything else is the engine's, whatever runs: what a page's code was made from,
+    /// which pages come by the engine for their stores, the TLB, the guest's registers, the cache that the code is in.
+    /// </summary>
+    internal sealed class CodeSide
+    {
+        public bool InVm;
+        public ITranslator Translator = null!;
+        public bool Tiered;                          // code is interpreted till it is hot (_tiered)
+        public int SlotsAt, JumpsAt;                 // from R13: the slots, and the jump cache
+        public uint* Slots, SlotWas;                 // the slots, and the page that each holds, or held last
+        public byte* AgeSlot;                        // one plus the age while listed, zero when absent (and at the maximum age)
+        public readonly List<int> FilledSlots = [];
+    }
+
+    private readonly CodeSide[] _sides;
+    // The side whose code is made and run now (Turn), and what of it is asked for all the time
+    private CodeSide _side;
+    private uint* _slots, _slotWas;
+    private byte* _ageSlot;
+    private List<int> _filledSlots;
+    internal int SlotsAt, JumpsAt;
     private readonly Dictionary<(ulong Vpage, nint Source, int Map), PageCode> _pageCodes = [];
     private readonly Dictionary<nint, SourcePage> _bySource = [];
     // The blocks' source words (ArenaAdd), in chunks: a place in it is its chunk's number and the place in the chunk.
@@ -1013,7 +1044,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     public static bool ReturnsAreChecked { get; } = OperatingSystem.IsWindows() && ShadowStackPolicy();
 
     /// <summary>Guest calls and returns as the host's own: what the options ask for, where the host allows it.</summary>
-    internal bool CallRet => Opt.CallRet && (!ReturnsAreChecked || (InVm && GuestCpu.Hypervisor.Setting("_CALLRET") != "0"));
+    internal bool CallRet => Opt.CallRet && (!ReturnsAreChecked || (_side.InVm && GuestCpu.Hypervisor.Setting("_CALLRET") != "0"));
 
     private int _stubCalls, _stubReturns;
 
@@ -1053,11 +1084,15 @@ public sealed unsafe partial class CpuEngine : IDisposable
         // (blocks made as CIL, or none: no code of either instruction set)
         Arm = !_managed && options.HostArchitecture == Architecture.Arm64;
         if (options.TlbEntries is < 16 or > TlbSize || (options.TlbEntries & (options.TlbEntries - 1)) != 0) throw new ArgumentException("the TLB's entries: a power of two from 16 to 65536");
-        _slotWas = (uint*)MapMemory(HistoryBytes, exec: false, commit: true, large: false);
-        _writeFirst = (int*)(_slotWas + SlotCount);
+        _history = (uint*)MapMemory(HistoryBytes, exec: false, commit: true, large: false);
+        _writeFirst = (int*)(_history + SlotCount);
         _writeNext = _writeFirst + WriteChains;
         _writeOn = _writeNext + Opt.TlbEntries;
         _tlbAges = (TlbAge*)(_writeOn + Opt.TlbEntries);
+        _side = new CodeSide { SlotsAt = SSlots, JumpsAt = SJc, SlotWas = _history, AgeSlot = (byte*)NativeMemory.AllocZeroed(SlotCount) };
+        _sides = [_side];
+        _filledSlots = _side.FilledSlots;
+        _stateBytes = StateSize;
         if (_managed)
         {
             // Blocks made as CIL: no machine code of the engine's own, so no cache for it and no ways in and out,
@@ -1065,7 +1100,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             // As for _slotWas, map zeroed pages on demand. Clearing the entire state touched 14 MiB per CPU,
             // including an 8 MiB jump cache that the interpreter never uses (apart from EmptyAtZero).
             _state = (byte*)MapMemory(StateSize, exec: false, commit: true, large: false);
-            Map = _lives.Map = new RegisterMap { Id = 0 };
+            Map = _lives.Map = new RegisterMap { Id = 0, Side = _side };
             Array.Fill(Map.Host, -1);
             _maps.Add(Map);
         }
@@ -1073,10 +1108,12 @@ public sealed unsafe partial class CpuEngine : IDisposable
         {
             // (generated code in a virtual machine: the machine first, since what is made, the ways in and out too, is made for it)
             if (options.Hypervisor && !UnchangedHost) MakeHypervisor();
+            _side.InVm = _vm is not null;
+            if (_vm is not null && StretchMost > 0 && CanStretch(options)) _sides = [_side, NewHostSide()];
             // (x64 code that is not in a virtual machine can call the runtime's function for the stopwatch's ticks, where
             // there is one to call by System V's convention and generated code makes calls at all)
             _counterCall = !Arm && _vm is null && CallRet && !Opt.WindowsAbi && s_counterHelper != 0;
-            _state = (byte*)MapMemory(StateSize, exec: false, commit: true, own: _vm is not null);
+            _state = (byte*)MapMemory((nuint)_stateBytes, exec: false, commit: true, own: _vm is not null);
             if (PollShim) *(int**)(_state + A64CachePoll) = _cachePoll;
             _codeBytes = options.CodeCacheBytes;
             _code = OperatingSystem.IsMacOS() ? MapCodeMacOS((nuint)_codeBytes, out _toWritable) : (byte*)MapMemory((nuint)_codeBytes, exec: true, commit: !OperatingSystem.IsWindows(), own: _vm is not null);
@@ -1113,7 +1150,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
             int[] mapped = options.Mapped ?? (Arm ? s_mappedArm64 : s_mappedX64);
             uint guests = 0;
             for (int i = 0; i < Math.Min(mapped.Length, HostRegisters); i++) guests |= 1u << mapped[i];
+            foreach (CodeSide side in _sides) side.Slots = (uint*)(_state + side.SlotsAt);
             Map = _lives.Map = MapOf(guests, mapped)!;
+            if (StretchesOnHost) MakeHostMap(mapped);
             HotP = Arm ? _stubEnd + PrefixBytes : _stubEnd;
             _hotStart = HotP;
             _coldStart = ColdP;
@@ -1123,8 +1162,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
         // (blocks made as CIL take what an instruction does to NZCV and to control from the x64 translator's
         // classification, which makes no code for it)
         Translator? x64 = Arm ? null : new Translator(this);
-        _translator = Arm ? new Arm64Translator(this) : x64!;
+        _translator = _side.Translator = Arm ? new Arm64Translator(this) : x64!;
         _classes = x64;
+        _side.Slots = (uint*)(_state + SSlots);
+        if (StretchesOnHost) StartStretchesOnHost();
+        TurnTo(_side);
         if (il) { _il = new IlTranslator(this, x64!); StartIl(); }
         StartOwn();
         *(uint*)(_state + SMxcsrClean) = 0x1F80; // every exception masked, round to nearest, no flags
@@ -1147,7 +1189,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// </summary>
     private void EmptyAtZero()
     {
-        *(ulong*)(_state + SJc) = ulong.MaxValue;
+        foreach (CodeSide side in _sides) *(ulong*)(_state + side.JumpsAt) = ulong.MaxValue;
         foreach (int tlb in (ReadOnlySpan<int>)[STlbR, STlbW])
         {
             *(ulong*)(_state + tlb) = ulong.MaxValue;
@@ -1348,9 +1390,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// </summary>
     private RegisterMap? MapOf(uint guests, ReadOnlySpan<int> order)
     {
-        foreach (RegisterMap m in _maps) if (m.Guests == guests) return m;
+        foreach (RegisterMap m in _maps) if (m.Guests == guests && m.Side == _side) return m;
         if (_maps.Count >= MapsMost || _stubEnd - _stubP < 2048) return null;
-        var map = new RegisterMap { Id = _maps.Count, Guests = guests };
+        var map = new RegisterMap { Id = _maps.Count, Side = _side, Guests = guests };
         Array.Fill(map.Host, -1);
         int next = 0;
         if (Arm)
@@ -1443,7 +1485,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         a.MovRI(Asm.RAX, ExitTlbMiss);
         a.JmpTo(ExitCommon);
 
-        if (InVm)
+        if (_side.InVm)
         {
             // (in a virtual machine: where the machine goes on after a guest page fault, CpuEngine.Hypervisor.cs)
             map.FaultExit = a.P;
@@ -1575,7 +1617,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         else
         {
             if (_cleanUpper != null) _cleanUpper();
-            exit = RunBlocks(regs, ref budget);
+            exit = StretchesOnHost ? RunWithStretches(regs, ref budget) : RunBlocks(regs, ref budget);
         }
         _lives.Ran += before - budget;
         return exit;
@@ -1631,8 +1673,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
         ref ulong pc = ref x[32];
         TakeShimAnnouncement();
         if (*(int*)(_state + SPoll) != 0) TakeAnnounced();
-        if (_mapWanted is not null) ChangeMap();
-        if ((OperatingSystem.IsWindows() && _vm is null) || OperatingSystem.IsMacOS()) *(nuint*)(_state + SSpFloor) = StackFloor();
+        if (_mapWanted is not null && _mapWanted.Side == _side) ChangeMap();
+        if ((OperatingSystem.IsWindows() && !_side.InVm) || OperatingSystem.IsMacOS()) *(nuint*)(_state + SSpFloor) = StackFloor();
         while (true)
         {
             // (the engine alone: a slice ends where its budget does, or an interrupt waits)
@@ -1661,7 +1703,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
             nint host = block.Entry;
         enter:
             *(long*)(_state + SBudget) = budget;
-            int reason = Arm ? EnterArm64(regs, host) : _vm is not null ? EnterVm(regs + RegsBias, host) : Map.Enter(regs + RegsBias, _state, (byte*)host, (byte*)Opt.FixedOffsetBase);
+            long had = budget;
+            int reason = Arm ? EnterArm64(regs, host) : _side.InVm ? EnterVm(regs + RegsBias, host) : Map.Enter(regs + RegsBias, _state, (byte*)host, (byte*)Opt.FixedOffsetBase);
             budget = *(long*)(_state + SBudget);
             if (_bounced) EndBounce();
             // FPSR's cumulative flags: invalid, divide by zero, overflow, underflow, inexact, as the host's MXCSR has them
@@ -1676,7 +1719,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
                         int siteAt = *(int*)(_state + SInfo);
                         Site site = Sites[siteAt];
                         pc = site.Target;
-                        if (Opt.NoChain) return CpuExit.Block;
+                        if (Opt.NoChain || (_side.InVm && VmLeftTooOften(had - budget))) return CpuExit.Block;
                         // A jump into another page that was linked leaves again when that page's slot is empty (the
                         // address space has had its turn again, say), and is right as it is once the slot holds
                         // the page it was linked for: it goes on where it leads, with nothing looked up or written.
@@ -1703,8 +1746,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
                 case ExitIndirect:
                     {
                         _indirectMisses++;
-                        if (Opt.NoChain) return CpuExit.Block;
-                        byte* entry = _state + SJc + (long)((pc >> 2) & (JcSize - 1)) * JcEntry;
+                        if (Opt.NoChain || (_side.InVm && VmLeftTooOften(had - budget))) return CpuExit.Block;
+                        byte* entry = _state + JumpsAt + (long)((pc >> 2) & (JcSize - 1)) * JcEntry;
                         // (The jump cache has the pc, and only its page's slot was empty: as for a linked jump)
                         if (*(ulong*)entry == pc && PageAt(pc >> 12) is { } there && there.Id == *(uint*)(entry + 16))
                         {
@@ -1802,11 +1845,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
                     // IC IVAU has retired: the guest announces new code at the address
                     CodeChanged(*(ulong*)(_state + SInfo2));
                     _codeAnnounced = true;
-                    if (Opt.NoChain) return CpuExit.Block;
+                    if (Opt.NoChain || (_side.InVm && VmLeftTooOften(had - budget))) return CpuExit.Block;
                     continue;
                 case ExitCounter:
                     CounterRead(x, budget);
-                    if (Opt.NoChain) return CpuExit.Block;
+                    if (Opt.NoChain || (_side.InVm && VmLeftTooOften(had - budget))) return CpuExit.Block;
                     continue;
                 case ExitHandBack:
                     // The instruction at pc found a case that is the interpreter's (a misaligned atomic access, say)
@@ -1829,7 +1872,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
                         TakeAnnounced();
                         continue;
                     }
-                    if (Opt.AdaptRegisters) Sample(pc);
+                    if (Opt.AdaptRegisters && !OnHostSide) Sample(pc);
                     if (_whole && budget > 0 && **(uint**)(_state + SIrq) == 0)
                     {
                         // The budget does not cover the block: the slice's last instructions one by one, to its end
@@ -1985,10 +2028,13 @@ public sealed unsafe partial class CpuEngine : IDisposable
         return Refill(vpage, index);
     }
 
-    private ref uint Slot(int index) => ref *(uint*)(_state + SSlots + index * 4);
+    private ref uint Slot(int index) => ref _slots[index];
+
+    /// <summary>The slot of a page's address on the side that the page's blocks are made for.</summary>
+    private static ref uint SlotOf(PageCode page) => ref page.Map.Side.Slots[page.Vpage & (SlotCount - 1)];
 
     /// <summary>Where the slot of a virtual page is, for generated code that cannot reach it from the state's start.</summary>
-    internal nint SlotAddress(ulong vpage) => (nint)(_state + SSlots + (long)(vpage & (SlotCount - 1)) * 4);
+    internal nint SlotAddress(ulong vpage) => (nint)(_slots + (vpage & (SlotCount - 1)));
 
     /// <summary>Asks where the virtual page is now, and checks the blocks made from that page against what it holds.</summary>
     private PageCode? Refill(ulong vpage, int index)
@@ -2186,10 +2232,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         {
             of.Protected = of.Compared = false;
             foreach (PageCode p in of.Codes)
-            {
-                int index = (int)(p.Vpage & (SlotCount - 1));
-                if (Slot(index) == p.Id) Slot(index) = 0;
-            }
+                if (SlotOf(p) == p.Id) SlotOf(p) = 0;
         }
         _codeSources.Remove((nint)source);
         _unprotected++;
@@ -2201,7 +2244,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private uint _flushClock = 1, _flushedAllAt;
     // (stretches, CpuEngine.Unchanged.cs: a page of code compared before this count is compared again, whatever it is)
     private uint _codeTrustedAt;
-    private readonly uint* _flushedAt = (uint*)NativeMemory.AllocZeroed(1 << 16, sizeof(uint)); // (the host's memory, as _ageSlot is)
+    private readonly uint* _flushedAt = (uint*)NativeMemory.AllocZeroed(1 << 16, sizeof(uint)); // (the host's memory, as a side's AgeSlot is)
 
     /// <summary>
     /// The count of the kernel's next flush. A machine that faults a hundred thousand pages a second has counted
@@ -2224,7 +2267,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
 
     /// <summary>(Tests: the count of the kernel's flushes, to have it near its end.)</summary>
     internal uint FlushCount { get => _flushClock; set => _flushClock = value; }
-    private readonly List<int> _filledSlots = [], _filledRead = [], _filledWrite = [];
+    private readonly List<int> _filledRead = [], _filledWrite = [];
     private bool _noPage;
     private long _faults, _unprotected;
 
@@ -2325,7 +2368,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         _translatedBlocks++;
         _translatedInsns += block.Count;
         if (_il is not null) IlHolds(_il.LastCost);
-        if (Opt.AdaptRegisters && form == Form.Grouped && _il is null)
+        if (Opt.AdaptRegisters && form == Form.Grouped && _il is null && !OnHostSide)
         {
             History seen = _lives;
             seen.Blocks++;
@@ -2409,7 +2452,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         RegisterMap now = _mapWanted ?? Map, near = now;
         long nearHeld = Held(now);
         foreach (RegisterMap m in _maps)
-            if (Held(m) > nearHeld) { near = m; nearHeld = Held(m); }
+            if (m.Side == _side && Held(m) > nearHeld) { near = m; nearHeld = Held(m); }
         RegisterMap? wanted = null;
         if ((bestHeld - nearHeld) * 100 > all * 2) wanted = MapOf(bestSet, best);
         wanted ??= near;
@@ -2445,7 +2488,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         Map = _lives.Map = _mapWanted!;
         _mapWanted = null;
         _mapChanges++;
-        ClearSlots();
+        ClearSlots(_side);
     }
 
     /// <summary>The code of the plain form of the block at pc, made if there is none; 0 when the cache had to be emptied for it.</summary>
@@ -2587,7 +2630,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         _byIdCount = 0;
         _firstPageId = _nextPageId;
         ClearSlots();
-        new Span<byte>(_state + SJc, JcSize * JcEntry).Fill(0xFF);
+        foreach (CodeSide side in _sides) new Span<byte>(_state + side.JumpsAt, JcSize * JcEntry).Fill(0xFF);
         ClearTlb();
         if (_il is not null) FlushIl();
     }
@@ -2627,7 +2670,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         (write ? WriteAges : ReadAges)[i] = new TlbAge { Age = age, Life = life };
         if (write) Chain(i, Bit(page));
         Emulated?.Touch(page);
-        if (_vm is not null) VmMap(vpage, page, write);
+        if (_vm is not null && !_vmBehind) VmMap(vpage, page, write);
     }
 
     // The pages of guest memory that have been among _codeSources, a bit each by the page's number (so a set bit
@@ -2731,7 +2774,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// <summary>Any mapping of the address space may have changed, or anything of the others'.</summary>
     public void FlushAll()
     {
-        _vm?.ClearGuest();
+        VmClear();
         if (RunsUnchanged) FlushUnchanged();
         ForgetMappings();
     }
@@ -2845,9 +2888,6 @@ public sealed unsafe partial class CpuEngine : IDisposable
     }
     private Span<TlbAge> ReadAges => new(_tlbAges, Opt.TlbEntries);
     private Span<TlbAge> WriteAges => new(_tlbAges + Opt.TlbEntries, Opt.TlbEntries);
-    // (the host's memory, zero until it is written to: a megabyte that is no large object, of which a boot touches little)
-    // One plus the age while listed, zero when absent (and at the maximum age).
-    private readonly byte* _ageSlot = (byte*)NativeMemory.AllocZeroed(SlotCount);
     private long _switches, _broughtBack, _spaceClock, _switchTicks;
 
     /// <summary>
@@ -2892,8 +2932,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
     public void SwitchSpace(ulong key)
     {
         // (the machine's page tables are of one address space: what comes back is mapped again as it is brought back)
-        _vm?.ClearGuest();
+        VmClear();
         if (RunsUnchanged) SwitchUnchanged(key);
+        if (StretchesOnHost) SwitchStretches(key);
         _switches++;
         if (Opt.Spaces <= 0 || _pages is null)
         {
@@ -2909,7 +2950,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         {
             (_lives, space.Lives) = (space.Lives, _lives);
             _lives.Turn++;
-            Map = _lives.Map ?? _maps[0];
+            Map = MapOn(_side);
             // (everything flushed since it left: any of its mappings may have changed, and nothing comes back)
             if (space.LeftAt >= _flushedAllAt) Return(space);
             Spare(space);
@@ -2917,17 +2958,22 @@ public sealed unsafe partial class CpuEngine : IDisposable
         else
         {
             _lives.Clear(); // (an address space that is not known: nothing has been seen of its pages)
-            Map = _maps[0];
+            Map = MapOn(_side);
         }
         _mapWanted = null;
         _switchTicks += Stopwatch.GetTimestamp() - start;
     }
 
+    /// <summary>The register map that the address space's code of a side is made for now.</summary>
+    private RegisterMap MapOn(CodeSide side) => side == _sides[0] ? _lives.Map ?? _maps[0] : _hostMap!;
+
     /// <summary>The TLBs and slots as they are go to the memory of the address space that leaves, and are emptied.</summary>
     private void Leave()
     {
         Space? space = null;
-        if (_space != ulong.MaxValue && _filledRead.Count + _filledWrite.Count + _filledSlots.Count != 0)
+        int filledSlots = 0;
+        foreach (CodeSide side in _sides) filledSlots += side.FilledSlots.Count;
+        if (_space != ulong.MaxValue && _filledRead.Count + _filledWrite.Count + filledSlots != 0)
         {
             if (_spaces.Count >= Opt.Spaces)
             {
@@ -2944,17 +2990,20 @@ public sealed unsafe partial class CpuEngine : IDisposable
         Take(STlbR, _filledRead, ReadAges, space?.Read);
         Unchain();
         Take(STlbW, _filledWrite, WriteAges, space?.Write);
-        foreach (int index in _filledSlots)
+        foreach (CodeSide side in _sides)
         {
-            uint id = Slot(index);
-            byte turns = unchecked((byte)(_ageSlot[index] - 1));
-            _ageSlot[index] = 0;
-            if (id == 0) continue;
-            Slot(index) = 0;
-            if (space is null || space.Code.Count >= SpaceEntries || PageOfId(id) is not { } page || turns >= page.Life) continue;
-            space.Code.Add((page, turns));
+            foreach (int index in side.FilledSlots)
+            {
+                uint id = side.Slots[index];
+                byte turns = unchecked((byte)(side.AgeSlot[index] - 1));
+                side.AgeSlot[index] = 0;
+                if (id == 0) continue;
+                side.Slots[index] = 0;
+                if (space is null || space.Code.Count >= SpaceEntries * _sides.Length || PageOfId(id) is not { } page || turns >= page.Life) continue;
+                space.Code.Add((page, turns));
+            }
+            side.FilledSlots.Clear();
         }
-        _filledSlots.Clear();
         // What the pages of this address space have shown of themselves goes with it
         if (space is not null) (space.Lives, _lives) = (_lives, space.Lives);
 
@@ -3008,38 +3057,44 @@ public sealed unsafe partial class CpuEngine : IDisposable
         foreach (var (page, turns) in space.Code)
         {
             int index = (int)(page.Vpage & (SlotCount - 1));
+            CodeSide side = page.Map.Side;
             // The kernel flushes on the CPU at hand also for a write of its own into another address space's pages
             // (a debugger's): a page of code whose address a flush has named since its address space left is not
             // brought back, and is compared when its slot is filled (by the end of its page's number, as there)
             if (_flushedAt[page.Vpage & 0xFFFF] > space.LeftAt) continue;
-            if (page.Map != Map || Slot(index) != 0 || _pages.ResolveExec(page.Vpage) != page.Source) continue;
+            if (page.Map != MapOn(side) || side.Slots[index] != 0 || _pages.ResolveExec(page.Vpage) != page.Source) continue;
             // Compared with its blocks, and no store by the engine since: or the slot stays empty, and whoever
             // enters the page fills it as ever. (With stretches, compared since the address space came back, which
             // none has been)
             if (page.Count != 0 && (!page.Of.Compared || page.Of.ComparedAt < _codeTrustedAt)) continue;
-            Slot(index) = _slotWas[index] = page.Id;
+            side.Slots[index] = side.SlotWas[index] = page.Id;
             // An age of 255 wraps to zero. It cannot survive Leave, and if refilled before
             // then it may be listed twice, as Leave tolerates.
-            _ageSlot[index] = unchecked((byte)(turns + 2));
-            _filledSlots.Add(index);
+            side.AgeSlot[index] = unchecked((byte)(turns + 2));
+            side.FilledSlots.Add(index);
             _broughtBack++;
         }
     }
 
     private void ClearSlots()
     {
-        if (_filledSlots.Count < SlotCount / 16)
-            foreach (int index in _filledSlots)
+        foreach (CodeSide side in _sides) ClearSlots(side);
+    }
+
+    private static void ClearSlots(CodeSide side)
+    {
+        if (side.FilledSlots.Count < SlotCount / 16)
+            foreach (int index in side.FilledSlots)
             {
-                Slot(index) = 0;
-                _ageSlot[index] = 0;
+                side.Slots[index] = 0;
+                side.AgeSlot[index] = 0;
             }
         else
         {
-            new Span<byte>(_state + SSlots, SlotCount * 4).Clear();
-            new Span<byte>(_ageSlot, SlotCount).Clear();
+            new Span<uint>(side.Slots, SlotCount).Clear();
+            new Span<byte>(side.AgeSlot, SlotCount).Clear();
         }
-        _filledSlots.Clear();
+        side.FilledSlots.Clear();
     }
 
     /// <summary>The mappings of [start, end) may have changed (or what the pages hold, by the kernel's doing).</summary>
@@ -3065,9 +3120,10 @@ public sealed unsafe partial class CpuEngine : IDisposable
             // (they stay in the lists of filled entries, where one more index does no harm)
             if (*(ulong*)(_state + STlbR + i * 16) == vpage << 12) *(ulong*)(_state + STlbR + i * 16) = ulong.MaxValue;
             if (*(ulong*)(_state + STlbW + i * 16) == vpage << 12) *(ulong*)(_state + STlbW + i * 16) = ulong.MaxValue;
-            _vm?.UnmapGuest(vpage);
+            if (!_vmBehind) _vm?.UnmapGuest(vpage);
             int index = (int)(vpage & (SlotCount - 1));
-            if (SlotPage(index) is { } page && page.Vpage == vpage) Slot(index) = 0;
+            foreach (CodeSide side in _sides)
+                if (PageOfId(side.SlotWas[index]) is { } page && page.Vpage == vpage) side.Slots[index] = 0;
         }
     }
 
@@ -3089,7 +3145,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
             Opt.Peers?.Announce(this, (nint)page);
         }
         int index = (int)(vpage & (SlotCount - 1));
-        if (SlotPage(index) is { } p && p.Vpage == vpage && p.Source != page) Slot(index) = 0;
+        foreach (CodeSide side in _sides)
+            if (PageOfId(side.SlotWas[index]) is { } p && p.Vpage == vpage && p.Source != page) side.Slots[index] = 0;
     }
 
     /// <summary>
@@ -3115,10 +3172,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         {
             of.Compared = false;
             foreach (PageCode p in of.Codes)
-            {
-                int index = (int)(p.Vpage & (SlotCount - 1));
-                if (Slot(index) == p.Id) Slot(index) = 0;
-            }
+                if (SlotOf(p) == p.Id) SlotOf(p) = 0;
         }
         Opt.Peers?.Announce(this, (nint)page);
     }
@@ -3136,7 +3190,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     public void Dispose()
     {
         Opt.Peers?.Remove(this);
-        NativeMemory.Free(_ageSlot);
+        foreach (CodeSide side in _sides) NativeMemory.Free(side.AgeSlot);
         NativeMemory.Free(_flushedAt);
         FreeSnapshots();
         FreeOwn();
@@ -3150,8 +3204,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
             _vm.Dispose();
             UnmapMemory((nint)_vmStack, VmStackBytes);
         }
-        UnmapMemory((nint)_slotWas, HistoryBytes);
-        UnmapMemory((nint)_state, StateSize);
+        if (StretchesOnHost) UnmapMemory((nint)_sides[1].SlotWas, HostHistoryBytes);
+        UnmapMemory((nint)_history, HistoryBytes);
+        UnmapMemory((nint)_state, (nuint)_stateBytes);
         if (_managed) return;
         UnmapMemory((nint)_code, (nuint)_codeBytes);
         if (_toWritable != 0) UnmapMemory((nint)_code + _toWritable, (nuint)_codeBytes);
