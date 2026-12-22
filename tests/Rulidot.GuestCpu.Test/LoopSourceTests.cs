@@ -63,14 +63,14 @@ public class LoopSourceTests
             // (a branch that the loop ends a stretch at: counted, and on where it leads, which GoOn takes in the op's place)
             text = text.Replace("goto taken;", "return Go((Op*)target, lap, f, left - 1);");
             text = text.Replace("break;", "goto next;");
-            text = Regex.Replace(Regex.Replace(text, @"\btoPc\b", "lap->ToPc"), @"\btoOp\b", "lap->ToOp");
+            text = Regex.Replace(Regex.Replace(text, @"\bpagePc\b", "lap->PagePc"), @"\bpcBias\b", "lap->PcBias");
             bool goesBy = text.Contains("by = (nint)op->Imm;");
             if (text.Contains("goto jump;")) text = text.Replace("by = (nint)op->Imm;", "");
             Assert.False(Regex.IsMatch(text, @"goto (back|top|other|on);|\bwhy\b"), $"the form {kind} leaves the loop in a way this test does not know");
             bool jumps = text.Contains("goto jump;"), goesOn = jumps || text.Contains("goto next;");
             made.Append($"    [JitOnly]\n    [MethodImpl(MethodImplOptions.AggressiveOptimization)]\n    private static Why Form_{kind}{FormArgs}\n    {{\n");
             // The lap is in the state. Each is at a fixed offset from the other.
-            if (jumps || Regex.IsMatch(text, @"\bstate\b")) made.Append("        byte* state = (byte*)lap - SLap;\n");
+            if (Regex.IsMatch(text, @"\bstate\b")) made.Append("        byte* state = (byte*)lap - SLap;\n");
             if (Regex.IsMatch(text, @"\bx\b")) made.Append("        ulong* x = lap->Regs;\n");
             if (jumps) made.Append("        bool isTaken;\n");
             if (Regex.IsMatch(text, @"\btarget\b")) made.Append("        ulong target;\n");
@@ -82,6 +82,7 @@ public class LoopSourceTests
                 // goes is read where it is taken, not before: a branch that is not taken has no use for it, and
                 // the form's method would keep it in a register that it has to save.) Only the first tier of
                 // translated blocks counts Lap.More. These forms run only in the standalone interpreter.
+                // Compute the state address only on the taken path.
                 Assert.True(goesBy, $"the branch {kind} does not go by its op's Imm, as this test has it");
                 made.Append($$"""
                         jump:
@@ -91,8 +92,9 @@ public class LoopSourceTests
                                 Op* to = (Op*)((byte*)op + ((nint)op->Imm << 2));
                                 // (in another page: the pc is where the op would be, were the ops to go on so far)
                                 if ((((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
-                                    return Go((Op*)((nint)AtOf(to, lap->ToOp) + lap->ToPc), lap, f, left);
+                                    return Go((Op*)PcOf(to, lap->PcBias), lap, f, left);
                                 op = to;
+                                byte* state = (byte*)lap - SLap;
                                 if (left == 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) return LeftDone{{FormPass}};
                                 return NextForm{{FormPass}};
                             }
@@ -189,7 +191,7 @@ public class LoopSourceTests
                                 Op* to = (Op*)((byte*)op + (by << 2));
                                 if (!lap->Plain || (((nint)to ^ (nint)op) & ~(nint)0x3FFF) != 0)
                                 {
-                                    target = (ulong)((nint)AtOf(op, toOp) + toPc + by);
+                                    target = (ulong)(PcOf(op, pcBias) + by);
                                     goto taken;
                                 }
                                 op = to;

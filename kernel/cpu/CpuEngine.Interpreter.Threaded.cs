@@ -184,11 +184,11 @@ public sealed unsafe partial class CpuEngine
         Why why;
         if (lap->Jump)
         {
-            // (the instruction at At has run, from its word, and branched to Target)
+            // (the instruction at Current has run, from its word, and branched to Target)
             lap->Jump = false;
             why = GoOn((Op*)lap->Target, lap, lap->F, run - 1);
         }
-        else why = NextForm((Op*)(lap->ToOp + ((nint)lap->At << 2)), lap, lap->F, run);
+        else why = NextForm(lap->Current, lap, lap->F, run);
         while (true)
         {
             int left = lap->Left;
@@ -218,25 +218,29 @@ public sealed unsafe partial class CpuEngine
     {
         byte* state = (byte*)lap - SLap;
         ulong target = (ulong)pc;
-        byte* source = lap->Source;
-        nint toOp = lap->ToOp;
+        nint pagePc = (nint)(target & ~0xFFFUL);
+        nint pcBias = lap->PcBias;
         if (left <= 0 || (target & 3) != 0 || **(uint**)(state + SIrq) != 0 || *(int*)(state + SPoll) != 0) goto back;
-        if (((target ^ (ulong)((nint)source + lap->ToPc)) & ~0xFFFUL) != 0)
+        if (pagePc != lap->PagePc)
         {
             // Another page: where the loop has been in it and the engine still has it at that address
             Reached* pages = lap->Pages;
             if (pages == null) goto back;
             ulong vpage = target >> 12;
-            Reached* r = pages + (vpage & (ReachedPages - 1));
+            Reached* r = pages + (vpage & (ReachedSets - 1));
             uint id = *(uint*)(state + SSlots + (long)(vpage & (SlotCount - 1)) * 4);
-            if (id == 0 || r->Id != id || r->Vpage != vpage) goto back;
-            source = r->Source;
-            toOp = r->ToOp;
-            lap->Source = source;
-            lap->ToOp = toOp;
-            lap->ToPc = (nint)(target & ~0xFFFUL) - (nint)source;
+            if (id == 0) goto back;
+            if (r->Id != id || r->Vpage != vpage)
+            {
+                r += ReachedSets;
+                if (r->Id != id || r->Vpage != vpage) goto back;
+            }
+            pcBias = r->PcBias;
+            lap->Source = r->Source;
+            lap->PcBias = pcBias;
+            lap->PagePc = pagePc;
         }
-        return NextForm((Op*)(toOp + ((nint)(source + (target & 0xFFF)) << 2)), lap, f, left);
+        return NextForm(OpOf(target, pcBias), lap, f, left);
 
     back:
         // (where the instruction is that the stretch ended at, nobody asks: the pc is what is gone on at)
@@ -251,7 +255,7 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Why PageEnded(Op* op, Lap* lap, uint f, int left)
     {
-        return Go((Op*)((nint)AtOf(op, lap->ToOp) + lap->ToPc), lap, f, left);
+        return Go((Op*)PcOf(op, lap->PcBias), lap, f, left);
     }
 
     /// <summary>Back to <see cref="Interpret"/> at op, which has not run: the instructions asked for have, or something waits for the run loop.</summary>
@@ -259,9 +263,7 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private static Why LeftDone(Op* op, Lap* lap, uint f, int left)
     {
-        byte* at = AtOf(op, lap->ToOp);
-        lap->Target = (ulong)((nint)at + lap->ToPc);
-        lap->At = at;
+        lap->Target = (ulong)PcOf(op, lap->PcBias);
         lap->Left = left;
         lap->F = f;
         return Why.Done;
@@ -272,7 +274,7 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private static Why LeftSlow(Op* op, Lap* lap, uint f, int left)
     {
-        lap->At = AtOf(op, lap->ToOp);
+        lap->Current = op;
         lap->Left = left;
         lap->F = f;
         return Why.Slow;
@@ -283,7 +285,7 @@ public sealed unsafe partial class CpuEngine
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private static Why LeftDecode(Op* op, Lap* lap, uint f, int left)
     {
-        lap->At = AtOf(op, lap->ToOp);
+        lap->Current = op;
         lap->Left = left;
         lap->F = f;
         return Why.Decode;

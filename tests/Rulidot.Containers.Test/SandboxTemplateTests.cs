@@ -103,6 +103,42 @@ public sealed class SandboxTemplateTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// The first container resumed from a template keeps, beside it, the pages of the guest's memory that its machine
+    /// wrote as it started (<see cref="Sandboxes.WrittenPagesRecorder"/>); the machines resumed from the template
+    /// afterwards, in this process and in another, have them written ahead of their guests, and the list stays as it
+    /// was kept. It goes with its template.
+    /// </summary>
+    [Fact]
+    public async Task TheFirstContainerResumedFromATemplateKeepsThePagesItWroteForTheNext()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "only Linux tells which pages a process has written");
+        var engine = await OpenAsync();
+        Assert.Equal((0, "first\n"), await RunAsync(engine, "echo first"));
+        await engine.Containers.FlushTemplatesAsync();
+        string template = Assert.Single(Directory.GetFiles(Templates, "*.kwsnap"));
+        string pages = Path.ChangeExtension(template, ".pages");
+        for (var waited = System.Diagnostics.Stopwatch.StartNew(); !File.Exists(pages) && waited.Elapsed < TimeSpan.FromSeconds(10);)
+            await Task.Delay(50, Token);
+        byte[] kept = File.ReadAllBytes(pages);
+        Assert.Equal("RLPG", Encoding.ASCII.GetString(kept, 0, 4));
+        Assert.Equal(Environment.SystemPageSize, BitConverter.ToInt32(kept, 8));
+        int count = BitConverter.ToInt32(kept, 12);
+        Assert.Equal(16 + count * 4, kept.Length);
+        // (a resumed machine writes some thousands of pages as it starts: the kernel's, the agent's, the command's)
+        Assert.InRange(count, 200, 1 << 20);
+
+        // (what the guest has in its memory is its own: the pages written ahead are what they were)
+        var second = await RunAsync(engine, "head -c 8388608 /dev/zero | wc -c; printf '%s\\n' second");
+        Assert.Equal((0, "8388608\nsecond"), (second.ExitCode, second.Output.Replace(" ", "").Trim()));
+        var other = await OpenAsync();
+        Assert.Equal((0, "other\n"), await RunAsync(other, "echo other"));
+        Assert.Equal(kept, File.ReadAllBytes(pages));
+
+        engine.Containers.Templates!.Remove(Path.GetFileNameWithoutExtension(template));
+        Assert.False(File.Exists(pages));
+    }
+
+    /// <summary>
     /// A container of two CPUs has a template of its own, and the machine that made it is taken apart at once: stopped
     /// at the snapshot's consistent point, its other CPUs spun in a wait that its tear-down did not end, which gave up
     /// after 10 s (<c>KernelHost.DefaultTearDownTimeout</c>), and the first container of the shape waited for that.

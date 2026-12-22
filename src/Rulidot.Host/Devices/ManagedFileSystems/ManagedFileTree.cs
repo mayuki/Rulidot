@@ -128,7 +128,7 @@ public sealed class ManagedFileTree : ManagedFileSystem
         Func<byte[]> compute;
         lock (_lock)
         {
-            var n = Lookup(Parts(path), path);
+            var n = Lookup(path);
             if (n.Type != ManagedFileType.File) throw new FileSystemException(n.Type == ManagedFileType.Directory ? LinuxErrno.EISDIR : LinuxErrno.EINVAL, path);
             if (n.Data is not null) return n.Data.AsSpan(0, n.Size).ToArray();
             compute = n.Compute ?? throw new FileSystemException(LinuxErrno.EINVAL, $"{path}: the application opens it");
@@ -194,7 +194,7 @@ public sealed class ManagedFileTree : ManagedFileSystem
     {
         lock (_lock)
         {
-            var n = Lookup(Parts(path), path);
+            var n = Lookup(path);
             return n.Children is { } children ? [.. children.Keys] : throw new FileSystemException(LinuxErrno.ENOTDIR, path);
         }
     }
@@ -202,28 +202,38 @@ public sealed class ManagedFileTree : ManagedFileSystem
     /// <summary>What the guest's stat(2) shows of a path, or null when there is nothing.</summary>
     public ManagedFileInfo? GetInfo(string path)
     {
-        lock (_lock) return Find(Parts(path)) is { } n ? Info(n) : null;
+        lock (_lock) return Find(path) is { } n ? Info(n) : null;
     }
 
     public bool Exists(string path)
     {
-        lock (_lock) return Find(Parts(path)) is not null;
+        lock (_lock) return Find(path) is not null;
     }
 
     // ---- The guest's side ----
 
     public override ValueTask<ManagedFileInfo> GetInfoAsync(string path, CancellationToken cancellationToken)
     {
-        lock (_lock) return new(Info(Lookup(Parts(path), path)));
+        lock (_lock) return new(Info(Lookup(path)));
+    }
+
+    internal override bool FreshListings => true;
+
+    internal override ValueTask<ManagedFileInfo?> FindInfoAsync(string path, CancellationToken cancellationToken)
+    {
+        lock (_lock) return new(TryLookup(path) is { } n ? Info(n) : null);
     }
 
     public override ValueTask<IReadOnlyList<ManagedDirectoryEntry>> ReadDirectoryAsync(string path, CancellationToken cancellationToken)
     {
         lock (_lock)
         {
-            var n = Lookup(Parts(path), path);
+            var n = Lookup(path);
             if (n.Children is not { } children) throw new FileSystemException(LinuxErrno.ENOTDIR, path);
-            return new([.. children.Select(c => new ManagedDirectoryEntry(c.Key, c.Value.Type) { InodeNumber = c.Value.Inode })]);
+            var entries = new ManagedDirectoryEntry[children.Count];
+            int i = 0;
+            foreach (var (name, c) in children) entries[i++] = new ManagedDirectoryEntry(name, c.Type) { InodeNumber = c.Inode };
+            return new(entries);
         }
     }
 
@@ -234,7 +244,7 @@ public sealed class ManagedFileTree : ManagedFileSystem
         Node n;
         lock (_lock)
         {
-            n = Lookup(Parts(path), path);
+            n = Lookup(path);
             if (n.Type != ManagedFileType.File) throw new FileSystemException(LinuxErrno.EISDIR, path);
             if (n.Data is not null) return new(new StoredFile(this, n, path, context.Append));
             compute = n.Compute;
@@ -257,7 +267,7 @@ public sealed class ManagedFileTree : ManagedFileSystem
             dir.Children[name] = n;
             Touch(dir);
         }
-        Raise(new(ManagedFileTreeChangeKind.Created, path));
+        Raise(ManagedFileTreeChangeKind.Created, path);
         return new(new StoredFile(this, n, path, context.Append));
     }
 
@@ -270,7 +280,7 @@ public sealed class ManagedFileTree : ManagedFileSystem
             dir.Children[name] = NewNode(ManagedFileType.Directory, mode & (UnixFileMode)0xFFF);
             Touch(dir);
         }
-        Raise(new(ManagedFileTreeChangeKind.DirectoryCreated, path));
+        Raise(ManagedFileTreeChangeKind.DirectoryCreated, path);
         return default;
     }
 
@@ -291,7 +301,7 @@ public sealed class ManagedFileTree : ManagedFileSystem
     {
         lock (_lock)
         {
-            var n = Lookup(Parts(path), path);
+            var n = Lookup(path);
             return new(n.Target ?? throw new FileSystemException(LinuxErrno.EINVAL, path));
         }
     }
@@ -307,7 +317,7 @@ public sealed class ManagedFileTree : ManagedFileSystem
             if (n.Children is { Count: > 0 }) throw new FileSystemException(LinuxErrno.ENOTEMPTY, path);
             Unlink(dir, name, n);
         }
-        Raise(new(ManagedFileTreeChangeKind.Deleted, path));
+        Raise(ManagedFileTreeChangeKind.Deleted, path);
         return default;
     }
 
@@ -320,8 +330,8 @@ public sealed class ManagedFileTree : ManagedFileSystem
 
     public override ValueTask SetInfoAsync(string path, ManagedFileChanges changes, CancellationToken cancellationToken)
     {
-        lock (_lock) SetInfo(Lookup(Parts(path), path), changes, path);
-        Raise(new(changes.Size is not null ? ManagedFileTreeChangeKind.Truncated : ManagedFileTreeChangeKind.AttributesChanged, path));
+        lock (_lock) SetInfo(Lookup(path), changes, path);
+        Raise(changes.Size is not null ? ManagedFileTreeChangeKind.Truncated : ManagedFileTreeChangeKind.AttributesChanged, path);
         return default;
     }
 
@@ -442,6 +452,44 @@ public sealed class ManagedFileTree : ManagedFileSystem
         foreach (var part in parts)
         {
             if (n.Children is not { } children || !children.TryGetValue(part, out var c)) return null;
+            n = c;
+        }
+        return n;
+    }
+
+    /// <summary>The node at <paramref name="path"/>: ENOENT when there is none, ENOTDIR when a name on the way is not a directory.</summary>
+    private Node Lookup(string path) => Walk(path, missing: true, notDirectory: true)!;
+
+    /// <summary><see cref="Lookup(string)"/>, with null where it fails with ENOENT.</summary>
+    private Node? TryLookup(string path) => Walk(path, missing: false, notDirectory: true);
+
+    /// <summary>The node at <paramref name="path"/>, or null.</summary>
+    private Node? Find(string path) => Walk(path, missing: false, notDirectory: false);
+
+    /// <summary>
+    /// <see cref="Lookup(string[], string)"/> (<paramref name="missing"/>, <paramref name="notDirectory"/>: its errors
+    /// are thrown, else null) or <see cref="Find(string[])"/> of the path's <see cref="Parts"/>, without the names as
+    /// strings: the guest's lookups come here.
+    /// </summary>
+    private Node? Walk(string path, bool missing, bool notDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        // The names are checked first, as Parts checks them
+        ReadOnlySpan<char> chars = path;
+        foreach (var range in chars.Split('/'))
+        {
+            var part = chars[range];
+            if (part.Length == 0 || part is ".") continue;
+            if (part is ".." || part.Contains('\0')) throw new ArgumentException($"\"{path}\": a path of the tree has no \"..\" part or NUL", nameof(path));
+            if (Encoding.UTF8.GetByteCount(part) > 255) throw new ArgumentException($"\"{path}\": a name longer than 255 bytes", nameof(path));
+        }
+        var n = _root;
+        foreach (var range in chars.Split('/'))
+        {
+            var part = chars[range];
+            if (part.Length == 0 || part is ".") continue;
+            if (n.Children is not { } children) return notDirectory ? throw new FileSystemException(LinuxErrno.ENOTDIR, path) : null;
+            if (!children.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(part, out var c)) return missing ? throw new FileSystemException(LinuxErrno.ENOENT, path) : null;
             n = c;
         }
         return n;
@@ -606,6 +654,12 @@ public sealed class ManagedFileTree : ManagedFileSystem
         return data.Length;
     }
 
+    /// <summary>A change of <paramref name="kind"/> at <paramref name="path"/>, made only for a listener (a write raises one each time).</summary>
+    private void Raise(ManagedFileTreeChangeKind kind, string path)
+    {
+        if (Changed is not null) Raise(new ManagedFileTreeChange(kind, path));
+    }
+
     private void Raise(ManagedFileTreeChange change)
     {
         try
@@ -645,7 +699,7 @@ public sealed class ManagedFileTree : ManagedFileSystem
                 // O_APPEND: at the end as it is here (the guest's idea of it may be a second old)
                 n = Write(node, append ? node.Size : offset, data.Span);
             }
-            tree.Raise(new(ManagedFileTreeChangeKind.Written, path));
+            tree.Raise(ManagedFileTreeChangeKind.Written, path);
             return new(n);
         }
 
@@ -661,7 +715,7 @@ public sealed class ManagedFileTree : ManagedFileSystem
                 if (node.Data is null) return default;
                 Truncate(node, length);
             }
-            tree.Raise(new(ManagedFileTreeChangeKind.Truncated, path));
+            tree.Raise(ManagedFileTreeChangeKind.Truncated, path);
             return default;
         }
     }

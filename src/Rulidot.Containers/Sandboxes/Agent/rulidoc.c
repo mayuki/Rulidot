@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // rulidoc, rulidot-container (the c is runc's): the low-level part of Rulidot's container runtime, in the guest
 // (docs/containers.md, The guest agent). Rulidot.Containers is the high-level part, on the host, and runs it over
-// kwtty, as root on the base initramfs, to make a container's root in its machine and to run the container's
-// processes in namespaces with that root: what runc does, as system calls of one process.
+// kwtty, as root on the base initramfs, or asks it where it is kept running (serve, below), to make a container's
+// root in its machine and to run the container's processes in namespaces with that root: what runc does, as system
+// calls of one process.
 //
 //   rulidoc prepare                  the steps on stdin, one a line, tab-separated, done in this order:
 //       data DEV                     mounts the container's disk on /data as the base's init does at a boot
@@ -25,6 +26,12 @@
 //   rulidoc signal SIGNAL PID        sends a signal (a name, as kill -s takes it, or a number); exit code 3: PID has
 //                                    ended already
 //   rulidoc version                  the hash of the source it was built from
+//   rulidoc serve [PORT]             the agent kept running, in a sandbox template (Sandboxes/Sandbox.cs, ServePort):
+//                                    it listens on vsock PORT (1024) for the host (CID 2) alone, and runs what the
+//                                    host asks there as the guest's kwtty would, on kwtty's frames (GuestProcess.cs,
+//                                    Kwtty), on pipes or on a terminal of its own; rulidoc's own commands without an
+//                                    exec, in a child of the session's process. It returns once it listens, the server
+//                                    going on in the background
 //
 // EXEC is WORKDIR USER N ENV1..ENVN -- COMMAND ARGS...: USER is Docker's (NAME, UID, NAME:GROUP or UID:GID, looked up
 // in the container's /etc/passwd and /etc/group; empty: root, as the agent is), and the process has no supplementary
@@ -1186,16 +1193,362 @@ static int signal_(char **argv)
 	return 0;
 }
 
+// ---- serve: the agent kept running, on kwtty's frames ----
+//
+// A machine resumed from a sandbox template has the agent there already, listening: the host asks it, not kwtty, for
+// what it runs in the machine, and the agent runs its own commands in a child of the session, without the exec of
+// itself (and kwtty's fork and exec of it) that a machine resumed from the template would otherwise do twice before
+// the container's command runs, all of it code that the guest's CPU has not translated yet after the resume.
+//
+// The frames are kwtty's: u8 type, u8 flags, u16 length (little-endian), the payload. The host sends OPEN (u16
+// version; u16 rows, cols, xpixel, ypixel, zero for pipes; then options of u8 tag, bit 7 critical, u16 length and the
+// value: 1 TERM, 2 ENV, 3 ARG, 4 CWD, 5 PIPES, 7 USER), then DATA (to stdin), EOF, RESIZE (u16 rows, cols, xpixel,
+// ypixel) and SIGNAL (the name); the agent answers OPENED (u16 version, u32 features, u32 pid, u32 pts) or ERROR, then
+// DATA (stdout, or the terminal), STDERR and EXIT (u8 how: 0 exited, 1 by a signal; u8 the status or the signal; u8 a
+// core was dumped). It is root, and runs as root alone; CONNECT (6), a raw stream to a port of the guest's, is kwtty's.
+
+#define SYS_fcntl 25
+#define SYS_signalfd4 74
+#define SYS_bind 200
+#define SYS_listen 201
+#define SYS_accept4 242
+#define SERVE_PORT 1024
+#define O_NOCTTY 0400
+#define O_NONBLOCK 04000
+#define F_GETFL 3
+#define F_SETFL 4
+#define POLLIN 1
+#define POLLOUT 4
+#define POLLHUP 0x10
+#define TIOCSCTTY 0x540E
+#define TIOCSWINSZ 0x5414
+#define TIOCGPTN 0x80045430
+#define TIOCSPTLCK 0x40045431
+#define F_OPEN 1
+#define F_OPENED 1
+#define F_DATA 2
+#define F_RESIZE 3
+#define F_EXIT 4
+#define F_ERROR 5
+#define F_SIGNAL 6
+#define F_EOF 7
+#define F_STDERR 8
+#define O_TERM 1
+#define O_ENV 2
+#define O_ARG 3
+#define O_CWD 4
+#define O_PIPES 5
+#define O_USER 7
+#define FEATURE_PIPES 1
+
+struct pollfd { int fd; short events, revents; };
+
+int main(int argc, char **argv, char **envp);
+
+static int read_full(s64 fd, void *into, u64 n)
+{
+	u8 *p = into;
+	while (n)
+	{
+		s64 r = SYS3(SYS_read, fd, p, n);
+		if (r == -4) continue;
+		if (r <= 0) return 0;
+		p += r; n -= (u64)r;
+	}
+	return 1;
+}
+
+// (to the host's connection: no SIGPIPE when it has gone)
+static void send_all(s64 fd, const void *data, u64 n)
+{
+	const u8 *p = data;
+	while (n)
+	{
+		s64 w = sys6(SYS_sendto, (u64)fd, (u64)p, n, 0x4000, 0, 0); // MSG_NOSIGNAL
+		if (w == -4) continue;
+		if (w <= 0) return;
+		p += w; n -= (u64)w;
+	}
+}
+
+static void send_frame(s64 fd, int type, const void *payload, u64 n)
+{
+	u8 head[4] = { (u8)type, 0, (u8)n, (u8)(n >> 8) };
+	send_all(fd, head, 4);
+	if (n) send_all(fd, payload, n);
+}
+
+static void send_error(s64 fd, const char *text) { send_frame(fd, F_ERROR, text, len(text)); }
+
+static void nonblocking(s64 fd) { SYS3(SYS_fcntl, fd, F_SETFL, SYS2(SYS_fcntl, fd, F_GETFL) | O_NONBLOCK); }
+
+static int signal_number(const char *s)
+{
+	static const char *const names[] = { 0, "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV",
+		"USR2", "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ",
+		"VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS" };
+	for (int i = 1; i < 32; i++) if (eq(s, names[i])) return i;
+	return 0;
+}
+
+static int ends_with(const char *s, const char *suffix)
+{
+	u64 a = len(s), b = len(suffix);
+	return a >= b && eq(s + a - b, suffix);
+}
+
+// A session: OPEN, the program in a child on pipes or on a terminal, what it writes as DATA and STDERR, what the host
+// sends to its stdin, its terminal's size and signals, and its EXIT
+static int session(s64 conn)
+{
+	static u8 open[65536];
+	static char strings[65536 + 1024];
+	static char *argv[256], *envp[257];
+	static char term_env[80];
+	u8 head[4];
+	if (!read_full(conn, head, 4) || head[0] != F_OPEN) return 1;
+	u64 n = head[2] | (u64)head[3] << 8;
+	if (n < 10 || !read_full(conn, open, n)) return 1;
+	int argc = 0, envc = 0, pipes = 0;
+	const char *cwd = 0, *term = 0;
+	u64 used = 0;
+	for (u64 at = 10; at + 3 <= n;)
+	{
+		int tag = open[at] & 0x7f, critical = open[at] & 0x80;
+		u64 l = open[at + 1] | (u64)open[at + 2] << 8;
+		at += 3;
+		if (at + l > n) return 1;
+		char *v = strings + used;
+		memcpy(v, open + at, l);
+		v[l] = 0;
+		used += l + 1;
+		at += l;
+		if (tag == O_ARG) { if (argc < 255) argv[argc++] = v; }
+		else if (tag == O_ENV) { if (envc < 255) envp[envc++] = v; }
+		else if (tag == O_CWD) cwd = v;
+		else if (tag == O_PIPES) pipes = 1;
+		else if (tag == O_TERM) term = v;
+		else if (tag == O_USER)
+		{
+			if (*v && !eq(v, "root") && !eq(v, "0")) { send_error(conn, "rulidoc serve: it runs programs as root alone"); return 1; }
+		}
+		else if (critical) { send_error(conn, "rulidoc serve: an option it does not know"); return 1; }
+	}
+	argv[argc] = 0;
+	u16 rows = (u16)(open[2] | open[3] << 8), cols = (u16)(open[4] | open[5] << 8);
+	int terminal = !pipes;
+	if (argc == 0 || (terminal && (!rows || !cols))) { send_error(conn, "rulidoc serve: no program, or neither pipes nor a terminal"); return 1; }
+	if (terminal && term && len(term) < 64)
+	{
+		STR(t, 80);
+		add(&t, "TERM="); add(&t, term);
+		memcpy(term_env, t.p, t.n + 1);
+		envp[envc++] = term_env;
+	}
+	envp[envc] = 0;
+
+	// The program's ends: pipes (stdin, stdout, stderr), or a terminal's other end
+	int in[2] = { -1, -1 }, outp[2] = { -1, -1 }, errp[2] = { -1, -1 };
+	s64 master = -1;
+	u32 pts = 0;
+	STR(slave, 32);
+	if (terminal)
+	{
+		master = open_("/dev/ptmx", O_RDWR | O_NOCTTY, 0);
+		int unlock = 0;
+		if (master < 0 || SYS3(SYS_ioctl, master, TIOCSPTLCK, &unlock) < 0 || SYS3(SYS_ioctl, master, TIOCGPTN, &pts) < 0)
+		{
+			send_error(conn, "rulidoc serve: no terminal to be had");
+			return 1;
+		}
+		u16 size[4] = { rows, cols, (u16)(open[6] | open[7] << 8), (u16)(open[8] | open[9] << 8) };
+		SYS3(SYS_ioctl, master, TIOCSWINSZ, size);
+		add(&slave, "/dev/pts/"); add_number(&slave, pts);
+	}
+	else if (SYS2(SYS_pipe2, in, O_CLOEXEC) < 0 || SYS2(SYS_pipe2, outp, O_CLOEXEC) < 0 || SYS2(SYS_pipe2, errp, O_CLOEXEC) < 0)
+	{
+		send_error(conn, "rulidoc serve: no pipes to be had");
+		return 1;
+	}
+	// The child's end, on a descriptor that the poll wakes for
+	u64 chld = 1UL << (SIGCHLD - 1);
+	SYS4(SYS_rt_sigprocmask, 0, &chld, 0, 8); // SIG_BLOCK
+	s64 sfd = SYS4(SYS_signalfd4, -1, &chld, 8, O_CLOEXEC | O_NONBLOCK);
+	s64 pid = SYS2(SYS_clone, SIGCHLD, 0);
+	if (pid < 0) { send_error(conn, "rulidoc serve: fork failed"); return 1; }
+	if (pid == 0)
+	{
+		SYS4(SYS_rt_sigprocmask, 1, &chld, 0, 8); // SIG_UNBLOCK
+		close_(conn); close_(sfd);
+		if (terminal)
+		{
+			// A session of its own, with the terminal as its controlling one
+			SYS1(SYS_setsid, 0);
+			s64 t = open_(slave.p, O_RDWR, 0);
+			if (t < 0) SYS1(SYS_exit_group, 126);
+			SYS3(SYS_ioctl, t, TIOCSCTTY, 0);
+			SYS3(SYS_dup3, t, 0, 0); SYS3(SYS_dup3, t, 1, 0); SYS3(SYS_dup3, t, 2, 0);
+			close_(t); close_(master);
+		}
+		else
+		{
+			SYS3(SYS_dup3, in[0], 0, 0); SYS3(SYS_dup3, outp[1], 1, 0); SYS3(SYS_dup3, errp[1], 2, 0);
+			close_(in[0]); close_(in[1]); close_(outp[0]); close_(outp[1]); close_(errp[0]); close_(errp[1]);
+		}
+		if (cwd && SYS1(SYS_chdir, cwd) < 0) fail(126, "cannot enter", cwd);
+		// rulidoc's own commands without an exec: the server has them in it already
+		if (argc >= 2 && ends_with(argv[0], "/rulidoc") && !eq(argv[1], "serve")) SYS1(SYS_exit_group, main(argc, argv, envp));
+		s64 e = SYS3(SYS_execve, argv[0], argv, envp);
+		fail_errno(127, "cannot run", argv[0], e);
+	}
+	// (a program that has closed its stdin: what is written to it is dropped, and this process goes on)
+	u64 ignore[4] = { 1, 0, 0, 0 }; // SIG_IGN
+	SYS4(SYS_rt_sigaction, 13, ignore, 0, 8); // SIGPIPE
+	s64 input = terminal ? master : in[1], output = terminal ? master : outp[0], errors = terminal ? -1 : errp[0];
+	if (!terminal) { close_(in[0]); close_(outp[1]); close_(errp[1]); }
+	nonblocking(input);
+	if (output != input) nonblocking(output);
+	if (errors >= 0) nonblocking(errors);
+	// OPENED: u16 version, u32 features, u32 pid, u32 pts
+	u8 opened[14] = { 1, 0, FEATURE_PIPES, 0, 0, 0, (u8)pid, (u8)(pid >> 8), (u8)(pid >> 16), (u8)(pid >> 24),
+		(u8)pts, (u8)(pts >> 8), (u8)(pts >> 16), (u8)(pts >> 24) };
+	send_frame(conn, F_OPENED, opened, sizeof opened);
+
+	// What the host sends for stdin waits here until the program takes it: the host is not read while much waits, and
+	// neither side waits for the other to read
+	static u8 pending[1 << 18];
+	static u8 frame[65536];
+	static u8 buf[16384];
+	u64 from = 0, to = 0;
+	int conn_open = 1, out_open = 1, err_open = errors >= 0, ended = 0, eof = 0, status = 0;
+	for (;;)
+	{
+		if (ended && !out_open && !err_open) break;
+		int waiting = to > from && input >= 0;
+		struct pollfd fds[5] = {
+			{ conn_open && to - from + sizeof frame <= sizeof pending ? (int)conn : -1, POLLIN, 0 },
+			{ out_open ? (int)output : -1, POLLIN, 0 },
+			{ err_open ? (int)errors : -1, POLLIN, 0 },
+			{ (int)sfd, POLLIN, 0 },
+			{ waiting && input != output ? (int)input : -1, POLLOUT, 0 } };
+		if (waiting && input == output && out_open) fds[1].events |= POLLOUT;
+		// (once the program has ended, what is left of its output is taken without waiting for others that hold its ends)
+		struct { s64 sec, nsec; } now = { 0, 0 };
+		s64 r = SYS5(SYS_ppoll, fds, 5, ended ? &now : 0, 0, 8);
+		if (r == -4) continue;
+		if (r < 0 || (r == 0 && ended)) break;
+		if (fds[3].revents & POLLIN)
+		{
+			u8 info[128];
+			while (SYS3(SYS_read, sfd, info, sizeof info) > 0) {}
+			if (SYS4(SYS_wait4, pid, &status, 1, 0) == pid) ended = 1; // WNOHANG
+		}
+		if ((fds[4].revents | fds[1].revents) & POLLOUT && to > from)
+		{
+			s64 w = SYS3(SYS_write, input, pending + from, to - from);
+			if (w > 0) from += (u64)w;
+			else if (w != -11 && w != -4) from = to; // (its stdin is gone: dropped)
+			if (from == to) from = to = 0;
+		}
+		if (fds[1].revents & (POLLIN | POLLHUP))
+		{
+			s64 got = SYS3(SYS_read, output, buf, sizeof buf);
+			if (got > 0) send_frame(conn, F_DATA, buf, (u64)got);
+			else if (got != -11 && got != -4) { out_open = 0; if (output != input) close_(output); } // (a terminal: EIO once its other end is closed)
+		}
+		if (fds[2].revents & (POLLIN | POLLHUP))
+		{
+			s64 got = SYS3(SYS_read, errors, buf, sizeof buf);
+			if (got > 0) send_frame(conn, F_STDERR, buf, (u64)got);
+			else if (got != -11 && got != -4) { err_open = 0; close_(errors); }
+		}
+		if (fds[0].revents & (POLLIN | POLLHUP))
+		{
+			u8 h[4];
+			u64 m = 0;
+			if (!read_full(conn, h, 4) || !read_full(conn, frame, m = h[2] | (u64)h[3] << 8))
+			{
+				// The host has gone: so does the program
+				conn_open = 0;
+				if (!ended) SYS2(SYS_kill, pid, 9);
+				continue;
+			}
+			if (h[0] == F_DATA && input >= 0 && !eof)
+			{
+				if (to + m > sizeof pending) { memmove(pending, pending + from, to - from); to -= from; from = 0; }
+				memcpy(pending + to, frame, m);
+				to += m;
+			}
+			else if (h[0] == F_EOF && !terminal) eof = 1; // (a terminal has no end of its input: Ctrl-D is the program's to read)
+			else if (h[0] == F_RESIZE && terminal && m >= 8) SYS3(SYS_ioctl, master, TIOCSWINSZ, frame);
+			else if (h[0] == F_SIGNAL && m < 16)
+			{
+				char name[16];
+				memcpy(name, frame, m);
+				name[m] = 0;
+				int sig = signal_number(name);
+				if (sig && !ended) SYS2(SYS_kill, pid, sig);
+			}
+		}
+		// The end of the host's input, once the program has the rest of it: before the next poll, which a program that
+		// reads to the end and writes nothing until then would never wake
+		if (eof && from == to && input >= 0) { close_(input); input = -1; }
+	}
+	if (!ended) while (SYS4(SYS_wait4, pid, &status, 0, 0) == -4) {}
+	int sig = status & 0x7f;
+	u8 exit[3] = { (u8)(sig ? 1 : 0), (u8)(sig ? sig : (status >> 8) & 0xff), (u8)((status & 0x80) ? 1 : 0) };
+	if (conn_open) send_frame(conn, F_EXIT, exit, sizeof exit);
+	return 0;
+}
+
+static int serve(char **argv)
+{
+	u32 port = argv[0] && number(argv[0]) > 0 ? (u32)number(argv[0]) : SERVE_PORT;
+	s64 s = SYS3(SYS_socket, 40, 1 | O_CLOEXEC, 0); // AF_VSOCK, SOCK_STREAM
+	struct { u16 family, reserved; u32 port, cid; u8 flags, zero[3]; } at = { 40, 0, port, 0xFFFFFFFF, 0, { 0, 0, 0 } }; // any CID
+	if (s < 0 || SYS3(SYS_bind, s, &at, sizeof at) < 0 || SYS2(SYS_listen, s, 16) < 0) fail(1, "serve: cannot listen on vsock", 0);
+	// It returns once it listens: the host's next connection is taken
+	s64 pid = SYS2(SYS_clone, SIGCHLD, 0);
+	if (pid < 0) fail(1, "serve: fork failed", 0);
+	if (pid > 0) return 0;
+	SYS1(SYS_setsid, 0);
+	s64 null = open_("/dev/null", O_RDWR, 0);
+	if (null >= 0) { SYS3(SYS_dup3, null, 0, 0); SYS3(SYS_dup3, null, 1, 0); SYS3(SYS_dup3, null, 2, 0); close_(null); }
+	// (the sessions are not waited for: they are reaped as they end)
+	u64 ignore[4] = { 1, 0, 0, 0 }; // SIG_IGN
+	SYS4(SYS_rt_sigaction, SIGCHLD, ignore, 0, 8);
+	for (;;)
+	{
+		// The host's connections alone (CID 2): a process of the guest's, a container's among them, is refused, as
+		// what the agent runs, it runs as root outside the containers' namespaces
+		struct { u16 family, reserved; u32 port, cid; u8 flags, zero[3]; } peer;
+		u32 size = sizeof peer;
+		s64 c = SYS4(SYS_accept4, s, &peer, &size, O_CLOEXEC);
+		if (c < 0) continue;
+		if (peer.cid != 2) { close_(c); continue; }
+		s64 child = SYS2(SYS_clone, SIGCHLD, 0);
+		if (child == 0)
+		{
+			close_(s);
+			u64 standard[4] = { 0, 0, 0, 0 }; // SIG_DFL: the session waits for its program
+			SYS4(SYS_rt_sigaction, SIGCHLD, standard, 0, 8);
+			SYS1(SYS_exit_group, session(c));
+		}
+		close_(c);
+	}
+}
+
 int main(int argc, char **argv, char **envp)
 {
 	(void)envp;
-	if (argc < 2) fail(2, "usage: rulidoc prepare|start|exec|signal|version ...", 0);
+	if (argc < 2) fail(2, "usage: rulidoc prepare|start|exec|signal|version|serve ...", 0);
 	const char *command = argv[1];
 	if (eq(command, "prepare")) return prepare();
 	if (eq(command, "start")) return start(argv + 2);
 	if (eq(command, "exec")) return exec_in(argv + 2);
 	if (eq(command, "signal")) return signal_(argv + 2);
 	if (eq(command, "version")) { out(1, source_id); out(1, "\n"); return 0; }
+	if (eq(command, "serve")) return serve(argv + 2);
 	fail(2, "rulidoc: an unknown command", command);
 }
 

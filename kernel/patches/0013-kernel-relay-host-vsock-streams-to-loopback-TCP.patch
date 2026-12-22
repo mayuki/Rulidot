@@ -1,0 +1,516 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Sat, 19 Dec 2026 16:47:00 +0000
+Subject: [PATCH] kernel: relay host vsock streams to loopback TCP
+
+Add kwrelay to the Linux series and enable it in kw_defconfig. It
+provides Rulidot with a host-only vsock service for port forwarding
+without the guest user-space relay. The Wasm export kw_tcp_relay_v1
+identifies kernels with this service.
+---
+ kernel/patches/linux/series                        |   1 +
+ ...-relay-host-vsock-streams-to-loopback-TCP.patch | 487 +++++++++++++++++++++
+ 2 files changed, 488 insertions(+)
+
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+index d28e776..0946fb5 100644
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -47,3 +47,4 @@ wasm-tell-the-CPU-which-pages-hold-other-code.patch
+ wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
+ wasm-CRC-32C-by-the-kernel-s-CPU.patch
+ wasm-barriers-that-the-lowering-to-a-32-bit-memory-k.patch
++wasm-relay-host-vsock-streams-to-loopback-TCP.patch
+diff --git a/kernel/patches/linux/wasm-relay-host-vsock-streams-to-loopback-TCP.patch b/kernel/patches/linux/wasm-relay-host-vsock-streams-to-loopback-TCP.patch
+new file mode 100644
+index 0000000..a3fee5c
+--- /dev/null
++++ b/kernel/patches/linux/wasm-relay-host-vsock-streams-to-loopback-TCP.patch
+@@ -0,0 +1,487 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Codex <codex@localhost>
++Date: Sat, 19 Dec 2026 16:47:00 +0000
++Subject: [PATCH] wasm: relay host vsock streams to loopback TCP
++
++Let a host forward a TCP connection without starting a guest process
++or making it shuttle the bytes through user memory. Listen on vsock
++port 1017 when kwvsock has a host, only accept that host's CID and
++only connect to 127.0.0.1 in the initial network namespace.
++
++One work item per stream pair runs on socket wakeups, including for
++the nonblocking connect. Buffer up to 64 KiB per direction, as the
++guest's kwtty does for the same relay: a page at a time made every
++loopback segment and every vsock packet 4 KiB. Either side may finish
++sending while the other still has data. A restore
++resets the vsocks through the existing kwvsock error notification.
++
++The address of kw_tcp_relay_v1 is a Wasm export so the host can tell
++before connecting whether this kernel knows the protocol.
++---
++ arch/wasm/Makefile             |   1 +
++ arch/wasm/configs/kw_defconfig |   1 +
++ net/vmw_vsock/Kconfig          |   9 ++
++ net/vmw_vsock/Makefile         |   1 +
++ net/vmw_vsock/kwrelay.c        | 365 +++++++++++++++++++++++++++++++++++++++++
++ net/vmw_vsock/kwrelay.h        |  11 ++
++ net/vmw_vsock/kwvsock.c        |   3 +
++ 7 files changed, 391 insertions(+)
++
++diff --git a/arch/wasm/Makefile b/arch/wasm/Makefile
++--- a/arch/wasm/Makefile
+++++ b/arch/wasm/Makefile
++@@ -46,6 +46,7 @@ LDFLAGS_vmlinux += --export-if-defined=kw_secondary_entry
++ LDFLAGS_vmlinux += --export-if-defined=kw_secondary_resume
++ LDFLAGS_vmlinux += --export-if-defined=__wasm_init_memory_flag
++ LDFLAGS_vmlinux += --export-if-defined=kw_abi_version
+++LDFLAGS_vmlinux += --export-if-defined=kw_tcp_relay_v1
++ LDFLAGS_vmlinux += --export-if-defined=kw_debug_stats
++ LDFLAGS_vmlinux += --export-if-defined=kw_debug_cpu_of_jit_buf
++ 
++diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
++--- a/arch/wasm/configs/kw_defconfig
+++++ b/arch/wasm/configs/kw_defconfig
++@@ -87,6 +87,7 @@ CONFIG_VSOCKETS=y
++ CONFIG_VSOCKETS_DIAG=y
++ # CONFIG_VSOCKETS_LOOPBACK is not set
++ CONFIG_KWVSOCK=y
+++CONFIG_KWVSOCK_RELAY=y
++ # Bluetooth: hci0 while the host has a controller attached (kwbt); the
++ # core with LE and BR/EDR, no RFCOMM, BNEP, HIDP or vendor drivers
++ CONFIG_BT=y
++diff --git a/net/vmw_vsock/Kconfig b/net/vmw_vsock/Kconfig
++--- a/net/vmw_vsock/Kconfig
+++++ b/net/vmw_vsock/Kconfig
++@@ -51,6 +51,15 @@ config KWVSOCK
++ 	  To compile this driver as a module, choose M here: the module
++ 	  will be called kwvsock. If unsure, say N.
++ 
+++config KWVSOCK_RELAY
+++	bool "Rulidot port forwarding over kwvsock"
+++	depends on KWVSOCK=y && INET
+++	help
+++	  Allow the host to connect to TCP ports on 127.0.0.1 over a
+++	  dedicated vsock port, without going through a guest process.
+++	  This gives the host access to loopback services in the initial
+++	  network namespace, even without a network device. If unsure, say N.
+++
++ config VMWARE_VMCI_VSOCKETS
++ 	tristate "VMware VMCI transport for Virtual Sockets"
++ 	depends on VSOCKETS && VMWARE_VMCI
++diff --git a/net/vmw_vsock/Makefile b/net/vmw_vsock/Makefile
++--- a/net/vmw_vsock/Makefile
+++++ b/net/vmw_vsock/Makefile
++@@ -7,6 +7,7 @@ obj-$(CONFIG_VIRTIO_VSOCKETS_COMMON) += vmw_vsock_virtio_transport_common.o
++ obj-$(CONFIG_HYPERV_VSOCKETS) += hv_sock.o
++ obj-$(CONFIG_VSOCKETS_LOOPBACK) += vsock_loopback.o
++ obj-$(CONFIG_KWVSOCK) += kwvsock.o
+++obj-$(CONFIG_KWVSOCK_RELAY) += kwrelay.o
++ 
++ vsock-y += af_vsock.o af_vsock_tap.o vsock_addr.o
++ vsock-$(CONFIG_BPF_SYSCALL) += vsock_bpf.o
++diff --git a/net/vmw_vsock/kwrelay.c b/net/vmw_vsock/kwrelay.c
++new file mode 100644
++--- /dev/null
+++++ b/net/vmw_vsock/kwrelay.c
++@@ -0,0 +1,365 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * Rulidot port forwarding. One stream from the host on vsock port 1017
+++ * for one TCP connection to 127.0.0.1, in the initial network namespace.
+++ * Request: "RLT1" and a little-endian u32 TCP port. Reply: a little-endian
+++ * u32 errno (positive), or zero for success followed by the byte stream.
+++ *
+++ * Each pair has one work item, queued by either socket's wakeups. As in
+++ * kwvsock, use CPU 0, where the host imports can answer directly. Nothing
+++ * waits for a peer in a worker, including the connect to the TCP server.
+++ */
+++
+++#include <linux/init.h>
+++#include <linux/jiffies.h>
+++#include <linux/net.h>
+++#include <linux/sizes.h>
+++#include <linux/slab.h>
+++#include <linux/tcp.h>
+++#include <linux/timer.h>
+++#include <linux/wait.h>
+++#include <linux/workqueue.h>
+++#include <net/af_vsock.h>
+++
+++#include "kwrelay.h"
+++
+++/* Its address is exported by the Wasm module to advertise the protocol. */
+++const u32 kw_tcp_relay_v1 = 1017;
+++
+++/*
+++ * Bytes in flight per direction, as kwtty's RELAY_BUF and the largest
+++ * vsock packet. Each read is one TCP segment or one vsock packet: with a
+++ * page, a bulk transfer cost the host and the guest 16 times as many.
+++ */
+++#define RELAY_BUF	SZ_64K
+++
+++struct relay_dir {
+++	u8 *buf;
+++	size_t off, len;
+++	bool eof;
+++};
+++
+++struct relay {
+++	struct work_struct work;
+++	struct timer_list timer;
+++	struct socket *vsock, *tcp;
+++	wait_queue_entry_t vsock_wait, tcp_wait;
+++	struct relay_dir to_host, to_guest;
+++	enum { ACCEPTED, REQUEST, CONNECT, REPLY, STREAM, DRAIN } state;
+++	struct {
+++		u8 magic[4];
+++		__le32 port;
+++	} request;
+++	__le32 reply;
+++	size_t pos;
+++};
+++
+++static void relay_queue(struct work_struct *work)
+++{
+++	queue_work_on(0, system_percpu_wq, work);
+++}
+++
+++static int relay_wake(wait_queue_entry_t *wait, unsigned int mode, int sync, void *key)
+++{
+++	relay_queue(wait->private);
+++	return 0;
+++}
+++
+++static void relay_watch(struct socket *sock, wait_queue_entry_t *wait, struct work_struct *work)
+++{
+++	init_waitqueue_func_entry(wait, relay_wake);
+++	wait->private = work;
+++	add_wait_queue(sk_sleep(sock->sk), wait);
+++}
+++
+++static void relay_timeout(struct timer_list *timer)
+++{
+++	struct relay *r = timer_container_of(r, timer, timer);
+++
+++	relay_queue(&r->work);
+++}
+++
+++static void relay_close(struct relay *r)
+++{
+++	/*
+++	 * The socket wait queue locks serialize removal with relay_wake().
+++	 * Once those and the timer are gone there can be no new producers.
+++	 * This is the only running instance of the work: just cancel any
+++	 * wakeup queued while it was running, without waiting on ourselves.
+++	 */
+++	remove_wait_queue(sk_sleep(r->vsock->sk), &r->vsock_wait);
+++	if (r->tcp)
+++		remove_wait_queue(sk_sleep(r->tcp->sk), &r->tcp_wait);
+++	timer_shutdown_sync(&r->timer);
+++	cancel_work(&r->work);
+++
+++	if (r->tcp)
+++		sock_release(r->tcp);
+++	sock_release(r->vsock);
+++	kvfree(r->to_guest.buf);
+++	kvfree(r->to_host.buf);
+++	kfree(r);
+++}
+++
+++static int relay_recv(struct socket *from, void *buf, size_t len)
+++{
+++	struct msghdr msg = {};
+++	struct kvec vec = { .iov_base = buf, .iov_len = len };
+++
+++	return kernel_recvmsg(from, &msg, &vec, 1, len, MSG_DONTWAIT);
+++}
+++
+++static int relay_send(struct socket *to, void *buf, size_t len)
+++{
+++	struct msghdr msg = { .msg_flags = MSG_DONTWAIT | MSG_NOSIGNAL };
+++	struct kvec vec = { .iov_base = buf, .iov_len = len };
+++
+++	return kernel_sendmsg(to, &msg, &vec, 1, len);
+++}
+++
+++/*
+++ * At most RELAY_BUF ahead in each direction. Read again only after all
+++ * outstanding bytes have been accepted. Thus EOF never overtakes data
+++ * and the opposite direction stays open after a half-close.
+++ *
+++ * Return positive for progress, zero for a stall or EOF, negative on error.
+++ */
+++static int relay_move(struct relay_dir *dir, struct socket *from, struct socket *to)
+++{
+++	int n;
+++
+++	if (dir->eof)
+++		return 0;
+++	if (!dir->len) {
+++		n = relay_recv(from, dir->buf, RELAY_BUF);
+++		if (n < 0)
+++			return n == -EAGAIN ? 0 : n;
+++		if (!n) {
+++			dir->eof = true;
+++			kernel_sock_shutdown(to, SHUT_WR);
+++			return 0;
+++		}
+++		dir->off = 0;
+++		dir->len = n;
+++	}
+++	n = relay_send(to, dir->buf + dir->off, dir->len);
+++	if (n < 0)
+++		return n == -EAGAIN ? 0 : n;
+++	if (!n)
+++		return -EPIPE;
+++	dir->off += n;
+++	dir->len -= n;
+++	return n;
+++}
+++
+++static int relay_connect(struct relay *r)
+++{
+++	u32 port = le32_to_cpu(r->request.port);
+++	struct sockaddr_in addr = {
+++		.sin_family = AF_INET,
+++		.sin_port = htons(port),
+++		.sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+++	};
+++	int err;
+++
+++	if (!r->tcp) {
+++		if (memcmp(r->request.magic, "RLT1", 4))
+++			return -EPROTO;
+++		if (!port || port > U16_MAX)
+++			return -EINVAL;
+++		r->to_guest.buf = kvmalloc(RELAY_BUF, GFP_KERNEL);
+++		r->to_host.buf = kvmalloc(RELAY_BUF, GFP_KERNEL);
+++		if (!r->to_guest.buf || !r->to_host.buf)
+++			return -ENOMEM;
+++		err = sock_create_kern(&init_net, AF_INET, SOCK_STREAM, IPPROTO_TCP, &r->tcp);
+++		if (err)
+++			return err;
+++		tcp_sock_set_nodelay(r->tcp->sk);
+++		relay_watch(r->tcp, &r->tcp_wait, &r->work);
+++	}
+++
+++	/* On SS_CONNECTING this checks the existing attempt for completion. */
+++	return kernel_connect(r->tcp, (struct sockaddr_unsized *)&addr, sizeof(addr),
+++			      O_NONBLOCK);
+++}
+++
+++/* Zero when open, -EAGAIN when waiting for a socket or deadline. */
+++static int relay_open(struct relay *r)
+++{
+++	int n;
+++
+++	if (r->state == REQUEST) {
+++		if (time_after_eq(jiffies, r->timer.expires))
+++			return -ETIMEDOUT;
+++		while (r->pos < sizeof(r->request)) {
+++			n = relay_recv(r->vsock, (u8 *)&r->request + r->pos,
+++				       sizeof(r->request) - r->pos);
+++			if (n <= 0)
+++				return n ?: -EPIPE;
+++			r->pos += n;
+++		}
+++		r->state = CONNECT;
+++		mod_timer(&r->timer, jiffies + 10 * HZ);
+++	}
+++
+++	if (r->state == CONNECT) {
+++		n = time_after_eq(jiffies, r->timer.expires) ? -ETIMEDOUT : relay_connect(r);
+++		if (n == -EINPROGRESS || n == -EALREADY)
+++			return -EAGAIN;
+++		r->reply = cpu_to_le32(-n);
+++		r->pos = 0;
+++		r->state = REPLY;
+++		mod_timer(&r->timer, jiffies + 2 * HZ);
+++	}
+++
+++	if (time_after_eq(jiffies, r->timer.expires))
+++		return -ETIMEDOUT;
+++	while (r->pos < sizeof(r->reply)) {
+++		n = relay_send(r->vsock, (u8 *)&r->reply + r->pos, sizeof(r->reply) - r->pos);
+++		if (n <= 0)
+++			return n ?: -EPIPE;
+++		r->pos += n;
+++	}
+++	if (r->reply)
+++		return -ECONNABORTED;
+++	timer_delete_sync(&r->timer);
+++	r->state = STREAM;
+++	return 0;
+++}
+++
+++static void relay_work(struct work_struct *work)
+++{
+++	struct relay *r = container_of(work, struct relay, work);
+++	struct sock *sk = r->vsock->sk;
+++	int i;
+++
+++	if (r->state == ACCEPTED) {
+++		relay_watch(r->vsock, &r->vsock_wait, work);
+++		mod_timer(&r->timer, jiffies + 10 * HZ);
+++		r->state = REQUEST;
+++	}
+++	/* A snapshot restore resets established vsocks via sk_error_report. */
+++	if (READ_ONCE(sk->sk_err))
+++		goto close;
+++	if (r->state < STREAM) {
+++		int err;
+++
+++		if (READ_ONCE(vsock_sk(sk)->peer_shutdown) & RCV_SHUTDOWN)
+++			goto close;
+++		err = relay_open(r);
+++		if (err == -EAGAIN)
+++			return;
+++		if (err)
+++			goto close;
+++	}
+++	if (READ_ONCE(r->tcp->sk->sk_err))
+++		goto close;
+++
+++	/* Bound each run so a bulk transfer cannot starve other streams. */
+++	for (i = 0; i < 16; i++) {
+++		int up, down = 0;
+++
+++		up = relay_move(&r->to_guest, r->vsock, r->tcp);
+++		if (up < 0)
+++			goto close;
+++		/*
+++		 * A full close or reset may follow a half-close while TCP
+++		 * is idle. Drain bytes already sent by the host, but like
+++		 * virtio-vsock bound the wait for a stalled peer to 8 s.
+++		 * A half-close (SEND_SHUTDOWN alone) has no such timeout.
+++		 */
+++		if (READ_ONCE(vsock_sk(sk)->peer_shutdown) & RCV_SHUTDOWN) {
+++			if (r->to_guest.eof)
+++				goto close;
+++			if (r->state == STREAM) {
+++				r->state = DRAIN;
+++				mod_timer(&r->timer, jiffies + 8 * HZ);
+++			} else if (time_after_eq(jiffies, r->timer.expires)) {
+++				goto close;
+++			}
+++		} else {
+++			down = relay_move(&r->to_host, r->tcp, r->vsock);
+++			if (down < 0 || (r->to_guest.eof && r->to_host.eof))
+++				goto close;
+++		}
+++		if (!up && !down)
+++			return;
+++	}
+++	relay_queue(work);
+++	return;
+++close:
+++	relay_close(r);
+++}
+++
+++static struct socket *listener;
+++static wait_queue_entry_t listener_wait;
+++static void relay_accept(struct work_struct *work);
+++static DECLARE_WORK(accept_work, relay_accept);
+++
+++static void relay_retry(struct timer_list *timer)
+++{
+++	relay_queue(&accept_work);
+++}
+++
+++static DEFINE_TIMER(accept_retry, relay_retry);
+++
+++static void relay_accept(struct work_struct *work)
+++{
+++	int i;
+++
+++	for (i = 0; i < 32; i++) {
+++		struct sockaddr_vm peer;
+++		struct socket *sock;
+++		struct relay *r;
+++		int err;
+++
+++		err = kernel_accept(listener, &sock, O_NONBLOCK);
+++		if (err) {
+++			if (err != -EAGAIN)
+++				mod_timer(&accept_retry, jiffies + msecs_to_jiffies(100));
+++			return;
+++		}
+++		if (kernel_getpeername(sock, (struct sockaddr *)&peer) != sizeof(peer) ||
+++		    peer.svm_cid != VMADDR_CID_HOST) {
+++			sock_release(sock);
+++			continue;
+++		}
+++		r = kzalloc_obj(*r);
+++		if (!r) {
+++			sock_release(sock);
+++			continue;
+++		}
+++		r->vsock = sock;
+++		INIT_WORK(&r->work, relay_work);
+++		timer_setup(&r->timer, relay_timeout, 0);
+++		relay_queue(&r->work);
+++	}
+++	relay_queue(work);
+++}
+++
+++/* Built in only, like kwvsock in kw_defconfig. The listener, unlike
+++ * accepted sockets, survives a snapshot restore.
+++ */
+++void __init kwrelay_init(void)
+++{
+++	struct sockaddr_vm addr = {
+++		.svm_family = AF_VSOCK,
+++		.svm_cid = VMADDR_CID_ANY,
+++		.svm_port = kw_tcp_relay_v1,
+++	};
+++	int err;
+++
+++	err = sock_create_kern(&init_net, AF_VSOCK, SOCK_STREAM, 0, &listener);
+++	if (!err)
+++		err = kernel_bind(listener, (struct sockaddr_unsized *)&addr, sizeof(addr));
+++	if (!err)
+++		err = kernel_listen(listener, SOMAXCONN);
+++	if (err) {
+++		pr_warn("kwrelay: cannot listen on vsock port %u: %d\n", kw_tcp_relay_v1, err);
+++		if (listener)
+++			sock_release(listener);
+++		return;
+++	}
+++	relay_watch(listener, &listener_wait, &accept_work);
+++	relay_queue(&accept_work);
+++}
++diff --git a/net/vmw_vsock/kwrelay.h b/net/vmw_vsock/kwrelay.h
++new file mode 100644
++--- /dev/null
+++++ b/net/vmw_vsock/kwrelay.h
++@@ -0,0 +1,11 @@
+++/* SPDX-License-Identifier: GPL-2.0-only */
+++#ifndef _KWRELAY_H
+++#define _KWRELAY_H
+++
+++#ifdef CONFIG_KWVSOCK_RELAY
+++void __init kwrelay_init(void);
+++#else
+++static inline void kwrelay_init(void) {}
+++#endif
+++
+++#endif
++diff --git a/net/vmw_vsock/kwvsock.c b/net/vmw_vsock/kwvsock.c
++--- a/net/vmw_vsock/kwvsock.c
+++++ b/net/vmw_vsock/kwvsock.c
++@@ -56,6 +56,8 @@
++ #include <asm/irq.h>
++ #include <asm/wasm.h>
++ 
+++#include "kwrelay.h"
+++
++ /* The guest's CID (3, QEMU's usual first guest CID). The host is 2. */
++ #define KWVSOCK_GUEST_CID	3
++ 
++@@ -346,6 +348,7 @@ static int __init kwvsock_init(void)
++ 		goto err_irq;
++ 	kw_park_register_restore_notifier(&kwvsock_restore_nb);
++ 	pr_info("kwvsock: host vsock, guest CID %u\n", KWVSOCK_GUEST_CID);
+++	kwrelay_init();
++ 	/* Packets may have been queued before the handler existed. */
++ 	queue_delayed_work_on(KWVSOCK_CPU, system_percpu_wq, &kwvsock.rx_work, 0);
++ 	return 0;

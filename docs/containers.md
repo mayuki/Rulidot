@@ -305,6 +305,75 @@ where it was 61, with the container's disk made by 53 ms, beside it. Process sta
 | `run --rm alpine:3.21 cat /etc/alpine-release` (31 runs) | 189.4 ms (169 to 214) | 173.7 ms (149 to 202) |
 | `redis:7-alpine`, which has a volume, command to first PONG (15 runs) | 276.9 ms (234 to 368) | 253.1 ms (213 to 332) |
 
+**The pages a resumed machine writes, written ahead of it.** A page of the guest's memory has no frame of its own
+until it is first written, and the system gives it one at that write: a copy of the snapshot's page where the
+template is mapped (Linux), a page of zeros elsewhere. A container's machine wrote some 2,200 pages from its
+resume to its command's end, 8.6 MiB, each a fault of 1.3 to 1.7 µs on the Linux VM of these numbers and nearly
+all of them on the guest's one CPU, which does nothing else meanwhile: by perf, faults were a third of what the
+guest's threads spent after the resume. And it writes the same pages every time, since the kernel that resumes
+from one snapshot does the same things (three records of three starts differed in one page of 2,188). So the
+first container resumed from a template records them (`WrittenPagesRecorder`, by `LinuxMachine.GetWrittenMemoryPages`:
+`/proc/self/pagemap`'s pages present, of the process alone and of no file) once its agent answers, once its root
+is prepared, once its command runs, and once the command has ended if it does within a second (at most 16 MiB of
+that last step, 4,096 pages of 4 KiB: of a command that runs on or writes more, only what came before it is kept);
+the store keeps them beside the template, `templates/KEY.pages`, each step's new pages after the ones before, by
+address.
+A machine resumed from the template afterwards has them written by a thread of their own from its restore on
+(`SnapshotMemory.WrittenPages`, `MemoryPages` in Rulidot.Host), ahead of the guest, which finds them there. A page
+is written by an atomic OR of zero into its first word: the fault is the writer's, and nothing the guest writes
+meanwhile is changed. The system's own way of doing that for a range (`madvise` with `MADV_POPULATE_WRITE`) holds
+the address space's lock while it goes, and whatever changes the address space meanwhile waits for it (the 31
+threads the restore starts for the template's tasks, the CPU engine's tables), and the guest with them: with it
+the first 4.5 ms of the guest took 1.5 to 2 ms longer, and the start gained 2.9 ms where the atomic writes gain
+4.6. Written before the guest is let run, the pages took 4 ms more of the start than they saved afterwards.
+Only Linux has a list recorded (macOS and Windows could tell which pages were touched, but gain little or nothing by
+it: below); the writing itself is any system's. The Native AOT executable of this change against the one before it, 80 runs of each
+in turns:
+
+| | Before | The pages written ahead |
+|---|---|---|
+| `run --rm alpine:3.21 true`, process start to exit | 61.3 ms (57.1 to 65.6) | 56.5 ms (52.1 to 62.5) |
+| the same, the difference of each pair of runs (median) | | −5.0 ms |
+| from kwtty's answer to the root prepared (30 runs, marks of the helper) | 9.70 ms | 8.45 ms |
+| from the root prepared to the command's start (the same) | 4.90 ms | 3.25 ms |
+
+On macOS no list is recorded. The system can tell which pages a process has touched (`mincore`'s pages present or
+compressed), and a list recorded that way was tried, but there is next to nothing to gain by it there. The restore
+copies the template into the guest's memory rather than maps it, so the guest finds the template's pages in place
+and waits only for those the template does not have, which the system gives a frame of zeros at their first touch,
+a read as well as a write (macOS maps no page of zeros for a read); the pages that the restore put there itself (the
+template's chunks, and those below the kernel image's end, which it reads through) are no writes of the guest's
+(`SnapshotMemory.IsRestoredPage`, which leaves them out wherever a restore copied the template). What is left is a
+few hundred pages of 16 KiB: the first container resumed from a template on an Apple M4 (macOS 27.2) recorded 266,
+which the writer had written in 0.2 ms, before the guest was entered. That is all a start could gain, and it is less
+than the starts vary by. And recording costs more there than on Linux: `mincore` takes about the memory's size
+wherever its pages have tables, 6.5 ms for the 1 GiB of a container's guest, at each step of the first container
+resumed from a template (27 ms of its start for `true`, whose end comes before the third step is done). A Native AOT
+executable that recorded the list on macOS against the one before this change, which recorded none, in turns:
+
+| macOS, Apple M4 | No list | The list recorded with `mincore` |
+|---|---|---|
+| `run --rm alpine:3.21 true`, process start to exit (80 runs) | 48.1 ms (44.9 to 54.5) | 48.9 ms (44.5 to 53.6) |
+| the same, the difference of each pair of runs (median) | | +0.6 ms |
+| from kwtty's answer to the root prepared (30 runs, marks of the helper) | 14.30 ms | 14.60 ms |
+| from the root prepared to the command's start (the same) | 1.20 ms | 1.10 ms |
+
+On Windows no list is recorded either, for the same reason. The process's working set tells which pages it has
+touched (`QueryWorkingSetEx`: a page valid and not shared), and a list recorded that way was tried. The restore
+copies the template there too, and Windows gives an untouched page its frame at its first read as at a write, so
+what is left without the pages that the restore put there itself is the pages of zeros that the guest comes to
+first: 1,665 of 4 KiB for `nginx` with `true` on an AMD Ryzen 7 255 (Windows 11), each a fault of about a
+microsecond at scattered addresses. Written ahead, they saved about a millisecond of a container's start, a
+hundredth of it in one process and less than one start differs from the next; and the working set takes 3.3 ms for
+the 1 GiB of a container's guest at each step of the first container resumed from a template. Containers one after
+another in one process (`eng/start-bench.cs`, with the runtime's JIT), the list written ahead of every other one,
+480 of each in 6 processes (the ranges are the middle halves):
+
+| Windows, AMD Ryzen 7 255 | Not written ahead | The list recorded with `QueryWorkingSetEx`, written ahead |
+|---|---|---|
+| `nginx` with `true`, from the container's making to its exit (median) | 107.0 ms (101.6 to 115.3) | 106.8 ms (100.5 to 112.8) |
+| the same, the difference of each container and the next (median) | | −1.05 ms (faster in 264 of 480) |
+
 **The helper without a garbage collection in a start.** What a container's start allocates in its helper process
 (the kernel's instance and its CPU's engine, the snapshot's records, the protocol's buffers: 8 MiB in the Native AOT
 executable, 3.3 MiB of it large objects, and 6 MiB with the runtime's JIT) was more than a new process has before
@@ -400,6 +469,7 @@ pulls/<random>.txt          the blobs of a pull in progress, which garbage colle
 containers/<id>/            container.json (spec and state), rw.img, layers (its root is made of them), log (JSON
                             lines), archives to apply at start
 volumes/<name>/             volume.json, volume.img
+trash/<name>.<random>/      a container's or volume's directory that was removed, until it is deleted (StoreTrash)
 networks/<id>.json
 run/docker.sock             the daemon's socket (Linux, macOS)
 ```
@@ -468,6 +538,24 @@ instead of 373 MiB (the unpacked root's files went through it). The loop devices
 cache (BusyBox's `losetup` cannot ask for direct I/O), so a file's data can be cached twice; that has not shown in
 the numbers.
 
+**Loading an archive** (`rulic load`, `docker load` against the daemon: `ImageService.LoadAsync`,
+`Images/ImageArchive.cs`). An archive is read once from its start (a file, standard input, a request's body),
+plain or compressed with gzip or zstd (xz and bzip2 are refused: the runtime has neither), and extracted into
+`loads/` of the store, where nothing outside it is written (an entry with `..` is refused, a link is followed only
+inside it). Two forms: `docker save`'s, by its `manifest.json` (each image's config and layers by their files, a
+layer that an earlier image had as a link to it, and its tags; Docker 25 and later name the files by their digests,
+which are then checked), and an OCI image layout, by its `index.json` (an index per platform resolved to
+linux/arm64 as a pull resolves one, and the tag from containerd's annotation or the OCI one where that is a whole
+reference). Every image is checked before any is taken: one without linux/arm64 is refused, and with it the
+archive. Each blob is then checked against its digest where the archive gives one, each layer against the config's
+diff ID (a plain tar is its own), and the files are moved into the blob store, not copied, the blobs kept by
+garbage collection while the load lasts as a pull's are. An image that `docker save` gives without a manifest gets a
+Docker manifest made for it. It is recorded and tagged as a pull records it (the same code: a tag taken from any
+other image that had it), with no repository digest (as `docker load`), and its layers are made erofs images. Output
+as Docker's: `Loaded image: alpine:3.21` for each tag, or `Loaded image ID: sha256:...`; the daemon answers with them
+as `{"stream": ...}` messages and an image event `load` each. `nginx:alpine`'s 29 MB archive of eight layers loads in
+0.5 s with the Native AOT `rulic`.
+
 **What the engine keeps per image:** the config's `Env`, `Entrypoint`, `Cmd`, `WorkingDir`, `User`,
 `ExposedPorts`, `Volumes`, `Labels`, `StopSignal`, `Healthcheck`, for inspect and for creating containers.
 
@@ -476,7 +564,7 @@ the numbers.
 The agent is `rulidoc`, rulidot-container (the c is runc's): the low-level part of Rulidot's container runtime, in
 the guest, where `Rulidot.Containers` on the host is the high-level part. It is `Sandboxes/Agent/rulidoc.c`, run
 over kwtty as root on the base initramfs: a static AArch64 program without a C library, built by a compiler alone
-(`eng/build-rulidoc.sh`, clang with ld.lld or gcc for AArch64; 28 KiB), which the repository carries built and
+(`eng/build-rulidoc.sh`, clang with ld.lld or gcc for AArch64; 34 KiB), which the repository carries built and
 `Rulidot.Containers` embeds. It does with system
 calls what a container runtime's low-level part does (mounts, namespaces, the root, the user), in one process. The
 binary holds the hash of the source it was built from (`rulidoc version`), and `TheRepositorysRulidocIsBuiltFromItsSource`
@@ -530,6 +618,28 @@ container that is not running) stays shell, on the base's BusyBox (`agent.sh`). 
   and its root, forks into its PID namespace, and runs the command as `start` does.
 - The base's BusyBox is still copied into the container's `/dev` tmpfs (`/dev/.kw/busybox`): the host runs it in
   the container for `docker cp` into and out of a running container and for `top`.
+- **`serve`: the agent kept running.** A sandbox template's machine starts `rulidoc serve` after the agent is
+  installed (`SandboxTemplates` format 2), and the template is saved with it running: a server on vsock port 1024
+  (`Sandbox.ServePort`) that listens for the host alone (a connection whose peer is not CID 2 is closed, since
+  what the agent runs it runs as root outside the containers' namespaces) and runs what it is asked as kwtty
+  would, on kwtty's frames (`GuestProcessOptions.ServerPort`; OPEN, OPENED, DATA, STDERR, EOF, RESIZE, SIGNAL,
+  EXIT, ERROR), on pipes or on a pseudo-terminal of its own (`/dev/ptmx`, the size from OPEN and RESIZE, `TERM`, a
+  session of its own with the terminal as its controlling one, as kwtty gives it). Each connection is a process of
+  the server's, which forks the program; rulidoc's own commands (`prepare`, `start`, `exec`, `signal`) run in that
+  child without an exec, anything else is executed. What the host sends for stdin waits in the session until the
+  program takes it, so neither side waits for the other to read. A machine resumed from a template asks it for
+  everything the sandbox runs in it (`Sandbox.SpawnAsync`, `ExecuteAsync`); a booted machine has kwtty, as before,
+  and so does a sandbox whose agent refuses the connection (`ServerPort` is not asked again: ECONNREFUSED at once),
+  from then on. `RULIDOT_RESIDENT_AGENT=0` has the resumed machines go through kwtty too.
+
+  What it spares a start is the agent's two starts through kwtty in a machine whose guest code is not translated
+  yet: kwtty's session, its fork and the exec of rulidoc, for `prepare` and again for `start`. By the marks of a
+  helper's start (30 runs of each in turns, the same executable): from the agent's first answer to the root
+  prepared 7.70 ms where kwtty took 9.70, and from there to the command running 2.75 ms where it took 3.70. The
+  Native AOT executable against the one before it, 80 runs of each in turns: `run --rm alpine:3.21 true` 56.1 ms
+  (53.1 to 59.1) where it was 59.1 (56.1 to 62.2), −2.7 ms the median of the pairs' differences. `exec` of `true` in
+  a running container, whose guest code is translated by then, takes what it took through kwtty (10.3 ms and 10.4,
+  60 runs of each in turns): the program's own fork and exec are what is left of it.
 
 Before it the agent was shell on the base's BusyBox (`agent.sh` and `exec.sh`): every `mount`, `mknod`, `ln`,
 `cp` and `awk` a process, some 65 for a container's start, and every call of the agent a shell that reads the
@@ -546,18 +656,18 @@ library was chosen over the other ways to have a program in the guest because wh
 not its size: a runtime that starts with the program (Go's, .NET's, also with Native AOT) is paid at every call.
 
 - **Signals.** `docker stop` sends the image's `StopSignal` (SIGTERM by default) to the container's PID 1
-  (`rulidoc signal` over kwtty), waits the timeout, sends SIGKILL, and if the container's command still has not
+  (`rulidoc signal`, by the resident agent or over kwtty), waits the timeout, sends SIGKILL, and if the container's command still has not
   ended (`start` says when it has: above) the host powers the machine off. When the main process ends, kwtty
   reports its exit status (or signal: exit code 128+N) and the machine is stopped.
 - **Network.** The container stays in the machine's network namespace: its `eth0`, its loopback. A port published
   on the host reaches the guest's 127.0.0.1, where a server bound to 0.0.0.0 or 127.0.0.1 accepts it, and a
   container's `/proc/net/tcp` shows its own listeners (Testcontainers' internal port check reads it).
 - **Pause** freezes the container's cgroup (`cgroup.freeze`); **top** is `ps` in the namespace.
-- **Terminals** (milestone 7). A container or exec with `Tty` runs on a pseudo-terminal of kwtty (no PIPES; see
-  architecture.md, vsock and guest programs): the size from `ConsoleSize` (80x24 without one), `TERM=xterm` added
+- **Terminals** (milestone 7). A container or exec with `Tty` runs on a pseudo-terminal of the resident agent's or
+  of kwtty's (no PIPES; see architecture.md, vsock and guest programs): the size from `ConsoleSize` (80x24 without one), `TERM=xterm` added
   as Docker adds it unless the environment sets `TERM`. `init` bind-mounts the machine's `/dev/pts` into the root
   (Docker's options there too: `gid=5,mode=620,ptmxmode=666`), so the terminal kwtty opened is the container's
-  `/dev/pts/0`; a new devpts instance (the fallback) would not show it. kwtty's session leader is the agent, so
+  `/dev/pts/0`; a new devpts instance (the fallback) would not show it. The session's leader is the agent, so
   the agent runs the program in a session of its own when its stdin is a terminal (`setsid`, `TIOCSCTTY`): the
   program leads it with the terminal as its controlling one, and Ctrl-C reaches it (and not the agent, which
   would otherwise end the session).
@@ -579,7 +689,9 @@ as Docker Desktop and OrbStack map `host.docker.internal` (Aspire's projects lis
 
 **In: published ports.** `-p HOSTIP:HOSTPORT:PORT` is a `PortForward`: a host listener (127.0.0.1 or the given
 address; a free port when HOSTPORT is empty or 0, which is how Testcontainers and Aspire publish everything) whose
-connections go over vsock to the guest's 127.0.0.1:PORT (kwtty CONNECT). `-p ...:PORT/udp` is a `UdpPortForward`
+connections go over vsock to the guest's 127.0.0.1:PORT (through the [kernel relay](architecture.md#in-kernel-tcp-relay)
+by default, or kwtty CONNECT with an older kernel). The host can opt out of the relay with `RULIDOT_KERNEL_RELAY=0`.
+`-p ...:PORT/udp` is a `UdpPortForward`
 on the sandbox's `NetStack` (see As built in milestone 9): the guest's server gets the datagrams from the gateway.
 
 **Between containers.** Docker networks are the engine's: a network has an ID, a name, a subnet (172.18.0.0/16 and
@@ -678,7 +790,15 @@ step, and an Ethernet switch between the stacks the one after.
 - `volume.lock` is held by the machine that has the volume attached: a second container that starts with a volume
   in use fails with `VolumeInUseException`, as `volume rm` of a volume a container (running or not) refers to does.
   A container's exit is recorded only after its machine has synced and let go of its disks, so whoever waits for
-  it can start it again or use its volumes at once.
+  it can start it again or use its volumes at once. An AutoRemove container's exit is not recorded: it is removed
+  at its end while it is still listed as running, and whoever waits for it gets the exit from its run.
+- Removing a container or a volume moves its directory into the store's `trash/` (a rename, some 30 µs) and
+  deletes it after, on the thread pool (`StoreTrash`); the process waits for it before it ends (its engine's
+  disposal), a helper once it has reported the exit, so `run --rm` does not wait for it. Deleting a disk image
+  frees its blocks, which a file system that discards online trims before the unlink returns: 4 ms for a
+  container's disk on ext4 mounted with `discard`, and as much for each anonymous volume. What cannot be moved
+  (Windows renames no directory with an open file in it) is deleted in place, as before; what a process left in
+  the trash (it ended first) goes with the next deletion of any process.
 - Anonymous volumes (`-v /path`, `ContainerMount.Volume(null, ...)`) have 64-digit names and go with their
   container on `rm -v` and with `--rm`; named ones stay.
 - Copying into a container that is not running is kept in `containers/<id>/archives/` and extracted at its next
@@ -746,13 +866,21 @@ measurements above show that a process keeps about 85 MiB for every machine it h
   `--store DIR --id ID`; it takes `containers/ID/helper.lock`, listens on a Unix socket (`run/ID12.sock` in the
   store, or under the temporary directory when that path is too long; Windows has `AF_UNIX` too), prints `ready`,
   and runs the container in its own engine, recording its own PID as the owner and the socket in the container's
-  state. Requests are a JSON line each (`start`, `attach`, `kill`, `stop`, `exec`), answered with JSON lines
+  state. Requests are a JSON line each (`start`, `attach`, `kill`, `stop`, `exec`, `abandon`), answered with JSON lines
   (precompile progress, then the result); `attach` and `exec` then carry Docker's 8-byte-header frames both ways,
   with an exit frame at the end. The starting engine attaches before it asks for the start, so no output is
   missed. Any engine on the store finds the socket in the state, so `stop`, `kill`, `exec`, `attach` and `rm -f`
   work from any process. The helper ignores SIGINT, SIGHUP and SIGQUIT (the terminal's, not its own), stops the
   container on SIGTERM, ends 60 s after starting if nobody asks for the start, and ends with its container (once
-  it has answered the stop or kill that ended it, up to 5 s).
+  it has answered the stop or kill that ended it, up to 5 s). A start that its client gives up (Ctrl+C in
+  `rulic run --rm -it` while the machine boots, or the client's process killed) leaves no helper behind: the client
+  sends nothing after the `start` request, so the end of its side of the connection cancels the start in the
+  helper, and a container that had started meanwhile is killed (and removed with `--rm`); a cancelled client
+  half-closes it and waits, a while, for the helper's answer, so that `--rm` removes the container once the helper
+  has let it go. Cancelled before it asked for the start, the client tells the helper (`abandon`), and a helper kept
+  ready that was given a container (`bind`) stops waiting for its start when its pool's process goes (the end of its
+  standard input); a helper started for the command (`PrelaunchSandboxHelper`) that no container took is killed
+  when the command ends.
 - **Tear-down and reuse (milestone 6).** `LinuxMachine.DisposeAsync` takes the machine apart once no thread runs
   its kernel: it clears the static fields of the kernel's generated code (which reached the machine and everything
   it holds), frees the guest's memory and hands the loaded kernel to the next machine of the process
@@ -824,12 +952,12 @@ the foreground; `rulic context` prints the `DOCKER_HOST` line and the `docker co
 | Area | Endpoints |
 |---|---|
 | System | `GET/HEAD /_ping`, `GET /version`, `GET /info`, `GET /events` (stream; filters `type`, `container`, `label`, `event`), `GET /system/df` |
-| Images | `GET /images/json`, `GET /images/{name}/json`, `POST /images/create` (`fromImage`, `tag`, `platform`; progress as JSON messages), `DELETE /images/{name}`, `POST /images/{name}/tag`, `POST /images/prune` |
+| Images | `GET /images/json`, `GET /images/{name}/json`, `POST /images/create` (`fromImage`, `tag`, `platform`; progress as JSON messages), `POST /images/load` (an archive in the body; `Loaded image:` messages), `DELETE /images/{name}`, `POST /images/{name}/tag`, `POST /images/prune` |
 | Containers | `GET /containers/json` (`all`, filters `label` (both forms), `name`, `id`, `network`, `status`), `POST /containers/create` (`name`, `platform`), `GET /containers/{id}/json`, `POST /containers/{id}/start`, `stop` (`t`, `signal`), `restart`, `kill` (`signal`), `pause`, `unpause`, `wait` (`condition`), `rename`, `DELETE /containers/{id}` (`force`, `v`), `GET /containers/{id}/logs`, `POST /containers/{id}/attach`, `PUT/GET/HEAD /containers/{id}/archive`, `GET /containers/{id}/top`, `GET /containers/{id}/stats` (`stream=false`), `POST /containers/{id}/resize`, `POST /containers/prune` |
 | Exec | `POST /containers/{id}/exec`, `POST /exec/{id}/start`, `GET /exec/{id}/json`, `POST /exec/{id}/resize` |
 | Networks | `GET /networks`, `GET /networks/{id}`, `POST /networks/create`, `POST /networks/{id}/connect`, `disconnect`, `DELETE /networks/{id}`, `POST /networks/prune` |
 | Volumes | `GET /volumes`, `GET /volumes/{name}`, `POST /volumes/create`, `DELETE /volumes/{name}`, `POST /volumes/prune` |
-| Later | `POST /build` and BuildKit's `/session` and `/grpc`, `GET /images/{name}/get`, `POST /images/load`, `POST /images/{name}/push` |
+| Later | `POST /build` and BuildKit's `/session` and `/grpc`, `GET /images/{name}/get`, `POST /images/{name}/push` |
 
 - **Create.** The body's `Image`, `Cmd`, `Entrypoint`, `Env`, `WorkingDir`, `User`, `Hostname`, `Labels`,
   `ExposedPorts`, `Tty`, `OpenStdin`, `StopSignal`, `Healthcheck`; `HostConfig.PortBindings`, `Binds` and `Mounts`
@@ -944,7 +1072,7 @@ the foreground; `rulic context` prints the `DOCKER_HOST` line and the `docker co
 what they would type for `docker`:
 
 ```text
-rulic pull IMAGE                      rulic images | rmi | image inspect | image prune
+rulic pull IMAGE                      rulic images | rmi | image inspect | image prune | load [-i FILE] [-q]
 rulic run [-d] [-it] [--rm] [--name N] [-e K=V] [-p [IP:]HOST:PORT[/udp]] [-v SRC:DST[:ro]] [--network N]
          [--network-alias A] [--ip IP] [--entrypoint E] [-w DIR] [-u USER] [--memory M] [--cpus N]
          [--detach-keys K] [--restart P] [--health-cmd C] [--health-interval D] [--health-timeout D]
@@ -1188,8 +1316,9 @@ What Testcontainers for .NET 4.17 (and `main`, 4.18) requires, from its sources 
 (`Docker.DotNet.Enhanced`):
 
 - **Finding the daemon.** `DOCKER_HOST` (or `docker.host` in `~/.testcontainers.properties`): `unix://PATH`,
-  `npipe://./pipe/NAME` and `tcp://HOST:PORT` all work. Docker contexts are consulted only after
-  `/var/run/docker.sock`, and never on Windows, so `DOCKER_HOST` is the reliable way.
+  `npipe://./pipe/NAME` and `tcp://HOST:PORT` all work; `npipe:////./pipe/NAME`, the form `docker` takes, works from
+  `Docker.DotNet.Enhanced` 4.5 (Testcontainers 4.17 has 4.3.3: "The endpoint is not a npipe URI"). Docker contexts
+  are consulted only after `/var/run/docker.sock`, and never on Windows, so `DOCKER_HOST` is the reliable way.
 - **API.** Version 1.44 pinned (every path is `/v1.44/...`); only `_ping` must answer for discovery; `/version`'s
   `Os` must be present (it is searched for "Windows"). The endpoints are the ones above: image inspect and pull with
   `X-Registry-Auth` always sent, create with `PortBindings` `HostPort: ""` for random ports and `Mounts` (never
@@ -1256,7 +1385,10 @@ How it works:
   a named pipe on Windows), sets `DOCKER_HOST` in the process (and clears `DOCKER_TLS`, `DOCKER_TLS_VERIFY` and
   `DOCKER_CERT_PATH`, which were the replaced host's), and checks that Testcontainers took it
   (`TestcontainersSettings.OS.DockerEndpointAuthConfig`): if Testcontainers was used before, or `tc.host` or TLS in
-  `~/.testcontainers.properties` came first, it says so and puts the environment back. Once per process.
+  `~/.testcontainers.properties` came first, it says so and puts the environment back. Once per process. A named
+  pipe is two forms: Testcontainers is given `npipe://./pipe/NAME` while it reads the environment
+  (`Docker.DotNet.Enhanced` before 4.5, Testcontainers 4.17's, takes no other), and `DOCKER_HOST` is then
+  `npipe:////./pipe/NAME`, the only form `docker` takes, for the processes the tests start.
 - **Containers run in the test process** (sandboxes in process), and Testcontainers' Ryuk is served by the Engine API
   itself, as with the daemon. Testcontainers labels what it creates with its session
   (`org.testcontainers.resource-reaper-session`); with no Ryuk to outlive the process, the package removes the
@@ -1308,7 +1440,9 @@ Limits:
   Testcontainers is used.
 - **Every test project starts its own engine** (a fraction of a second, and the kernel's precompilation once per machine,
   17 s); test projects run at the same time share the store, so an image is pulled once.
-- **Only Linux x64 has been run**; Windows (the named pipe) and macOS have not.
+- **Only Linux x64 has been run from the package.** On Windows x64, `tests/Rulidot.Testcontainers.Test` passes over
+  the named pipe, and a `docker` (29.10) that a test starts reaches the engine through `DOCKER_HOST`; macOS has not
+  been run.
 
 ## Public API (sketch)
 
@@ -1417,8 +1551,8 @@ Docker shapes (inspect JSON, filters) in `Rulidot.Containers.DockerApi` rather t
    containers on a network, in process and through helpers. Tested in process, through helpers, over the Engine
    API, and by hand with `rulic` and the `docker` CLI (the receiver sees the sender's network address and port).
 10. **Later.** Stats, `NetStack` subnets, anonymous volumes for an image's `VOLUME`s, crun or a
-   Native AOT agent, several containers in one machine, `docker build` (BuildKit in a sandbox, or a builder of our own for simple Dockerfiles), image save and
-   load, push.
+   Native AOT agent, several containers in one machine, `docker build` (BuildKit in a sandbox, or a builder of our own for simple Dockerfiles), image save
+   and push (load is built: Images, Loading an archive).
 
 ## Risks and open questions
 

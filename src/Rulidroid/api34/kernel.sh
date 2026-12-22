@@ -16,15 +16,38 @@ if [[ ! -f "$out/unkernel.wasm" ]]; then
 fi
 cpu="$PWD/artifacts/android/api$android_api-cpu"
 mkdir -p "$cpu"
-cp kernel/cpu/*.{cs,csproj} "$cpu/"
+cp kernel/cpu/*.cs "$cpu/"
+cp kernel/SourceHash.targets "$cpu/../"
+project=Rulidot.Kernel.Cpu.csproj
+legacy=0
+if LC_ALL=C grep -aqF kw_emu_words "$out/unkernel.wasm"; then
+    legacy=1
+    cp "$sample/KwEmu.cs.in" "$cpu/KwEmu.cs"
+    sed 's/rulidot_cpu=Rulidot.GuestCpu.KernelCpu/kw_emu=Rulidot.GuestCpu.KwEmu/' \
+        "kernel/cpu/$project" > "$cpu/$project"
+    grep -qF 'kw_emu=Rulidot.GuestCpu.KwEmu' "$cpu/$project" || { echo "Missing kw_emu provider" >&2; exit 1; }
+elif LC_ALL=C grep -aqF rulidot_cpu_words "$out/unkernel.wasm"; then
+    rm -f "$cpu/KwEmu.cs"
+    cp "kernel/cpu/$project" "$cpu/"
+else
+    echo "$out/unkernel.wasm: unrecognized kernel CPU imports" >&2
+    exit 1
+fi
 patch --batch -d "$cpu" -p1 < "$sample/tbi.patch"
 patch --batch -d "$cpu" -p1 < "$sample/shadow.patch"
 patch --batch -d "$cpu" -p1 < "$sample/efficiency.patch"
 patch --batch -d "$cpu" -p1 < "$sample/counter.patch"
 dotnet build "$cpu" -c Release -m:1
-dotnet build src/Rulidot.Cli -c Release -m:1
+# Save from a private CLI directory. The compiler discovers every provider
+# beside it and the assembly must contain exactly the ones this Wasm uses.
+bin=$(mktemp -d)
+trap 'rm -rf "${bin:?}"' EXIT
+dotnet build src/Rulidot.Cli -c Release -m:1 -o "$bin" -p:RulidotExternalKernel=true -p:RulidotKernelCpuBeside=false
+cp "$cpu/bin/Release/net10.0/Rulidot.Kernel.Cpu.dll" "$bin/"
+if (( ! legacy )); then
+    dotnet build kernel/modules -c Release -m:1 -o "$bin"
+fi
 dotnet tool restore
-bin="$PWD/src/Rulidot.Cli/bin/Release/net10.0"
 runtime=$(dotnet --list-runtimes | awk '$1 == "Microsoft.NETCore.App" && $2 ~ /^10\./ { v = $2; d = $3 } END { gsub(/[][]/, "", d); print d "/" v }')
 [[ -e "$runtime/System.Private.CoreLib.dll" ]] || { echo "Need .NET 10 runtime" >&2; exit 1; }
 # Follow eng/update-kernel.sh for the single experimental assembly.
@@ -35,5 +58,5 @@ name=unkernel.cil.dll
 # the same .NET 10 CoreLib that ILRepack resolves, even on a newer SDK.
 dotnet --fx-version "${runtime##*/}" "$bin/Rulidot.Cli.dll" --kernel "$out/unkernel.wasm" --save-assembly "$saved/$name" --cpu-in-assembly
 dotnet tool run ilrepack "/out:$saved/$name.one" "/lib:$runtime" "/lib:$bin" \
-    "$saved/$name" "$cpu/bin/Release/net10.0/Rulidot.Kernel.Cpu.dll"
+    "$saved/$name" "$bin"/Rulidot.Kernel.*.dll
 mv "$saved/$name.one" "$out/$name"

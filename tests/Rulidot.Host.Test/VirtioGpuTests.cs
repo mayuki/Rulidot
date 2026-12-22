@@ -62,6 +62,31 @@ public sealed class VirtioGpuTests : IDisposable
     }
 
     [Fact]
+    public void Memory64SnapshotKeepsVirtualInputAndGraphicsTogether()
+    {
+        var snapshot = new KernelSnapshot
+        {
+            Fingerprint = "input-gpu", Memory64 = true,
+            Memory = SnapshotMemory.Copy(_memory, default, 0, out _),
+            Devices = new DeviceSnapshots
+            {
+                Input = new InputSnapshot(1, [30], [], [], []),
+                Gpu = _gpu.SaveState(_host.SaveState(0)),
+            },
+        };
+        using var stream = new MemoryStream();
+        snapshot.WriteTo(stream);
+        stream.Position = 0;
+        var saved = KernelSnapshot.ReadFrom(stream);
+        Assert.True(saved.Memory64);
+        Assert.Equal(30, Assert.Single(saved.Devices.Input!.Keys));
+        Assert.Equal(snapshot.Devices.Gpu.State, saved.Devices.Gpu!.State);
+        Assert.Null(saved.Devices.Mismatch(false, false, default, false, input: true, gpu: true));
+        Assert.Contains("virtual input", saved.Devices.Mismatch(false, false, default, false, gpu: true));
+        Assert.Contains("graphics", saved.Devices.Mismatch(false, false, default, false, input: true));
+    }
+
+    [Fact]
     public void SnapshotPreservesQueuesScatteredBackingAndUntransferredPixels()
     {
         _driver.Send(Command(VirtioGpu.CmdGetDisplayInfo));

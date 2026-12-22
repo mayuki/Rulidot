@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Mayuki Sawatari
+namespace Rulidot.GuestCpu;
+
+// The checked-in Binder Wasm still imports the original kw_emu names.
+// Only its saved assembly needs this adapter. New builds use rulidot_cpu.
+public sealed class KwEmu
+{
+    private readonly KernelCpu.Seat _seat = KernelCpu.Open();
+
+    public static bool IsSupported => KernelCpu.IsSupported;
+    public static string Unsupported => KernelCpu.Unsupported;
+    public const string SourceHash = KernelCpu.SourceHash;
+    public static KwEmu Open() => new();
+    public void Attach(nint memory, ulong size) => _seat.Attach(memory, size);
+
+    public void kw_cpu_init(long cpu, long size, int abi) => _seat.CpuInit(cpu, size, abi);
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public int kw_run(long cpu, long regs) => _seat.Run(cpu, regs);
+    public void kw_set_pgd(long cpu, long pgd) => _seat.SetPgd(cpu, pgd);
+    public void kw_flush_tlb_all(long cpu) => _seat.FlushAll(cpu);
+    public void kw_flush_tlb_range(long cpu, long start, long end) => _seat.FlushRange(cpu, start, end);
+    public void kw_flush_icache(long cpu, long phys, long size) => _seat.FlushIcache(cpu, phys, size);
+    public void kw_clear_reservation(long cpu) => _seat.ClearReservation(cpu);
+    public long kw_isa_supported() => _seat.IsaSupported();
+    public long kw_set_isa(long cpu, long isa) => _seat.SetIsa(cpu, isa);
+    public void kw_host_reset(long cpu) => _seat.Reset(cpu);
+    public int kw_counter_is_clock(long cpu) => _seat.CounterIsClock(cpu);
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public int kw_crc32c(int crc, long p, long length) => _seat.Crc32c(crc, p, length);
+    public int kw_option(long words, long size) => _seat.Option(words, size);
+    public int kw_text(int kind, int index, long words, long size) => _seat.Text(kind, index, words, size);
+    public void kw_close() => _seat.Close();
+}

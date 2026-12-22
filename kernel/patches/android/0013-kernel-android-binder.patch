@@ -1,11 +1,10 @@
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
-index d28e776..970c4ba 100644
 --- a/kernel/patches/linux/series
 +++ b/kernel/patches/linux/series
-@@ -47,3 +47,4 @@ wasm-tell-the-CPU-which-pages-hold-other-code.patch
- wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
+@@ -48,3 +48,4 @@ wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
  wasm-CRC-32C-by-the-kernel-s-CPU.patch
  wasm-barriers-that-the-lowering-to-a-32-bit-memory-k.patch
+ wasm-relay-host-vsock-streams-to-loopback-TCP.patch
 +wasm-android-binder.patch
 diff --git a/kernel/patches/linux/wasm-android-binder.patch b/kernel/patches/linux/wasm-android-binder.patch
 new file mode 100644

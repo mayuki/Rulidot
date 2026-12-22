@@ -16,7 +16,7 @@ public sealed class RulidotTestcontainersTests
         Assert.True(RulidotTestcontainers.IsStarted);
         Assert.NotNull(RulidotTestcontainers.DockerHost);
         Assert.Equal(RulidotTestcontainers.DockerHost, Environment.GetEnvironmentVariable("DOCKER_HOST"));
-        Assert.Equal(new Uri(RulidotTestcontainers.DockerHost), TestcontainersSettings.OS.DockerEndpointAuthConfig.Endpoint);
+        Assert.Equal(new Uri(RulidotTestcontainers.TestcontainersEndpoint(RulidotTestcontainers.DockerHost)), TestcontainersSettings.OS.DockerEndpointAuthConfig.Endpoint);
         Assert.Equal(TestStore.Directory, RulidotTestcontainers.Engine!.StoreDirectory);
 
         // Once per process
@@ -129,6 +129,17 @@ public sealed class RulidotTestcontainersTests
     [InlineData(" False ", false)]
     [InlineData("0", false)]
     public void Is_turned_off_by_the_environment(string? value, bool enabled) => Assert.Equal(enabled, RulidotTestcontainers.IsEnabledBy(value));
+
+    [Theory]
+    [InlineData("npipe:////./pipe/rulidot_testcontainers_1_1", "npipe://./pipe/rulidot_testcontainers_1_1")]
+    [InlineData("unix:///tmp/rulidot-testcontainers-1-1.sock", "unix:///tmp/rulidot-testcontainers-1-1.sock")]
+    [InlineData("tcp://127.0.0.1:2375", "tcp://127.0.0.1:2375")]
+    public void Gives_Testcontainers_a_named_pipe_in_the_form_its_client_takes(string dockerHost, string endpoint)
+    {
+        Assert.Equal(endpoint, RulidotTestcontainers.TestcontainersEndpoint(dockerHost));
+        var uri = new Uri(endpoint);
+        if (uri.Scheme == "npipe") Assert.Equal((".", "/pipe/rulidot_testcontainers_1_1"), (uri.Host, uri.AbsolutePath)); // what Docker.DotNet reads
+    }
 
     [Fact]
     public void Removes_the_sockets_of_ended_processes()

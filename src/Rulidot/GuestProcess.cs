@@ -28,6 +28,13 @@ public sealed record GuestProcessOptions
     /// foreground process group), and <see cref="GuestProcess.ResizeAsync"/> changes the size.
     /// </summary>
     public GuestTerminal? Terminal { get; init; }
+    /// <summary>
+    /// The vsock port of the guest's server that starts the program: the guest's kwtty's where null, else one of the
+    /// guest's own that speaks kwtty's protocol (Rulidot.Containers' agent, kept running in a sandbox template). That
+    /// one is to be listening already: a connection it refuses fails at once (<see cref="GuestProcessException"/>
+    /// ECONNREFUSED), where kwtty, which starts late in a boot, is asked again until <see cref="ConnectTimeout"/>.
+    /// </summary>
+    public uint? ServerPort { get; init; }
 }
 
 /// <summary>A pseudo-terminal for a guest program (<see cref="GuestProcessOptions.Terminal"/>).</summary>
@@ -102,7 +109,7 @@ public sealed class GuestProcess : IAsyncDisposable
     internal static async Task<GuestProcess> StartAsync(VsockHost vsock, string file, IReadOnlyList<string> args, GuestProcessOptions options, CancellationToken cancellationToken)
     {
         var open = Kwtty.EncodeOpen(file, args, options);
-        var (connection, reader, opened) = await Kwtty.OpenSessionAsync(vsock, open, options.ConnectTimeout, cancellationToken).ConfigureAwait(false);
+        var (connection, reader, opened) = await Kwtty.OpenSessionAsync(vsock, open, options.ConnectTimeout, cancellationToken, options.ServerPort).ConfigureAwait(false);
         if (options.Terminal is null && (opened.Features & Kwtty.FeaturePipes) == 0)
         {
             connection.Reset();
@@ -283,7 +290,7 @@ public sealed class GuestProcess : IAsyncDisposable
 }
 
 /// <summary>
-/// A TCP connection to a port on the guest's loopback, made by the guest's kwtty server (CONNECT) and carried over vsock
+/// A TCP connection to a port on the guest's loopback, carried over vsock
 /// (<see cref="LinuxMachine.ConnectGuestAsync"/>). <see cref="ShutdownSend"/> is a half-close: the guest passes it on as
 /// shutdown(SHUT_WR); disposing closes both directions.
 /// </summary>
@@ -304,6 +311,12 @@ public sealed class GuestSocket : Stream
     public override bool CanSeek => false;
     public override long Length => throw new NotSupportedException();
     public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+    // A kwtty OPENED frame may have carried the first bytes of the TCP stream.
+    internal ValueTask<int> WaitForDataAsync(CancellationToken cancellationToken)
+        => _pendingOffset < _pending.Length
+            ? ValueTask.FromResult(_pending.Length - _pendingOffset)
+            : _connection.WaitForDataAsync(cancellationToken);
 
     public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
@@ -494,8 +507,10 @@ internal static class Kwtty
 
     /// <summary>
     /// Connects to the guest's kwtty server (retrying while it is not listening yet), sends OPEN and waits for OPENED.
+    /// <paramref name="server"/>: another server of the protocol, on that port, which is to be listening already (a
+    /// refusal is GuestProcessException ECONNREFUSED at once).
     /// </summary>
-    public static async Task<(VsockConnection, FrameReader, OpenedInfo)> OpenSessionAsync(VsockHost vsock, byte[] openPayload, TimeSpan timeout, CancellationToken cancellationToken)
+    public static async Task<(VsockConnection, FrameReader, OpenedInfo)> OpenSessionAsync(VsockHost vsock, byte[] openPayload, TimeSpan timeout, CancellationToken cancellationToken, uint? server = null)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(timeout);
@@ -509,9 +524,13 @@ internal static class Kwtty
             {
                 try
                 {
-                    connection = await vsock.ConnectAsync(Port, timeout, ct).ConfigureAwait(false);
-                    if (StartTrace.Enabled && Interlocked.Exchange(ref vsock.TtyAnswered, 1) == 0) StartTrace.Mark("guest: kwtty answers");
+                    connection = await vsock.ConnectAsync(server ?? Port, timeout, ct).ConfigureAwait(false);
+                    if (Interlocked.Exchange(ref vsock.TtyAnswered, 1) == 0 && StartTrace.Enabled) StartTrace.Mark("guest: kwtty answers");
                     break;
+                }
+                catch (VsockException ex) when (ex.Code == "ECONNREFUSED" && server is { } port)
+                {
+                    throw new GuestProcessException("ECONNREFUSED", $"kwtty: nothing listens on vsock port {port}", ex);
                 }
                 catch (VsockException ex) when (ex.Code == "ECONNREFUSED")
                 {
@@ -522,7 +541,7 @@ internal static class Kwtty
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new GuestProcessException("ETIMEDOUT", $"kwtty: no terminal server on vsock port {Port} within {timeout.TotalSeconds:F0} s");
+            throw new GuestProcessException("ETIMEDOUT", $"kwtty: no terminal server on vsock port {server ?? Port} within {timeout.TotalSeconds:F0} s");
         }
         catch (VsockException ex) when (ex.Code == "ECONNABORTED")
         {

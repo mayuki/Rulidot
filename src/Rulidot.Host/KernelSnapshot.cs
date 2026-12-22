@@ -32,6 +32,9 @@ public sealed class KernelSnapshot
     /// <summary>The CPUs the machine had. A restore needs as many: each task is held on its CPU.</summary>
     public int Cpus { get; init; } = 1;
 
+    /// <summary>Whether the kernel's memory was a memory64 one (the kernel as it is built, not lowered to a 32-bit memory). A restore needs a kernel of the same kind.</summary>
+    public bool Memory64 { get; init; }
+
     /// <summary>
     /// The tasks the machine had parked, each on a thread of the host's, which a restore starts again all at once:
     /// it has as many threads started ahead (<see cref="KernelHost.PrepareRestore"/>). 0 where it is not known (a
@@ -87,7 +90,7 @@ public sealed class KernelSnapshot
             json.WriteString("fingerprint", Fingerprint);
             json.WriteNumber("cpus", Cpus);
             json.WriteNumber("tasks", Tasks);
-            json.WriteBoolean("memory64", false);
+            json.WriteBoolean("memory64", Memory64);
             json.WriteNumber("memoryBytes", Memory.Size);
             json.WriteNumber("freeBytes", FreeBytes);
             json.WriteNumber("monotonicMs", MonotonicNanoseconds / 1e6);
@@ -146,8 +149,7 @@ public sealed class KernelSnapshot
         var h = json.RootElement;
         int version = h.GetProperty("version").GetInt32();
         if (version is not (1 or 2 or CurrentVersion)) throw new InvalidDataException($"unsupported snapshot version {version}");
-        if (h.TryGetProperty("memory64", out var m64) && m64.ValueKind == JsonValueKind.True)
-            throw new InvalidDataException("the snapshot is of the memory64 kernel, which this host does not run");
+        bool memory64 = h.TryGetProperty("memory64", out var m64) && m64.ValueKind == JsonValueKind.True;
         long size = h.GetProperty("memoryBytes").GetInt64();
         if (size <= 0 || size % SnapshotMemory.ChunkSize != 0) throw new InvalidDataException($"bad memory size {size}");
         int inputBytes = h.GetProperty("inputBytes").GetInt32();
@@ -188,6 +190,7 @@ public sealed class KernelSnapshot
         {
             Fingerprint = h.GetProperty("fingerprint").GetString() ?? "",
             Cpus = h.TryGetProperty("cpus", out var cpus) && cpus.TryGetInt32(out int c) && c > 1 ? c : 1,
+            Memory64 = memory64,
             Tasks = h.TryGetProperty("tasks", out var tasks) && tasks.TryGetInt32(out int t) && t > 0 ? t : 0,
             Memory = memory,
             FreeBytes = h.TryGetProperty("freeBytes", out var fb) && fb.TryGetInt64(out long f) ? f : 0,
@@ -340,6 +343,23 @@ public sealed partial class SnapshotMemory
 
     /// <summary>The chunks are in an anonymous file in memory (Linux), which a restore maps as it maps a snapshot file.</summary>
     internal bool IsInMemoryFile => _shared is not null;
+
+    /// <summary>
+    /// The pages of the memory that a machine restored from this snapshot is about to write (page numbers, in pages of
+    /// <see cref="Environment.SystemPageSize"/>), in about the order it writes them: what one that was restored before
+    /// wrote, as <see cref="Rulidot.Host.KernelHost.GetWrittenMemoryPages"/> told it. A restore has a thread of its own
+    /// write them while the guest runs, so that the guest finds them there and does not wait for the system to give
+    /// each its page when it first writes it (<c>MemoryPages</c>). None by default; the snapshot's file does not keep
+    /// them, and whoever keeps the file keeps them beside it.
+    /// </summary>
+    public ReadOnlyMemory<int> WrittenPages
+    {
+        get => Volatile.Read(ref _writtenPages);
+        // (a copy, as one reference: a restore on another thread reads the list or the one before it, never part of one)
+        set => Volatile.Write(ref _writtenPages, value.ToArray());
+    }
+
+    private int[] _writtenPages = [];
 
     // Where the chunks of a snapshot that is taken or read from a stream go, when it is not arrays: an anonymous file
     // in memory of the chunks' bytes (Linux, and RULIDOT_SNAPSHOT_MAP not 0, which has the chunks copied)
@@ -663,9 +683,11 @@ public sealed partial class SnapshotMemory
     /// below <paramref name="dirtyEnd"/>, the end of what instantiation may have written (the kernel image's
     /// <c>_end</c>); the memory above it is still zero, and untouched pages stay uncommitted. Chunks that are in
     /// a file, a snapshot file or an anonymous file in memory, are mapped from it where that can be (Linux, a
-    /// guarded memory), copy on write, and else read from it into their places; chunks in arrays are copied.
+    /// guarded memory), copy on write, and else read from it into their places; chunks in arrays are copied. Returns
+    /// whether all of them were mapped (<see cref="Mapped"/>): where they were not, the pages that the restore put in the
+    /// memory itself are told by <see cref="IsRestoredPage"/>.
     /// </summary>
-    internal unsafe void RestoreInto(LinearMemory memory, long dirtyEnd)
+    internal unsafe bool RestoreInto(LinearMemory memory, long dirtyEnd)
     {
         if ((long)memory.Size != Size) throw new InvalidOperationException($"the memory is {memory.Size} bytes, the snapshot's {Size}");
         byte* p = memory.Pointer;
@@ -694,11 +716,11 @@ public sealed partial class SnapshotMemory
             if (mapped)
             {
                 Mapped = true;
-                return;
+                return true;
             }
             // (what could not be mapped is read, from the first run that was refused on: what is mapped stays)
             ReadChunks(p, from, _indices.Length);
-            return;
+            return false;
         }
         // The chunks are apart from one another and each is written once: several threads copy them, a share of
         // the chunks each (most of a copy's time is the system giving the memory its pages, which it does for the
@@ -707,10 +729,25 @@ public sealed partial class SnapshotMemory
         int share = (_indices.Length + Math.Max(1, threads) - 1) / Math.Max(1, threads);
         nint memoryBase = (nint)p;
         Shares.Run(threads, t => ReadChunks((byte*)memoryBase, t * share, Math.Min(_indices.Length, (t + 1) * share)));
+        return false;
     }
 
     /// <summary>Whether the last restore mapped the chunks from the snapshot's file (for tests and a trace).</summary>
     internal bool Mapped { get; private set; }
+
+    /// <summary>
+    /// Whether a restore that read or copied the chunks into the memory, rather than mapped them
+    /// (<see cref="RestoreInto"/> with the same <paramref name="dirtyEnd"/>), put the system's page at
+    /// <paramref name="offset"/> there itself, before the guest ran: a page of a chunk kept, which it wrote, or one below
+    /// the dirty end, which it read through (and cleared where instantiation had written it). Such a page is no write
+    /// of the guest's (<see cref="KernelHost.GetWrittenMemoryPages"/>). A page of the system's is of one chunk: none is
+    /// larger (<see cref="FileAlignment"/>).
+    /// </summary>
+    internal bool IsRestoredPage(long offset, long dirtyEnd)
+    {
+        long chunk = offset / ChunkSize;
+        return chunk < (dirtyEnd + ChunkSize - 1) / ChunkSize || (chunk <= int.MaxValue && Array.BinarySearch(_indices, (int)chunk) >= 0);
+    }
 
     // (a thread for at least 4 MiB)
     private const int ParallelChunks = 64;
@@ -790,8 +827,10 @@ public sealed record DeviceSnapshots
 {
     /// <summary>kwvsock, or null when the machine had no vsock device.</summary>
     public VsockSnapshot? Vsock { get; init; }
-    /// <summary>kwnet, or null when the machine had no network.</summary>
+    /// <summary>rulidot-net, or null when the machine had no network.</summary>
     public NetworkSnapshot? Network { get; init; }
+    /// <summary>Virtual evdev input, separate from the console byte queue.</summary>
+    public InputSnapshot? Input { get; init; }
     /// <summary>kwshm, or null when the machine did not offer it.</summary>
     public ShmSnapshot? Shm { get; init; }
     /// <summary>The 2D graphics card and its queues, or null without one.</summary>
@@ -843,6 +882,23 @@ public sealed record DeviceSnapshots
                 foreach (byte b in n.Mac) json.WriteNumberValue(b);
                 json.WriteEndArray();
                 json.WriteEndObject();
+            }
+        }
+        if (Input is { } input)
+        {
+            json.WriteStartObject("input");
+            json.WriteNumber("mask", input.Mask);
+            Numbers("keys", input.Keys);
+            Numbers("buttons", input.Buttons);
+            Numbers("tabletButtons", input.TabletButtons);
+            Numbers("queue", input.Queue);
+            json.WriteEndObject();
+
+            void Numbers(string name, int[] values)
+            {
+                json.WriteStartArray(name);
+                foreach (int value in values) json.WriteNumberValue(value);
+                json.WriteEndArray();
             }
         }
         if (Shm is { } s)
@@ -1007,8 +1063,16 @@ public sealed record DeviceSnapshots
             stream.ReadExactly(data);
             gpu = new GpuSnapshot(ReadTransport(g, VirtioGpu.VirtioIdGpu), data);
         }
+        InputSnapshot? input = null;
+        if (d.TryGetProperty("input", out var evdev))
+        {
+            int[] Numbers(string name) => [.. evdev.GetProperty(name).EnumerateArray().Select(v => v.GetInt32())];
+            input = new InputSnapshot(evdev.GetProperty("mask").GetInt32(), Numbers("keys"), Numbers("buttons"),
+                Numbers("tabletButtons"), Numbers("queue"));
+        }
         return new DeviceSnapshots
         {
+            Input = input,
             Gpu = gpu,
             Vsock = vsock,
             Network = network,
@@ -1022,13 +1086,23 @@ public sealed record DeviceSnapshots
     /// <summary>
     /// Why a machine with these devices configured (<paramref name="vsock"/>, <paramref name="network"/> with the MAC
     /// <paramref name="mac"/>, <paramref name="shm"/>, the balloon of free page reporting <paramref name="balloon"/>, a
-    /// sound card <paramref name="sound"/> with capture <paramref name="soundIn"/>, 2D graphics <paramref name="gpu"/>) cannot resume a snapshot with
+    /// sound card <paramref name="sound"/> with capture <paramref name="soundIn"/>) cannot resume a snapshot with
     /// these, or null if it can: the restored kernel has exactly the drivers it had.
     /// </summary>
-    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon = false, bool sound = false, bool soundIn = false, bool gpu = false)
+    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon, bool sound, bool soundIn)
+        => Mismatch(vsock, network, mac, shm, balloon, sound, soundIn, input: false);
+
+    /// <summary>Check a machine with optional virtual input and no graphics card.</summary>
+    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon, bool sound, bool soundIn, bool input)
+        => Mismatch(vsock, network, mac, shm, balloon, sound, soundIn, input, gpu: false);
+
+    /// <summary>Check all devices, including virtual input and 2D graphics.</summary>
+    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon = false,
+        bool sound = false, bool soundIn = false, bool input = false, bool gpu = false)
     {
         foreach (var (kind, had, present) in (ReadOnlySpan<(string, bool, bool)>)[("vsock", Vsock is not null, vsock), ("network", Network is not null, network), ("shm", Shm is not null, shm),
-            ("graphics", Gpu is not null, gpu), ("free page reporting (virtio balloon)", Balloon is not null, balloon), ("sound", Sound is not null, sound), ("sound capture", SoundIn is not null, soundIn)])
+            ("free page reporting (virtio balloon)", Balloon is not null, balloon), ("sound", Sound is not null, sound), ("sound capture", SoundIn is not null, soundIn),
+            ("virtual input", Input is not null, input), ("graphics", Gpu is not null, gpu)])
         {
             if (had && !present) return $"the snapshot has a {kind} device, which this machine is not given";
             if (!had && present) return $"the snapshot has no {kind} device, but this machine is given one";
@@ -1037,6 +1111,9 @@ public sealed record DeviceSnapshots
         return null;
     }
 }
+
+/// <summary>Open evdev mask, pressed codes and pending events as device/type/code/value tuples.</summary>
+public sealed record InputSnapshot(int Mask, int[] Keys, int[] Buttons, int[] TabletButtons, int[] Queue);
 
 /// <summary>A stream of the sound card in a snapshot (kwsnd): whether the kernel had probed the card, and the stream's state.</summary>
 public sealed record SoundSnapshot(bool Probed, SoundState State);
@@ -1252,7 +1329,7 @@ public sealed record HostMount(string HostDirectory, string GuestPath, bool Read
     public ManagedFileSystem? FileSystem { get; init; }
 }
 
-/// <summary>kwnet's host side in a snapshot: the MAC the guest's driver got, or null if it had not started.</summary>
+/// <summary>rulidot-net's host side in a snapshot: the MAC the guest's driver got, or null if it had not started.</summary>
 public sealed record NetworkSnapshot(byte[]? Mac);
 
 /// <summary>kwshm's host side in a snapshot: whether its driver started, and the exports and their pages (the kernel keeps the pages held).</summary>
