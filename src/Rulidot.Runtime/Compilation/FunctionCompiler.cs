@@ -614,6 +614,8 @@ internal sealed partial class FunctionCompiler
     /// native pointer: checked against the bounds first, or, for a guarded memory, unchecked (base + address + offset
     /// lies in the memory's reservation whatever the address is, and faults there when it is out of bounds; a
     /// memory64's address is masked to the reservation's span first, <see cref="Execution.LinearMemory.AddressMask"/>).
+    /// An access's instruction comes here by <see cref="EmitAddress(in Instruction, int)"/>, which knows what of its
+    /// address was a constant.
     /// </summary>
     private void EmitAddress(long offset, int size)
     {
@@ -680,7 +682,7 @@ internal sealed partial class FunctionCompiler
     private void EmitLoad(in Instruction ins, int size, OpCode load, OpCode? convert, ValType result)
     {
         PopAddress();
-        EmitAddress(ins.Imm, size);
+        EmitAddress(in ins, size);
         _il.Emit(load);
         if (convert is { } c) _il.Emit(c);
         Push(result);
@@ -692,7 +694,7 @@ internal sealed partial class FunctionCompiler
         PopAddress();
         var tmp = Temp(valueType, 0);
         _il.Emit(OpCodes.Stloc, tmp);
-        EmitAddress(ins.Imm, size);
+        EmitAddress(in ins, size);
         _il.Emit(OpCodes.Ldloc, tmp);
         if (convert is { } c) _il.Emit(c);
         _il.Emit(store);
@@ -820,13 +822,16 @@ internal sealed partial class FunctionCompiler
 
     /// <summary>
     /// An integer constant. When a shift follows, nothing is emitted here: the shift takes the amount as an i32
-    /// constant, already reduced to the operand's width, instead of masking it at run time.
+    /// constant, already reduced to the operand's width, instead of masking it at run time. Nor for a constant that
+    /// is, or is added to, the address of a load or a store, which then forms its address with it
+    /// (<see cref="TryLeaveConstantToAccess"/>).
     /// </summary>
     private void IntConst(ValType t, long value)
     {
         Push(t);
         _constValue = value;
         _constNext = _nextOffset;
+        if (TryLeaveConstantToAccess(t, value)) return;
         if (t == ValType.I32 ? _nextOpcode is >= 0x74 and <= 0x76 : _nextOpcode is >= 0x86 and <= 0x88)
         {
             _shiftAmount = (int)(value & (t == ValType.I32 ? 31 : 63));
@@ -1114,7 +1119,11 @@ internal sealed partial class FunctionCompiler
             case 0x67: UnaryCall(I32, I32, CompilationContext.Op("I32Clz")); break;
             case 0x68: UnaryCall(I32, I32, CompilationContext.Op("I32Ctz")); break;
             case 0x69: UnaryCall(I32, I32, CompilationContext.Op("I32Popcnt")); break;
-            case 0x6A: Binary(I32, OpCodes.Add); break;
+            case 0x6A:
+                // (a constant that was left to the access whose address this is has nothing emitted, and nothing to add)
+                if (IsElidedAdd(ins.Offset)) { Pop(I32); Pop(I32); Push(I32); }
+                else Binary(I32, OpCodes.Add);
+                break;
             case 0x6B: Binary(I32, OpCodes.Sub); break;
             case 0x6C: Binary(I32, OpCodes.Mul); break;
             case 0x6D: Binary(I32, OpCodes.Div); break;
@@ -1134,7 +1143,10 @@ internal sealed partial class FunctionCompiler
             case 0x79: UnaryCall(I64, I64, CompilationContext.Op("I64Clz")); break;
             case 0x7A: UnaryCall(I64, I64, CompilationContext.Op("I64Ctz")); break;
             case 0x7B: UnaryCall(I64, I64, CompilationContext.Op("I64Popcnt")); break;
-            case 0x7C: Binary(I64, OpCodes.Add); break;
+            case 0x7C:
+                if (IsElidedAdd(ins.Offset)) { Pop(I64); Pop(I64); Push(I64); }
+                else Binary(I64, OpCodes.Add);
+                break;
             case 0x7D: Binary(I64, OpCodes.Sub); break;
             case 0x7E: Binary(I64, OpCodes.Mul); break;
             case 0x7F: Binary(I64, OpCodes.Div); break;
