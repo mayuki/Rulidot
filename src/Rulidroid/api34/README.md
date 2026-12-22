@@ -265,6 +265,8 @@ adb disconnect "$device"
   or `/sdcard`. On Android 14, the latter maps to a shell-only directory
   under `/data/local` in ADB mode. Android 17 uses
   [shared storage](../api37/README.md#app-storage) instead.
+* The guest loads the IPv4 compatibility library for ADB and apps even
+  without Ethernet. See the [Android 17 TCP tunnel examples](../api37/README.md#tcp-tunnels-with-adb).
 * Use `--persist` to keep packages and files. To [resume](#suspend-and-resume)
   with `--snapshot`, keep the same `--adb` setting. The daemon restarts on
   resume, so reconnect using the printed endpoint. The host port and public
@@ -565,7 +567,9 @@ The prebuilt kernel lacks IPv6. When a dual-stack socket fails with `EAFNOSUPPOR
 the [library loaded into Zygote](../framework/api34/ipv4.c) retries TCP and UDP socket creation with IPv4.
 
 **Use trusted test code only.** Network modes enable outbound networking for the whole guest,
-which may reach services on the host's LAN. The gateway's host-loopback alias stays off.
+which may reach services on the host's LAN. The gateway's host-loopback alias stays off
+in the legacy Android 14 launcher. The .NET desktop offers an
+[explicit opt-in](../api37/README.md#development-networking).
 The guest still uses [partial netd and BPF implementations](#offline-test), permissive
 SELinux and no Android BPF firewall. The single IPv4 link lasts for the VM session.
 IPv6, Wi-Fi, network switching, private DNS and per-network routing are unsupported.

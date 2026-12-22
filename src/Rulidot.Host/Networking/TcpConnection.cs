@@ -158,7 +158,7 @@ internal sealed class TcpConnection : INetworkConnectionEvents
 
     public void Connect()
     {
-        string? host = _stack.BackendHost(_ip);
+        string? host = _stack.BackendHost(_ip, _port);
         if (host is null)
         {
             Refuse(null);

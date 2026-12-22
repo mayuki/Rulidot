@@ -61,7 +61,8 @@ start_dns_proxy() {
 }
 
 prepare_network_libraries() {
-    if [ -n "$network" ]; then
+    # Apps also need IPv4 loopback for adb reverse on an offline guest.
+    if [ -n "$network" ] || [ -f /dev/shm/android.adb ]; then
         cp "$bundle/ipv4.so" /data/
         chmod 755 /data/ipv4.so
         export LD_PRELOAD="/data/ipv4.so${LD_PRELOAD:+:$LD_PRELOAD}"

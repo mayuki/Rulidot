@@ -57,7 +57,7 @@ else
     unset RULIDOT_ANDROID_COUNTER RULIDOT_ANDROID_NETWORK RULIDOT_ANDROID_HTTPS RULIDOT_ANDROID_WEBVIEW RULIDOT_ANDROID_CHROMIUM
     unset RULIDOT_ANDROID_DATA RULIDOT_ANDROID_DROP_TEST RULIDOT_ANDROID_SNAPSHOT RULIDOT_ANDROID_GPU RULIDOT_ANDROID_CANVAS
     adb_key=${RULIDOT_ANDROID_ADB_KEY:-}
-    unset RULIDOT_ANDROID_ADB_KEY RULIDOT_ANDROID_ADB_TEST
+    unset RULIDOT_ANDROID_ADB_KEY RULIDOT_ANDROID_ADB_TEST RULIDOT_ANDROID_HOST_LOOPBACK
     if [[ -z ${RULIDOT_ANDROID_IMAGE_DIR:-} && -f "$out/arm64-v8a/system.img" ]]; then
         export RULIDOT_ANDROID_IMAGE_DIR="$out/arm64-v8a"
     fi
@@ -147,7 +147,7 @@ else
             exit 2
         fi
         if [[ -n $adb ]]; then
-            required+=("$bundle"/{adb.sh,adb-init})
+            required+=("$bundle"/{adb.sh,adb-init,ipv4.so})
             if [[ -z ${RULIDOT_ADB:-} ]]; then
                 for tool in "${ANDROID_HOME:-$shared/sdk}/platform-tools/adb" "$shared/sdk/platform-tools/adb" adb; do
                     if command -v "$tool" >/dev/null 2>&1; then export RULIDOT_ADB="$tool"; break; fi

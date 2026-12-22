@@ -15,6 +15,8 @@ public sealed record NetStackOptions
     public INetworkBackend? Backend { get; init; }
     /// <summary>TCP and UDP to the gateway (10.0.2.2) go to the host's 127.0.0.1.</summary>
     public bool HostLoopback { get; init; }
+    /// <summary>When HostLoopback is enabled, restrict it to these destination ports. Null allows all ports.</summary>
+    public IReadOnlyCollection<int>? HostLoopbackPorts { get; init; }
     /// <summary>The MTU handed out by DHCP (option 26), if any.</summary>
     public int? Mtu { get; init; }
     /// <summary>The guest's MAC address (default 52:54:00:12:34:56).</summary>
@@ -55,6 +57,7 @@ public sealed class NetStack : INetworkDevice
     private readonly bool _ownsBackend;
     internal readonly Action<string>? Log;
     private readonly bool _hostLoopback;
+    private readonly HashSet<int>? _hostLoopbackPorts;
     private readonly int? _mtu;
     private readonly byte[] _mac;
     internal readonly byte[] GatewayMac = [0x52, 0x55, 0x0A, 0x00, 0x02, 0x02];
@@ -78,6 +81,12 @@ public sealed class NetStack : INetworkDevice
         _ownsBackend = options.Backend is null;
         Log = options.Log;
         _hostLoopback = options.HostLoopback;
+        if (options.HostLoopbackPorts is { } ports)
+        {
+            _hostLoopbackPorts = new(ports);
+            if (_hostLoopbackPorts.Any(port => port is < 1 or > 65535))
+                throw new ArgumentOutOfRangeException(nameof(options.HostLoopbackPorts), "Use ports from 1 to 65535.");
+        }
         _mtu = options.Mtu;
         _mac = ParseMac(options.MacAddress ?? "52:54:00:12:34:56");
         _guestMac = _mac.ToArray();
@@ -207,9 +216,10 @@ public sealed class NetStack : INetworkDevice
     }
 
     /// <summary>Where the backend should connect for a guest destination, or null for addresses that are never remote.</summary>
-    internal string? BackendHost(uint ip)
+    internal string? BackendHost(uint ip, int port)
     {
-        if (ip == Gateway) return _hostLoopback ? "127.0.0.1" : null;
+        if (ip == Gateway)
+            return _hostLoopback && (_hostLoopbackPorts == null || _hostLoopbackPorts.Contains(port)) ? "127.0.0.1" : null;
         if ((ip & Mask) == Net) return null;
         if (ip == 0xFFFFFFFF || ip >> 28 == 14 || ip >> 24 == 0 || ip >> 24 == 127) return null;
         return IpString(ip);
@@ -369,7 +379,7 @@ public sealed class NetStack : INetworkDevice
             EchoReply(f.AsSpan(l4, end - l4), dst, src);
             return;
         }
-        if (BackendHost(dst) is null) return;
+        if (BackendHost(dst, 0) is null) return;
         // No ping through the backend: administratively prohibited
         IcmpUnreachable(f.AsSpan(14, l4 + 8 - 14), src, Gateway, 13);
     }
@@ -424,7 +434,7 @@ public sealed class NetStack : INetworkDevice
         }
         else
         {
-            string? host = BackendHost(dst);
+            string? host = BackendHost(dst, dport);
             if (host is null)
             {
                 IcmpUnreachable(quote, src, dst, 3);

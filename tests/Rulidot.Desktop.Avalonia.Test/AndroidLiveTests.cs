@@ -16,7 +16,7 @@ using Rulidroid;
 
 namespace Rulidot.Desktop.Avalonia.Test;
 
-public class AndroidLiveTests
+public partial class AndroidLiveTests
 {
     [Fact]
     public void LiveTargetOwnsTheGuestPathsAndBootMessages()
@@ -373,6 +373,10 @@ public class AndroidLiveTests
                         Assert.Equal("2000", await Device("shell", "id", "-u"));
                         Assert.Equal(target.Api, await Device("shell", "getprop", "ro.build.version.sdk"));
                         Assert.Equal("1", await Device("shell", "getprop", "ro.adb.secure"));
+                        if (target.Api == "37")
+                        {
+                            await CheckAdbTunnels(Device, Path.Combine(demo, target.Bundle, "devnet.apk"), timeout.Token);
+                        }
                         Assert.Equal("Service apexservice: found", await Device("shell", "service", "check", "apexservice"));
                         var systemServer = await Device("shell", "pidof", "system_server");
                         Assert.True(int.TryParse(systemServer, out var serverPid) && serverPid > 1);

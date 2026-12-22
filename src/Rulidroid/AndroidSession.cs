@@ -23,6 +23,10 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
         Channel.CreateBounded<(string, TaskCompletionSource)>(1);
 
     public bool NetworkEnabled { get; } = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_NETWORK") == "1";
+    private readonly NetStackOptions _network = NetworkOptions(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_HOST_LOOPBACK"));
+    public string? HostLoopback => NetworkEnabled && _network.HostLoopback
+        ? $"10.0.2.2 → 127.0.0.1 (TCP/UDP, {(_network.HostLoopbackPorts == null ? "all ports" : string.Join(", ", _network.HostLoopbackPorts))})"
+        : null;
     private readonly string? _data = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_DATA");
     public bool Persistent => !string.IsNullOrEmpty(_data);
     public bool SnapshotEnabled { get; } = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_SNAPSHOT") == "1";
@@ -149,6 +153,20 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
         return Encoding.ASCII.GetBytes(key + " rulidot\n");
     }
 
+    internal static NetStackOptions NetworkOptions(string? loopback)
+    {
+        if (loopback == null) return new();
+        if (loopback == "*") return new() { HostLoopback = true };
+        var ports = new SortedSet<int>();
+        foreach (string text in loopback.Split(','))
+        {
+            if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int port) || port is < 1 or > 65535)
+                throw new ArgumentException("Use --host-loopback or --host-loopback=PORT,... with ports from 1 to 65535.");
+            ports.Add(port);
+        }
+        return new() { HostLoopback = true, HostLoopbackPorts = ports };
+    }
+
     internal static int AdbPort(string? value) => string.IsNullOrEmpty(value) ? 5555 :
         int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int port) && port is >= 0 and <= 65535
             ? port : throw new ArgumentException("RULIDOT_ANDROID_ADB_PORT must be between 0 and 65535.");
@@ -228,7 +246,9 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
                 (adbKey != null && exports[1].Size != (ulong)adbKey.Length))
                 throw new IOException("Use the same --adb setting as the saved session.");
         }
-        using var network = NetworkEnabled ? new NetStack(new NetStackOptions { Log = Report }) : null;
+        // Reread the host policy on every launch, including snapshot restores.
+        using var network = NetworkEnabled ? new NetStack(_network with { Log = Report }) : null;
+        if (HostLoopback is { } alias) Report($"Android host loopback: {alias}");
         // A snapshot must see the same devices, even when the host is muted
         // or an older checkpoint predates the Android playback adapter.
         bool playback = saved == null ? AndroidTarget.Current.AudioOutput : saved.Devices.Sound != null;

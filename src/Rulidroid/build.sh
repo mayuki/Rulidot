@@ -74,6 +74,7 @@ case "${1:-}" in
         exit 0 ;;
     --adb)
         copy_scripts
+        build_library "$framework_dir/ipv4"
         build_helpers adb-init properties bootlog
         exit 0 ;;
     --gpu)
@@ -119,6 +120,7 @@ if [[ $target == api37 ]]; then
     bash apps/build.sh counter --api37
     bash apps/build.sh gles --api37
     bash apps/build.sh storage --api37
+    bash apps/build.sh devnet --api37
     bash apps/build.sh media --api37
     if [[ -n $network ]]; then
         bash api34/build-ethernet.sh --api37
@@ -191,7 +193,7 @@ if [[ $target == api37 && $network == --prebuilt ]]; then
     dest=api37/prebuilt
     mkdir -p "$dest"
     files=(adb-init apex.dex audio-primary.so binder-context bootlog browser-angle.so canvas.so
-           chromium-memfd.so codec-buffers.so config.gz counter.apk dnsproxy ethernet.dex gles.apk
+           chromium-memfd.so codec-buffers.so config.gz counter.apk devnet.apk dnsproxy ethernet.dex gles.apk
            gralloc.so https.apk installd-storage.so ipv4.so kernel-config.so
            keyboard.apk layers.so media.apk offline.so properties storage.apk webview.apk zygote)
     cp "$out/demo/classes.dex" "$dest/"

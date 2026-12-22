@@ -327,6 +327,11 @@ internal sealed class AndroidWindow : Window
             _loading.IsVisible = false;
             _navigation.IsEnabled = true;
             _label.Text = _session.NetworkEnabled ? "IPv4" : "Offline";
+            if (_session.HostLoopback is { } alias)
+            {
+                _label.Text = "IPv4 · Host";
+                ToolTip.SetTip(_label, alias);
+            }
             if (AdbEndpoint != null) Title += $" · ADB {AdbEndpoint}";
             ScreenImage.Focus();
             if (ScreenImage.Benchmark != null) RunBenchmark();

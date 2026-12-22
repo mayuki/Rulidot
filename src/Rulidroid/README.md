@@ -48,7 +48,7 @@ virtualization is unavailable.
 
 Run the following command to change the selection and start a connected
 desktop. Swipe up on Home to find Chromium. Guest networking stays off
-unless you request it with `--network` or run a network demo.
+unless you request it with `--network`, enable `--host-loopback` or run a network demo.
 
 ```sh
 dotnet run --project src/Rulidroid -c Release -- --components --network
@@ -134,6 +134,10 @@ dotnet run --project src/Rulidroid -c Release -- --help
 
 * `--counter`, `--gles` and `--https` run individual test APKs. `--https`
   enables networking. Use `--network` for a connected home screen.
+* `--host-loopback=8080,5173` enables networking and lets Android apps reach
+  those TCP and UDP ports on the host's `127.0.0.1` via `10.0.2.2`. The
+  [development networking guide](api37/README.md#development-networking)
+  also covers `adb reverse` and `adb forward` for offline development.
 * `--persist` keeps apps and data on `artifacts/android/api37/userdata/android17.img`
   and **discards any suspended session** on that disk. `--snapshot` keeps the
   disk and resumes memory after a normal close. Repeat the same command and

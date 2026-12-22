@@ -68,7 +68,7 @@ faults in the virtual machine outnumber system calls.
 
 Only guest developers need Bash, JDK 17 or 21, Zig 0.13.0, zip, gzip and Android
 SDK tools. Set `JAVA_HOME` and `ANDROID_HOME` and put the tools on PATH.
-The demos compile against the public API 23 jar. The storage and media
+The demos compile against the public API 23 jar. The storage, development network and media
 instrumentation APKs target API 37.
 
 ```bash
@@ -130,6 +130,51 @@ its scan and logging settings. Apps can see the base Wi-Fi feature, but there
 is no radio or access point. Network traffic uses Ethernet.
 The guest uses the existing single IPv4 link and DNS proxy. Packet accounting,
 traffic filtering and network policy enforcement are incomplete.
+
+## Development networking
+
+For an API listening on the host's `127.0.0.1:8080`, launch the desktop
+with the following command. In your app, use `10.0.2.2:8080`. You can
+keep the server bound to IPv4 localhost. This works without an ADB client.
+
+```sh
+dotnet run --project src/Rulidroid -c Release -- --host-loopback=8080,5173
+```
+
+* The flag enables outbound networking. The selected ports work for TCP
+  and UDP. The window shows **IPv4 · Host**. Hover over it to see the mapping.
+* Plain `--network` leaves the host loopback alias off. Bare `--host-loopback`
+  grants access to **all** host loopback ports. Prefer a short list since
+  any app in the guest can use the alias. This list only controls the alias.
+  The guest can still reach other addresses on your LAN.
+* The alias preserves ports. It doesn't change your app's HTTP cleartext
+  policy, TLS trust settings or certificate hostname checks. Use a development
+  configuration appropriate for your server.
+* A networked snapshot needs networking again on resume. The launch flags
+  determine host access each time. Use `--network` to resume without the alias.
+
+### TCP tunnels with ADB
+
+For an app configured to use `127.0.0.1:8080`, start with `--adb` and run
+the printed `adb connect` command. A reverse tunnel lets the app use the
+host's port 5000. A forward tunnel lets a host client on port 9000 talk to
+a server listening on the Android device's port 7000. Both work offline.
+Replace the example device address with the endpoint printed at startup.
+
+```sh
+adb -s 127.0.0.1:5555 reverse tcp:8080 tcp:5000
+adb -s 127.0.0.1:5555 forward tcp:9000 tcp:7000
+adb -s 127.0.0.1:5555 reverse --list
+adb -s 127.0.0.1:5555 forward --list
+```
+
+Reconnect and recreate tunnels after a restart or snapshot restore.
+To remove just these mappings, run the following commands.
+
+```sh
+adb -s 127.0.0.1:5555 reverse --remove tcp:8080
+adb -s 127.0.0.1:5555 forward --remove tcp:9000
+```
 
 ## Virtual GPU
 
@@ -405,6 +450,8 @@ src/Rulidroid/run.sh --api37 --live-test
 src/Rulidroid/run.sh --api37 --live-test --counter --persist
 src/Rulidroid/run.sh --api37 --live-test --drop-apk --persist
 src/Rulidroid/run.sh --api37 --live-test --adb
+src/Rulidroid/run.sh --api37 --live-test --adb --network
+src/Rulidroid/run.sh --api37 --live-test --adb --host-loopback=18348 --snapshot
 src/Rulidroid/run.sh --api37 --live-test --adb --persist
 src/Rulidroid/run.sh --api37 --live-test --https
 src/Rulidroid/run.sh --api37 --live-test --webview
@@ -418,6 +465,14 @@ src/Rulidroid/run.sh --api37 --live-test --counter --gpu --snapshot
 src/Rulidroid/run.sh --api37 --live-test --counter --gpu-canvas --snapshot
 src/Rulidroid/run.sh --api37 --live-test --chromium --gpu --snapshot
 ```
+
+The ADB test chains forward and reverse tunnels to check traffic in both
+directions. It also installs the [network test APK](../apps/devnet/NetworkTest.java)
+on the disposable test device and checks HTTP via the reverse tunnel. With
+`--network` the app checks that direct host access is refused. With
+`--host-loopback` it checks HTTP and UDP via the gateway. For a scoped
+test, leave the lowest requested port free on localhost for both protocols.
+The regular desktop never starts these test servers.
 
 The ADB test opens Developer options, checks that the activity stays in
 the foreground and turns off its master switch. It also checks that the

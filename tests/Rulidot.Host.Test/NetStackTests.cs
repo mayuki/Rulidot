@@ -301,6 +301,31 @@ public sealed class NetStackTests : IDisposable
     }
 
     [Fact]
+    public void GatewayUsesTheSelectedHostPortsForTcpAndUdpOnly()
+    {
+        int[] ports = [8080, 5173];
+        using var stack = new NetStack(new NetStackOptions { Backend = _backend, HostLoopback = true, HostLoopbackPorts = ports });
+        stack.Attach(_toGuest.Add);
+        ports[0] = 9000; // The running stack owns a copy of the policy.
+        stack.Send(Tcp(Gateway, 55000, 9000, 1, 0, 2));
+        Assert.Equal(0x14, ParseIp(Next()).L4[13]); // RST | ACK
+        stack.Send(Udp(Guest, 55000, Gateway, 9000, [1]));
+        Assert.Equal(3, ParseIp(Next()).L4[0]); // ICMP unreachable
+        Assert.False(_backend.Connections.Reader.TryPeek(out _));
+        Assert.False(_backend.Flows.Reader.TryPeek(out _));
+
+        stack.Send(Tcp(Gateway, 55000, 8080, 1, 0, 2));
+        Assert.True(_backend.Connections.Reader.TryRead(out var tcp));
+        Assert.Equal(("127.0.0.1", 8080), (tcp.Host, tcp.Port));
+        stack.Send(Udp(Guest, 55000, Gateway, 5173, [1]));
+        Assert.True(_backend.Flows.Reader.TryRead(out var udp));
+        Assert.Equal(("127.0.0.1", 5173), (udp.Host, udp.Port));
+        Assert.Equal("192.0.2.1", stack.BackendHost(0xC0000201, 9000));
+        Assert.Null(stack.BackendHost(0x7F000001, 8080));
+        Assert.Null(_stack.BackendHost(Gateway, 8080));
+    }
+
+    [Fact]
     public async Task UdpFlowsGoThroughTheBackend()
     {
         _stack.Send(Udp(Guest, 40100, 0xC000020A, 5353, "question"u8.ToArray()));

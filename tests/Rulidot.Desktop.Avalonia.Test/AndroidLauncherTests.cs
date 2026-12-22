@@ -33,7 +33,7 @@ public sealed class AndroidLauncherTests
         Assert.Equal(Path.Combine(AppContext.BaseDirectory, "kernel", "android", "unkernel.wasm"), assets.Kernel);
         assets.VerifyGuest(launch);
         var session = launch.SessionEnvironment(assets, null, null);
-        foreach (var key in new[] { "DATA", "LIVE_TEST", "ADB_KEY", "NETWORK", "VIRGL", "GPU", "COUNTER" })
+        foreach (var key in new[] { "DATA", "LIVE_TEST", "ADB_KEY", "NETWORK", "HOST_LOOPBACK", "VIRGL", "GPU", "COUNTER" })
             Assert.Null(session[key]);
     }
 
@@ -49,12 +49,39 @@ public sealed class AndroidLauncherTests
     [InlineData("--virgl --gpu")]
     [InlineData("--gpu-canvas --virgl")]
     [InlineData("--counter --network")]
+    [InlineData("--binder --host-loopback")]
+    [InlineData("--host-loopback=0")]
+    [InlineData("--host-loopback=65536")]
+    [InlineData("--host-loopback=80,")]
+    [InlineData("--host-loopback=")]
+    [InlineData("--host-loopback=example.org:80")]
+    [InlineData("--host-loopback --host-loopback=8080")]
     [InlineData("--live --boot")]
     [InlineData("--binder --persist")]
     [InlineData("--drop-apk --persist")]
     [InlineData("--live-test --drop-apk")]
     public void RejectsInvalidCombinationsBeforeReadingFiles(string args) =>
         Assert.Throws<ArgumentException>(() => AndroidLauncher.Parse(args.Split(' ')));
+
+    [Fact]
+    public void HostLoopbackIsExplicitAndSeparateFromAdbAndInternetAccess()
+    {
+        var launch = AndroidLauncher.Parse(["--adb", "--network", "--snapshot"]);
+        var assets = AndroidAssets.Resolve(launch, AppContext.BaseDirectory, _ => null, AppContext.BaseDirectory);
+        var plain = launch.SessionEnvironment(assets, null, "adbkey.pub");
+        Assert.Equal("1", plain["NETWORK"]);
+        Assert.False(AndroidSession.NetworkOptions(plain["HOST_LOOPBACK"]).HostLoopback);
+        var scoped = AndroidLauncher.Parse(["--host-loopback=8080,5173,8080", "--snapshot", "--counter"]);
+        var values = scoped.SessionEnvironment(assets, null, null);
+        Assert.Equal("1", values["NETWORK"]);
+        Assert.Null(values["ADB_KEY"]);
+        var policy = AndroidSession.NetworkOptions(values["HOST_LOOPBACK"]);
+        Assert.True(policy.HostLoopback);
+        Assert.Equal([5173, 8080], policy.HostLoopbackPorts);
+        var all = AndroidLauncher.Parse(["--chromium", "--host-loopback"]);
+        Assert.True(AndroidSession.NetworkOptions(all.HostLoopback).HostLoopback);
+        Assert.Null(AndroidSession.NetworkOptions(all.HostLoopback).HostLoopbackPorts);
+    }
 
     [Fact]
     public async Task ComponentsArePerCheckoutAndIndependentOfTheDemoAndNetwork()

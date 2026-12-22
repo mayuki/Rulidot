@@ -13,7 +13,7 @@ run_zygote() {
         # The base VM shell normally starts in /root.
         cd /
         # The desktop bounds startup and owns the lifetime of the VM.
-        if [ -n "$network$webview" ]; then prepare_network_libraries; fi
+        if [ -n "$network$webview" ] || [ -f /dev/shm/android.adb ]; then prepare_network_libraries; fi
         if ! /data/zygote --apps; then
             tail -40 /run/android/boot-events >&2
             exit 1

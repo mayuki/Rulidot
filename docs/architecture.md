@@ -782,7 +782,7 @@ can retain a slice of the owned frame until the write completes. No guest pointe
 | | |
 |---|---|
 | 10.0.2.15 | the guest, handed out by the stack's DHCP server |
-| 10.0.2.2 | the gateway; answers ARP and ping; with `HostLoopback`, TCP and UDP to it go to the host's 127.0.0.1 |
+| 10.0.2.2 | The gateway answers ARP and ping. With `HostLoopback`, TCP and UDP go to the host's 127.0.0.1. Set `HostLoopbackPorts` to restrict these connections to selected destination ports. |
 | 10.0.2.3 | the DNS server: A queries go to the backend's resolver |
 
 TCP connections are terminated in the stack (MSS and window scale options, retransmission with exponential back-off,

@@ -16,6 +16,8 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         dotnet run --project src/Rulidroid -c Release -- [options]
           --live (default) | --live-test | --binder | --zygote | --system-server | --boot
           --counter | --gles | --network | --https | --webview | --chromium
+          --host-loopback[=PORT,...] Enable networking and map 10.0.2.2 to the host's
+                                     127.0.0.1 (TCP/UDP, all ports if omitted)
           --adb                    Enable the authenticated localhost bridge
           --gpu | --gpu-canvas | --virgl
           --persist                Keep the user disk, discard any suspended session
@@ -32,11 +34,13 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
     public bool Desktop => Mode == "--live" && !Setup && !Check;
     public bool Test => Mode == "--live-test";
     public bool Browser => App is "--webview" or "--chromium";
-    public bool Network => Browser || App is "--network" or "--https";
+    public string? HostLoopback { get; private init; }
+    public bool Network => HostLoopback != null || Browser || App is "--network" or "--https";
+    public bool AdbTest => Test && Adb && App is null or "--network";
 
     public static AndroidLauncher Parse(string[] args)
     {
-        string? mode = null, app = null, renderer = null;
+        string? mode = null, app = null, renderer = null, loopback = null;
         bool adb = false, persist = false, snapshot = false, check = false, setup = false, accept = false;
         bool components = false, noWebView = false;
         foreach (var arg in args)
@@ -51,6 +55,12 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
                 case "--gpu" or "--gpu-canvas" or "--virgl":
                     renderer = Select(renderer, arg); break;
                 case "--adb": adb = true; break;
+                case "--host-loopback":
+                case var _ when arg.StartsWith("--host-loopback=", StringComparison.Ordinal):
+                    if (loopback != null) throw new ArgumentException("Specify --host-loopback once. Separate ports with commas.");
+                    loopback = arg == "--host-loopback" ? "*" : arg["--host-loopback=".Length..];
+                    AndroidSession.NetworkOptions(loopback);
+                    break;
                 case "--persist": persist = true; break;
                 case "--snapshot": snapshot = true; break;
                 case "--check": check = true; break;
@@ -62,14 +72,14 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
             }
         }
         var request = new AndroidLauncher(mode ?? "--live", app, renderer, adb, persist || snapshot, snapshot,
-            check, setup, accept, components, noWebView);
+            check, setup, accept, components, noWebView) { HostLoopback = loopback };
         if (components && (!request.Desktop || request.Browser || noWebView))
             throw new ArgumentException("--components opens the desktop chooser. Omit --webview, --chromium and --no-webview.");
         if (noWebView && (!request.Live || request.Browser))
             throw new ArgumentException("--no-webview requires a desktop mode without a browser demo.");
         if (check && (setup || accept))
             throw new ArgumentException("--check is offline. Use --setup separately to download images.");
-        if (!request.Live && (app != null || renderer != null || adb || request.Persistent))
+        if (!request.Live && (app != null || renderer != null || adb || request.Persistent || loopback != null))
             throw new ArgumentException($"{mode} cannot use desktop options.");
         if (app == "--drop-apk" && !(request.Test && request.Persistent))
             throw new ArgumentException("--drop-apk requires --live-test and --persist or --snapshot.");
@@ -244,12 +254,12 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
             ["WEBVIEW_DIR"] = web != WebComponents.None ? Path.GetDirectoryName(assets.WebView.FilePath) : null,
             ["CHROMIUM_DIR"] = web == WebComponents.Chromium ? Path.GetDirectoryName(assets.Browser.FilePath) : null,
             ["LIVE_TEST"] = captures, ["DROP_TEST"] = Flag(App == "--drop-apk"),
-            ["ADB_KEY"] = key, ["ADB_TEST"] = Flag(Test && Adb && App == null),
+            ["ADB_KEY"] = key, ["ADB_TEST"] = Flag(AdbTest),
             ["DATA"] = Persistent ? Path.Combine(captures ?? Path.Combine(assets.Output, "userdata"), $"android{target.Release}.img") : null,
             ["SNAPSHOT"] = Flag(Snapshot), ["GPU"] = Flag(Renderer is "--gpu" or "--gpu-canvas"),
             ["CANVAS"] = Flag(Renderer == "--gpu-canvas"), ["VIRGL"] = Flag(Renderer == "--virgl"),
             ["COUNTER"] = Flag(App == "--counter"), ["GLES"] = Flag(App == "--gles"),
-            ["NETWORK"] = Flag(Network), ["HTTPS"] = Flag(App == "--https"),
+            ["NETWORK"] = Flag(Network), ["HOST_LOOPBACK"] = HostLoopback, ["HTTPS"] = Flag(App == "--https"),
             ["WEBVIEW"] = Flag(App == "--webview"), ["CHROMIUM"] = Flag(App == "--chromium")
         };
 
