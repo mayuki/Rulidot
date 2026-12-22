@@ -128,22 +128,30 @@ public sealed unsafe partial class CpuEngine
 
     // Stretches (docs/hypervisor-exits.md, B5): in the efficiency mode, from a return of the kernel's (a system call's,
     // a fault's) on, the guest's code runs on the engine's own machine code, up to RULIDOT_CPU_HVF_STRETCH instructions
-    // on macOS and RULIDOT_CPU_WHP_STRETCH on Windows on Arm (16,384; 0: never); where it calls the kernel again within
-    // them, the machine was not entered for it at all, and an exit is most of what a system call costs otherwise. A
+    // on macOS and RULIDOT_CPU_WHP_STRETCH on Windows (16,384, and 65,536 on x64; 0: never); where it calls the kernel
+    // again within them, the machine was not entered for it at all, and an exit is most of what a system call costs
+    // otherwise. (On Windows on x64, where the machine runs the engine's code too: CpuEngine.HypervisorStretches.cs.) A
     // stretch that is longer goes on in the machine, and the next returns of its address space's go there straight, the
     // more of them the more such stretches come in a row. What the engine makes code of the machine may not write
     // (AppleProcessor.Watch.cs, Arm64Machine.Watch.cs): a store there all the same leaves the machine, and is to the
     // engine what a store of its own into its code is. Where that comes often (a guest's JIT that writes beside code
     // that the engine has made), stretches stop for a while.
     // (tests set it, for the engines they make next)
-    internal static long StretchMost = long.TryParse(Environment.GetEnvironmentVariable(StretchKnob), out long most) ? most : 16384;
+    internal static long StretchMost = long.TryParse(Environment.GetEnvironmentVariable(StretchKnob), out long most) ? most : StretchMostHere;
+    // (x64: there a page that the machine's code comes to for the first time in an address space's turn is an exit, or
+    // several, which a program that is soon over does not earn back: loops of starts of Debian's programs took 1,274 ms
+    // with 65,536 for 1,625 with 16,384. With 262,144, a program that calls the kernel every 110,000 to 330,000
+    // instructions is slower by a sixth to a third: docs/hypervisor-exits.md)
+    private static long StretchMostHere => Arm64Machine.IsHost || !OperatingSystem.IsWindows() ? 16384 : 65536;
     /// <summary>The environment variable of the most instructions of a stretch, by the host.</summary>
-    internal static string StretchKnob => Arm64Machine.IsHost ? "RULIDOT_CPU_WHP_STRETCH" : "RULIDOT_CPU_HVF_STRETCH";
-    // On Windows on Arm, an optional limit on the size of an SMP machine that uses stretches.
-    internal static int StretchCpusMost = Arm64Machine.IsHost && int.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_WHP_STRETCH_CPUS"), out int cpus)
+    internal static string StretchKnob => OperatingSystem.IsWindows() ? "RULIDOT_CPU_WHP_STRETCH" : "RULIDOT_CPU_HVF_STRETCH";
+    // On Windows, an optional limit on the size of an SMP machine that uses stretches.
+    internal static int StretchCpusMost = OperatingSystem.IsWindows() && int.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_WHP_STRETCH_CPUS"), out int cpus)
         ? cpus : int.MaxValue;
     internal static bool CanStretch(CpuEngineOptions options) =>
         options.HypervisorEfficiency && options.Backend == CpuBackend.Native && Supports(options.HostArchitecture)
+        // (beside the engine's code in a machine, CpuEngine.HypervisorStretches.cs: on Windows, and where the engine runs everything itself)
+        && (UnchangedHost || (OperatingSystem.IsWindows() && options.Complete))
         && (options.Peers is null || options.HypervisorProcessors <= StretchCpusMost);
 
     private const int StretchSkipMost = 64;
@@ -160,8 +168,8 @@ public sealed unsafe partial class CpuEngine
     private int _windowStretches, _windowWritten, _paused;
     private long _stretches, _stretchesLong, _stretchesCold, _stretchesSkipped, _stretchInstructions, _writtenPages, _pauses;
 
-    /// <summary>Whether stretches between the kernel's calls run on the engine's own code.</summary>
-    internal bool Stretching => _stretching;
+    /// <summary>Whether stretches between the kernel's calls run on the engine's own code, outside the virtual machine.</summary>
+    internal bool Stretching => _stretching || StretchesOnHost;
 
     /// <summary>Stretches run on the engine's code; of them, those that went on in the machine, for their length and at code not made yet; pages of code that the machine wrote into; pauses for that.</summary>
     internal (long Run, long Long, long Cold, long Written, long Pauses) StretchCounts => (_stretches, _stretchesLong, _stretchesCold, _writtenPages, _pauses);
@@ -190,13 +198,13 @@ public sealed unsafe partial class CpuEngine
     }
 
     /// <summary>How often the guest's code was run in the virtual machine.</summary>
-    internal long MachineEntries => _machine is not null ? _machine.Entries : _apple!.Entries;
+    internal long MachineEntries => _machine is not null ? _machine.Entries : _vm is not null ? _vm.Runs : _apple!.Entries;
 
     /// <summary>Pages of the guest's memory that the virtual machine was not to write and wrote all the same.</summary>
     internal long MachineWatchHits => _machine is not null ? _machine.WatchHits : _apple!.WatchHits;
 
     /// <summary>A stretch on the engine's code; false: it was not run, or not to its end, and the machine goes on.</summary>
-    private bool Stretch(byte* regs, ref long budget, out CpuExit exit)
+    private bool Stretch(byte* regs, ref long budget, out CpuExit exit, long always = 0)
     {
         exit = CpuExit.Stop;
         if (*(int*)(_state + SPoll) != 0) TakeAnnounced();
@@ -208,14 +216,14 @@ public sealed unsafe partial class CpuEngine
             return false;
         }
         Shadow s = _shadow;
-        if (s.Skip > 0)
+        if (s.Skip > 0 && always == 0)
         {
             s.Skip--;
             _stretchesSkipped++;
             return false;
         }
         if (budget <= 0 || **(uint**)(_state + SIrq) != 0) return false;
-        long most = Math.Min(budget, _stretchMost), left = most, run = _runBudget;
+        long most = Math.Min(budget, always != 0 ? always : _stretchMost), left = most, run = _runBudget;
         // (the guest's counter counts from the run's start, which had as many more as the run has more than the stretch)
         _runBudget -= budget - most;
         exit = RunBlocks(regs, ref left);
@@ -241,6 +249,7 @@ public sealed unsafe partial class CpuEngine
         if (exit == CpuExit.Stop && left <= 0 && budget > 0)
         {
             _stretchesLong++;
+            if (always != 0) return false; // (which says nothing of what comes after the kernel's returns)
             s.Backoff = Math.Min(s.Backoff * 2 + 1, StretchSkipMost);
             s.Skip = s.Backoff;
             return false;

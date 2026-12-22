@@ -58,4 +58,27 @@ public class UnchangedCodeTests
         Assert.Equal(asEver.Output, unchanged.Output);
         Assert.Contains("caught\n3\n139\n", unchanged.Output);
     }
+
+    /// <summary>
+    /// The same programs where the machine runs the engine's own code (Windows on x64): in the efficiency mode the code
+    /// between the kernel's calls runs outside it, and what goes on longer goes on in it. (Here for the virtual machine
+    /// too: the tests of a class run one after another, and Windows gives a process's memory to one at a time.)
+    /// </summary>
+    [Theory]
+    [InlineData(GuestCpuHypervisorMode.Latency, 1)]
+    [InlineData(GuestCpuHypervisorMode.Efficiency, 1)]
+    [InlineData(GuestCpuHypervisorMode.Efficiency, 4)]
+    public async Task ProgramsComputeWhatTheyDoWithTheEnginesCodeInAVirtualMachine(GuestCpuHypervisorMode mode, int cpus)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.X64, "the engine's code in a virtual machine of the Windows Hypervisor Platform");
+        var inside = await RunAsync(o => o with { Hypervisor = GuestCpuHypervisor.Auto, HypervisorMode = mode, Cpus = cpus });
+        Assert.SkipUnless(inside.Runner.Contains("in a virtual machine"), $"this process can have no virtual machine: {inside.Runner}");
+        if (Environment.GetEnvironmentVariable("RULIDOT_CPU_WHP_STRETCH") is null)
+            Assert.Equal(mode == GuestCpuHypervisorMode.Efficiency, inside.Runner.Contains("stretches"));
+
+        var asEver = await RunAsync(o => o with { Hypervisor = GuestCpuHypervisor.Off });
+        Assert.DoesNotContain("virtual machine", asEver.Runner);
+        Assert.Equal(asEver.Output, inside.Output);
+        Assert.Contains("caught\n3\n139\n", inside.Output);
+    }
 }

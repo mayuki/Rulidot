@@ -64,7 +64,8 @@ public enum GuestCpuHypervisorMode
     Latency,
     /// <summary>
     /// Every system call and fault leaves the virtual machine (an exit, of microseconds each), and no core waits: less
-    /// CPU time, and slower where the guest makes many system calls.
+    /// CPU time, and slower where the guest makes many system calls (on macOS and on Windows less so: the code between
+    /// system calls that come close together runs outside the virtual machine, with no exits).
     /// </summary>
     Efficiency,
 }

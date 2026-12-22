@@ -3467,8 +3467,8 @@ says, `RULIDOT_HYPERVISOR` and `RULIDOT_HYPERVISOR_MODE`, which a container's he
 that starts it. The kernel's CPU is told them as "hypervisor" and "hypervisor_mode" (One file with the kernel,
 above), and a value it does not know is refused with why. The finer knobs stay in the environment, named for the
 platform (`RULIDOT_CPU_WHP_...` on Windows, `RULIDOT_CPU_KVM_...` on Linux): `_SPIN_US` (how long the host spins
-before it sleeps), `_AROUND` (the pages mapped after a page fault's), `_CORES` and `_PAUSE`; and KVM's `_LANES`
-(below).
+before it sleeps), `_AROUND` (the pages mapped after a page fault's), `_CORES` and `_PAUSE`; KVM's `_LANES` (below);
+and WHP's `_STRETCH` and `_STRETCH_CPUS` (the efficiency mode's stretches outside the machine, below).
 
 The platform's calls are `WhpProcessor`'s and `KvmProcessor`'s, which know nothing of x64 or of the engine: the
 partition or VM that a machine's CPUs share (made by the first; with the properties its caller sets, WHP's), the
@@ -3524,6 +3524,15 @@ reading it to its caller.
   exits, the machine's threads keep to the first logical processor of each of the host's cores: two of them on the
   two of one core computed a third slower each.
 
+- On Windows, in the efficiency mode, what comes after a system call or a fault runs outside the machine, up to 65,536
+  instructions (`RULIDOT_CPU_WHP_STRETCH`; 0: none), and enters it only where it goes on longer
+  (`CpuEngine.HypervisorStretches.cs`). The engine makes blocks of two kinds for that, the machine's and, on the TLB,
+  the host's, each with slots and a jump cache of its own; the TLB, the flushes and the write protection of code are
+  one for both. Code that leaves the machine again and again for the engine's sake goes on outside it too. A system call
+  then costs nearly what it costs without a machine: 200,000 of them take 30 ms (33 without a machine, and 1,107 where
+  each is an exit). [hypervisor-exits.md](hypervisor-exits.md), Stretches on Windows x64, has the measurements. (The
+  tables here are from before.)
+
 **Measured** on a Ryzen 7 255 (Zen 4, 8 cores) under Windows 11 (26300) with virtualization-based security on, so
 that the hypervisor runs anyway. An exit costs 2.9 to 3.0 µs there (an `out`, in real or 64-bit mode, from the call
 of WHvRunVirtualProcessor to its return), a page fault's exit with its page mapped and the machine going on 5.5 µs.
@@ -3576,9 +3585,9 @@ each core did. (The software TLB's two at once on four CPUs, 950 for 630, may be
 kernel's, which nothing keeps apart.)
 
 - **The exits decide.** A system call costs the kernel a quarter of a microsecond here and an exit twelve times
-  as much: with exits, whatever makes system calls or takes turns between processes is several times slower, and
-  the machine's paging wins only where the guest computes. Without them a call or a page fault is a cache line
-  handed from one core to another and back.
+  as much: with exits (and no stretches), whatever makes system calls or takes turns between processes is several
+  times slower, and the machine's paging wins only where the guest computes. Without them a call or a page fault is a
+  cache line handed from one core to another and back.
 - **The machine's paging is worth more than the third of host instructions that the looks into the TLB are**
   (Counting host instructions, above): a quarter to a half of the time of programs that compute, without exits.
   What the rest is, is not known. Generated code without the looks is a third smaller (2.0 MiB of code and 0.6 MiB

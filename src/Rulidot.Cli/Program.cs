@@ -601,8 +601,8 @@ internal sealed record CliOptions
           --hypervisor-mode latency|efficiency
                              with a hypervisor: latency (no exits; a core beside the kernel's while the guest
                              runs) or efficiency (no core waits; microseconds for each exit, which on macOS and
-                             Windows on Arm the code between system calls has none of: it runs on the engine's
-                             own code).
+                             Windows the code between system calls that come close together has none of: it
+                             runs outside the virtual machine).
                              Default: RULIDOT_HYPERVISOR_MODE, else latency
           --cpus N           the guest's CPUs (default 1; at most 16). More than one run the bundle's SMP kernel, a
                              CPU on threads of its own each: guest programs run at the same time
