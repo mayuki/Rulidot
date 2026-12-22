@@ -14,7 +14,7 @@ public sealed partial class VirtioGpu
     {
         // The tag cannot collide with a valid 2D display width. The transport
         // can still have no features when saved before driver negotiation.
-        bool recorded = snapshot.State.AsSpan().StartsWith("VGL1"u8);
+        bool recorded = snapshot.State.AsSpan().StartsWith("VGL1"u8) || snapshot.State.AsSpan().StartsWith("VGL2"u8);
         if (Is3D != recorded || (recorded && !RecordsVirgl) ||
             (snapshot.Transport.Features != 0 && Is3D != ((snapshot.Transport.Features & FeatureVirgl) != 0)))
             throw new SnapshotException("snapshot: use the same graphics mode and VirGL recording settings");
@@ -33,6 +33,7 @@ public sealed partial class VirtioGpu
     internal GpuSnapshot SaveState(VirtioDeviceSnapshot transport)
     {
         if (SnapshotBlocker() is { } why) throw new SnapshotException($"snapshot: {why}");
+        if (_journal != null) _renderer!.Invoke(CompactReplay);
         var data = new byte[_journal is null ? StateBytes : VirglJournal.HeaderBytes + _journal.Data.Length];
         using var stream = new MemoryStream(data);
         using var writer = new BinaryWriter(stream);
@@ -43,7 +44,7 @@ public sealed partial class VirtioGpu
             writer.Write(mode.Dpi);
         }
 
-        if (_journal != null) writer.Write("VGL1"u8);
+        if (_journal != null) writer.Write(_journal.HasImages ? "VGL2"u8 : "VGL1"u8);
         lock (_displayLock)
         {
             Mode(_display);

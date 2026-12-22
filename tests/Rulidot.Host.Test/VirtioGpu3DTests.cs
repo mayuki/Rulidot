@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using Rulidot.Devices;
 using Rulidot.Runtime.Execution;
 
@@ -23,7 +24,7 @@ public sealed class VirtioGpu3DTests : IDisposable
     private const ulong Pages1 = 0x50000, Pages2 = 0x60000;
     private const int Part1 = 8192;
 
-    private readonly LinearMemory _memory = LinearMemory.Allocate(8);
+    private readonly LinearMemory _memory = LinearMemory.Allocate(32);
     private readonly List<string> _log = [];
     private VirtioHost? _host;
     private VirtioGpu? _gpu;
@@ -233,12 +234,53 @@ public sealed class VirtioGpu3DTests : IDisposable
         Assert.Equal(1, gpu.Statistics.Errors);
     }
 
+    private void UploadHistory()
+    {
+        var pixels = new byte[Width * Height * 4];
+        for (int i = 0; i < 8; i++)
+        {
+            pixels.AsSpan().Fill((byte)(i + 1));
+            WriteBacking(pixels);
+            Transfer(VirtioGpu.CmdTransferToHost3D, Picture);
+        }
+    }
+
     [Fact]
-    public void ReplayKeepsGpuPixelsSeparateFromNewerGuestBytesAcrossTwoResumes()
+    public void InvalidCheckpointImageIsRejectedAndTheRendererCanRetry()
+    {
+        var gpu = Start(record: true);
+        CreateContext(Context, "broken");
+        CreatePicture(Picture, FormatBgra);
+        UploadHistory();
+        var snapshot = gpu.SaveState(_host!.SaveState(0));
+        Assert.True(snapshot.State.AsSpan().StartsWith("VGL2"u8), Log);
+        gpu.Dispose();
+        gpu = Start(record: true);
+        // Shorten the compressed block and update the outer checksum to
+        // exercise the image decoder and cleanup after partial replay.
+        const int header = 96;
+        byte[] damaged = [.. snapshot.State];
+        int offset = header;
+        while (U32(damaged, offset) != uint.MaxValue)
+            offset += 4 + (int)U32(damaged, offset);
+        BinaryPrimitives.WriteInt32LittleEndian(damaged.AsSpan(offset + 12), 1);
+        SHA256.HashData(damaged.AsSpan(header), damaged.AsSpan(header - 32, 32));
+        var error = Assert.Throws<SnapshotException>(() => gpu.RestoreState(snapshot with { State = damaged }));
+        Assert.Contains("VirGL image", error.Message);
+        Assert.Equal(0, gpu.ContextCount);
+        gpu.RestoreState(snapshot);
+        Assert.Equal(1, gpu.ContextCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplayKeepsGpuPixelsSeparateFromNewerGuestBytesAcrossTwoResumes(bool checkpoint)
     {
         var gpu = Start(record: true);
         CreateContext(Context, "resume");
         CreatePicture(Picture, FormatBgra);
+        if (checkpoint) UploadHistory();
         byte[] pixels = Pattern();
         WriteBacking(pixels);
         Transfer(VirtioGpu.CmdTransferToHost3D, Picture);
@@ -253,6 +295,9 @@ public sealed class VirtioGpu3DTests : IDisposable
             newer[i] = 7;
             WriteBacking(newer);
             var snapshot = gpu.SaveState(_host!.SaveState(0));
+            Assert.True(snapshot.State.AsSpan().StartsWith(checkpoint ? "VGL2"u8 : "VGL1"u8), Log);
+            Assert.True(snapshot.State.Length < 48 * 1024);
+            Assert.Equal(newer, ReadBacking());
             gpu.Dispose();
             gpu = Start(record: true);
             gpu.RestoreState(snapshot);
@@ -266,11 +311,81 @@ public sealed class VirtioGpu3DTests : IDisposable
     }
 
     [Fact]
-    public void ReplayUsesTheOriginalSourcesOfEmbeddedMesaTransfers()
+    public void ADetachedIndexBufferLivesUntilReboundEvenWhenItsNameIsReused()
+    {
+        var gpu = Start(record: true);
+        CreateContext(Context, "index");
+        CreatePicture(Picture, FormatBgra);
+        UploadHistory();
+        const uint index = Picture + 1;
+        void CreateIndex() => Ok(VirtioGpu.CmdResourceCreate3D, Context, index, 0, 64, 1 << 5, 256, 1, 1, 1, 0, 0, 0, 0);
+        CreateIndex();
+        Ok(VirtioGpu.CmdCtxAttachResource, Context, index, 0);
+        // Mesa resets constants for every slot on a new subcontext.
+        Assert.Equal(VirtioGpu.RespOkNoData, U32(Submit(Context, [
+            Cmd(29, 0, 1), 3, Cmd(12, 0, 2), 0, 1, Cmd(11, 0, 3), index, 2, 0]), 0));
+        Ok(VirtioGpu.CmdCtxDetachResource, Context, index, 0);
+        Ok(VirtioGpu.CmdResourceUnref, 0, index, 0);
+        CreateIndex();
+        var conflict = gpu.SaveState(_host!.SaveState(0));
+        Assert.True(conflict.State.AsSpan().StartsWith("VGL1"u8), Log);
+        Ok(VirtioGpu.CmdResourceUnref, 0, index, 0);
+        var snapshot = gpu.SaveState(_host.SaveState(0));
+        Assert.True(snapshot.State.AsSpan().StartsWith("VGL2"u8), Log);
+        gpu.Dispose();
+        gpu = Start(record: true);
+        gpu.RestoreState(snapshot);
+        CreateIndex();
+        Assert.Equal(VirtioGpu.RespOkNoData, U32(Submit(Context, [Cmd(11, 0, 1), 0]), 0));
+        UploadHistory();
+        Assert.True(gpu.SaveState(_host!.SaveState(0)).State.Length < 64 * 1024, Log);
+    }
+
+    [Fact]
+    public void CheckpointsWhileRunningAndReplaysLaterUploads()
+    {
+        const int start = 1 << 20, size = 1 << 20;
+        var gpu = Start(record: true);
+        CreateContext(Context, "history");
+        Ok(VirtioGpu.CmdResourceCreate3D, Context, Picture, Texture2D, FormatBgra, BindPicture, 512, 512, 1, 1, 0, 0, 0, 0);
+        Ok(VirtioGpu.CmdResourceAttachBacking, 0, Picture, 1, start, 0, size, 0);
+        Ok(VirtioGpu.CmdCtxAttachResource, Context, Picture, 0);
+        var pixels = _memory.GetSpan(start, size);
+        // Generate more than the entire 512 MiB journal limit.
+        for (int i = 1; i <= 550; ++i)
+        {
+            pixels.Fill((byte)i);
+            Ok(VirtioGpu.CmdTransferToHost3D, Context, 0, 0, 0, 512, 512, 1, 0, 0, Picture, 0, 0, 0);
+        }
+        Assert.Null(gpu.SnapshotBlocker());
+        Assert.Contains("VirGL checkpoint", Log);
+        // A mip chain needs full replay. Keep the existing checkpoint and its
+        // subsequent deltas instead of losing the last uploads on fallback.
+        Ok(VirtioGpu.CmdResourceCreate3D, Context, Picture + 1, Texture2D, FormatBgra, BindPicture, 64, 64, 1, 1, 1, 0, 0, 0);
+        var snapshot = gpu.SaveState(_host!.SaveState(0));
+        Assert.True(snapshot.State.AsSpan().StartsWith("VGL2"u8));
+        Assert.True(snapshot.State.Length < 96 << 20);
+        var expected = pixels.ToArray();
+        pixels.Clear();
+        gpu.Dispose();
+        gpu = Start(record: true);
+        gpu.RestoreState(snapshot);
+        byte[]? read = null;
+        Assert.NotNull(gpu.ReadResource(Picture, ref read));
+        Assert.Equal(expected, read);
+        Ok(VirtioGpu.CmdResourceUnref, 0, Picture + 1, 0);
+        Assert.True(gpu.SaveState(_host!.SaveState(0)).State.Length < 64 * 1024);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplayUsesTheOriginalSourcesOfEmbeddedMesaTransfers(bool checkpoint)
     {
         var gpu = Start(record: true);
         CreateContext(Context, "mesa");
         CreatePicture(Picture, FormatBgra);
+        if (checkpoint) UploadHistory();
         const uint other = Picture + 1;
         Ok(VirtioGpu.CmdResourceCreate3D, Context, other, Texture2D, FormatBgra, BindPicture, Width, Height, 1, 1, 0, 0, 0, 0);
         Ok(VirtioGpu.CmdCtxAttachResource, Context, other, 0);
@@ -290,6 +405,7 @@ public sealed class VirtioGpu3DTests : IDisposable
             Cmd(44, 0, 0)], fence: 20), 0));
         WriteBacking(new byte[pattern.Length]);
         var snapshot = gpu.SaveState(_host!.SaveState(0));
+        Assert.True(snapshot.State.AsSpan().StartsWith(checkpoint ? "VGL2"u8 : "VGL1"u8), Log);
         gpu.Dispose();
         gpu = Start(record: true);
         gpu.RestoreState(snapshot);
@@ -343,14 +459,18 @@ public sealed class VirtioGpu3DTests : IDisposable
         Ok(VirtioGpu.CmdResourceUnref, 0, Picture, 0);
     }
 
-    [Fact]
-    public void ReplayRestoresContextObjectsWithoutReissuingGuestFences()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplayRestoresContextObjectsWithoutReissuingGuestFences(bool checkpoint)
     {
         var gpu = Start(record: true);
         CreateContext(Context, "context");
         CreatePicture(Picture, FormatBgra);
+        if (checkpoint) UploadHistory();
         Submit(Context, ClearCommands(Picture, FormatBgra, 1, 0, 0, 1), fence: 101);
         var snapshot = gpu.SaveState(_host!.SaveState(0));
+        Assert.True(snapshot.State.AsSpan().StartsWith(checkpoint ? "VGL2"u8 : "VGL1"u8), Log);
         gpu.Dispose();
 
         gpu = Start();

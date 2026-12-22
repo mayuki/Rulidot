@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using Rulidot.Host;
@@ -20,12 +21,18 @@ public sealed partial class VirtioGpu
         public readonly BinaryWriter Writer;
         public long Attached;
         public string? Failure;
+        public VirglCheckpoint? Live = new();
+        public bool HasImages;
+        public const long Interval = 96L << 20;
+        public long CompactAt = Interval;
+        public long LastAttempt;
 
         public VirglJournal() => Writer = new BinaryWriter(Data);
 
         public void Invalidate(string reason)
         {
             Failure ??= "VirGL recording stopped: " + reason;
+            Live = null;
             Data.SetLength(0);
             Data.Capacity = 0;
         }
@@ -37,6 +44,45 @@ public sealed partial class VirtioGpu
             Invalidate("command history exceeds 512 MiB");
             return false;
         }
+    }
+
+    private void TrackState(ReadOnlySpan<byte> request)
+    {
+        var journal = _journal!;
+        if (journal.Live == null) return;
+        try { journal.Live.Track(request, _renderer!); }
+        catch (Exception ex) when (ex is ArgumentException or KeyNotFoundException or OverflowException)
+        {
+            // Keep validating requests in Execute. A failed optimization
+            // must neither reject a guest command nor spoil full replay.
+            journal.Live = null;
+            _log($"[host] VirGL: using full history ({ex.Message})");
+        }
+    }
+
+    private void CompactReplay()
+    {
+        var journal = _journal!;
+        long before = journal.Data.Length;
+        // A scanout can hold a copy older than the corresponding GL texture.
+        if (before < 65536 || journal.LastAttempt == before) return;
+        journal.LastAttempt = before;
+        journal.CompactAt = before + (32L << 20);
+        if (journal.Live == null || _scanout != null) return;
+        long start = Stopwatch.GetTimestamp();
+        var compact = new VirglJournal { Live = journal.Live, Attached = journal.Attached, HasImages = true };
+        if (journal.Live.TryWrite(_renderer!, compact.Writer, before) is { } reason)
+        {
+            _log($"[host] VirGL kept {before / 1024} KiB history: {reason}");
+            return;
+        }
+        // Publish only after every image and every binding was captured.
+        // Subsequent deltas must start from the same zero baseline on replay.
+        _journal = compact;
+        compact.LastAttempt = compact.Data.Length;
+        compact.CompactAt = compact.Data.Length + VirglJournal.Interval;
+        foreach (var resource in _resources.Values) resource.LastUpload = null;
+        _log($"[host] VirGL checkpoint: {before / 1024} -> {compact.Data.Length / 1024} KiB in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1} ms");
     }
 
     private void TrackBacking(Resource resource, VirtqBuffer[] backing, long total)
@@ -60,6 +106,7 @@ public sealed partial class VirtioGpu
     private void Record(ReadOnlySpan<byte> request)
     {
         if (request.Length < Header) return;
+        if (_journal!.Data.Length >= _journal.CompactAt && _held.Count == 0) CompactReplay();
         var journal = _journal!;
         uint type = U32(request, 0);
         if (type == CmdResourceCreate2D)
@@ -69,6 +116,7 @@ public sealed partial class VirtioGpu
         }
         // Queries and explicit readbacks have no persistent renderer state.
         if (!RecordedCommand(type)) return;
+        TrackState(request);
         if (type == CmdTransferToHost3D && request.Length >= Header + 48)
             RecordUpload(U32(request, Header + 32));
         if (type == CmdSubmit3D && request.Length >= Header + 8 && U32(request, Header) <= request.Length - Header - 8)
@@ -172,6 +220,8 @@ public sealed partial class VirtioGpu
             throw new SnapshotException("snapshot: incompatible VirGL renderer or damaged recording");
 
         var renderer = _renderer!;
+        long startTime = Stopwatch.GetTimestamp();
+        bool hasImages = state.AsSpan().StartsWith("VGL2"u8);
         renderer.Invoke(() =>
         {
             if (_contexts.Count != 0 || _resources.Count != 0 || _held.Count != 0)
@@ -180,9 +230,18 @@ public sealed partial class VirtioGpu
             try
             {
                 var stream = reader.BaseStream;
+                long imageBudget = GpuSnapshot.MaxBytes;
+                bool uploadsPending = false;
                 while (stream.Position < stream.Length)
                 {
                     int size = reader.ReadInt32();
+                    if (hasImages && size == VirglCheckpoint.ImageRecord)
+                    {
+                        if (_journal!.Live == null) throw new SnapshotException("snapshot: invalid VirGL checkpoint");
+                        _journal.Live.RestoreImage(reader, state, renderer, ref imageBudget);
+                        uploadsPending = true;
+                        continue;
+                    }
                     if (size == 0)
                     {
                         var r = Find(reader.ReadUInt32());
@@ -198,7 +257,14 @@ public sealed partial class VirtioGpu
                         throw new SnapshotException("snapshot: invalid VirGL request length");
                     // Use aligned arrays for native submit, bypass the guest queues and fence callbacks.
                     var request = reader.ReadBytes(size);
-                    if (!RecordedCommand(U32(request, 0))) throw new SnapshotException("snapshot: invalid VirGL command");
+                    uint type = U32(request, 0);
+                    if (!RecordedCommand(type)) throw new SnapshotException("snapshot: invalid VirGL command");
+                    if (uploadsPending && type is not (CmdResourceCreate3D or CmdResourceAttachBacking))
+                    {
+                        renderer.CompleteReplayBatch();
+                        uploadsPending = false;
+                    }
+                    TrackState(request);
                     Execute(request);
                     if ((U32(request, 4) & FlagFence) != 0) renderer.CompleteReplayBatch();
                 }
@@ -220,6 +286,8 @@ public sealed partial class VirtioGpu
                     AttachIovec(renderer, r, backing);
                 }
                 _journal!.Data.Write(state.AsSpan(VirglJournal.HeaderBytes));
+                _journal.HasImages = hasImages;
+                if (hasImages) _journal.CompactAt = Math.Min(_journal.Data.Length + VirglJournal.Interval, GpuSnapshot.MaxBytes - (32L << 20));
             }
             catch (Exception ex)
             {
@@ -228,5 +296,6 @@ public sealed partial class VirtioGpu
             }
             finally { _replaying = false; }
         });
+        _log($"[host] VirGL restore: {state.Length / 1024} KiB in {Stopwatch.GetElapsedTime(startTime).TotalMilliseconds:F1} ms");
     }
 }

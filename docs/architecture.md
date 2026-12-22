@@ -1120,12 +1120,22 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   without transferring them yet.
 - **VirGL replay.** With `VirglSnapshots` enabled, the renderer thread records state-changing commands and
   changes in upload buffers, including the transfers embedded in Mesa's command streams. The GPU section
-  starts with `VGL1`, followed by the display state, renderer identity, a checksum and the recording.
+  starts with `VGL1` (ordinary journal) or `VGL2` (checkpoint and subsequent commands), followed by
+  the display state, renderer identity, a checksum and the recording. Both formats can be restored.
+  On save and after 96 MiB of new history, the renderer thread tries to replace the journal with the
+  definitions of live contexts, resources, objects and bindings, plus their current GPU contents.
+  The checkpoint uses the same request framing, with a negative length of `-1` for a resource ID,
+  raw byte count, compressed byte count and Brotli block. Private iovecs keep these transfers separate
+  from newer guest writes. The renderer uploads the blocks before binding the resources. A retained
+  sampler view or vertex, index or uniform binding can outlive its resource name, so a checkpoint can
+  temporarily recreate a released resource. Reused names, unsupported commands, active scanouts and
+  other cases that cannot be reconstructed safely keep the prior journal. A smaller, complete checkpoint
+  replaces it atomically, and subsequent upload deltas start from zero.
   The snapshot waits for queued work and refuses outstanding fences. On restore, replay builds new native
   contexts and textures using private pinned backing so old readbacks cannot overwrite saved guest pages.
   After the final fence the device reconnects the resources to guest memory and continues recording.
-  Replay bypasses the virtqueues. It generates no guest completions. Command history and active backing
-  are each limited to 512 MiB. See [library limits](library.md) before enabling recording.
+  Replay bypasses the virtqueues. It generates no guest completions. The recording, uncompressed image
+  blocks and active backing are each limited to 512 MiB. See [library limits](library.md) before enabling recording.
 - **Placeholders.** A machine's disks are attached when it boots and none can be added afterwards, and a snapshot
   is bound to its disks as they were. A machine that is saved once to be resumed many times, each time with a disk
   of the resuming machine's own (the containers' templates: containers.md), boots with a

@@ -352,6 +352,19 @@ internal sealed unsafe class VirglRenderer
     public int TransferRead(uint resource, uint context, uint level, uint stride, uint layerStride, Box box, ulong offset)
         => _transferReadIov(resource, context, level, stride, layerStride, &box, offset, null, 0);
 
+    // ctx0 avoids changing a guest context's bindings. Always pass a separate
+    // iovec: the guest may have newer, unsubmitted writes in its own pages.
+    internal bool TransferCheckpoint(uint resource, Box box, Span<byte> bytes, bool upload)
+    {
+        fixed (byte* p = bytes)
+        {
+            var destination = new Iovec { Base = p, Length = (nuint)bytes.Length };
+            return (upload
+                ? _transferWriteIov(resource, 0, 0, 0, 0, &box, 0, &destination, 1)
+                : _transferReadIov(resource, 0, 0, 0, 0, &box, 0, &destination, 1)) == 0;
+        }
+    }
+
     /// <summary>
     /// A fence after everything submitted so far: <c>fenceRetired</c> gets <paramref name="id"/>, or a later fence's,
     /// when the GPU is done with it. The caller counts it in <see cref="FencesPending"/>.

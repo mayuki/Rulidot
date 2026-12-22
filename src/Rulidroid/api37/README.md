@@ -183,10 +183,17 @@ WGL renderer instead. The Android path has been verified on Apple M4 only.
   `--snapshot` with `--persist`. This discards the suspended session.
 * Only `--virgl --snapshot` records rendering commands and changes to
   upload buffers. Treat the file as sensitive. It can include old content.
-  Only restore trusted snapshots. History accumulates across resumes and
-  adds to restore time. The GPU section and active 3D backing each have a
-  512 MiB limit. If recording fails or exceeds a limit the disk is synced
-  but no new snapshot is saved. See [the library notes](../../../docs/library.md)
+  Only restore trusted snapshots. On save and after 96 MiB of new commands
+  and upload data, Rulidroid tries to replace history with the live GPU state.
+  Look for `VirGL checkpoint` (old and new sizes) and `VirGL restore` (GPU
+  time) in the log. `VirGL kept` explains why an attempt kept the existing
+  history. Capturing textures can briefly pause rendering. Older
+  recordings still load. Compacted snapshots require a build with `VGL2`
+  support. Unsupported state such as mipmaps or queries keeps the previous
+  history, which can still grow across resumes. The GPU section and active
+  3D backing each have a 512 MiB limit. If recording fails or exceeds a
+  limit the disk is synced but no new snapshot is saved. See
+  [the library notes](../../../docs/library.md)
   for other limits. The tested workloads cover GLES and the Android UI.
   This is experimental and GPU timing and query results can change on replay.
 
@@ -237,8 +244,35 @@ and is excluded. Each cell is the median of the four per-boot statistics.
 The p95 decreased in three of the four pairs. The small change in median
 is within run-to-run variation. With `--snapshot` in a separate test, the
 GLES app first appeared after 35.32 s on cold boot and 2.56 s on resume.
-The VirGL recording took 5.54 MiB in the first snapshot. Longer sessions
-can require much more storage and replay time.
+The VirGL recording took 5.54 MiB in the first snapshot of that test.
+
+### VirGL snapshot measurements
+
+On Apple M4 (OpenGL 4.1, virglrenderer 1.3.0), we loaded three Android 17
+GPU recordings, saved each as a checkpoint and alternated five restores of
+each format after one warm-up per format. Times are medians for the GPU
+device's `RestoreState` call alone. They exclude loading the Android RAM
+image, starting guest tasks and waiting for the first visible frame.
+
+| Recording | Journal | Checkpoint | Journal restore | Checkpoint restore |
+| --- | ---: | ---: | ---: | ---: |
+| ADB and media | 22,745 KiB | 1,994 KiB | 427.4 ms | 53.7 ms |
+| GLES triangle | 7,811 KiB | 2,185 KiB | 174.6 ms | 54.9 ms |
+| Launcher | 10,999 KiB | 4,211 KiB | 269.8 ms | 73.3 ms |
+
+The 59, 40 and 59 readable color images in these runs matched byte for byte
+after restore. The checkpoints took 39–59 ms to create in this comparison.
+
+In a separate stress test we restored an ADB recording and added a 512 × 512
+BGRA texture. Each cycle uploaded 100 different solid colors (100 MiB), saved
+the GPU state and restored it on a fresh device. All six snapshots occupied
+2,006,360 bytes each. The 58 original color images and the last uploaded color
+matched on every restore. This tests repeated replacement of compressible
+content. Growing the number of live textures will require more space.
+
+The live tests also resumed Settings, tapped the GLES triangle and ran the
+ADB media checks. Use `--live-test --virgl --snapshot` and repeat with
+`--gles` or `--adb` to run these checks with temporary user data.
 
 ## App storage
 
