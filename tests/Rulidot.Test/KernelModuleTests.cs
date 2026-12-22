@@ -7,7 +7,7 @@ using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Test;
 
-/// <summary>The standard CPU, input and network modules and the optional procfs module.</summary>
+/// <summary>The standard CPU, input, Ethernet and vsock modules and the optional procfs module.</summary>
 public class KernelModuleTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -52,6 +52,11 @@ public class KernelModuleTests
             Assert.DoesNotContain(kernel.Exports, e => e.Name == "rulidot_net_" + relay);
         foreach (string operation in new[] { "allocate_skb", "gro", "head", "fragment" })
             Assert.Contains(kernel.Exports, e => e.Name == "rulidot_net_" + operation);
+        foreach (string call in new[] { "Init", "Interrupt", "Transmit", "Drain", "Receive", "Keep" })
+            Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_vsock" && f.Name == call);
+        Assert.DoesNotContain(kernel.FunctionImports, f => f.Name.StartsWith("wasm_driver_vsock_", StringComparison.Ordinal));
+        Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kwvsock_", StringComparison.Ordinal));
+        Assert.Contains(kernel.Exports, e => e.Name == "kw_tcp_relay_v1");
         var initrd = KernelHost.GetBundledBoot(kernel).Initrd;
         Assert.NotNull(initrd);
         foreach (string name in new[] { "Rulidot keyboard", "Rulidot mouse", "Rulidot tablet" })
@@ -60,7 +65,7 @@ public class KernelModuleTests
             Assert.True(initrd.AsSpan().IndexOf(label) >= 0, $"Missing X.Org identifier for {name}");
         }
         Assert.Equal(proc, kernel.FunctionImports.Any(f => f.Module == "rulidot_modules"));
-        foreach (string module in new[] { "rulidot_cpu", "rulidot_input", "rulidot_net" })
+        foreach (string module in new[] { "rulidot_cpu", "rulidot_input", "rulidot_net", "rulidot_vsock" })
         foreach (string suffix in new[] { "words", "option", "text", "close" })
             Assert.Contains(kernel.Exports, e => e.Name == $"{module}_{suffix}");
 
@@ -71,6 +76,7 @@ public class KernelModuleTests
         Assert.DoesNotContain("KwEmu", types);
         Assert.Contains("InputImports", types);
         Assert.Contains("RulidotNetDriver", types);
+        Assert.Contains("RulidotVsockDriver", types);
         Assert.Contains("RulidotInputDriver", types);
         Assert.Equal(proc, types.Contains("Hooks"));
         Assert.Equal(proc, types.Contains("Example"));
@@ -94,6 +100,17 @@ public class KernelModuleTests
         return long.Parse(value.AsSpan(prefix.Length), CultureInfo.InvariantCulture);
     }
 
+    [Fact]
+    public async Task WithoutVsockTheKernelBootsWithoutRegisteringTheTransport()
+    {
+        await using var machine = BootedMachine.CreateOrSkip(options => options with { EnableVsock = false });
+        await machine.StartAsync(Token);
+        await BootedMachine.WaitForShellAsync(machine);
+        Assert.Null(machine.Vsock);
+        machine.SendConsoleInput("dmesg | grep 'no host vsock'\r");
+        await machine.WaitForConsoleOutputAsync("rulidot-vsock: no host vsock", BootedMachine.CommandTimeout, Token);
+    }
+
     [Theory]
     [InlineData(1, true)]
     [InlineData(2, true)]
@@ -113,6 +130,7 @@ public class KernelModuleTests
         Assert.Equal("aarch64\n500500\n", await ReadAsync(machine,
             "test ! -e /proc/rulidot_clock && uname -m && seq 1 1000 | awk '{ s += $1 } END { print s }'"));
         Assert.Equal(cpus, machine.CpusStarted);
+        Assert.Contains("rulidot-vsock", await ReadAsync(machine, "cat /proc/interrupts"));
         Assert.Equal(saved, machine.GuestCpuIsOfTheKernelsAssembly);
         await ReadAsync(machine, "ping -c 1 -W 3 10.0.2.2");
         Assert.True(network.Statistics.FramesToGuest > 0);

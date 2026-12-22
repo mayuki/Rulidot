@@ -368,7 +368,7 @@ first notification, made on CPU 0 (`kw_host_call()`) so that the host's answer i
 
 ### Restore of a snapshot
 
-Not in milestone 1, which refuses snapshots. For milestone 4, the driver registers a park restore notifier (`kw_park_register_restore_notifier()`, as kwvsock and kwserial do):
+Not in milestone 1, which refuses snapshots. For milestone 4, the driver registers a park restore notifier (`kw_park_register_restore_notifier()`, as rulidot-vsock and kwserial do):
 after a restore, the host it talks to is a new one, which knows the nodes again (see [Snapshots](#snapshots)) but
 none of the open files. Every open file becomes dead as above (`EPOLLHUP`, `-ENODEV`), its RELEASE still sent.
 
@@ -805,7 +805,7 @@ Milestone 4 saves it: kwvirtio's state per device in `KernelSnapshot` (status, f
 `LastAvail`) and the transport's (the nodes: id, name, minor; the event buffers it holds; the requests in flight,
 which a restore answers `-ENODEV` at once). A restore needs a `ManagedDevicesOptions` whose `Devices` give every node
 of the snapshot by name (as `RestoreMounts` gives every mount); open files do not survive (the driver's restore
-notifier hangs them up, as kwvsock resets its connections), but the guest's descriptors of them stay valid and
+notifier hangs them up, as rulidot-vsock resets its connections), but the guest's descriptors of them stay valid and
 fail with `ENODEV` until closed.
 
 ## Robustness and security

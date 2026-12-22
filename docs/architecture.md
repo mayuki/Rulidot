@@ -18,7 +18,7 @@ WasmInstance.Instantiate           … host-allocated memory, imports, table, da
   ▼
 KernelHost                         … runs _start on a dedicated thread; WASI and unkernel imports in C#
   │                                   every wasm_switch_to wakes a task thread and parks the caller
-  │                                   devices: kwblk (BlockHost), kwvsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice),
+  │                                   devices: kwblk (BlockHost), rulidot-vsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice),
   │                                   kwshm (ShmDevice), kwvirtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
   │                                   the kernel's CPU for guest code (KernelPart → kernel/cpu): the imports of rulidot_cpu
   ▼
@@ -46,7 +46,7 @@ as upstream builds it, a wasm64 module of a memory64 and a table64, which can be
 
 | Custom section | Contents |
 |---|---|
-| `unkernel.initrd` | The base initramfs (BusyBox), the release's |
+| `unkernel.initrd` | The release's base initramfs (BusyBox) with Rulidot's X.Org input identifiers, rebuilt `kwbox` and updated `/init` and `rc` |
 | `unkernel.cmdline` | The kernel command line, the release's |
 | `unkernel.datadisk` | The data disk template (a gzipped kwsparse image), the release's |
 | `unkernel.kernel.smp.kwpatch` | The patch to the SMP kernel of the same build (applied for more than one CPU: see Several CPUs) |
@@ -523,7 +523,6 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_dump_stacktrace` | The CLR stack trace (generated method names = kernel function names) |
 | `wasm_snapshot_point` | A snapshot's consistent point: the host copies the memory there (see Snapshots) |
 | `wasm_driver_block_*` | kwblk: `BlockHost` (below) |
-| `wasm_driver_vsock_*` | kwvsock: `VsockDevice` (below) |
 | `wasm_driver_shm_*` | kwshm: `ShmDevice` (below; offered with `EnableShm`) |
 | `wasm_driver_virtio_*` | kwvirtio: `VirtioHost` (below; its one device is the graphics card of `Gpu`) |
 | `wasm_driver_sound_*` | kwsnd, with `Sound`: `SoundDevice` ([sound.md](sound.md)); without it the probe answers `-ENODEV` |
@@ -631,13 +630,21 @@ initramfs finds it by label, mounts it as the lower layer of an overlay root and
 data disk's `/data/distros/NAME/` when there is one, else memory). The data disk (label `kwdata`, mounted at `/data`)
 is created on first use as a 4 GiB sparse file from the template (marked sparse on NTFS).
 
-### vsock (kwvsock) and guest programs (kwtty)
+### vsock (rulidot-vsock) and guest programs (kwtty)
 
-`VsockDevice` is the kernel's end: a packet pipe (`wasm_driver_vsock_send` copies the guest's packet out, packets for the
-guest are queued and announced with IRQ 6). `VsockHost` is the host's end of the virtio-vsock protocol (host CID 2, guest
+The linked [C# transport](kernel-modules.md#use-vsock) calls the machine's `VsockDevice` directly on CPU 0.
+It passes the header and payload as separate spans. The host queues packets for the guest and raises IRQ 6.
+The driver receives each packet into a Linux skb, checks its length and hands it to virtio-vsock.
+`VsockHost` is the host's end of the virtio-vsock protocol (host CID 2, guest
 CID 3): connections, listeners, half-close and reset, and credit flow control. The host never sends more than the guest's
 `buf_alloc - (tx_cnt - fwd_cnt)` (Linux drops data beyond it), and it gives the guest credit only as the host's reader
 consumes data, so a slow reader slows the guest's writer. `VsockConnection` exposes `ReadAsync`/`WriteAsync` and a `Stream`.
+
+The base `/init` runs `kwbox init early` to mount devtmpfs, proc, sysfs and /run. When the guest has disks,
+`kwbox init volumes` reads both possible volume labels in one operation per device. The shell still selects
+the root, sets up the overlay and handles recovery. After the root is selected, `rc` uses the base layer's
+`kwbox init devices` for cgroup2, devpts, shared memory, descriptor links, /run/lock and the hostname.
+Device-specific permissions, hotplug and binfmt_misc remain in `rc`.
 
 The guest's init starts `kwbox tty serve` on vsock port 1022. The kwtty client speaks its framed protocol: OPEN with the
 program, its arguments, environment, working directory, user and PIPES; the guest answers OPENED (pid) and then streams
@@ -685,7 +692,7 @@ bytes readable. A connection normally reuses the same read notification for succ
 A work item for each pair wakes when either socket is ready. Each direction reads up to 64 KiB at a time, as
 kwtty CONNECT does, so a bulk transfer moves in loopback segments and vsock packets of tens of KiB. With one page
 each was 4 KiB, and the relay ran at about 0.6 times kwtty's throughput. A slow receiver can leave up to 64 KiB of
-data in the relay per direction, in addition to the socket buffers. On snapshot restore, kwvsock resets
+data in the relay per direction, in addition to the socket buffers. On snapshot restore, rulidot-vsock resets
 established relay streams and the listener can accept new connections.
 
 ### Host directories and managed file systems (9P2000.L over vsock)
@@ -758,7 +765,7 @@ sync. The design, the protocol and what was verified: [host-commands.md](host-co
 ### Network (rulidot-net)
 
 [The linked C# driver](../kernel/modules/Net/RulidotNetDriver.cs) exchanges Ethernet frames with an
-`INetworkDevice` through [direct host delegates](kernel-modules.md#prototype-for-direct-host-services)
+`INetworkDevice` through [direct host delegates](kernel-modules.md#direct-host-services)
 to the machine's `NetDevice`. Each boot or restore connects them on CPU 0.
 An empty queue becoming nonempty raises IRQ 2 on CPU 0.
 A NAPI poll detaches up to 64 frames under one lock within the remaining budget. The driver
@@ -1009,8 +1016,12 @@ per CPU on one shared memory (upstream `.agents/kernel/smp.md`, `js/core/cpu.ts`
   more than one CPU, the host supplies `kw.smp=5000000` (5 ms, in nanoseconds) to bring the CPUs up sooner.
   An explicit `kw.smp` takes precedence. For example, `kw.smp=20000000` selects the kernel's usual threshold
   and `kw.smp=boot` brings the CPUs up in `smp_init()`. The host skips the default if adding it would exceed
-  the kernel's 511-byte command line limit. With deferred startup, `kwtty serve` waits for all CPUs to come
-  online so that the first guest program sees them all.
+  the kernel's 511-byte command line limit. With deferred startup, `kwtty serve` checks that all CPUs are
+  online and available in its affinity mask so that the first guest program sees them all. The bundled
+  [guest patch](../kernel/guest/kwtty.patch) polls every 15 ms on two-CPU machines with `kw.smp=5000000`.
+  Other configurations keep the upstream 25 ms interval. More CPUs can require another poll at 15 ms,
+  and waking every 15 ms with the kernel's usual 20 ms threshold could keep CPU 0 from idling long
+  enough to start the other CPUs until the one-second fallback.
 - **Tasks.** Each CPU has a `TaskSwitcher`: a task's stack is a thread that runs that CPU's copy of the code, so a
   task stays on its CPU, as upstream's stays in the thread that holds its JSPI stack (`ARCH_TASKS_STAY_ON_CPU`). The
   kernel moves a task only where its stack holds nothing: it starts the task afresh on the other CPU, and the old
@@ -1096,10 +1107,10 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   CPUs with `wasm_cpu_start` as at boot, and they enter `kw_secondary_resume`. The monotonic clock goes on from the
   snapshot's (an offset in `WasiHost`, which the kernel's CPU is told again for the guest's counter), the unread console input is queued again, the console size is the
   snapshot's when the new machine has none. The kernel does the rest: its CPU for guest code starts anew (`kw_host_reset`:
-  the restored machine's engine may make other code than the saved one's did); kwvsock resets its connections; kwparkd steps the realtime clock and reseeds the random generator
+  the restored machine's engine may make other code than the saved one's did); rulidot-vsock resets its connections; kwparkd steps the realtime clock and reseeds the random generator
   (`random: crng reseeded due to virtual machine fork`).
 - **Devices.** `DeviceSnapshots` keeps what the kernel told a device's host side once and does not tell a restored
-  host again: kwvsock's guest CID and largest packet, rulidot-net's MAC (the network is attached to the restored device),
+  host again: rulidot-vsock's guest CID and largest packet, rulidot-net's MAC (the network is attached to the restored device),
   kwshm's exports with their pages (the kernel keeps the pages held), and the mounts (below). A device is in the snapshot when it was
   configured, null inside when its driver had not started (it starts after the restore, as at boot); a restore needs
   the same devices configured. The graphics card is refused.
@@ -1158,7 +1169,7 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   before the kernel runs it takes the connection over (`VsockHost.Adopt`) and serves the session on it, its files
   opened again by path as their users (a file gone, no longer a file, or unlinked by the guest while open answers
   ESTALE; an asynchronous open goes on while the kernel runs, the file's calls waiting for it), and tells the kernel to keep exactly these
-  sockets when kwvsock's restore notifier asks (`wasm_driver_vsock_keep`); it resets every other. A mount the guest
+  sockets when the restore notifier calls `rulidot_vsock.Keep`. Linux resets every other connection. A mount the guest
   unmounted by itself is left out. The guest's attribute cache (a second) runs on the restored clock, so a file the
   host changed meanwhile shows as it does without a snapshot: at the next open, or once its attributes are a second
   old.

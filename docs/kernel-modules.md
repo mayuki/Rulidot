@@ -1,6 +1,6 @@
 # Built-in C# kernel modules
 
-The standard Rulidot kernel includes the AArch64 CPU engine and Linux input and Ethernet
+The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet and vsock
 drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
 replace the input driver, run Linux initialization callbacks or register read-only procfs files.
 Modules share per-CPU setup, memory attachment and shutdown. The guest needs no .NET installation.
@@ -19,7 +19,7 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 Expect `2`, `aarch64` and the Linux build number. Use `--cpus 1` for the uniprocessor kernel.
 Add `--cpu-engine interpreter` before `--exec` to disable translation of guest instructions into
-host code. The shipped assemblies already contain all three modules. Setting
+host code. The shipped assemblies already contain all four modules. Setting
 `LinuxMachineOptions.UseKernelAssembly = false` compiles Wasm at startup and uses
 `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll` beside the application.
 
@@ -34,7 +34,7 @@ dotnet run --project src/Rulidot.Cli -c Release -p:RulidotKernelModules=standard
 ```
 
 The old `--cpu-only` option and `RulidotKernelModules=cpu-only` still work with their original
-output directory. They also include the standard input and network drivers.
+output directory. They also include the standard input, Ethernet and vsock drivers.
 
 ## Use Ethernet
 
@@ -44,7 +44,7 @@ The guest IRQ is named `rulidot-net`. The initial MTU can be set with
 `rulidot_net.mtu=` on the Linux command line.
 
 The shared API, including `IInputDriver`, remains in `Rulidot.Kernel.Modules`.
-The built-in implementations live in the `Input` and `Net` subnamespaces of
+The built-in drivers live in the `Input`, `Net` and `Vsock` subnamespaces of
 that assembly. [RulidotNetDriver](../kernel/modules/Net/RulidotNetDriver.cs) handles
 registration, interface lifecycle, NAPI, packet ordering and delivery.
 [Linux bindings](../kernel/patches/0015-kernel-managed-net.patch) provide
@@ -53,7 +53,29 @@ Linux memory and survives snapshot restore. The host reattaches the network
 device, with fresh connections. See [the packet path](architecture.md#network-rulidot-net)
 and [the loopback measurements](../eng/network/README.md).
 
-### Prototype for direct host services
+## Use vsock
+
+The default [RulidotVsockDriver](../kernel/modules/Vsock/RulidotVsockDriver.cs)
+connects guest CID 3 to host CID 2. Guest programs, 9p mounts and the
+[in-kernel TCP relay](architecture.md#in-kernel-tcp-relay) use this transport
+even when there is no Ethernet interface. The relay still advertises
+`kw_tcp_relay_v1` and listens on vsock port 1017. Set
+`LinuxMachineOptions.EnableVsock = false` to boot without the transport.
+
+[Linux bindings](../kernel/patches/0017-kernel-managed-vsock.patch) own the
+virtio-vsock transport table, skbs, transmit queue and work items. The C#
+driver handles IRQ 6, sends on CPU 0 and queues packets from other CPUs.
+It retries a blocked send before later packets. Each receive worker invocation
+checks up to 64 packets and retries after 10 ms if Linux cannot allocate an skb.
+
+[VsockDevice](../src/Rulidot.Host/Devices/VsockDevice.cs) registers five
+[typed services](../kernel/modules/Vsock/VsockHostServices.cs) for
+`rulidot_vsock` on CPU 0. Send and receive borrow spans of kernel memory
+only during the call. On restore, Linux resumes with its queues intact and
+the driver asks the new host which established connections belong to
+restored mounts. Linux resets the remaining connections.
+
+## Direct host services
 
 Linux calls `rulidot_net.Poll`, `Transmit` and `Drain` as before. The driver has
 two sets of delegates, each bound to one running instance.
@@ -88,11 +110,11 @@ To try another device, have the device call
 matching delegates in its provider. A new host operation
 requires no Linux change when the driver already has its arguments.
 The names and types still form a contract between host and provider.
-The prototype checks it at startup. Registration is internal to the host.
+The drivers check it at startup. Registration is internal to the host.
 The CPU engine keeps its dedicated path.
 
 Use the host, driver and kernel from the same build. The host provides
-Ethernet services exclusively through the per-machine registry.
+Ethernet and vsock services through the per-machine registry.
 
 See [the comparison with the Wasm relay](../eng/network/host-services.md).
 
@@ -369,10 +391,15 @@ and buffer checks. The [integration tests](../tests/Rulidot.Test/KernelModuleTes
 built-in modules from both the saved assemblies and Wasm. [Input tests](../tests/Rulidot.Test/InputTests.cs)
 read real evdev records and exercise snapshot restore. Build the example above to enable the
 optional procfs tests. [Ethernet tests](../tests/Rulidot.Test/ManagedNetTests.cs)
-exercise interface restart and snapshot restore.
+exercise interface restart and snapshot restore. [Vsock tests](../tests/Rulidot.Kernel.Modules.Test/RulidotVsockDriverTests.cs)
+cover packet ordering, retries and malformed input. [Relay tests](../tests/Rulidot.Test/KernelTcpRelayTests.cs)
+exercise TCP half-close under backpressure on one and two CPUs. To compare startup
+and relay throughput with the current commit, run the benchmark once per CPU count.
 
 ```sh
-dotnet test --project tests/Rulidot.Test -c Release -- --filter-class Rulidot.Test.KernelModuleTests --filter-class Rulidot.Test.InputTests --filter-class Rulidot.Test.ManagedNetTests
+dotnet test --project tests/Rulidot.Test -c Release -- --filter-class Rulidot.Test.KernelModuleTests --filter-class Rulidot.Test.InputTests --filter-class Rulidot.Test.ManagedNetTests --filter-class Rulidot.Test.KernelTcpRelayTests
+dotnet run --project eng/bench -c Release -- check --base HEAD --workloads net.boot,net.relay --cpus 1
+dotnet run --project eng/bench -c Release -- check --base HEAD --workloads net.boot,net.relay --cpus 2
 ```
 
 ## Startup with the built-in input driver

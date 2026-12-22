@@ -19,7 +19,7 @@
 | `src/Rulidot` | Public API: `LinuxMachine`, guest processes, port forwarding, mounts, host commands, distro images, kernel precompiler |
 | `src/Rulidot.Kernel` | NuGet packaging project for `kernel/` (`unkernel.wasm`, saved CIL assemblies) and both standalone kernel providers (`buildTransitive`) |
 | `kernel/cpu` | Guest AArch64 CPU engine (`Rulidot.Kernel.Cpu.dll`, GPL-2.0-or-later) as the standard CPU module |
-| `kernel/modules` | Input and network drivers and public C# module API (`Rulidot.Kernel.Modules.dll`, GPL-2.0-only) |
+| `kernel/modules` | Input, Ethernet and vsock drivers and public C# module API (`Rulidot.Kernel.Modules.dll`, GPL-2.0-only) |
 | `src/Rulidot.Cli` | The `rulidot` console CLI |
 | `src/Rulidot.Containers` | OCI container engine: image references, registry client, erofs layer store, per-container sandboxes, guest agent, volumes, networks |
 | `src/Rulidot.Containers.Cli` | The `rulic` Docker-like CLI and daemon command |
@@ -90,11 +90,15 @@ The script saves them on the .NET runtime of the projects' `TargetFramework` (.N
 dotnet run --file eng/aot-pgo.cs -c Release
 ```
 
-To rebuild `kernel/unkernel.wasm` from upstream `unkernel` + `kernel/patches/` + `eng/kernel-modules` (Linux), run `eng/build-kernel.sh`. See [kernel/SOURCE.md](../kernel/SOURCE.md) for full details.
+To rebuild `kernel/unkernel.wasm` on Linux, run `eng/build-kernel.sh`. It applies `kernel/patches/` to the
+kernel sources and the changes under `kernel/guest/` to the guest tools and boot scripts.
+[Guest initialization benchmarks](../eng/guest-init/README.md) compare the scripts using one Native AOT build.
+Only the guest rebuild needs Zig 0.16.0
+as a C cross-compiler. See [kernel/SOURCE.md](../kernel/SOURCE.md) for the build prerequisites.
 
 ### Built-in C# kernel modules
 
-[Built-in C# kernel modules](kernel-modules.md) describes the CPU, input and network modules,
+[Built-in C# kernel modules](kernel-modules.md) describes the CPU, input, Ethernet and vsock modules,
 how to link C# libraries with evdev, Linux initialization and procfs callbacks, and how to build UP and SMP kernels
 for CoreCLR and Native AOT.
 

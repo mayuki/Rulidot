@@ -818,7 +818,7 @@ internal static class Shares
 /// </summary>
 public sealed record DeviceSnapshots
 {
-    /// <summary>kwvsock, or null when the machine had no vsock device.</summary>
+    /// <summary>The vsock device, or null when the machine had none.</summary>
     public VsockSnapshot? Vsock { get; init; }
     /// <summary>rulidot-net, or null when the machine had no network.</summary>
     public NetworkSnapshot? Network { get; init; }
@@ -1083,7 +1083,7 @@ public sealed record VirtioDeviceSnapshot(int DeviceId, int Status, ulong Featur
 /// <summary>A split virtqueue in a snapshot: its rings in the kernel's memory and the next available slot the device takes.</summary>
 public sealed record VirtqueueSnapshot(int Index, int Size, ulong Desc, ulong Avail, ulong Used, ushort LastAvail);
 
-/// <summary>kwvsock's host side in a snapshot: the guest's CID and the largest packet it takes, once its driver started.</summary>
+/// <summary>The vsock device saves the guest's CID and maximum packet size once its driver has started.</summary>
 public sealed record VsockSnapshot(bool Started, uint GuestCid, uint RxMax)
 {
     /// <summary>The host directories mounted in the guest, whose connections the restored kernel keeps.</summary>
