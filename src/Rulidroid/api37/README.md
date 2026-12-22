@@ -341,7 +341,8 @@ SDK tools listed above to build. Normal launches do not install it.
 
 ```bash
 BUILD_TOOLS=35.0.1 bash src/Rulidroid/apps/build.sh ipc --api37
-RULIDOT_HYPERVISOR=required RULIDOT_AUDIO=none dotnet run --project src/Rulidroid -c Release -- --adb --no-webview
+RULIDOT_ANDROID_BENCHMARK=1 RULIDOT_HYPERVISOR=required RULIDOT_AUDIO=none \
+  dotnet run --project src/Rulidroid -c Release -- --adb --no-webview
 ```
 
 On Apple silicon this requires Hypervisor.framework. In another terminal
@@ -349,6 +350,17 @@ set `serial` to the printed `127.0.0.1:port` and run `adb connect "$serial"`.
 For an existing Android emulator use its serial from `adb devices` directly.
 Use a fresh disposable profile for each run. Wait a few seconds for the
 desktop to settle after connecting.
+
+On macOS use the same `RULIDOT_ANDROID_BENCHMARK=1` setting for every
+desktop run in a comparison, including the Settings measurements below.
+An ADB tap reaches Android without activating the desktop window.
+[App Nap](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/AppNap.html)
+can reduce the host process's priority during these unattended runs.
+Benchmark mode declares a user-initiated activity for the guest session
+and [allows idle system sleep](https://developer.apple.com/documentation/foundation/processinfo/activityoptions/userinitiatedallowingidlesystemsleep).
+Close the window after measuring. Ordinary launches, including `--adb`
+alone, leave macOS power management unchanged. The setting does not
+select a CPU core, fix its clock rate or change the hypervisor mode.
 
 ```bash
 adb -s "$serial" install -r artifacts/android/api37/demo/api37/ipc.apk
@@ -550,6 +562,14 @@ The second traversal had already begun at the launch event on every tap.
 Its median duration was 129 ms. The main thread logged 475–478 failed
 Setup Wizard theme lookups before the first frame completed and another
 48 during the second traversal. The counts alone do not give IPC time.
+
+In a separate M4 experiment at `dc2f149`, a diagnostic build alternated
+the macOS activity off, on, off and on in a single boot. The four median
+launch times for taps on About emulated device were 3,138, 406, 2,517 and
+371 ms (3, 5, 3 and 3 taps). Host CPU time accrued in the background QoS
+class with the activity off and in utility with it on. The guest used
+`efficiency` throughout. This isolates a source of variation in unattended
+measurements. It does not predict a speedup for an active window.
 
 ### Measuring input to draw
 

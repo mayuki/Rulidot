@@ -5,6 +5,20 @@ namespace Rulidot.Desktop.Avalonia.Test;
 public sealed class AndroidLauncherTests
 {
     [Fact]
+    public void BenchmarkActivityIsOptInAndLimitedToMacOS()
+    {
+        Assert.Null(MacBenchmarkActivity.Begin(null));
+        Assert.Null(MacBenchmarkActivity.Begin("0"));
+        using var activity = MacBenchmarkActivity.Begin("1");
+        if (OperatingSystem.IsMacOS())
+        {
+            Assert.NotNull(activity);
+            activity.Dispose(); // Disposing the same token again must be safe.
+        }
+        else Assert.Null(activity);
+    }
+
+    [Fact]
     public void DefaultLaunchUsesPackagedAndroid17AndTemporaryStorage()
     {
         var launch = AndroidLauncher.Parse([]);

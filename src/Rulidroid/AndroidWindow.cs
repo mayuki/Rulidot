@@ -279,6 +279,8 @@ internal sealed class AndroidWindow : Window
     {
         try
         {
+            using var activity = Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime
+                ? MacBenchmarkActivity.Begin(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_BENCHMARK")) : null;
             await Task.Run(() => _session.RunAsync(PresentAsync, _stop.Token));
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
