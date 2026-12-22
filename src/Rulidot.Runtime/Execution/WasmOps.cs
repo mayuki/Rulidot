@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.Arm;
 
 namespace Rulidot.Runtime.Execution;
 
@@ -46,6 +47,32 @@ public static unsafe class WasmOps
         => double.IsNaN(value) ? new WasmTrapException("invalid conversion to integer") : new WasmTrapException("integer overflow");
 
     // ---- Integers ----
+
+    /// <summary>
+    /// The low 128 bits of the product of two 128-bit integers, stored little-endian at <paramref name="result"/>
+    /// (a native address that holds 16 bytes): what compiler-rt's <c>__multi3</c> gives, by one multiplication
+    /// that has the high half of its product and two that do not
+    /// (<see cref="Compilation.WasmCompilerOptions.Multiply128Function"/>).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Multiply128(nint result, long aLow, long aHigh, long bLow, long bHigh)
+    {
+        ulong low, high;
+        if (ArmBase.Arm64.IsSupported)
+        {
+            // (UMULH itself: Math.BigMul is this too, but a call for a compiler that may not look into the
+            // runtime's library, as crossgen2 may not)
+            low = (ulong)aLow * (ulong)bLow;
+            high = ArmBase.Arm64.MultiplyHigh((ulong)aLow, (ulong)bLow);
+        }
+        else
+        {
+            high = Math.BigMul((ulong)aLow, (ulong)bLow, out low);
+        }
+        high += (ulong)aLow * (ulong)bHigh + (ulong)aHigh * (ulong)bLow;
+        Unsafe.WriteUnaligned((void*)result, low);
+        Unsafe.WriteUnaligned((void*)(result + 8), high);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int I32RemS(int a, int b) => b == -1 ? 0 : a % b;

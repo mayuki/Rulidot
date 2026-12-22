@@ -61,7 +61,8 @@ internal static class TestModule
     /// </summary>
     /// <param name="guarded">Compile for a guarded memory or with bounds checks; null: as RULIDOT_TEST_GUARDED says.</param>
     /// <param name="unusedLowMemory">What the module is said not to access of its memory's start (<see cref="WasmCompilerOptions.UnusedLowMemory"/>).</param>
-    public static WasmInstance Instantiate(WasmModuleBuilder builder, WasmImports? imports = null, bool? guarded = null, long unusedLowMemory = 0)
+    /// <param name="multiply128Function">The module's function that multiplies 128-bit integers (<see cref="WasmCompilerOptions.Multiply128Function"/>).</param>
+    public static WasmInstance Instantiate(WasmModuleBuilder builder, WasmImports? imports = null, bool? guarded = null, long unusedLowMemory = 0, int multiply128Function = -1)
     {
         var module = WasmModule.Parse(builder.Build());
         var compiled = WasmCompiler.Compile(module, new WasmCompilerOptions
@@ -72,17 +73,18 @@ internal static class TestModule
             GuardedMemory = guarded ?? Guarded,
             StateMode = StateMode,
             UnusedLowMemory = unusedLowMemory,
+            Multiply128Function = multiply128Function,
         });
-        VerifySaved(module, guarded ?? Guarded, unusedLowMemory);
+        VerifySaved(module, guarded ?? Guarded, unusedLowMemory, multiply128Function);
         return WasmInstance.Instantiate(compiled, imports ?? new WasmImports());
     }
 
     /// <summary>Compiles a module with <see cref="WasmCompiler.Save"/> and loads the assembly into a collectible context.</summary>
-    public static CompiledModule CompileSaved(WasmModule module, out AssemblyLoadContext context, bool? guarded = null, long unusedLowMemory = 0)
+    public static CompiledModule CompileSaved(WasmModule module, out AssemblyLoadContext context, bool? guarded = null, long unusedLowMemory = 0, int multiply128Function = -1)
     {
         string name = $"Rulidot.Test.Saved{Interlocked.Increment(ref s_counter)}";
         using var stream = new MemoryStream();
-        WasmCompiler.Save(module, stream, new WasmCompilerOptions { AssemblyName = name, SplitFunctions = s_split, GuardedMemory = guarded ?? Guarded, StateMode = StateMode, UnusedLowMemory = unusedLowMemory });
+        WasmCompiler.Save(module, stream, new WasmCompilerOptions { AssemblyName = name, SplitFunctions = s_split, GuardedMemory = guarded ?? Guarded, StateMode = StateMode, UnusedLowMemory = unusedLowMemory, Multiply128Function = multiply128Function });
         stream.Position = 0;
         context = new AssemblyLoadContext(name, isCollectible: true);
         return WasmCompiler.Load(module, context.LoadFromStream(stream));
@@ -92,9 +94,9 @@ internal static class TestModule
     public static WasmInstance InstantiateSaved(WasmModuleBuilder builder, WasmImports? imports = null)
         => WasmInstance.Instantiate(CompileSaved(WasmModule.Parse(builder.Build()), out _), imports ?? new WasmImports());
 
-    private static void VerifySaved(WasmModule module, bool guarded, long unusedLowMemory = 0)
+    private static void VerifySaved(WasmModule module, bool guarded, long unusedLowMemory = 0, int multiply128Function = -1)
     {
-        var compiled = CompileSaved(module, out var context, guarded, unusedLowMemory);
+        var compiled = CompileSaved(module, out var context, guarded, unusedLowMemory, multiply128Function);
         // (the state class's instance methods too: the exports of code that takes its state as an object; and the
         // binding's, and the import stubs' if the module has any)
         const BindingFlags flags = BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;

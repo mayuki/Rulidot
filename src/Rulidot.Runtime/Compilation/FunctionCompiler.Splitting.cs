@@ -117,7 +117,7 @@ internal sealed partial class FunctionCompiler
         while (reader.Read(out var ins))
         {
             int next = reader.EndOfCode ? -1 : code[reader.Position];
-            if (ins.Opcode is >= 0x28 and <= 0x3E || IsSimdAccess(in ins) || IsAtomicAccess(in ins)) _usesMemory |= _ctx.GuardedMemory;
+            if (AccessesMemory(in ins)) _usesMemory |= _ctx.GuardedMemory;
             _usesSimd |= ins.IsSimd;
             if (!unreachable || ins.Opcode is 0x05 or 0x0B)
             {

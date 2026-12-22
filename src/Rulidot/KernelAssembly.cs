@@ -260,6 +260,7 @@ public static class KernelAssembly
                     StaticImports = staticImports,
                     StateMode = Host.KernelHost.StateModeOf(kernel),
                     UnusedLowMemory = Host.KernelHost.UnusedLowMemoryOf(kernel),
+                    Multiply128Function = Host.KernelHost.Multiply128FunctionOf(kernel),
                     OpenImportProviders = cpuInAssembly,
                     // (the assembly is all a start takes of the kernel; the SMP kernel's patch is of no use to it)
                     KeepModule = true,

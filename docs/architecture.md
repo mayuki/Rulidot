@@ -119,6 +119,19 @@ WACS and the other existing compilers were not evaluated. They remain candidates
   the 64 KiB below its load address, `KernelHost.UnusedLowMemoryOf`) that is added to an address becomes the
   access's offset: `(p & mask) + 8` for `(p + 8) & mask`. Nothing is emitted for such a constant or its add; the
   access that takes the value is found by reading ahead through straight code.
+- A call of the kernel's `__multi3` is a multiplication in the caller (`WasmCompilerOptions.Multiply128Function`;
+  for a kernel `KernelHost.Multiply128FunctionOf`, which finds compiler-rt's function by its name and signature).
+  WebAssembly has no instruction for the high half of a product, so the kernel's compiler calls that function
+  for every product into an `__int128`: it makes the product of 32-bit pieces and stores it through a pointer.
+  The scheduler multiplies so for every task it picks, queues and takes off its queue (`pick_next_entity`,
+  `entity_eligible`: an entity's key by its weight), a dozen calls for a switch between two tasks, and in a
+  profile of a round trip between two processes the function was an eighth of the samples in the kernel's code.
+  The call is compiled as `WasmOps.Multiply128` (the processor's multiplication with its high half, UMULH on
+  arm64, and two more multiplications) and a store of 16 bytes, checked as one; the function itself is compiled
+  as it is, for a tail call or an indirect one. Measured beside a reference loop
+  ([process-start-performance.md](process-start-performance.md), The memory64 kernel's system calls; one x64
+  host, the kernel compiled at the start, five boots of each): a byte to another process and back took 4.5 µs
+  for 5.1, `fork` with exit and `wait` 32.1 µs for 33.7, and the calls of one process what they took.
 - The function table (`FunctionTable`) is an array of 16-byte entries on the pinned object heap, aligned to their
   size: a function's entry point and, beside it, its canonical type ID (structurally equal function types share an ID; an empty entry has
   −1). `call_indirect` checks the index against the table's length, which is a constant in the code (the table does
