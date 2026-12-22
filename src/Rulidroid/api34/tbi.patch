@@ -17,12 +17,13 @@
 +        byte* second = DataAddress(boundary) >> 48 == 0 ? _pages.ResolveData(DataAddress(boundary) >> 12, write) : null;
          _pages.Accessing = false;
          if (first == null || second == null) return 0;
-@@ -2595,17 +2595,23 @@
+@@ -2595,17 +2595,24 @@
      // ---- what the guest's page tables say, and when they change ----
 
-+    // AArch64 TBI for user data pointers on the software CPU. Bits 55..48
-+    // remain subject to the normal 48-bit address check. Do not change PCs.
-+    private ulong DataAddress(ulong address) => _vm is null ? address & 0x00FF_FFFF_FFFF_FFFFUL : address;
++    // AArch64 TBI for user data pointers. Bits 55..48 remain subject to the
++    // normal 48-bit address check. Do not change PCs.
++    internal const ulong DataAddressBits = 0x00FF_FFFF_FFFF_FFFFUL;
++    private static ulong DataAddress(ulong address) => address & DataAddressBits;
 +
      private bool FillTlb(ulong address, bool write)
      {
@@ -45,7 +46,15 @@
 +        else if (_pages.ResolveData(lookup, write: true) == page && !IsCodeSource(page)) SetEntry(true, vpage, page, 0, life);
          _tlbFills++;
          return true;
-@@ -2966,5 +2972,6 @@
+@@ -2628,5 +2635,6 @@
+         if (write) Chain(i, Bit(page));
+         Emulated?.Touch(page);
+-        if (_vm is not null) VmMap(vpage, page, write);
++        // (the interpreter's entries keep the tag; the machine has the page once, where untagged accesses find it)
++        if (_vm is not null) VmMap(DataAddress(vpage << 12) >> 12, page, write);
+     }
+
+@@ -2968,5 +2976,6 @@
                  {
                      TlbAge a = ages[i];
 -                    if (a.Age < a.Life && list.Count < SpaceEntries) list.Add(entry[0] >> 12 << 16 | (ulong)a.Life << 8 | a.Age);
@@ -53,7 +62,7 @@
 +                    if (entry[0] >> 48 == 0 && a.Age < a.Life && list.Count < SpaceEntries) list.Add(entry[0] >> 12 << 16 | (ulong)a.Life << 8 | a.Age);
                  }
                  entry[0] = ulong.MaxValue;
-@@ -3052,6 +3059,6 @@
+@@ -3064,6 +3073,6 @@
              long i = (long)(vpage & (ulong)(Opt.TlbEntries - 1));
              // (they stay in the lists of filled entries, where one more index does no harm)
 -            if (*(ulong*)(_state + STlbR + i * 16) == vpage << 12) *(ulong*)(_state + STlbR + i * 16) = ulong.MaxValue;
@@ -64,7 +73,7 @@
              int index = (int)(vpage & (SlotCount - 1));
 --- a/CpuEngine.Il.cs
 +++ b/CpuEngine.Il.cs
-@@ -571,5 +571,5 @@
+@@ -720,5 +720,5 @@
                          if (onePage && _noPage)
                          {
 -                            FaultAddress = address;
@@ -101,3 +110,104 @@
 +                ulong address = kind == ClassDataAbort ? DataAddress(apple.Address) : apple.Address;
                  // (cache maintenance is said to write, and asks for a page that may be read)
                  PageRights need = kind == ClassInstructionAbort ? PageRights.Execute
+--- a/Translator.cs
++++ b/Translator.cs
+@@ -1192,4 +1192,10 @@
+                 }
+             }
++            if (rn != 31)
++            {
++                if (b != RAX || acc != 0) a.Lea(true, RAX, b, acc);
++                Untag(rn);
++                b = RAX; acc = 0;
++            }
+             if (load)
+             {
+@@ -1211,5 +1217,5 @@
+                 a.Store(size, SrcZ(rt2, RDX), R15, b, acc + bytes);
+             }
+-            if (mode is 1 or 3) { a.Lea(true, b, b, disp); Commit(rn, b); }
++            if (mode is 1 or 3) { int bb = Src(rn, RAX); a.Lea(true, bb, bb, disp); Commit(rn, bb); }
+             return;
+         }
+@@ -1261,7 +1267,13 @@
+                 return;
+             }
++            if (rn != 31)
++            {
++                if (b != RAX || acc != 0) a.Lea(true, RAX, b, acc);
++                Untag(rn);
++                b = RAX; acc = 0;
++            }
+             if (store) a.Store(size, SrcZ(rt, RCX), R15, b, acc);
+             else { int d = DstZ(rt, RCX); a.Load(size, signed, to64, d, R15, b, acc); CommitZ(rt, d); }
+-            if (mode != 0) { a.Lea(true, b, b, disp); Commit(rn, b); }
++            if (mode != 0) { int bb = Src(rn, RAX); a.Lea(true, bb, bb, disp); Commit(rn, bb); }
+         }
+     }
+--- a/Translator.Memory.cs
++++ b/Translator.Memory.cs
+@@ -11,5 +11,6 @@
+     private Fc ClassifyMemory(uint w)
+     {
+-        Fc mem = _soft ? Fc.Clob : Fc.None;
++        // (a look into the TLB, or the AND that drops the tag; neither for SP without the TLB, nor for a literal)
++        Fc mem = _soft || ((w >> 5) & 31) != 31 ? Fc.Clob : Fc.None;
+         bool vec = ((w >> 26) & 1) != 0, load = ((w >> 22) & 1) != 0;
+         uint cls = (w >> 28) & 3, size = w >> 30;
+@@ -31,5 +32,5 @@
+         {
+             if (((w >> 24) & 1) != 0) return Fc.Unknown;
+-            return vec && size == 3 ? Fc.Unknown : mem;
++            return vec && size == 3 ? Fc.Unknown : _soft ? mem : Fc.None;
+         }
+         if (cls == 2)
+@@ -71,8 +72,19 @@
+     }
+
++    /// <summary>
++    /// RAX = a guest address through the base register rn, without the TLB: its top byte goes, as AArch64 ignores it
++    /// (TBI). Any of bits 55..48 still makes the access a fault: with the base of a virtual machine the address is
++    /// not canonical. The flags go. Linux wants no tag in SP, so an address through it stays as it is, and the flags
++    /// too: should it have a tag all the same, the machine faults and the interpreter makes the access.
++    /// </summary>
++    private void Untag(int rn)
++    {
++        if (rn != 31) a.AluRM(AND, true, RAX, R13, _e.Constant(CpuEngine.DataAddressBits, 0));
++    }
++
+     /// <summary>RAX = a guest address; gives the host operand (base and index) of the bytes there. See <see cref="Probe"/> for a miss.</summary>
+-    private (int Bas, int Idx) Access(int bytes, bool write, ulong pc)
++    private (int Bas, int Idx) Access(int bytes, bool write, ulong pc, int rn = -1)
+     {
+-        if (!_soft) return (R15, RAX);
++        if (!_soft) { Untag(rn); return (R15, RAX); }
+         Probe(bytes, write, pc);
+         return (RAX, -1);
+@@ -83,5 +95,5 @@
+     {
+         if (_soft) Probe(bytes, write, pc);
+-        else a.LeaIdx(true, RAX, R15, RAX, 0, 0);
++        else { Untag(-1); a.LeaIdx(true, RAX, R15, RAX, 0, 0); }
+     }
+
+@@ -539,5 +551,5 @@
+             int scale = 2 + (int)(w >> 30);
+             a.MovRI(RAX, pc + (ulong)(Sext((w >> 5) & 0x7FFFF, 19) << 2));
+-            var (bas, idx) = Access(1 << scale, false, pc);
++            var (bas, idx) = _soft ? Access(1 << scale, false, pc) : (R15, RAX); // (made from the pc: no tag)
+             VLoad(scale, rt, bas, idx, 0);
+             return;
+@@ -550,4 +562,5 @@
+             if (!_soft)
+             {
++                Untag(rn);
+                 One(rt, R15, RAX, 0); One(rt2, R15, RAX, bytes);
+                 WriteBack(rn, mode is 1 or 3 ? disp : null);
+@@ -583,5 +596,5 @@
+             int scale = ((w >> 23) & 1) != 0 ? 4 : (int)(w >> 30);
+             int? writeBack = SingleAddress(w, scale);
+-            var (bas, idx) = Access(1 << scale, !load, pc);
++            var (bas, idx) = Access(1 << scale, !load, pc, rn);
+             if (load) VLoad(scale, rt, bas, idx, 0); else VStore(scale, rt, bas, idx, 0);
+             WriteBack(rn, writeBack);

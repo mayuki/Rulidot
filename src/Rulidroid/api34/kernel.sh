@@ -48,7 +48,8 @@ if (( ! legacy )); then
     dotnet build kernel/modules -c Release -m:1 -o "$bin"
 fi
 dotnet tool restore
-runtime=$(dotnet --list-runtimes | awk '$1 == "Microsoft.NETCore.App" && $2 ~ /^10\./ { v = $2; d = $3 } END { gsub(/[][]/, "", d); print d "/" v }')
+# (the folder is in brackets, and may have spaces: C:\Program Files)
+runtime=$(dotnet --list-runtimes | awk '$1 == "Microsoft.NETCore.App" && $2 ~ /^10\./ { v = $2; d = $0 } END { sub(/^[^[]*\[/, "", d); sub(/\][[:space:]]*$/, "", d); print d "/" v }')
 [[ -e "$runtime/System.Private.CoreLib.dll" ]] || { echo "Need .NET 10 runtime" >&2; exit 1; }
 # Follow eng/update-kernel.sh for the single experimental assembly.
 saved="$cpu/saved"
@@ -57,6 +58,6 @@ name=unkernel.cil.dll
 # The CLI normally rolls forward to the latest installed major. Save with
 # the same .NET 10 CoreLib that ILRepack resolves, even on a newer SDK.
 dotnet --fx-version "${runtime##*/}" "$bin/Rulidot.Cli.dll" --kernel "$out/unkernel.wasm" --save-assembly "$saved/$name" --cpu-in-assembly
-dotnet tool run ilrepack "/out:$saved/$name.one" "/lib:$runtime" "/lib:$bin" \
+dotnet tool run ilrepack "-out:$saved/$name.one" "-lib:$runtime" "-lib:$bin" \
     "$saved/$name" "$bin"/Rulidot.Kernel.*.dll
 mv "$saved/$name.one" "$out/$name"
