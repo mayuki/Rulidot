@@ -6,8 +6,11 @@
 #   abr.py FILE.json                   the table of a run that $DUMP kept
 # The builds are named as for ab.py: directories that hold Rulidot.Cli.dll, $BASE and $NEW or those that $BUILDS
 # lists, each run from its own checkout (the CLI finds its kernel there); $NAME_ENV is environment for the build
-# NAME alone (RULIDOT_KERNEL=FILE runs another kernel on the same build). $BENCH is the directory mounted at /b
-# (default: out/ beside this, which build.sh fills). MODES: sysr.sh's ("stat:120000 open:60000"; default: all).
+# NAME alone (RULIDOT_KERNEL=FILE runs another kernel on the same build). A directory without the .dll is one of a
+# Native AOT executable (Rulidot.Cli as dotnet publish -r RID -p:RulidotAot=true leaves it, or rulidot), which has
+# its kernel linked in: it is run in its own directory where no checkout is above it, so that it finds no other
+# build's kernel file. $BENCH is the directory mounted at /b (default: out/ beside this, which build.sh fills).
+# MODES: sysr.sh's ("stat:120000 open:60000"; default: all).
 #
 # The builds are booted in turns, BOOTS times each, in the base shell without the network and without free page
 # reporting (what the guest frees is given back to the host every two seconds, and found again page by page: a
@@ -63,17 +66,23 @@ def checkout(directory):
         if os.path.exists(os.path.join(d, 'kernel', 'unkernel.wasm')): return d
         d = os.path.dirname(d)
     return None
+def program(directory):
+    # (the CLI as an assembly that dotnet runs, or a Native AOT executable)
+    if os.path.exists(os.path.join(directory, 'Rulidot.Cli.dll')): return ['dotnet', os.path.join(directory, 'Rulidot.Cli.dll')]
+    for name in ('Rulidot.Cli', 'rulidot', 'Rulidot.Cli.exe', 'rulidot.exe'):
+        if os.path.isfile(os.path.join(directory, name)): return [os.path.abspath(os.path.join(directory, name))]
+    sys.exit(f'abr.py: neither Rulidot.Cli.dll nor an executable of the CLI in {directory}')
+programs = {name: program(dll) for name, dll in builds}
 checkouts = {name: checkout(dll) for name, dll in builds}
-lost = [f'{name} ({dll})' for name, dll in builds if checkouts[name] is None and 'RULIDOT_KERNEL' not in envs[name]]
+lost = [f'{name} ({dll})' for name, dll in builds if programs[name][0] == 'dotnet' and checkouts[name] is None and 'RULIDOT_KERNEL' not in envs[name]]
 if lost and '--kernel' not in extra: sys.exit(f'abr.py: no checkout with kernel/unkernel.wasm above {", ".join(lost)}: name the kernel (-- --kernel FILE, or RULIDOT_KERNEL in $NAME_ENV)')
 command = f'cp /b/sysr.a64 /tmp/sysr; sh /b/sysr.sh /tmp/sysr {rounds} "{modes}"'
 raw = {name: {} for name, _ in builds}
 for b in range(boots):
     # (the order of the builds turns with the boots)
     for name, dll in builds[b % len(builds):] + builds[:b % len(builds)]:
-        args = ['dotnet', dll + '/Rulidot.Cli.dll', '--no-net', '--no-free-page-reporting', '--mount', bench + ':/b:ro'] + extra + ['--exec', command]
-        if '--distro' not in extra: args[2:2] = ['--distro', 'none']
-        ran = subprocess.run(args, capture_output=True, text=True, env=envs[name], cwd=checkouts[name], timeout=3600)
+        args = programs[name] + (['--distro', 'none'] if '--distro' not in extra else []) + ['--no-net', '--no-free-page-reporting', '--mount', bench + ':/b:ro'] + extra + ['--exec', command]
+        ran = subprocess.run(args, capture_output=True, text=True, env=envs[name], cwd=checkouts[name] or os.path.abspath(dll), timeout=3600)
         if ran.returncode != 0: print(f'{name}: the CLI ended with {ran.returncode} in boot {b + 1}: {ran.stderr[-300:]}', file=sys.stderr)
         for line in ran.stdout.replace('\r', '').split('\n'):
             m = re.match(r'^(\w+)((?: [\d.]+/[\d.]+){3,})\s*$', line.strip())

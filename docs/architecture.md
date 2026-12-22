@@ -199,16 +199,21 @@ repository keeps one: every machine runs the masked code.
 
 Measured again by rounds beside a reference loop, which the host's changes of speed do not blur
 ([process-start-performance.md](process-start-performance.md), The memory64 kernel's system calls), the memory64
-kernel cost more than that where a system call is the kernel's own code: `stat` took 13% longer than on the lowered
-kernel of the commit before, `mmap` with `munmap` 12%, a signal 10%, `open` 8%, `fork` 5% (and `getppid`, which is
-the way into the kernel and out, nothing). Two things were in it beside the mask of a pointer, and both are gone:
+kernel cost more than that where a system call is the kernel's own code: `stat` and `mmap` with `munmap` took 15%
+longer than on the lowered kernel of the commit before, a signal 11%, `open` 9%, `fork` 5% (and `getppid`, which
+is the way into the kernel and out, nothing). Two things were in it beside the mask of a pointer, and both are gone:
 
 - **`memory.fill` and `memory.copy` were calls.** A kernel clears and assigns structures by them: 1,549 of the
   2,714 in the kernel of one CPU have a constant count, half of them of 128 bytes or less. The JIT inlined the
   32-bit memory's helpers by its own estimate, and a constant count then made the runtime's fill a few vector
   stores in place (three for the 188 bytes that `vfs_getattr_nosec` clears); the memory64's helpers, whose checks
   are a little more IL, it left as calls of the general loop. They are marked for inlining now
-  (`WasmOps.MemoryFill64`, `MemoryCopy64` and the 32-bit ones), with the check's failure out of line.
+  (`WasmOps.MemoryFill64`, `MemoryCopy64` and the 32-bit ones), and throw their trap in place, as generated code
+  throws its own: a throw ends its block for the compiler, where a call of a method that only throws is a call
+  that returns as far as the compiler can tell (unless it may look into the method), with what the function
+  holds in registers kept across it. A first form that called such a method made a signal 23% slower in the
+  Native AOT executable ([process-start-performance.md](process-start-performance.md), The Native AOT
+  executable).
 - **Constants were masked.** The kernel is compiled with wrapping pointer arithmetic (`-fno-strict-overflow`), so
   its compiler cannot make a field's offset the offset of the load: a field is `i64.load (i64.add p (i64.const 8))`,
   and a variable `i64.load (i64.const address)`. Lowered, the first was one instruction for the address
@@ -236,8 +241,9 @@ before (`0 + c` crosses nothing). What changes is a kernel bug of one shape, an 
 past the error's number (`ERR_PTR(-2)->field` at 16): it read address 14 and now ends the process, as the fields
 at lower offsets do on a memory smaller than its span.
 
-With both, the system calls above take 4% (`stat`, `open`, `mmap`, `fork`) to 7% (a signal) longer than on the
-lowered kernel, and `sched_yield`, a pipe's round and the thin ones what they took. What is left is the mask of a
+With both, the system calls above take 4% (`open`, `fork`) to 7% (`stat`, `mmap`, a signal) longer than on the
+lowered kernel, and `sched_yield`, a pipe's round and the thin ones what they took; the Native AOT executables,
+whose compiler inlined the fills and copies already, the same (2 to 7%, from 3 to 14%). What is left is the mask of a
 pointer itself: an instruction in the path of every pointer that is followed. The memory64 kernel with its
 addresses wrapped to 32 bits and both changes was as fast as the lowered kernel (within 1% for `stat`, `open`,
 `sched_yield` and `mmap`), so that is all of it. Two ways to have that for the machines of up to 4 GiB were
