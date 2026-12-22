@@ -21,4 +21,10 @@ for tool in kwvsock kwshm kwtty kw9p kwwasi kwcmd kwhotplug; do
 done
 "${cc_guest[@]}" -c -DVTEST_BRIDGE_STREAM_ONLY -Dmain=vtest_bridge_main \
   -o "$stage/vtest-bridge.o" "$stage/gl/bridge/vtest-bridge.c"
+# The guest-init benchmark also builds the previous tool set for comparison.
+if [[ ${4:-} != --baseline ]]; then
+  git -C "$stage" apply --no-index "$here/../kernel/guest/init/kwbox.patch"
+  "${cc_guest[@]}" -c -Wall -Wextra -o "$stage/kwinit.o" "$here/../kernel/guest/init/kwinit.c"
+  objects+=("$stage/kwinit.o")
+fi
 "${cc_guest[@]}" -o "$output" "$guest/src/kwbox.c" "${objects[@]}" "$stage/vtest-bridge.o"

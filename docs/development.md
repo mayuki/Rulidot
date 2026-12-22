@@ -91,7 +91,9 @@ dotnet run --file eng/aot-pgo.cs -c Release
 ```
 
 To rebuild `kernel/unkernel.wasm` on Linux, run `eng/build-kernel.sh`. It applies `kernel/patches/` to the
-kernel sources and `kernel/guest/kwtty.patch` to the guest tools. Only the guest rebuild needs Zig 0.16.0
+kernel sources and the changes under `kernel/guest/` to the guest tools and boot scripts.
+[Guest initialization benchmarks](../eng/guest-init/README.md) compare the scripts using one Native AOT build.
+Only the guest rebuild needs Zig 0.16.0
 as a C cross-compiler. See [kernel/SOURCE.md](../kernel/SOURCE.md) for the build prerequisites.
 
 ### Built-in C# kernel modules

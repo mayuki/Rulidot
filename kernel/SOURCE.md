@@ -6,7 +6,7 @@
 | `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input, Ethernet and vsock modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
 | `unkernel.smp.cil.dll` | The SMP kernel that `unkernel.wasm` carries as a patch (its custom section `unkernel.kernel.smp.kwpatch`, applied by `KernelPatch`), compiled to CIL the same way | GPL-2.0-only |
 | `cpu/` | The AArch64 CPU engine built into both saved kernels and available as `Rulidot.Kernel.Cpu.dll` for startup compilation. | GPL-2.0-or-later |
-| `guest/` | Patch to the pinned release's `guest/src/kwtty.c` in the initramfs | GPL-2.0-or-later |
+| `guest/` | Guest patches and kwbox init helpers for the pinned release's initramfs | GPL-2.0-or-later |
 | `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
 | `modules/`, `samples/` | Standard evdev, Ethernet and vsock drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
 | `COPYING` | The text of the GNU General Public License, version 2 | |
@@ -55,9 +55,9 @@ The Linux link used the generated CPU archives for UP and SMP.
 The module linker added CPU, input, Ethernet and vsock control exports to each memory64 kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
 from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and
-rebuilt the guest's `kwbox` as described below. The guest update kept the Native AOT
-profile collected with the managed vsock driver. All method bodies in the saved UP
-and SMP assemblies had identical IL before and after the initramfs change.
+rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The guest
+update reused the UP and SMP Linux binaries from this build. The saved kernel assemblies
+and Native AOT profile were regenerated with the updated runtime and guest.
 
 ## What is changed of upstream (`patches/`)
 
@@ -200,6 +200,12 @@ in `kw/layer/etc/X11/xorg.conf.d/20-kw-input.conf` and replaces `kw/layer/usr/bi
 with [a patch to kwtty](guest/kwtty.patch). On a two-CPU machine with a 5 ms idle threshold
 (`kw.smp=5000000`), `kwtty serve` checks CPU readiness every 15 ms. Other deferred starts retain
 the 25 ms interval.
+
+[The init applet](guest/init/kwinit.c) is linked into kwbox and registered by
+[kwbox.patch](guest/init/kwbox.patch). [The bundling step](../eng/guest-init/prepare.py)
+applies [group.patch](guest/init/group.patch) and [fast.patch](guest/init/fast.patch)
+to the scripts in the release archive. The early mounts and common device setup run once
+per stage. One read per disk covers both ext4 and EROFS labels, in the original device order.
 The evdev paths, command line and data disk template are unchanged.
 
 The corresponding source of `unkernel.cil.dll` and `unkernel.smp.cil.dll` is the source of `unkernel.wasm` above
@@ -251,7 +257,7 @@ build of the same sources at another commit of this repository differs from the 
    again (`git format-patch`).
 2. For a newer upstream release (the base initramfs and the distro images that go with it): set `release` in the
    manifest (npm version, commit, hashes) and `DistroImages.DefaultReleaseUrl`, and update the versions above and in
-   [../THIRD-PARTY.md](../THIRD-PARTY.md). Check `guest/kwtty.patch` and the tool list and build
+   [../THIRD-PARTY.md](../THIRD-PARTY.md). Check `guest/kwtty.patch`, `guest/init/` and the tool list and build
    flags in `eng/build-kwbox.sh` against the new release's `guest/base/build.sh`.
 3. Run `eng/build-kernel.sh`, then `eng/update-kernel.sh` (or `eng/update-kernel.ps1`), which saves
    `unkernel.cil.dll` and `unkernel.smp.cil.dll` again, and makes the profile of the Native AOT executables of

@@ -3,7 +3,7 @@
 # upstream/manifest.json (kernel.commit) with kernel/patches/*.patch applied, built by upstream's own
 # kernel/build.sh (the UP kernel and the SMP kernel: wasm64 modules, of a memory64 and a table64, which this
 # script optimizes as upstream's lowering to a 32-bit memory does, without the lowering), and bundled by
-# upstream's bundler with the base initramfs (kwbox rebuilt and X.Org labels updated), command line and data disk
+# upstream's bundler with the base initramfs (kwbox rebuilt, init and rc patched, X.Org labels updated), command line and data disk
 # template of the pinned release (release.bundle, fetched by eng/fetch-unkernel.sh) and the patch that turns the UP kernel into
 # the SMP one, which several CPUs run. It then records the file's SHA-256 and the kernel's banner in
 # upstream/manifest.json. Run eng/update-kernel.sh after it (kernel/unkernel.cil.dll and unkernel.smp.cil.dll) and
@@ -153,65 +153,7 @@ if [[ ! -f "$bundle" ]] || [[ "$(sha256sum "$bundle" | cut -d' ' -f1)" != "$want
 fi
 
 # The release bundle's base initramfs, command line and data disk template, out of its custom sections
-python3 -I - "$bundle" "$parts" <<'EOF'
-import sys
-from pathlib import Path
-
-def leb(data, at):
-    value = shift = 0
-    while True:
-        byte = data[at]; at += 1
-        value |= (byte & 0x7F) << shift; shift += 7
-        if byte < 0x80: return value, at
-
-def custom_sections(data):
-    """(name, contents) for each custom section of a module."""
-    if data[:8] != b"\0asm\1\0\0\0": sys.exit("not a WebAssembly module")
-    at = 8
-    while at < len(data):
-        kind = data[at]
-        size, at = leb(data, at + 1)
-        if kind == 0:
-            length, name_at = leb(data, at)
-            yield data[name_at:name_at + length].decode(), data[name_at + length:at + size]
-        at += size
-
-def replace_file(archive, path, update):
-    """Replace a regular file in the pinned newc archive, preserving its metadata and 4-byte alignment."""
-    pos = 0
-    while archive[pos:pos + 6] == b"070701":
-        header = archive[pos:pos + 110]
-        size = int(header[54:62], 16)
-        namesize = int(header[94:102], 16)
-        name = archive[pos + 110:pos + 110 + namesize]
-        start = (pos + 110 + namesize + 3) & ~3
-        end = (start + size + 3) & ~3
-        if name == path + b"\0":
-            if int(header[14:22], 16) & 0o170000 != 0o100000 or end > len(archive):
-                sys.exit(f"invalid initramfs file {path!r}")
-            data = update(archive[start:start + size])
-            length = f"{len(data):08x}".encode()
-            return archive[:pos + 54] + length + archive[pos + 62:start] + data + bytes(-len(data) % 4) + archive[end:]
-        pos = end
-    sys.exit(f"missing initramfs file {path!r}")
-
-def input_labels(config):
-    for device in (b"keyboard", b"mouse", b"tablet"):
-        old = b'Identifier "kwinput ' + device + b'"'
-        if config.count(old) != 1: sys.exit(f"unexpected X.Org input configuration for {device!r}")
-        config = config.replace(old, b'Identifier "Rulidot ' + device + b'"')
-    return config
-
-bundle, out = map(Path, sys.argv[1:3])
-found = dict(custom_sections(bundle.read_bytes()))
-for name in ("initrd", "cmdline", "datadisk"):
-    if "unkernel." + name not in found: sys.exit(f"{bundle}: no unkernel.{name} section")
-    data = found["unkernel." + name]
-    if name == "initrd":
-        data = replace_file(data, b"kw/layer/usr/bin/kwbox", lambda _: (out / "kwbox").read_bytes())
-        data = replace_file(data, b"kw/layer/etc/X11/xorg.conf.d/20-kw-input.conf", input_labels)
-    (out / name).write_bytes(data)
-EOF
+python3 -I "$root/eng/guest-init/prepare.py" "$bundle" "$parts/kwbox" "$parts"
 
 # Upstream's bundler adds the patch that turns the UP kernel into the SMP kernel (unkernel.kernel.smp.kwpatch, which
 # Rulidot applies for several CPUs). It refuses kernels that are not the two builds of one tree. The release

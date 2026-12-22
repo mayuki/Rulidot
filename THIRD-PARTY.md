@@ -110,7 +110,8 @@ its kernel:
   upstream's kernel; it is not in this file.)
 - the base initramfs: **BusyBox** 1.37.0 (Alpine Linux's `busybox-static`), GPL-2.0, and unkernel's own guest tools,
   GPL-2.0-or-later. Rulidot rebuilds `kwbox` with [a patch](kernel/guest/kwtty.patch) to the CPU wait in
-  `guest/src/kwtty.c` (© 2026 Pooya Parsa, GPL-2.0-or-later).
+  `guest/src/kwtty.c`. The [init helpers and patches](kernel/guest/init/) adapt unkernel's `guest/src/kwbox.c`,
+  `guest/base/initramfs/init` and `guest/base/rootfs/usr/lib/kw/rc` (© 2026 Pooya Parsa, GPL-2.0-or-later).
 - the kernel command line and the data disk template
 
 `kernel/unkernel.cil.dll` is that kernel compiled to CIL (a .NET assembly) by Rulidot's Wasm-to-CIL compiler

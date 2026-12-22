@@ -46,7 +46,7 @@ as upstream builds it, a wasm64 module of a memory64 and a table64, which can be
 
 | Custom section | Contents |
 |---|---|
-| `unkernel.initrd` | The release's base initramfs (BusyBox) with Rulidot's X.Org input identifiers and rebuilt `kwbox` |
+| `unkernel.initrd` | The release's base initramfs (BusyBox) with Rulidot's X.Org input identifiers, rebuilt `kwbox` and updated `/init` and `rc` |
 | `unkernel.cmdline` | The kernel command line, the release's |
 | `unkernel.datadisk` | The data disk template (a gzipped kwsparse image), the release's |
 | `unkernel.kernel.smp.kwpatch` | The patch to the SMP kernel of the same build (applied for more than one CPU: see Several CPUs) |
@@ -576,6 +576,12 @@ The driver receives each packet into a Linux skb, checks its length and hands it
 CID 3): connections, listeners, half-close and reset, and credit flow control. The host never sends more than the guest's
 `buf_alloc - (tx_cnt - fwd_cnt)` (Linux drops data beyond it), and it gives the guest credit only as the host's reader
 consumes data, so a slow reader slows the guest's writer. `VsockConnection` exposes `ReadAsync`/`WriteAsync` and a `Stream`.
+
+The base `/init` runs `kwbox init early` to mount devtmpfs, proc, sysfs and /run. When the guest has disks,
+`kwbox init volumes` reads both possible volume labels in one operation per device. The shell still selects
+the root, sets up the overlay and handles recovery. After the root is selected, `rc` uses the base layer's
+`kwbox init devices` for cgroup2, devpts, shared memory, descriptor links, /run/lock and the hostname.
+Device-specific permissions, hotplug and binfmt_misc remain in `rc`.
 
 The guest's init starts `kwbox tty serve` on vsock port 1022. The kwtty client speaks its framed protocol: OPEN with the
 program, its arguments, environment, working directory, user and PIPES; the guest answers OPENED (pid) and then streams
