@@ -371,6 +371,28 @@ internal sealed unsafe class VirglRenderer
         }
     }
 
+    // Replay runs inside Invoke before the guest resumes. Drain this batch here,
+    // without posting any completions to the restored virtqueues.
+    internal void CompleteReplayBatch()
+    {
+        bool done = false;
+        var callback = _fenceRetired;
+        _fenceRetired = _ => done = true;
+        try
+        {
+            if (CreateFence(1, 0) != 0) throw new InvalidOperationException("Cannot fence VirGL replay");
+            long start = Stopwatch.GetTimestamp();
+            while (true)
+            {
+                Poll();
+                if (done) return;
+                if (Stopwatch.GetElapsedTime(start).TotalSeconds > 5) throw new TimeoutException("VirGL replay fence");
+                WaitForGpu();
+            }
+        }
+        finally { _fenceRetired = callback; }
+    }
+
     // ---- The thread ----
 
     private void Run()
@@ -407,6 +429,16 @@ internal sealed unsafe class VirglRenderer
                 continue;
             }
             Poll();
+            if (FencesPending == 0 || !_queue.IsEmpty) continue;
+            // Polling virgl switches to context 0. A new sync there may flush an
+            // unrelated context. Give the already flushed guest fence a short
+            // chance to complete first and accept new work throughout.
+            long until = _lastPoll + Stopwatch.Frequency / 20000;
+            do
+            {
+                Thread.Yield();
+                Poll();
+            } while (FencesPending > 0 && _queue.IsEmpty && _lastPoll < until);
             if (FencesPending > 0 && _queue.IsEmpty) WaitForGpu();
         }
     }

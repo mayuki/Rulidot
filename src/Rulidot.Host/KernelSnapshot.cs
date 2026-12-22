@@ -74,7 +74,7 @@ public sealed class KernelSnapshot
     /// and the input), the input, the index of each 64 KiB chunk of the memory that is not zero (a u32 each,
     /// little-endian), zeros up to the next multiple of 64 KiB from the snapshot's start, then the chunks' bytes one
     /// after another. The chunks so start at a multiple of the system's page in a file that starts with the
-    /// snapshot, where a restore maps them (<see cref="SnapshotMemory"/>). Machines with a 2D GPU use version
+    /// snapshot, where a restore maps them (<see cref="SnapshotMemory"/>). Machines with a GPU use version
     /// 3, which inserts its device data after the input. Others retain version 2 for older readers. Version
     /// 1, upstream unkernel's, which <see cref="ReadFrom"/> reads as well, has each chunk's index before its bytes.
     /// </summary>
@@ -833,7 +833,7 @@ public sealed record DeviceSnapshots
     public InputSnapshot? Input { get; init; }
     /// <summary>kwshm, or null when the machine did not offer it.</summary>
     public ShmSnapshot? Shm { get; init; }
-    /// <summary>The 2D graphics card and its queues, or null without one.</summary>
+    /// <summary>The graphics card and its queues, or null without one.</summary>
     public GpuSnapshot? Gpu { get; init; }
     /// <summary>The virtio balloon of free page reporting, or null when the machine did not offer it.</summary>
     public BalloonSnapshot? Balloon { get; init; }
@@ -1096,7 +1096,7 @@ public sealed record DeviceSnapshots
     public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon, bool sound, bool soundIn, bool input)
         => Mismatch(vsock, network, mac, shm, balloon, sound, soundIn, input, gpu: false);
 
-    /// <summary>Check all devices, including virtual input and 2D graphics.</summary>
+    /// <summary>Check all devices, including virtual input and graphics.</summary>
     public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon = false,
         bool sound = false, bool soundIn = false, bool input = false, bool gpu = false)
     {
@@ -1121,7 +1121,7 @@ public sealed record SoundSnapshot(bool Probed, SoundState State);
 /// <summary>The virtio balloon of free page reporting in a snapshot: its transport, and the size its driver said it has.</summary>
 public sealed record BalloonSnapshot(VirtioDeviceSnapshot Transport, uint Actual);
 
-/// <summary>The transport and binary device state of the 2D graphics card.</summary>
+/// <summary>The transport and binary device state of the graphics card.</summary>
 public sealed record GpuSnapshot(VirtioDeviceSnapshot Transport, byte[] State)
 {
     internal const int MaxBytes = 512 * 1024 * 1024;

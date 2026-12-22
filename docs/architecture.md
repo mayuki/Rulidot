@@ -475,8 +475,14 @@ Upstream suspends and resumes a Wasm stack per Linux task with JSPI. Rulidot fol
   arm64). `RULIDOT_TASK_POOL=0` keeps every machine's threads to it and starts none ahead. A new task's thread is
   started, or taken from those that wait, outside the switcher's lock (Start-up, A restore's threads kept and started
   ahead).
-- What a thread waits on (`TaskBaton`) is a futex on Linux and a `SemaphoreSlim` elsewhere. A parked task is not
-  resumed soon, so the wait does not spin first, as a semaphore does (some hundred `sched_yield` calls each time).
+- A parked thread (`TaskBaton`) waits on a futex on Linux. On macOS, guests requesting a hypervisor in
+  `efficiency` mode use a Mach semaphore per task thread. When both threads have one, the outgoing task
+  registers its wait and wakes the incoming task in one [Mach call](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/sync_sema.c).
+  An interrupted wait resumes without sending a second signal. A new thread, an exiting task and a stack
+  drop still use separate waits or signals. All CPUs of a machine use the same policy.
+  Other configurations and failed Mach semaphore allocations use `SemaphoreSlim` on macOS.
+  Its initial spin can catch a fast reply, but consumes CPU when several other tasks run before that reply.
+  Windows also uses `SemaphoreSlim`.
 - On Linux the task that hands over first allows the sleeping thread only the processor it is on itself
   (`sched_setaffinity`), then wakes it (`KernelOptions.PlaceTasks`, on by default). Left to the scheduler, the
   woken thread goes to an idle processor: it starts running some 12 µs later instead of 1 µs, and without the
@@ -845,7 +851,9 @@ from the host, and SUBMIT_3D, a context's stream of GL commands. A 3D resource's
 place (an iovec of the guest's pages), so a transfer copies between the guest's memory and the GPU. There is no
 VIRTIO_GPU_F_CONTEXT_INIT (with it the driver attaches a PRIME import made before a file's first 3D use to no
 context) and there are no blob resources: the guest's driver is virgl, not Venus, and it maps nothing of the host's.
-Dumb buffers stay with the 2D model.
+Dumb buffers stay with the 2D model. minigbm's linear shared YV12 buffers with CPU-only read and write
+bindings also live entirely in guest pages. They support full-frame synchronization for software codecs
+and cannot be used as GL textures or scanout images.
 
 `VirglRenderer` loads the library and drives it from one thread, which owns the GL contexts and makes every call into
 it. Windows uses WGL core profile contexts on a hidden window. Apple silicon uses offscreen CGL 4.1 contexts
@@ -854,8 +862,9 @@ With a renderer the device only takes the commands inside the notify import; the
 renderer's thread, and their answers go back at the kernel's next interrupt. The answer of a fenced command is its
 fence's signal, as in QEMU: it waits until the host's GPU is done with everything before it. Fences are polled
 (`virgl_renderer_poll`; virglrenderer's own thread for them needs what Windows has not) after each batch of work,
-and while one is pending the thread waits on a GL sync object, a millisecond at a time, so the GPU finishing wakes
-it. A 3D resource on the scanout is read back from the GPU at each flush. `ReadResource` reads any flat 3D resource
+and the thread yields and polls for up to 50 µs when a fence is still pending and there is no new work.
+This lets short operations finish without an extra flush in the polling context. Longer waits use a GL sync
+object for up to a millisecond at a time. A 3D resource on the scanout is read back from the GPU at each flush. `ReadResource` reads any flat 3D resource
 back, after every command the guest sent before the call: the Wayland compositor's way to a GL app's buffer (see
 Wayland desktop).
 
@@ -1068,8 +1077,8 @@ A running machine is saved and resumed in another machine, in the same process o
 `js/core/snapshot.ts` and `kernel.ts`; the kernel side is upstream's and was in the kernel already). The kernel parks
 every task at a point where all of its state is in memory, so a snapshot is the guest's memory plus a few host values.
 
-- **Taking one.** `KernelHost.SnapshotAsync` (`LinuxMachine.SnapshotAsync`) checks what cannot be in one (a graphics
-  card, a kernel without the `kw_resume` export, a disk that is not an `ISnapshotBlockDevice` or cannot be in one
+- **Taking one.** `KernelHost.SnapshotAsync` (`LinuxMachine.SnapshotAsync`) checks what cannot be in one (unrecorded
+  3D graphics, a kernel without the `kw_resume` export, a disk that is not an `ISnapshotBlockDevice` or cannot be in one
   now) and raises IRQ 8, with IRQ 11 when the machine stops after it (`DropCaches`: the kernel drops its clean page
   cache, which then counts as free). kwparkd parks every task (`arch/wasm/kernel/park.c`: user tasks frozen, kernel
   threads at their park points, on SMP the other CPUs held) and calls `wasm_snapshot_point(result, blocker,
@@ -1108,7 +1117,15 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   the same devices configured. A 2D virtio-gpu saves both queues, pending interrupts, the display mode and
   events, resource IDs and scatter/gather lists, and the active scanout rectangle. Guest memory holds the
   backing pixels. The snapshot also saves each host scanout cache because the guest may have drawn changes
-  without transferring them yet. Virgl contexts cannot be saved.
+  without transferring them yet.
+- **VirGL replay.** With `VirglSnapshots` enabled, the renderer thread records state-changing commands and
+  changes in upload buffers, including the transfers embedded in Mesa's command streams. The GPU section
+  starts with `VGL1`, followed by the display state, renderer identity, a checksum and the recording.
+  The snapshot waits for queued work and refuses outstanding fences. On restore, replay builds new native
+  contexts and textures using private pinned backing so old readbacks cannot overwrite saved guest pages.
+  After the final fence the device reconnects the resources to guest memory and continues recording.
+  Replay bypasses the virtqueues. It generates no guest completions. Command history and active backing
+  are each limited to 512 MiB. See [library limits](library.md) before enabling recording.
 - **Placeholders.** A machine's disks are attached when it boots and none can be added afterwards, and a snapshot
   is bound to its disks as they were. A machine that is saved once to be resumed many times, each time with a disk
   of the resuming machine's own (the containers' templates: containers.md), boots with a
@@ -1132,7 +1149,7 @@ every task at a point where all of its state is in memory, so a snapshot is the 
 - **Format.** For machines without a graphics card, `KernelSnapshot.WriteTo` writes version 2 with `KWSNAP1\n`, a u32 header length, a JSON header (version,
   fingerprint, the memory's size, the chunk count, the tasks it had parked, the disks, the devices), the input, the
   index of each chunk that is kept (a u32 each), zeros up to the next multiple of 64 KiB, then the chunks' bytes one
-  after another. A machine with a 2D graphics card uses version 3. It adds a binary section immediately after
+  after another. A machine with a graphics card uses version 3. It adds a binary section immediately after
   the input, with its byte length in `devices.gpu.bytes`. Both formats align the start of the chunks to 64 KiB.
   `ReadFrom` also accepts upstream's version 1, which places each chunk's index before its bytes.
   Upstream's readers reject later versions. The fingerprint and host field identify the kernel build and host.

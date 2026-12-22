@@ -624,7 +624,7 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// <see cref="LinuxMachineOptions.Restore"/> resumes it in a new machine.
     /// </summary>
     /// <exception cref="InvalidOperationException">The machine is not running, or a snapshot is in progress.</exception>
-    /// <exception cref="NotSupportedException">The machine cannot be in a snapshot (3D graphics, managed devices, or a kernel without kw_resume).</exception>
+    /// <exception cref="NotSupportedException">The machine cannot be in a snapshot (unrecorded 3D graphics, managed devices, or a kernel without kw_resume).</exception>
     /// <exception cref="SnapshotException">The snapshot failed (a disk that cannot be in one, a task that did not park, I/O in flight); the machine runs on.</exception>
     public Task<KernelSnapshot> SnapshotAsync(SnapshotOptions? options = null, CancellationToken cancellationToken = default)
     {

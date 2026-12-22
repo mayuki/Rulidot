@@ -46,6 +46,15 @@ codec_manifest=android.hardware.media.c2-service-goldfish.xml
 allocator=/vendor/bin/hw/android.hardware.graphics.allocator-service.minigbm
 gralloc=minigbm
 
+virgl_display_properties() {
+    # Obtain the 60 Hz mode from virtio-gpu. Ranchu's guest composer
+    # allocates a separate BGRA scanout compatible with the DRM plane.
+    # The virtual display used by LiveDisplay stays RGBA.
+    echo ro.vendor.hwcomposer.mode=guest
+    echo ro.vendor.hwcomposer.display_finder_mode=drm
+    echo ro.vendor.hwcomposer.display_framebuffer_format=bgra
+}
+
 start_apex_hals() {
     start /apex/com.android.hardware.power/bin/hw/android.hardware.power-service.example
     start /apex/com.android.hardware.power/bin/hw/android.hardware.power.stats-service.example
@@ -54,6 +63,13 @@ start_apex_hals() {
 
 prepare_platform() {
     if [ "$trace" = --live ]; then
+        # Developer options queries WifiManager even on devices without a
+        # radio. Both SystemServer and WifiFrameworkInitializer require the
+        # base Wi-Fi feature. Give the SDK service its private config store.
+        wifi_service=1
+        mkdir -p /data/misc/apexdata/com.android.wifi
+        chown 1000:1000 /data/misc/apexdata/com.android.wifi
+        chmod 700 /data/misc/apexdata/com.android.wifi
         if [ "${android_audio_output:-}" = 1 ] && [ -c /dev/dsp ]; then
             audio_primary=rulidroid
         fi
@@ -78,6 +94,10 @@ prepare_platform() {
 
     mkdir /run/android/vintf
     cp /vendor/etc/vintf/manifest/*.xml /run/android/vintf/
+    if [ -n "${wifi_service:-}" ]; then
+        # No radio HAL. Do not block WifiHandlerThread waiting for IWifi.
+        rm -f /run/android/vintf/android.hardware.wifi-service.xml
+    fi
     for hal in power vibrator authsecret gatekeeper.nonsecure thermal; do
         name=com.android.hardware.$hal
         "$bb" unzip -p "/vendor/apex/$name.apex" apex_payload.img >/run/android/payload
@@ -124,7 +144,10 @@ start_native_zygote() {
 }
 
 prepare_platform_zygotes() {
-    if [ "$trace" = --live ]; then start_native_zygote; fi
+    if [ "$trace" = --live ]; then
+        start /data/zygote --traced </dev/null
+        start_native_zygote
+    fi
     cp "$bundle/kernel-config.so" "$bundle/config.gz" /run/android/
     chmod 444 /run/android/config.gz
     export LD_PRELOAD="/run/android/kernel-config.so${codec_buffers:+:$codec_buffers}"

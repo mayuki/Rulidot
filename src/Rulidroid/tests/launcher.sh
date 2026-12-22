@@ -104,4 +104,5 @@ check 'run --project src/Rulidroid -c Release --'
 check 'run --project src/Rulidroid -c Release -- --live --gpu --snapshot' --live --gpu --snapshot
 check 'run --project src/Rulidroid -c Release -- --boot' --api37 --boot
 check 'run --project src/Rulidroid -c Release -- --live-test --gles --virgl' --api37 --live-test --gles --virgl
+check 'run --project src/Rulidroid -c Release -- --live --virgl --snapshot' --api37 --live --virgl --snapshot
 RULIDOT_ANDROID_NO_BUILD=1 check '--no-build -- --counter' --counter

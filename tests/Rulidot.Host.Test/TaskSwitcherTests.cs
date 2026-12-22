@@ -89,7 +89,7 @@ public class TaskSwitcherTests
         Assert.Empty(faults.TaskFaults);
     }
 
-    // With the platform's wait (a futex on Linux) and with the semaphore of the other platforms
+    // Exercise the platform wait and the managed fallback.
     [Theory]
     [InlineData(false), InlineData(true)]
     public async Task OnlyOneTaskRunsAtATime(bool portableWaits)
@@ -133,6 +133,79 @@ public class TaskSwitcherTests
 
         switcher.Stop();
         Assert.Equal(0, switcher.ParkedCount);
+    }
+
+    [Theory]
+    [InlineData(GuestCpuHypervisor.Off, GuestCpuHypervisorMode.Efficiency, false)]
+    [InlineData(GuestCpuHypervisor.Auto, GuestCpuHypervisorMode.Latency, false)]
+    [InlineData(GuestCpuHypervisor.Required, GuestCpuHypervisorMode.Latency, false)]
+    [InlineData(GuestCpuHypervisor.Auto, GuestCpuHypervisorMode.Efficiency, true)]
+    [InlineData(GuestCpuHypervisor.Required, GuestCpuHypervisorMode.Efficiency, true)]
+    public void MacWaitPolicyHonorsExplicitOptions(GuestCpuHypervisor hypervisor, GuestCpuHypervisorMode mode, bool expected)
+    {
+        var options = new KernelOptions { Hypervisor = hypervisor, HypervisorMode = mode };
+        Assert.Equal(expected, KernelHost.UseMachWaits(options));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task PrepostedWakeStillSignalsTheNextTask(bool portableSelf, bool portableNext)
+    {
+        // Stop may have released the outgoing task before it even starts waiting. Its peer
+        // still needs one signal, including when only one native semaphore was available.
+        await RunOnThread(() =>
+        {
+            using var self = TaskBaton.Create(place: false, portable: portableSelf);
+            using var next = TaskBaton.Create(place: false, portable: portableNext);
+            self.Release(here: false);
+            self.HandOverTo(next);
+            next.Wait();
+        });
+    }
+
+    [Fact]
+    public async Task RepeatedRepliesCanSwitchPeersAndStop()
+    {
+        // One peer stays parked while the other exchanges replies. Stop wakes both.
+        var faults = new Faults();
+        using var ended = new CountdownEvent(2);
+        int value = 0;
+        var switcher = Create((s, prev, self) =>
+        {
+            try
+            {
+                while (true)
+                {
+                    value += (int)self;
+                    Assert.Equal(1, s.SwitchTo(self, 1, 0, 0));
+                }
+            }
+            finally { ended.Signal(); }
+        }, faults);
+
+        try
+        {
+            await RunOnThread(() =>
+            {
+                for (int round = 0; round < 64; round++)
+                {
+                    int peer = 2 + round % 2;
+                    for (int i = 0; i < 8; i++)
+                    {
+                        int before = value;
+                        Assert.Equal(peer, switcher.SwitchTo(1, peer, round < 2 && i == 0 ? 1 : 0, 0));
+                        Assert.Equal(before + peer, value);
+                    }
+                }
+            });
+        }
+        finally { switcher.Stop(); }
+
+        Assert.True(ended.Wait(Timeout, TestContext.Current.CancellationToken));
+        Assert.Empty(faults.Fatal);
+        Assert.Empty(faults.TaskFaults);
     }
 
     [Fact]

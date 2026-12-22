@@ -125,6 +125,15 @@ def analyze(path):
     home_draw = int(homepage.get("DrawStart") or 0) if homepage else 0
     result["homepage_minus_target_draw_ms"] = (
         round(home_draw / 1e6 - draw, 3) if home_draw > 0 and intended > 0 else None)
+
+    # Use the log timestamps for both endpoints. Android's reported launch
+    # duration can start at a different instant than wm_create_activity.
+    result["start_to_focus_ms"] = round(focus[0] - start, 3) if len(focus) == 1 else None
+    # Only the part of the second traversal after the launch event and
+    # before focus can contribute to the remaining wait.
+    result["second_traversal_in_focus_wait_ms"] = (
+        round(max(0, min(second[1], focus[0]) - max(second[0], end)), 3)
+        if second and len(focus) == 1 else None)
     return result
 
 

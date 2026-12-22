@@ -13,7 +13,10 @@ prepare_device_features() {
             mkdir -p /dev/bus/usb
             echo '<feature name="android.hardware.usb.host" />'
         fi
-        for feature in wifi wifi.direct wifi.aware wifi.rtt wifi.passpoint bluetooth bluetooth_le \
+        if [ -z "${wifi_service:-}" ]; then
+            echo '<unavailable-feature name="android.hardware.wifi" />'
+        fi
+        for feature in wifi.direct wifi.aware wifi.rtt wifi.passpoint bluetooth bluetooth_le \
                        ${unavailable_features:-} telephony telephony.gsm telephony.cdma ethernet lowpan fingerprint biometrics.face; do
             echo "<unavailable-feature name=\"android.hardware.$feature\" />"
         done

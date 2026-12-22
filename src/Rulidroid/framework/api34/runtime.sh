@@ -110,9 +110,12 @@ boot_properties() {
             else
                 echo ro.hw_timeout_multiplier=4
             fi
-            # The live guest has no physical power button.
-            if [ "$trace" = --live ]; then echo ro.lockscreen.disable.default=true; fi
-            echo persist.wm.debug.shell_transit=false
+            if [ "$trace" = --live ]; then
+                # No physical power button. Use Android's default transitions.
+                echo ro.lockscreen.disable.default=true
+            else
+                echo persist.wm.debug.shell_transit=false
+            fi
         fi
     else
         echo servicemanager.ready=true

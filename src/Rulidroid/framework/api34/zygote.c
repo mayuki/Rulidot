@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,12 +23,14 @@ static int inherited_socket(const char *name, int type)
     // Match init. Both root and system_server (GID 1000) are clients.
     int fd = socket(AF_UNIX, type, 0);
     int pass = 1;
-    // Only lmkd requests credentials. zygote_next calls listen() itself.
+    // Only lmkd requests credentials. zygote_next and traced call listen().
     int lmkd = !strcmp(name, "lmkd");
+    int traced = !strcmp(name, "traced_consumer") || !strcmp(name, "traced_producer");
     if (fd < 0 || (lmkd && setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &pass, sizeof(pass))) ||
         bind(fd, (void *)&addr, sizeof(addr)) ||
-        chown(addr.sun_path, lmkd ? 1000 : 0, 1000) || chmod(addr.sun_path, 0660) ||
-        (strcmp(name, "zygote_next") && listen(fd, 8))) {
+        chown(addr.sun_path, lmkd ? 1000 : 0, traced ? 0 : 1000) ||
+        chmod(addr.sun_path, traced ? 0666 : 0660) ||
+        (!traced && strcmp(name, "zygote_next") && listen(fd, 8))) {
         perror(name);
         exit(1);
     }
@@ -52,6 +55,16 @@ static int query(int fd, const char *command, const char *expected)
 int main(int argc, char **argv)
 {
 #ifdef RULIDROID_API37
+    // Traceur queries the SDK's Perfetto service when Developer options
+    // is disabled. Match the socket modes and nobody identity in perfetto.rc.
+    if (argc == 2 && !strcmp(argv[1], "--traced")) {
+        inherited_socket("traced_consumer", SOCK_STREAM);
+        inherited_socket("traced_producer", SOCK_STREAM);
+        if (setgroups(0, NULL) || setgid(9999) || setuid(9999)) return 1;
+        execl("/system/bin/traced", "traced", (char *)NULL);
+        perror("traced");
+        return 1;
+    }
     // Mirror the init service for Android 17 native isolated processes.
     if (argc == 2 && !strcmp(argv[1], "--native")) {
         // Let liblog take the lowest free descriptor on exec. Otherwise
@@ -100,6 +113,10 @@ int main(int argc, char **argv)
                      !freopen("/dev/null", "w", stdout) ||
                      !freopen("/dev/null", "w", stderr))) _exit(1);
         unsetenv("CLASSPATH");
+#ifdef RULIDROID_API37
+        // Apps such as Traceur use the Android shell and tools by name.
+        if (apps && setenv("PATH", "/system/bin:/system/xbin:/vendor/bin:/apex/com.android.art/bin", 1)) _exit(1);
+#endif
         execl("/system/bin/app_process64", "app_process64", "-Xzygote", "-Xnorelocate",
               "-Ximage:/system/framework/boot.art", "-Xnoimage-dex2oat",
               "/system/bin", "--zygote", system_server ? "--start-system-server" : "--enable-lazy-preload",

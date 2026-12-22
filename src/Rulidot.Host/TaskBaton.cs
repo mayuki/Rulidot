@@ -16,7 +16,9 @@ namespace Rulidot.Host;
 /// hand over to each other faster than that stay where they are then, and a hand-over between them is the futex's
 /// two system calls and no more: allowing and disallowing processors was two more, half of what a hand-over cost.
 /// A task that is about to wait for the host and not for another task allows itself its processors first
-/// (<see cref="Unplace"/>). Elsewhere it is a semaphore.
+/// (<see cref="Unplace"/>). On macOS in efficiency mode, a Mach semaphore lets a task sleep and wake the next
+/// task in one call.
+/// The portable fallback is a managed semaphore.
 ///
 /// A machine's only CPU has its tasks stay. Those of one CPU among several do not: there the threads of several
 /// CPUs run at once, each CPU's on a processor of its own where the system can find one, and a CPU that idles
@@ -32,7 +34,14 @@ internal abstract partial class TaskBaton : IDisposable
     /// <param name="portable">Use the semaphore of every platform, also where there is a better wait.</param>
     /// <param name="stay">A thread woken on the releaser's processor stays there until it has run for a while (<see cref="Settle"/>).</param>
     public static TaskBaton Create(bool place, bool portable = false, bool stay = false)
-        => FutexBaton.IsSupported && !portable ? new FutexBaton(place, stay) : new SemaphoreBaton();
+    {
+        if (!portable)
+        {
+            if (FutexBaton.IsSupported) return new FutexBaton(place, stay);
+            if (OperatingSystem.IsMacOS() && MachBaton.TryCreate() is { } mach) return mach;
+        }
+        return new SemaphoreBaton();
+    }
 
     /// <summary>Lets the owner's <see cref="Wait"/> return (once per wait).</summary>
     /// <param name="here">The owner continues the caller's work: it should run where the caller runs.</param>
@@ -40,6 +49,13 @@ internal abstract partial class TaskBaton : IDisposable
 
     /// <summary>Blocks the owner until <see cref="Release"/>.</summary>
     public abstract void Wait();
+
+    /// <summary>Wake the next task and wait for another task to wake the owner.</summary>
+    public virtual void HandOverTo(TaskBaton next)
+    {
+        next.Release(here: true);
+        Wait();
+    }
 
     /// <summary>
     /// Called by the owner, now and then while it runs: once it woke up long enough ago, it may run wherever the
@@ -72,6 +88,77 @@ internal abstract partial class TaskBaton : IDisposable
         public override void Wait() => _signal.Wait();
 
         public override void Dispose() => _signal.Dispose();
+    }
+
+    // Kernel tasks can be parked through many intervening switches. Spinning on each of their host
+    // threads competes with the one thread doing useful work. Register the wait and signal the next
+    // thread in a single trap so that the kernel can hand over directly.
+    private sealed partial class MachBaton(uint semaphore) : TaskBaton
+    {
+        private const int KernAborted = 14;
+        private uint _semaphore = semaphore;
+
+        public static MachBaton? TryCreate()
+            => semaphore_create(mach_task_self(), out uint port, 0, 0) == 0 ? new MachBaton(port) : null;
+
+        public override void Release(bool here) => Check(semaphore_signal(_semaphore));
+
+        public override void Wait()
+        {
+            int result;
+            do
+            {
+                result = semaphore_wait(_semaphore);
+            } while (result == KernAborted);
+            Check(result);
+        }
+
+        public override void HandOverTo(TaskBaton next)
+        {
+            if (next is not MachBaton other)
+            {
+                base.HandOverTo(next);
+                return;
+            }
+            int result = semaphore_wait_signal(_semaphore, other._semaphore);
+            // The signal was posted even if our wait was interrupted. Never post it twice.
+            if (result == KernAborted) Wait();
+            else Check(result);
+        }
+
+        private static void Check(int result)
+        {
+            if (result != 0) throw new InvalidOperationException($"Mach task semaphore failed: {result}");
+        }
+
+        // The kernel's initial thread does not run through TaskSwitcher's worker cleanup.
+        ~MachBaton() => Free();
+
+        public override void Dispose()
+        {
+            Free();
+            GC.SuppressFinalize(this);
+        }
+
+        private void Free()
+        {
+            if (_semaphore == 0) return;
+            semaphore_destroy(mach_task_self(), _semaphore);
+            _semaphore = 0;
+        }
+
+        [LibraryImport("libc")]
+        private static partial uint mach_task_self();
+        [LibraryImport("libc")]
+        private static partial int semaphore_create(uint task, out uint semaphore, int policy, int value);
+        [LibraryImport("libc")]
+        private static partial int semaphore_destroy(uint task, uint semaphore);
+        [LibraryImport("libc")]
+        private static partial int semaphore_wait(uint semaphore);
+        [LibraryImport("libc")]
+        private static partial int semaphore_signal(uint semaphore);
+        [LibraryImport("libc")]
+        private static partial int semaphore_wait_signal(uint wait, uint signal);
     }
 
     /// <summary>Linux: a futex word, and the owner's thread ID for sched_setaffinity.</summary>

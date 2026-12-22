@@ -101,7 +101,8 @@ internal sealed class SecondaryCpu
             var instance = WasmInstance.Instantiate(compiled, imports);
             _host.StartParts(_parts, instance, Number);
             Volatile.Write(ref _tasks, new TaskSwitcher(instance.GetFunction<Action<long, long>>("ret_from_fork"), _host.OnTrap, _host.Fatal,
-                _options.TaskStackSize, _options.PlaceTasks, threads: _threads, shareThreads: _shareThreads));
+                _options.TaskStackSize, _options.PlaceTasks, portableWaits: _host.PortableTaskWaits,
+                threads: _threads, shareThreads: _shareThreads));
             if (_host.Result is not null) return;
             string entry = resume ? "kw_secondary_resume" : "kw_secondary_entry";
             if (!instance.HasExport(entry))

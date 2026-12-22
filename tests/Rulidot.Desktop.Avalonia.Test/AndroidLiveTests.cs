@@ -373,8 +373,35 @@ public class AndroidLiveTests
                         Assert.Contains("/system/apex/com.android.devicelock.apex=com.android.devicelock", apex);
                         if (target.Api == "37")
                         {
+                            Assert.Equal("true", await Device("shell", "getprop", "ro.dalvik.vm.enable_uffd_gc"));
                             Assert.Contains("/system/apex/com.android.art.apex=com.android.art", apex);
                             Assert.Contains("/system/apex/com.android.crashrecovery.apex=com.android.crashrecovery", apex);
+                            Assert.Equal(systemServer, await Device("shell", "dumpsys", "--pid", "wifi"));
+                            Assert.Equal("1", await Device("shell", "getprop", "sys.trace.traced_started"));
+                            Assert.Contains("CGROUP_INET_INGRESS: 0", await Device("shell", "dumpsys", "connectivity"));
+                            if (!restoring)
+                            {
+                                // A successful am start can still be followed by a crash in onResume.
+                                const string enabled = "development_settings_enabled";
+                                await Device("shell", "settings", "put", "global", enabled, "1");
+                                var launch = await Device("shell", "am", "start", "-W", "-a",
+                                    "android.settings.APPLICATION_DEVELOPMENT_SETTINGS");
+                                Assert.Contains("Status: ok", launch);
+                                var activities = await Device("shell", "dumpsys", "activity", "activities");
+                                Assert.Contains(activities.Split('\n'), line => line.Contains("topResumedActivity=") &&
+                                    line.Contains("com.android.settings/.Settings$DevelopmentSettingsActivity"));
+                                // Tap the master switch on the SDK's 720x1280 display. This also
+                                // exercises the reset controllers and Traceur's settings observer.
+                                await Device("shell", "input", "tap", "630", "198");
+                                await Task.Delay(1000, timeout.Token);
+                                Assert.Equal("0", await Device("shell", "settings", "get", "global", enabled));
+                                Assert.Equal(systemServer, await Device("shell", "pidof", "system_server"));
+                                var crashes = await Device("logcat", "-b", "crash", "-d");
+                                Assert.DoesNotContain("Process: com.android.settings,", crashes);
+                                Assert.DoesNotContain("Process: com.android.traceur,", crashes);
+                                await Device("shell", "input", "keyevent", "BACK");
+                                await Device("shell", "settings", "delete", "global", enabled);
+                            }
                         }
                         else
                         {
@@ -656,14 +683,15 @@ public class AndroidLiveTests
                         return Pixel(50, 250) >> 16 < 30 &&
                             (orange ? red > 160 && blue < 50 : blue > 160 && red < 50);
                     }
-                    await Wait("triangle", () => Triangle(false) &&
-                        events.Any(s => s.StartsWith("Gles APK PID=")) &&
-                        events.Any(s => s.StartsWith("RulidroidGL draw+read ")), 480);
-                    string renderer = Assert.Single(events, s => s.StartsWith("RulidroidGL renderer "));
+                    // Resume with the previous tap visible, then require a new draw in the same context.
+                    await Wait("triangle", () => Triangle(resume) &&
+                        boot.Any(s => s.StartsWith("Gles APK PID=")) &&
+                        boot.Any(s => s.StartsWith("RulidroidGL draw+read ")), resume ? 45 : 480);
+                    string renderer = Assert.Single(boot, s => s.StartsWith("RulidroidGL renderer "));
                     Assert.Contains(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_VIRGL") == "1"
                         ? "virgl" : "SwiftShader", renderer);
                     Click(360, 640);
-                    await Wait("triangle-tap", () => Triangle(true), 30);
+                    await Wait("triangle-tap", () => Triangle(!resume), 30);
                     Assert.Contains("Android input 1 360 640", events);
                     return;
                 }
@@ -858,7 +886,9 @@ public class AndroidLiveTests
         });
         if (Environment.GetEnvironmentVariable("RULIDOT_ANDROID_VIRGL") == "1")
         {
-            Assert.Contains(events, s => s.StartsWith("GLES: ") && s.Contains("virgl"));
+            Assert.Contains(boot, s => s.StartsWith("GLES: ") && s.Contains("virgl"));
+            Assert.Contains(boot, s => s.Contains("activeMode=") &&
+                s.Contains($"resolution={AndroidSession.Width}x{AndroidSession.Height}, vsyncRate=60.00 Hz"));
             string stats = Assert.Single(events, s => s.StartsWith("Android VirGL: "));
             Assert.Contains("Errors = 0,", stats);
             Assert.DoesNotContain("Submits = 0,", stats);

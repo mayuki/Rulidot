@@ -47,24 +47,24 @@ graphics_properties() {
         echo ro.hardware.egl=mesa
         echo debug.hwui.renderer=skiagl
         echo debug.renderengine.backend=gles
+        virgl_display_properties
     else
         echo ro.hardware.egl=angle
+        echo ro.vendor.hwcomposer.mode=noop
+        echo ro.vendor.hwcomposer.display_finder_mode=gem5
+        echo ro.boot.qemu.vsync=10
     fi
     cat <<PROPS
 ro.hardware=ranchu
 ro.hardware.gralloc=${gralloc:-default}
 ro.hardware.vulkan=pastel
-ro.vendor.hwcomposer.mode=noop
-ro.vendor.hwcomposer.display_finder_mode=gem5
 ro.sf.lcd_density=240
 service.sf.prime_shader_cache=0
-ro.boot.qemu.vsync=10
 ro.opengles.version=196608
 PROPS
     if [ "${RULIDOT_LAYERS:-}" = 1 ] && [ "${gralloc:-}" != minigbm ]; then echo debug.renderengine.backend=gles; fi
-    # On the 30 Hz placeholder display the default app and compositor
-    # callbacks nearly coincide. Give a UI update a chance to reach the
-    # current composition instead of waiting another 33 ms.
+    # Stagger app and compositor callbacks so a UI update can reach
+    # the current composition instead of waiting another frame.
     if [ "$trace" = --live ] && [ "${2:-}" != --stock-timing ] && [ "${3:-}" != --stock-timing ]; then
         echo ro.surface_flinger.vsync_event_phase_offset_ns=1000000
         echo ro.surface_flinger.vsync_sf_event_phase_offset_ns=9000000

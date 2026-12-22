@@ -491,6 +491,41 @@ public unsafe class UnchangedTests
         Assert.True(m.Engine.FaultExec);
     }
 
+#if RULIDOT_ANDROID_CPU
+    [Theory]
+    [InlineData(false, 2048)]
+    [InlineData(true, 512)]
+    public void ShadowBudgetDistinguishesDirectChecksFromFullWalks(bool peers, int returns)
+    {
+        Assert.SkipUnless(AppleHypervisor.IsHost, "Hypervisor.framework shadow mappings");
+        using var m = NewMachine(Options(peers: peers ? new CpuEnginePeers() : null), sv48: true, 0xF9400020, Svc);
+        void SwitchBack()
+        {
+            m.Engine.SwitchSpace(2);
+            m.Engine.SwitchSpace(1);
+        }
+
+        // Start tracking an empty space, then fill exactly 256 pages including code.
+        m.Engine.SwitchSpace(1);
+        SwitchBack();
+        const ulong start = 0x100_0000;
+        for (ulong i = 0; i < 255; i++) m.Map(start + i * 4096, TestMachine.DataPage);
+        for (ulong i = 0; i < 255; i++)
+        {
+            m.Pc = At;
+            m.X(1) = start + i * 4096;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        }
+
+        for (int i = 0; i < returns; i++) SwitchBack();
+        Assert.Equal(peers ? 256L * returns : 0L, m.Engine.ShadowWalks);
+        Assert.Equal(peers ? 0L : 256L * returns, m.Engine.ShadowUnchanged);
+        // The following return discards the space without rechecking its pages.
+        SwitchBack();
+        Assert.Equal(256L * returns, m.Engine.ShadowWalks + m.Engine.ShadowUnchanged);
+    }
+#endif
+
     [Fact]
     public void ColdPagesCanChangeWhileTwoAddressSpacesTakeShortTurns()
     {
@@ -504,8 +539,8 @@ public unsafe class UnchangedTests
             return m.Run(out _);
         }
 
-        // Touch a whole leaf once, then keep just one page hot. The Android CPU
-        // reaches its shadow recheck budget after 256 returns to this space.
+        // Touch a whole leaf once, then keep just one page hot. Direct checks
+        // retain the cold pages beyond the original 256 returns on Android.
         m.Engine.SwitchSpace(1);
         for (ulong address = first; address <= last; address += 4096) m.Map(address, TestMachine.DataPage);
         for (ulong address = first; address <= last; address += 4096)

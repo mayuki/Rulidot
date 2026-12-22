@@ -53,6 +53,10 @@ jintArray LOCAL(nativeConsumeAllLocalNetAccessEvents)(JNIEnv *env, jclass cls)
 jboolean Java_android_net_connectivity_com_android_net_module_util_TcUtils_isBpfProgramUsable(
     JNIEnv *env, jclass cls, jstring program) { return JNI_FALSE; }
 
+// ConnectivityService dumps the ID at each cgroup hook. No BPF program
+// is attached by this guest (see attachProgramToCgroup).
+jint UTILS(getProgramIdFromCgroup)(JNIEnv *env, jclass cls, jint type, jstring path) { return 0; }
+
 void Java_android_net_connectivity_com_android_server_connectivity_BpfEventPoller_nativeInitLoopbackEventConsumer(
     JNIEnv *env, jclass cls) {}
 

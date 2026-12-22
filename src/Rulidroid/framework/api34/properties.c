@@ -147,6 +147,11 @@ static int permitted(uid_t uid, const char *key)
         "debug.tracing.battery_stats.audio",
 #ifdef RULIDROID_API37
         "crashrecovery.rescue_boot_count", "crashrecovery.rescue_boot_start",
+        // Developer options resets these when its master switch is turned off.
+        "persist.logd.size", "debug.hwui.force_dark", "debug.hwui.overdraw", "debug.hwui.profile",
+        "debug.hwui.show_dirty_regions", "debug.hwui.show_layers_updates", "debug.hwui.show_non_rect_clip",
+        "debug.layout", "debug.egl.force_msaa", "persist.sys.strictmode.visual",
+        "debug.printing.logs.enabled", "persist.wm.debug.desktop_experience_devopts",
 #endif
         "sys.retaildemo.enabled", "persist.sys.device_provisioned", "ro.organization_owned",
         "debug.tracing.battery_stats.wake_lock", "debug.tracing.battery_stats.brightness",
@@ -230,10 +235,29 @@ static uint32_t request(int fd, int framework)
             return start_service("/apex/com.android.art/bin/artd", &artd);
         if (peer.uid == 1000 && !strcmp(key, "ctl.start") && !strcmp(value, "idmap2d"))
             return start_service("/system/bin/idmap2d", &idmap);
+#ifdef RULIDROID_API37
+        if (peer.uid == 1000) {
+            // No init-managed USB daemon. The host owns the independent
+            // authenticated vsock transport for the lifetime of --adb.
+            if ((!strcmp(key, "ctl.stop") || !strcmp(key, "ctl.start")) && !strcmp(value, "adbd"))
+                return 0;
+            // Developer options resets log persistence on resume. There is
+            // no logpersistd here, so only accept requests to turn it off.
+            if (!strcmp(key, "ctl.start") && !strcmp(value, "logd-reinit")) return 0;
+            if (!*value && (!strcmp(key, "persist.logd.logpersistd.buffer") ||
+                    !strcmp(key, "logd.logpersistd.buffer") || !strcmp(key, "persist.logd.logpersistd")))
+                return 0;
+            if (!strcmp(key, "logd.logpersistd") && (!*value || !strcmp(value, "stop") || !strcmp(value, "clear")))
+                return 0;
+        }
+#endif
     }
     if (framework && peer.uid == 0 && !strcmp(key, "selinux.restorecon_recursive")) {
         if (relabel_user_storage(value)) return 0x18;
 #ifdef RULIDROID_API37
+    // The SDK runs traced as AID_NOBODY and signals readiness after bind.
+    } else if (framework && !strcmp(key, "sys.trace.traced_started")) {
+        if (peer.uid != 9999 || strcmp(value, "1")) return 0x18;
     // Only SystemUI can publish its visible task count. Its app ID is
     // assigned on first boot and can vary between user data images.
     } else if (framework && !strcmp(key, "debug.tracing.desktop_mode_visible_tasks")) {

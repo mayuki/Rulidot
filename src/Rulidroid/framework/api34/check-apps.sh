@@ -134,18 +134,15 @@ check_boot() {
     if [ "${RULIDOT_VIRGL:-}" = 1 ]; then
         "$dumpsys" SurfaceFlinger >/data/compositor
         grep -E '^GLES: .*virgl' /data/compositor
+        sed -n '/activeMode=/{p;q;}' /data/compositor
     fi
     if [ "$trace" = --live ]; then
         # SdkSetup normally finishes the initial setup of this empty emulator.
         # Without that step WindowManager ignores HOME and Recents. The boot
         # flag and user unlock above must come from Android before this runs.
         if [ -z "$persist" ] || [ "$(/system/bin/cmd settings get secure user_setup_complete)" != 1 ]; then
-            # No power button, and software composition on one emulated CPU.
-            # Apply the display defaults once so user changes survive reboot.
+            # No physical power button. Leave animation scales to Android.
             /system/bin/cmd settings put system screen_off_timeout 1800000
-            for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
-                /system/bin/cmd settings put global "$scale" 0
-            done
             /system/bin/cmd settings put global device_provisioned 1
             /system/bin/cmd settings put secure user_setup_complete 1
         else

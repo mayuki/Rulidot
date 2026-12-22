@@ -178,7 +178,7 @@ public sealed record KernelOptions
     /// <summary>
     /// Resume this snapshot (<see cref="KernelHost.SnapshotAsync"/>) instead of booting: the same kernel build, the same
     /// disks unchanged (<see cref="DiskSnapshots.Mismatch"/>), the same devices configured (vsock, network with the same
-    /// MAC, shm, virtual input, free page reporting, a sound card with or without capture, 2D graphics) and the same
+    /// MAC, shm, virtual input, free page reporting, a sound card with or without capture, graphics mode) and the same
     /// number of CPUs. Managed devices cannot be restored. The memory size, command line and initramfs come from
     /// the snapshot. <see cref="MemoryMiB"/>, <see cref="CommandLine"/> and <see cref="Initrd"/> do not apply.
     /// </summary>
@@ -259,6 +259,7 @@ public sealed class KernelHost : IDisposable
     private readonly bool _smp;
     // The machine's threads come from the process's that wait for work and go back there (TaskThreadPool)
     private readonly bool _shareThreads;
+    internal bool PortableTaskWaits { get; }
     private readonly List<SecondaryCpu> _secondaries = [];
     private readonly Lock _consoleLock = new();
     private Task<CompiledModule>[] _kernelCopies = [];
@@ -288,6 +289,7 @@ public sealed class KernelHost : IDisposable
         _smp = IsSmpKernel(module);
         Cpus = _smp ? Math.Clamp(options.Cpus, 1, MaxCpus) : 1;
         _shareThreads = SharesThreads(options.Hypervisor);
+        PortableTaskWaits = OperatingSystem.IsMacOS() && !UseMachWaits(options);
         // (a restore needs a thread for every task of the snapshot at once: they are started while the machine is made)
         if (options.Restore is { } restore) PrepareRestore(restore, options.Hypervisor, options.TaskStackSize);
         if (options.ConsoleSize is { } cs) _consoleSize = (cs.Rows << 16) | (cs.Columns & 0xFFFF);
@@ -798,7 +800,8 @@ public sealed class KernelHost : IDisposable
         }
 
         var retFromFork = _instance.GetFunction<Action<long, long>>("ret_from_fork");
-        _tasks = new TaskSwitcher(retFromFork, OnTrap, Fatal, _options.TaskStackSize, _options.PlaceTasks, threads: _threads, stayPlaced: Cpus == 1, shareThreads: _shareThreads);
+        _tasks = new TaskSwitcher(retFromFork, OnTrap, Fatal, _options.TaskStackSize, _options.PlaceTasks,
+            portableWaits: PortableTaskWaits, threads: _threads, stayPlaced: Cpus == 1, shareThreads: _shareThreads);
         // A restored snapshot enters at kw_resume: CPU 0's idle task on a fresh stack
         string entry = restore is null ? "_start" : "kw_resume";
         var start0 = _instance.GetFunction<Action>(entry);
@@ -1043,14 +1046,14 @@ public sealed class KernelHost : IDisposable
     /// requests are in flight at that point, or if a disk cannot be in a snapshot; the kernel then runs on.
     /// </summary>
     /// <exception cref="InvalidOperationException">The kernel is not running, or a snapshot is in progress.</exception>
-    /// <exception cref="NotSupportedException">This kernel or machine cannot be in a snapshot (no <c>kw_resume</c>, 3D graphics, or managed devices).</exception>
+    /// <exception cref="NotSupportedException">This kernel or machine cannot be in a snapshot (no <c>kw_resume</c>, unrecorded 3D graphics, or managed devices).</exception>
     /// <exception cref="SnapshotException">A disk cannot be in a snapshot.</exception>
     public Task<KernelSnapshot> SnapshotAsync(SnapshotOptions? options = null, CancellationToken cancellationToken = default)
     {
         options ??= new SnapshotOptions();
         if (_instance is null || Result is not null) throw new InvalidOperationException("snapshot: the kernel is not running");
         if (!SupportsSnapshots) throw new NotSupportedException("snapshot: this kernel cannot resume one (no kw_resume)");
-        if (Gpu is { Is3D: true }) throw new NotSupportedException("snapshot: virgl 3D contexts cannot be saved");
+        if (Gpu is { Is3D: true, RecordsVirgl: false }) throw new NotSupportedException("snapshot: enable VirglSnapshots before starting 3D");
         // rlcdev's queues and the requests in flight are not in a snapshot yet (docs/managed-devices.md, Snapshots)
         if (ManagedDevices is not null) throw new NotSupportedException("snapshot: a machine with managed devices cannot be in a snapshot");
         for (int i = 0; i < _options.Disks.Count; i++)
@@ -1260,7 +1263,7 @@ public sealed class KernelHost : IDisposable
             _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true, input: Input is not null,
             gpu: Gpu is not null) is { } devices)
             throw new SnapshotException($"snapshot: {devices}");
-        if (Gpu is { Is3D: true }) throw new SnapshotException("snapshot: cannot restore 2D graphics with virgl enabled");
+        if (snapshot.Devices.Gpu is { } graphics) Gpu!.CheckSnapshotMode(graphics);
         if (_options.ManagedDevices is not null) throw new SnapshotException("snapshot: the snapshot has no managed devices, but this machine is given some");
         if (!SupportsSnapshots) throw new SnapshotException("snapshot: this kernel cannot resume one (no kw_resume)");
         var saved = snapshot.Devices.Vsock?.Mounts ?? [];
@@ -1489,13 +1492,25 @@ public sealed class KernelHost : IDisposable
     /// where its CPU may run the guest's code in a virtual machine, whose hypervisor ties things to a thread (a
     /// virtual processor of its own on macOS, a placement on Windows on arm64), nor with RULIDOT_TASK_POOL=0.
     /// </summary>
-    internal static bool SharesThreads(GuestCpuHypervisor hypervisor) => TaskThreadPool.Enabled && hypervisor switch
+    internal static bool SharesThreads(GuestCpuHypervisor hypervisor) => TaskThreadPool.Enabled && HypervisorOff(hypervisor);
+
+    private static bool HypervisorOff(GuestCpuHypervisor hypervisor) => hypervisor switch
     {
         GuestCpuHypervisor.Off => true,
         // (as the kernel's CPU reads it: KernelCpu)
         GuestCpuHypervisor.Default => Environment.GetEnvironmentVariable("RULIDOT_HYPERVISOR") is not { Length: > 0 } setting || setting == "off",
         _ => false,
     };
+
+    // A managed semaphore's spin can win on very short exchanges. Use the non-spinning
+    // hand-over only for guests requesting efficiency, with the same precedence as KernelCpu.
+    internal static bool UseMachWaits(KernelOptions options)
+        => !HypervisorOff(options.Hypervisor) && options.HypervisorMode switch
+        {
+            GuestCpuHypervisorMode.Default => Environment.GetEnvironmentVariable("RULIDOT_HYPERVISOR_MODE") == "efficiency",
+            GuestCpuHypervisorMode.Efficiency => true,
+            _ => false,
+        };
 
     // The tasks that a first program adds after a restore (its session's and its own), which a restore is mostly for
     private const int FirstProgramTasks = 4;

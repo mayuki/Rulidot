@@ -10,13 +10,30 @@ public sealed partial class VirtioGpu
     private long StateBytes => 52L + _resources.Values.Sum(r =>
         24L + 12L * (r.Backing?.Length ?? 0) + (r.Host?.Length ?? 0));
 
-    internal string? SnapshotBlocker() => Is3D ? "virgl contexts" :
-        StateBytes > GpuSnapshot.MaxBytes ? "2D graphics state exceeds 512 MiB" : null;
+    internal void CheckSnapshotMode(GpuSnapshot snapshot)
+    {
+        // The tag cannot collide with a valid 2D display width. The transport
+        // can still have no features when saved before driver negotiation.
+        bool recorded = snapshot.State.AsSpan().StartsWith("VGL1"u8);
+        if (Is3D != recorded || (recorded && !RecordsVirgl) ||
+            (snapshot.Transport.Features != 0 && Is3D != ((snapshot.Transport.Features & FeatureVirgl) != 0)))
+            throw new SnapshotException("snapshot: use the same graphics mode and VirGL recording settings");
+    }
+
+    internal string? SnapshotBlocker()
+    {
+        if (_renderer is not { } renderer)
+            return StateBytes > GpuSnapshot.MaxBytes ? "2D graphics state exceeds 512 MiB" : null;
+        if (_journal == null) return "virgl contexts";
+        string? reason = null;
+        renderer.Invoke(() => reason = _journal.Failure ?? (_held.Count != 0 ? "VirGL fences in flight" : null));
+        return reason;
+    }
 
     internal GpuSnapshot SaveState(VirtioDeviceSnapshot transport)
     {
         if (SnapshotBlocker() is { } why) throw new SnapshotException($"snapshot: {why}");
-        var data = new byte[StateBytes];
+        var data = new byte[_journal is null ? StateBytes : VirglJournal.HeaderBytes + _journal.Data.Length];
         using var stream = new MemoryStream(data);
         using var writer = new BinaryWriter(stream);
         void Mode((int Width, int Height, int Dpi) mode)
@@ -26,11 +43,17 @@ public sealed partial class VirtioGpu
             writer.Write(mode.Dpi);
         }
 
+        if (_journal != null) writer.Write("VGL1"u8);
         lock (_displayLock)
         {
             Mode(_display);
             Mode(_told ?? default);
             writer.Write(_eventsRead);
+        }
+        if (_journal != null)
+        {
+            WriteReplay(writer);
+            return new GpuSnapshot(transport, data);
         }
         var scanout = _scanout;
         var rect = scanout?.Rectangle ?? default;
@@ -65,15 +88,28 @@ public sealed partial class VirtioGpu
         using var reader = new BinaryReader(stream);
         static void Require(bool valid)
         {
-            if (!valid) throw new SnapshotException("snapshot: invalid 2D graphics state");
+            if (!valid) throw new SnapshotException("snapshot: invalid graphics state");
         }
         (int, int, int) Mode() => (reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32());
-        Require(!Is3D && (snapshot.Transport.Features & FeatureVirgl) == 0);
+        CheckSnapshotMode(snapshot);
+        Require(stream.Length >= (Is3D ? VirglJournal.HeaderBytes : 52));
+        if (Is3D) stream.Position += 4;
         var display = Mode();
         var told = Mode();
         uint events = reader.ReadUInt32();
         Require(FitSize(display.Item1, display.Item2, display.Item3) == display &&
             (told == default || FitSize(told.Item1, told.Item2, told.Item3) == told) && (events & ~EventDisplay) == 0);
+        if (Is3D)
+        {
+            RestoreReplay(reader, snapshot.State);
+            lock (_displayLock)
+            {
+                _display = display;
+                _told = told == default ? null : told;
+                _eventsRead = events;
+            }
+            return;
+        }
         uint id = reader.ReadUInt32();
         var rect = new GpuRectangle(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32());
         int count = reader.ReadInt32();

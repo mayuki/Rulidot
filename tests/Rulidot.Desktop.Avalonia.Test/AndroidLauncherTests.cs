@@ -46,7 +46,6 @@ public sealed class AndroidLauncherTests
     [InlineData("--api../")]
     [InlineData("--check --setup")]
     [InlineData("--accept-sdk-license --check")]
-    [InlineData("--virgl --snapshot")]
     [InlineData("--virgl --gpu")]
     [InlineData("--gpu-canvas --virgl")]
     [InlineData("--counter --network")]
@@ -120,6 +119,10 @@ public sealed class AndroidLauncherTests
         Assert.Null(session["NETWORK"]);
         Assert.Null(session["GPU"]);
         Assert.Null(session["SNAPSHOT"]);
+
+        var resume = AndroidLauncher.Parse(["--virgl", "--snapshot"]).SessionEnvironment(assets, null, null);
+        Assert.Equal("1", resume["VIRGL"]);
+        Assert.Equal("1", resume["SNAPSHOT"]);
 
         var web = AndroidLauncher.Parse(["--chromium", "--gpu"]);
         var values = web.SessionEnvironment(assets, null, null);

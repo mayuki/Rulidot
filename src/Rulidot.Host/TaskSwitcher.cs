@@ -61,7 +61,7 @@ internal sealed class TaskSwitcher
     private int _tasksStarted;
 
     /// <param name="placeTasks">Wake a task on the processor of the task that hands over to it, where the platform can (<see cref="CanPlaceTasks"/>).</param>
-    /// <param name="portableWaits">Wait as on a platform without a better wait (for tests of that path).</param>
+    /// <param name="portableWaits">Use managed semaphores even where a native wait is available.</param>
     /// <param name="threads">Counts the task threads this starts, from their start until they end.</param>
     /// <param name="stayPlaced">
     /// A task woken on another's processor stays there until it has run for a while (<see cref="Settle"/>): for a
@@ -147,7 +147,6 @@ internal sealed class TaskSwitcher
 
         // Outside the lock (these are system calls). Nobody else wakes the two: they are in no list any more.
         dropped?.Baton.Release(here: false);
-        wake?.Baton.Release(here: true);
         if (start is not null) StartThread(start);
 
         // prev is dead: its stack unwinds, and the thread is free. Where tasks stay on a processor
@@ -156,9 +155,14 @@ internal sealed class TaskSwitcher
         // here and another when the thread is given its next task: measured both ways, a loop of forks took
         // 0.92 to 1.02 of its time and loops of fork and exec 0.78 to 1.19, nothing either way
         // (docs/process-start-performance.md, What is left)
-        if (self is null) throw new StackDroppedException();
+        if (self is null)
+        {
+            wake?.Baton.Release(here: true);
+            throw new StackDroppedException();
+        }
 
-        self.Baton.Wait();
+        if (wake is null) self.Baton.Wait(); // Started a new thread above.
+        else self.Baton.HandOverTo(wake.Baton);
         if (self.Drop) throw new StackDroppedException();
         return self.ResumeValue;
     }

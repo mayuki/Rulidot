@@ -40,12 +40,12 @@ public sealed class VirtioGpu3DTests : IDisposable
     }
 
     /// <summary>The device with 3D behind the transport, its driver started; skips the test where there is no 3D.</summary>
-    private VirtioGpu Start()
+    private VirtioGpu Start(bool record = false)
     {
         Assert.SkipWhen(VirtioGpu.FindRenderer() is null, "virglrenderer was not found (see docs/desktop.md)");
         VirtioDriver? driver = null;
         _host = new VirtioHost(() => _memory, irq => driver!.RaiseIrq(irq), AddLog);
-        _gpu = new VirtioGpu(new VirtioGpuOptions { Width = 320, Height = 200, Virgl = VirglMode.Preferred }, () => _memory, AddLog);
+        _gpu = new VirtioGpu(new VirtioGpuOptions { Width = 320, Height = 200, Virgl = VirglMode.Preferred, VirglSnapshots = record }, () => _memory, AddLog);
         Assert.SkipUnless(_gpu.Is3D, $"no 3D on this host: {Log}");
         _host.Add(_gpu);
         _driver = driver = new VirtioDriver(_memory, _host);
@@ -231,6 +231,149 @@ public sealed class VirtioGpu3DTests : IDisposable
         }
         Assert.Equal(VirtioGpu.RespErrInvalidParameter, Send(VirtioGpu.CmdGetCapset, 0, 9, 0));
         Assert.Equal(1, gpu.Statistics.Errors);
+    }
+
+    [Fact]
+    public void ReplayKeepsGpuPixelsSeparateFromNewerGuestBytesAcrossTwoResumes()
+    {
+        var gpu = Start(record: true);
+        CreateContext(Context, "resume");
+        CreatePicture(Picture, FormatBgra);
+        byte[] pixels = Pattern();
+        WriteBacking(pixels);
+        Transfer(VirtioGpu.CmdTransferToHost3D, Picture);
+        for (int i = 0; i < 2; i++)
+        {
+            // Partial changes in the second scatter/gather entry. Leave unsubmitted
+            // writes in guest memory that the GPU must neither see nor overwrite.
+            pixels[Part1 + i] ^= 0xff;
+            WriteBacking(pixels);
+            Transfer(VirtioGpu.CmdTransferToHost3D, Picture);
+            byte[] newer = new byte[pixels.Length];
+            newer[i] = 7;
+            WriteBacking(newer);
+            var snapshot = gpu.SaveState(_host!.SaveState(0));
+            gpu.Dispose();
+            gpu = Start(record: true);
+            gpu.RestoreState(snapshot);
+            Assert.Equal(newer, ReadBacking());
+            byte[]? read = null;
+            Assert.NotNull(gpu.ReadResource(Picture, ref read));
+            Assert.Equal(pixels, read);
+            Transfer(VirtioGpu.CmdTransferFromHost3D, Picture);
+            Assert.Equal(pixels, ReadBacking());
+        }
+    }
+
+    [Fact]
+    public void ReplayUsesTheOriginalSourcesOfEmbeddedMesaTransfers()
+    {
+        var gpu = Start(record: true);
+        CreateContext(Context, "mesa");
+        CreatePicture(Picture, FormatBgra);
+        const uint other = Picture + 1;
+        Ok(VirtioGpu.CmdResourceCreate3D, Context, other, Texture2D, FormatBgra, BindPicture, Width, Height, 1, 1, 0, 0, 0, 0);
+        Ok(VirtioGpu.CmdCtxAttachResource, Context, other, 0);
+        var pattern = Pattern();
+        WriteBacking(pattern);
+        // VIRGL_CCMD_TRANSFER3D and COPY_TRANSFER3D reuse the source, with
+        // different data and destinations. END_TRANSFERS ends each batch.
+        uint[] box = [0, 0, Width * 4, 0, 0, 0, 0, Width, Height, 1];
+        Assert.Equal(VirtioGpu.RespOkNoData, U32(Submit(Context, [
+            Cmd(43, 0, 13), Picture, .. box, 0, 1,
+            Cmd(44, 0, 0)], fence: 19), 0));
+        byte[] second = [.. pattern];
+        second[Part1] ^= 0xff;
+        WriteBacking(second);
+        Assert.Equal(VirtioGpu.RespOkNoData, U32(Submit(Context, [
+            Cmd(45, 0, 14), other, .. box, Picture, 0, 1,
+            Cmd(44, 0, 0)], fence: 20), 0));
+        WriteBacking(new byte[pattern.Length]);
+        var snapshot = gpu.SaveState(_host!.SaveState(0));
+        gpu.Dispose();
+        gpu = Start(record: true);
+        gpu.RestoreState(snapshot);
+        byte[]? read = null;
+        Assert.NotNull(gpu.ReadResource(Picture, ref read));
+        Assert.Equal(pattern, read);
+        Assert.NotNull(gpu.ReadResource(other, ref read));
+        Assert.Equal(second, read);
+        Assert.Equal(new byte[pattern.Length], ReadBacking());
+    }
+
+    [Fact]
+    public void UnsupportedRecordingDoesNotStopRenderingAndResetStartsFresh()
+    {
+        var gpu = Start(record: true);
+        Ok(VirtioGpu.CmdResourceCreate2D, 0, Picture, FormatBgra, Width, Height);
+        Assert.Contains("mixed", Assert.Throws<SnapshotException>(() => gpu.SaveState(_host!.SaveState(0))).Message);
+        Ok(VirtioGpu.CmdResourceUnref, 0, Picture, 0);
+        _driver!.Start(queues: 2, features: (1L << 32) | (long)(VirtioGpu.FeatureEdid | VirtioGpu.FeatureVirgl));
+        CreateContext(Context, "fresh");
+        var snapshot = gpu.SaveState(_host!.SaveState(0));
+        Assert.Throws<SnapshotException>(() => gpu.CheckSnapshotMode(snapshot with
+        {
+            Transport = snapshot.Transport with { Features = VirtioGpu.FeatureEdid }
+        }));
+        Assert.Null(gpu.SnapshotBlocker());
+    }
+
+    [Fact]
+    public void SoftwareVideoSharesYv12PlanesThroughGuestMemory()
+    {
+        var gpu = Start(record: true);
+        CreateContext(Context, "video");
+        Ok(VirtioGpu.CmdResourceCreate3D, 0, Picture, Texture2D, 163, 0x50500000, Width, Height, 1, 1, 0, 0, 0, 0);
+        Ok(VirtioGpu.CmdResourceAttachBacking, 0, Picture, 1, (uint)Pages1, 0, Width * Height * 3 / 2, 0);
+        Ok(VirtioGpu.CmdCtxAttachResource, Context, Picture, 0);
+        var pixels = Pattern();
+        WriteBacking(pixels);
+        Transfer(VirtioGpu.CmdTransferToHost3D, Picture);
+        var snapshot = gpu.SaveState(_host!.SaveState(0));
+        gpu.Dispose();
+        gpu = Start(record: true);
+        gpu.RestoreState(snapshot);
+        Transfer(VirtioGpu.CmdTransferFromHost3D, Picture);
+        Assert.Equal(pixels, ReadBacking());
+        Assert.Equal(0, gpu.Statistics.Errors);
+        byte[]? read = null;
+        Assert.Null(gpu.ReadResource(Picture, ref read));
+        Assert.Equal(VirtioGpu.RespErrInvalidParameter, Send(VirtioGpu.CmdSetScanout, 0, 0, 0, Width, Height, 0, Picture));
+        Assert.Null(gpu.ScanoutSize);
+        Ok(VirtioGpu.CmdResourceUnref, 0, Picture, 0);
+    }
+
+    [Fact]
+    public void ReplayRestoresContextObjectsWithoutReissuingGuestFences()
+    {
+        var gpu = Start(record: true);
+        CreateContext(Context, "context");
+        CreatePicture(Picture, FormatBgra);
+        Submit(Context, ClearCommands(Picture, FormatBgra, 1, 0, 0, 1), fence: 101);
+        var snapshot = gpu.SaveState(_host!.SaveState(0));
+        gpu.Dispose();
+
+        gpu = Start();
+        Assert.Throws<SnapshotException>(() => gpu.RestoreState(snapshot));
+        Assert.NotNull(gpu.SnapshotBlocker());
+        gpu.Dispose();
+
+        gpu = Start(record: true);
+        byte[] damaged = [.. snapshot.State];
+        damaged[^1] ^= 1;
+        Assert.Throws<SnapshotException>(() => gpu.RestoreState(snapshot with { State = damaged }));
+        Assert.Equal(0, gpu.ContextCount);
+        gpu.RestoreState(snapshot);
+        Assert.Equal(0, gpu.Statistics.Submits);
+        Assert.Equal(0, gpu.Statistics.Fences);
+        byte[]? read = null;
+        Assert.NotNull(gpu.ReadResource(Picture, ref read));
+        AssertPixels(read!, Width * Height, 0, 0, 255, 255);
+        // Reuse the restored surface handle, without creating another one.
+        Submit(Context, ClearCommands(Picture, FormatBgra, 0, 1, 0, 1)[6..], fence: 102);
+        Assert.NotNull(gpu.ReadResource(Picture, ref read));
+        AssertPixels(read!, Width * Height, 0, 255, 0, 255);
+        Assert.Equal(1, gpu.Statistics.Fences);
     }
 
     [Fact]

@@ -156,8 +156,8 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
     public async Task RunAsync(Func<AndroidFrame, Task> present, CancellationToken stop)
     {
         AndroidTarget.Current.CheckApi(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_API"));
-        if (_virgl && (!AndroidTarget.Current.VirtioGpu || SnapshotEnabled || _layers))
-            throw new InvalidOperationException("--virgl requires Android 17 without --snapshot, --gpu or --gpu-canvas.");
+        if (_virgl && (!AndroidTarget.Current.VirtioGpu || _layers))
+            throw new InvalidOperationException("--virgl requires Android 17 without --gpu or --gpu-canvas.");
         if (SnapshotEnabled && !Persistent) throw new InvalidOperationException("Snapshots require a user data disk.");
         using var dataLock = Persistent ? LockData() : null;
         if (Persistent) Report($"Android user data: {_data}");
@@ -170,6 +170,24 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
         {
             throw new IOException($"Cannot resume Android. {ex.Message} To cold boot with the saved data, replace --snapshot with --persist.", ex);
         }
+    }
+
+    private VirtioGpuOptions? GuestGpu()
+    {
+        if (!AndroidTarget.Current.VirtioGpu) return null;
+        // Minigbm needs DRM buffers even with software rendering.
+        if (!_virgl) return new VirtioGpuOptions { Virgl = VirglMode.Off };
+
+        // Ranchu discovers display 0 from the connector's EDID. Match the
+        // mirror dimensions and the SDK placeholder's physical density.
+        return new VirtioGpuOptions
+        {
+            Width = AndroidSession.Width,
+            Height = AndroidSession.Height,
+            Dpi = 320,
+            Virgl = VirglMode.Required,
+            VirglSnapshots = SnapshotEnabled
+        };
     }
 
     private async Task RunGuestAsync(bool restore, Func<AndroidFrame, Task> present, CancellationToken stop)
@@ -219,10 +237,7 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions
         {
             MemoryMiB = 3072,
-            // The SDK minigbm allocator needs guest DRM buffers even when
-            // ANGLE renders in software. Independent of host layer composition.
-            Gpu = AndroidTarget.Current.VirtioGpu
-                ? new VirtioGpuOptions { Virgl = _virgl ? VirglMode.Required : VirglMode.Off } : null,
+            Gpu = GuestGpu(),
             // The shipped Binder kernel's kauditd cannot park. Only the
             // opt-in snapshot guest boots without the kernel audit thread.
             CommandLine = "console=hvc0 rdinit=/init kw.root=base" + (SnapshotEnabled ? " audit=0" : ""),
@@ -420,6 +435,8 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
                     {
                         Commit = (state, ct) => state.SaveAsync(SnapshotPath, ct)
                     }, limit.Token);
+                    if (_virgl && snapshot.Devices.Gpu is { } gpu)
+                        Report($"Android VirGL recording: {gpu.State.Length / 1024} KiB");
                     Report($"Android snapshot saved ({snapshot.Memory.StoredBytes / 1048576} MiB, " +
                         $"{snapshot.Tasks} tasks, {clock.Elapsed.TotalSeconds:F2} s)");
                     return;

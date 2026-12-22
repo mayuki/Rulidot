@@ -19,7 +19,7 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
           --adb                    Enable the authenticated localhost bridge
           --gpu | --gpu-canvas | --virgl
           --persist                Keep the user disk, discard any suspended session
-          --snapshot               Keep the disk and suspend on close (except VirGL)
+          --snapshot               Keep the disk and suspend on close
           --drop-apk               Test an APK drop with --live-test and persistent storage
           --setup                  Fetch and verify missing images without booting
           --components             Choose WebView and Chromium again in the desktop setup
@@ -73,8 +73,6 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
             throw new ArgumentException($"{mode} cannot use desktop options.");
         if (app == "--drop-apk" && !(request.Test && request.Persistent))
             throw new ArgumentException("--drop-apk requires --live-test and --persist or --snapshot.");
-        if (renderer == "--virgl" && snapshot)
-            throw new ArgumentException("VirGL cannot restore 3D resources. Use --persist without --snapshot.");
         return request;
 
         static string Select(string? current, string value) => current == null ? value :
@@ -296,7 +294,9 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         var token = timeout.Token;
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions
         {
-            MemoryMiB = Mode switch { "--boot" => 3072, "--system-server" => 2048, _ => 1536 },
+            // Standalone app_process instances reserve nearly 2 GiB for ART's
+            // LinearAlloc with UFFD GC. Only the lazy Zygote probe skips them.
+            MemoryMiB = Mode == "--zygote" ? 1536 : 3072,
             Gpu = Mode == "--boot" ? new VirtioGpuOptions { Virgl = VirglMode.Off } : null,
             CommandLine = "console=hvc0 rdinit=/init kw.root=base",
             DistroImage = assets.SystemImage,

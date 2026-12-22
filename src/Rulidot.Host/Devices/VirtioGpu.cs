@@ -29,6 +29,8 @@ public sealed record VirtioGpuOptions
     /// OpenGL. Windows (x64 and arm64) and Apple silicon, and one machine of a process at a time.
     /// </summary>
     public VirglMode Virgl { get; init; }
+    /// <summary>Record 3D commands and upload deltas for experimental snapshots. Requires the same host renderer on restore.</summary>
+    public bool VirglSnapshots { get; init; }
     /// <summary>The directory of the native virglrenderer; null: where <see cref="VirtioGpu.FindRenderer"/> looks.</summary>
     public string? VirglDirectory { get; init; }
 }
@@ -110,6 +112,8 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
     internal const int Header = 24;
     private const int MaxScanouts = 16;
     private const int MaxSide = 16384;
+    // VIRGL_FORMAT_Y8_V8_U8_420_UNORM and minigbm's shared, linear, SW read/write often.
+    private const uint Yv12 = 163, CpuSharedLinear = (1u << 20) | (1u << 22) | (1u << 28) | (1u << 30);
 
     private sealed class Resource(uint id, uint format, int width, int height)
     {
@@ -123,10 +127,13 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
         public byte[]? Host;
         // The renderer's (RESOURCE_CREATE_3D): its pixels are on the GPU
         public bool Virgl;
+        public bool GuestYv12 => !Virgl && Format == Yv12;
         // A flat 2D texture, which is what a picture can be read from
         public bool Flat;
         // The iovec the renderer has of its backing (native memory), or 0
         public nint Iovec;
+        // Only for recorded 3D. During replay, native reads and writes use private pinned storage.
+        public byte[]? LastUpload, ReplayStorage;
     }
 
     private sealed record ScanoutState(Resource Resource, GpuRectangle Rectangle);
@@ -162,6 +169,13 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
         _display = FitSize(options.Width, options.Height, options.Dpi);
         if (options.Virgl == VirglMode.Off) return;
         _renderer = VirglRenderer.TryAcquire(options.VirglDirectory, log, FenceRetired, out string reason);
+        if (_renderer != null && options.VirglSnapshots)
+        {
+            _journal = new();
+            try { _rendererIdentity = RendererIdentity(_renderer); }
+            catch (IOException ex) { _journal.Invalidate(ex.Message); }
+            catch (UnauthorizedAccessException ex) { _journal.Invalidate(ex.Message); }
+        }
         log(_renderer is { } renderer
             ? $"[host] virtio-gpu: 3D through virglrenderer on {renderer.Description}"
             : $"[host] virtio-gpu: no 3D: {reason}");
@@ -375,6 +389,7 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
         }
         foreach (var resource in _resources.Values) FreeIovec(resource);
         _resources.Clear();
+        if (_rendererIdentity != null) _journal = new();
         _contexts.Clear();
         _held.Clear();
         SetScanout(null);
@@ -476,15 +491,18 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
         byte[] response;
         try
         {
+            if (_journal is { Failure: null }) Record(request);
             response = Execute(request);
         }
         catch (GpuException ex)
         {
+            if (request.Length >= Header && RecordedCommand(U32(request, 0))) _journal?.Invalidate(ex.Message);
             Interlocked.Increment(ref _errors);
             response = Response(ex.Code);
         }
         catch (Exception ex) when (ex is not VirtioException)
         {
+            _journal?.Invalidate(ex.Message);
             Interlocked.Increment(ref _errors);
             _log($"[host] virtio-gpu: {ex.Message}");
             response = Response(RespErrUnspec);
@@ -613,6 +631,16 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
                 };
                 if (args.Handle == 0 || _resources.ContainsKey(args.Handle)) throw new GpuException(RespErrInvalidResourceId, "create_3d");
                 if (args.Width > int.MaxValue || args.Height > int.MaxValue) throw new GpuException(RespErrInvalidParameter, "create_3d");
+                // minigbm allocates shared CPU buffers for software video codecs.
+                // All three planes live in the attached pages. They have no GL
+                // sampler, render or scanout binding and CGL has no YV12 texture.
+                if (args is { Format: Yv12, Bind: CpuSharedLinear, Target: 2, Depth: 1, ArraySize: 1, LastLevel: 0,
+                    Samples: 0, Flags: 0, Width: > 0 and <= MaxSide, Height: > 0 and <= MaxSide } &&
+                    args.Width % 16 == 0 && args.Height % 2 == 0)
+                {
+                    _resources.Add(args.Handle, new Resource(args.Handle, args.Format, (int)args.Width, (int)args.Height));
+                    return Response(RespOkNoData);
+                }
                 if (renderer.ResourceCreate(args) != 0) throw new GpuException(RespErrInvalidParameter, "create_3d");
                 _resources.Add(args.Handle, new Resource(args.Handle, args.Format, (int)args.Width, (int)args.Height)
                 {
@@ -629,10 +657,20 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
                 var renderer = Renderer3D(type);
                 Need(request, Header + 48);
                 var resource = Find(U32(request, Header + 32));
-                if (!resource.Virgl) throw new GpuException(RespErrInvalidResourceId, "a 3D transfer of a 2D resource");
                 var box = MemoryMarshal.Read<VirglRenderer.Box>(request[Header..]);
                 ulong offset = U64(request, Header + 24);
                 uint context = U32(request, 16), level = U32(request, Header + 36), stride = U32(request, Header + 40), layerStride = U32(request, Header + 44);
+                if (resource.GuestYv12)
+                {
+                    // The codec and its consumer already share the backing. Only a
+                    // full, tightly described transfer is valid for this layout.
+                    if (resource.Backing == null || box.X != 0 || box.Y != 0 || box.Z != 0 ||
+                        box.Width != resource.Width || box.Height != resource.Height || box.Depth != 1 ||
+                        offset != 0 || level != 0 || stride != 0 || layerStride != 0)
+                        throw new GpuException(RespErrInvalidParameter, "invalid shared YV12 transfer");
+                    return Response(RespOkNoData);
+                }
+                if (!resource.Virgl) throw new GpuException(RespErrInvalidResourceId, "a 3D transfer of a 2D resource");
                 int result = type == CmdTransferToHost3D
                     ? renderer.TransferWrite(resource.Id, context, level, stride, layerStride, box, offset)
                     : renderer.TransferRead(resource.Id, context, level, stride, layerStride, box, offset);
@@ -647,8 +685,11 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
                 uint context = U32(request, 16), size = U32(request, Header);
                 if (!_contexts.Contains(context)) throw new GpuException(RespErrInvalidContextId, "submit_3d");
                 if (size > (uint)(request.Length - Header - 8)) throw new GpuException(RespErrInvalidParameter, "submit_3d size");
-                Interlocked.Increment(ref _submits);
-                Interlocked.Add(ref _submitBytes, size);
+                if (!_replaying)
+                {
+                    Interlocked.Increment(ref _submits);
+                    Interlocked.Add(ref _submitBytes, size);
+                }
                 // The commands start at offset 32 of an array, a multiple of 8 as the renderer wants it
                 if (renderer.Submit(context, request.Slice(Header + 8, (int)size)) != 0) throw new GpuException(RespErrUnspec, "submit_3d");
                 return Response(RespOkNoData);
@@ -672,8 +713,7 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
                 if (resource.Virgl && _renderer is { } renderer)
                 {
                     // QEMU's order: the renderer lets go of the backing first
-                    renderer.ResourceDetachBacking(resource.Id);
-                    FreeIovec(resource);
+                    DetachBacking(renderer, resource);
                     renderer.ResourceUnref(resource.Id);
                 }
                 return Response(RespOkNoData);
@@ -686,7 +726,7 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
                 if (entries > (uint)(request.Length - Header - 8) / 16) throw new GpuException(RespErrInvalidParameter, "attach_backing");
                 ulong size = _memory().Size;
                 var backing = new VirtqBuffer[entries];
-                var starts = new long[entries];
+                var starts = resource.Virgl ? [] : new long[entries];
                 long total = 0;
                 for (int i = 0; i < backing.Length; i++)
                 {
@@ -695,15 +735,25 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
                     uint length = U32(request, at + 8);
                     if (address > size || length > size - address) throw new GpuException(RespErrInvalidParameter, "backing outside memory");
                     backing[i] = new VirtqBuffer(address, length);
-                    starts[i] = total;
+                    if (!resource.Virgl) starts[i] = total;
                     total += length;
                 }
                 if (resource.Virgl)
                 {
                     // The renderer reads and writes the guest's pages themselves
                     if (resource.Iovec != 0) throw new GpuException(RespErrUnspec, "attach_backing: the resource has a backing");
-                    if (backing.Length > 0) AttachIovec(Renderer3D(type), resource, backing);
+                    if (backing.Length > 0)
+                    {
+                        if (_journal is { Failure: null }) TrackBacking(resource, backing, total);
+                        AttachIovec(Renderer3D(type), resource, backing);
+                    }
                     return Response(RespOkNoData);
+                }
+                if (resource.GuestYv12)
+                {
+                    int chromaStride = (resource.Width / 2 + 15) & ~15;
+                    if (resource.Backing != null || total < (resource.Width + chromaStride) * resource.Height)
+                        throw new GpuException(RespErrInvalidParameter, "invalid shared YV12 backing");
                 }
                 resource.Backing = backing;
                 resource.Starts = starts;
@@ -715,8 +765,7 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
                 var resource = Find(U32(request, Header));
                 if (resource.Virgl && _renderer is { } renderer)
                 {
-                    renderer.ResourceDetachBacking(resource.Id);
-                    FreeIovec(resource);
+                    DetachBacking(renderer, resource);
                 }
                 resource.Backing = null;
                 resource.Starts = [];
@@ -733,6 +782,7 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
                     return Response(RespOkNoData);
                 }
                 var resource = Find(id);
+                if (resource.GuestYv12) throw new GpuException(RespErrInvalidParameter, "shared YV12 has no scanout binding");
                 var r = Rectangle(request, Header, resource, "set_scanout rect");
                 if (resource.Virgl)
                 {
@@ -753,7 +803,7 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
             {
                 Need(request, Header + 32);
                 var resource = Find(U32(request, Header + 24));
-                if (resource.Virgl) throw new GpuException(RespErrInvalidResourceId, "a 2D transfer of a 3D resource");
+                if (resource.Virgl || resource.GuestYv12) throw new GpuException(RespErrInvalidResourceId, "a 2D transfer of a 3D resource");
                 var r = Rectangle(request, Header, resource, "transfer rect");
                 ulong offset = U64(request, Header + 16);
                 if (offset > int.MaxValue) throw new GpuException(RespErrInvalidParameter, "transfer offset");
@@ -792,7 +842,15 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
     {
         var iov = (VirglRenderer.Iovec*)NativeMemory.Alloc((nuint)backing.Length, (nuint)sizeof(VirglRenderer.Iovec));
         byte* memory = _memory().Pointer;
-        for (int i = 0; i < backing.Length; i++) iov[i] = new VirglRenderer.Iovec { Base = memory + backing[i].Address, Length = backing[i].Length };
+        fixed (byte* storage = resource.ReplayStorage)
+        {
+            long offset = 0;
+            for (int i = 0; i < backing.Length; i++)
+            {
+                iov[i] = new VirglRenderer.Iovec { Base = storage == null ? memory + backing[i].Address : storage + offset, Length = backing[i].Length };
+                offset += backing[i].Length;
+            }
+        }
         if (renderer.ResourceAttachBacking(resource.Id, iov, backing.Length) != 0)
         {
             NativeMemory.Free(iov);
@@ -801,9 +859,22 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
         resource.Iovec = (nint)iov;
     }
 
+    private void DetachBacking(VirglRenderer renderer, Resource resource)
+    {
+        renderer.ResourceDetachBacking(resource.Id);
+        FreeIovec(resource);
+        if (resource.Backing != null)
+        {
+            foreach (var entry in resource.Backing) _journal!.Attached -= entry.Length;
+            resource.Backing = null;
+            resource.LastUpload = null;
+        }
+    }
+
     // After the renderer let go of it
     private static unsafe void FreeIovec(Resource resource)
     {
+        resource.ReplayStorage = null;
         if (resource.Iovec == 0) return;
         NativeMemory.Free((void*)resource.Iovec);
         resource.Iovec = 0;

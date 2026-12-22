@@ -14,6 +14,9 @@ image_apex_name() { echo "$1"; }
 
 image_properties() {
     cat /system/build.prop
+    # ART rejects the precompiled boot image if its read barriers differ
+    # from the runtime's. Use the GC mode this product was built with.
+    grep '^ro[.]dalvik[.]vm[.]enable_uffd_gc=' /product/etc/build.prop
     echo ro.cp_system_other_odex=0
     sed -n '/^ro[.]board[.]api_level=/p; /^ro[.]product[.]first_api_level=/p; s/^ro[.]board[.]api_level=/ro.vendor.api_level=/p' /vendor/build.prop
     if [ "$probe" != --system-server ]; then

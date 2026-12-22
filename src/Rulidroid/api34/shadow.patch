@@ -9,7 +9,7 @@
 @@ -53,4 +54,6 @@
          public ulong Key;
          public int Asid, Root;
-+        public long Rechecked;
++        public long RecheckCost;
 +        public ShadowChecks? Checks;
          public readonly List<int> Tables = [], Leaves = []; // every table but the first; and of them, those of pages
          public long Used;
@@ -49,7 +49,7 @@
 @@ -507,4 +526,6 @@
          }
          if (any) apple.FlushSpace(s.Asid);
-+        s.Rechecked = 0;
++        s.RecheckCost = 0;
 +        s.Checks?.Reset();
      }
 
@@ -59,16 +59,18 @@
 +        _nextDataPage = ulong.MaxValue;
          _apple!.FlushCode();
          // (with stretches the engine's code of the guest's pages is what the machine's instruction cache is, and it goes
-@@ -559,11 +581,138 @@
+@@ -559,11 +581,140 @@
          _shadow = NewShadow(key);
      }
 +
 +    // Android switches between an app and system_server for synchronous Binder calls.
 +    // After a busy startup even a short call can then walk tens of thousands of cold
 +    // pages. Age a shadow by the work of bringing it back, so a small one lives longer.
-+    // At the next switch after this many successful checks, invalidate the whole ASID
-+    // and fault pages back in on demand. No mapping survives a switch without a check.
-+    private const int RecheckBudget = 128 * 1024;
++    // Charge less for a direct PTE comparison than for a full page walk. Otherwise
++    // a busy UI repeatedly faults its working set back in during short Binder calls.
++    // Every retained mapping is still checked on every return.
++    private const int WalkCost = 4;
++    private const int RecheckBudget = 128 * 1024 * WalkCost;
 +
 +    // Inactive address spaces receive no reliable flush notification. Compare the
 +    // exact Sv48 words that justified the shadow before reusing any mapping.
@@ -176,7 +178,7 @@
 +            }
 +            _pages.RemoveRange(count, pages.Length - count);
 +            cpu.ShadowUnchanged += unchanged;
-+            shadow.Rechecked += count;
++            shadow.RecheckCost += unchanged + (count - unchanged) * WalkCost;
 +            return true;
 +        }
 +    }
@@ -187,7 +189,7 @@
      private void RecheckShadow(Shadow s)
      {
 -        AppleProcessor apple = _apple!;
-+        if (s.Rechecked >= RecheckBudget) { ClearShadow(s); return; }
++        if (s.RecheckCost >= RecheckBudget) { ClearShadow(s); return; }
 +        if (Opt.Peers == null && Opt.HypervisorProcessors == 1 && _pages.Tables is { } tables)
 +        {
 +            ShadowChecks checks = s.Checks ??= new();
@@ -200,7 +202,7 @@
 -            ulong* entries = apple.Table(leaf);
              ulong first = _leafRegion[leaf] << 9;
              for (int word = 0; word < 8; word++)
-@@ -572,12 +721,8 @@
+@@ -572,12 +723,8 @@
                  {
                      int at = word << 6 | BitOperations.TrailingZeroCount(left);
 -                    ulong vpage = first + (ulong)at, old = entries[at];
@@ -213,11 +215,11 @@
 -                    _unchangedGone++;
 +                    ulong vpage = first + (ulong)at;
 +                    if (!RecheckPage(s, leaf, vpage)) continue;
-+                    s.Rechecked++;
++                    s.RecheckCost += WalkCost;
 +                    s.Checks?.Add(vpage);
                  }
              }
-@@ -585,4 +730,21 @@
+@@ -585,4 +732,21 @@
      }
 
 +    private bool RecheckPage(Shadow s, int leaf, ulong vpage)
@@ -239,13 +241,13 @@
 +
      /// <summary>Any mapping may have changed: those of the address space that is the CPU's go; the others are looked up when they are the CPU's again.</summary>
      private void FlushUnchanged()
-@@ -615,4 +777,5 @@
+@@ -615,4 +779,5 @@
              }
          }
 +        if (cleared != 0) _shadow.Checks?.Forget(first, last);
      }
 
-@@ -627,5 +790,5 @@
+@@ -627,5 +792,5 @@
          + $"{_apple.Entries:N0} entries for {_unchangedSystemCalls:N0} system calls, {_unchangedFaults:N0} faults ({_faults:N0} the guest's) and {_apple.Interrupts:N0} interrupts; {_unchangedSingle:N0} instructions by the interpreter; "
          + $"{_tlbFills:N0} pages mapped for an access, {_unchangedAround:N0} around them and {_unchangedAhead:N0} before the guest asked again, {_unchangedCode:N0} with code new to the instruction cache; "
 -        + $"{_unchangedRechecked:N0} looked up again with their address space and {_unchangedGone:N0} found changed, the tables dropped {_unchangedDropped:N0} times; "

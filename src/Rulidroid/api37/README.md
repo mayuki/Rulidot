@@ -10,6 +10,25 @@ the system image digest for build 16571990. No API 34 system image is needed.
 On Apple silicon set `RULIDOT_HYPERVISOR=required` to require Hypervisor.framework.
 Use trusted apps and test data. SELinux is permissive.
 
+### ART boot image
+
+On a cold boot the [Android 17 profile](../images/sdk/api37/image.sh) reads
+`ro.dalvik.vm.enable_uffd_gc` from `/product/etc/build.prop` before starting
+ART. This keeps the runtime's read barriers consistent with the precompiled
+boot image. A mismatch makes ART fall back to running without that image.
+On build 16571990, `adb shell getprop ro.dalvik.vm.enable_uffd_gc` should
+print `true`.
+
+With this collector, standalone `app_process64` instances reserve nearly
+2 GiB of virtual address space for LinearAlloc. The `--binder` and
+`--system-server` probes use 3 GiB of guest RAM, as does the desktop.
+
+Resuming an older snapshot keeps its running ART instance. To pick up the
+new setting, save your work in Android, close the window and replace
+`--snapshot` with `--persist` for one launch. This discards suspended memory
+and keeps the user disk. After closing that session you can use `--snapshot`
+again.
+
 ### Hypervisor.framework on Apple silicon
 
 Rulidroid defaults to `efficiency`. Short runs after a system call or fault
@@ -79,6 +98,14 @@ Launcher3 uses round adaptive icons on Home and in the app drawer. Each cold
 boot applies the `android_icon_mask` path from [target.properties](target.properties)
 through Android's overlay service. Resume keeps the shape from the snapshot.
 
+New desktops use Android's default window, transition and animator scales
+(1×). Persistent disks and snapshots keep their saved values. If animations
+are off on an older profile, set all three scales to 1× in **Settings →
+System → Developer options → Drawing**. You can keep the existing user data.
+If the menu is hidden, tap **Settings → About emulated device → Build number**
+seven times. The USB debugging switch only changes the Android setting.
+The host controls the separate authenticated ADB connection with `--adb`.
+
 * Use `--live --counter` to install and interact with the example app. Drag a
   standalone APK onto the desktop to install it for user 0.
 * Append `--persist` for a fresh Android 17 user disk at
@@ -98,6 +125,9 @@ dotnet run --project src/Rulidroid -c Release -- --chromium
 
 Use `--setup --chromium` to prepare both SystemWebView and the standalone browser.
 Use `--network` with the packaged guest for a connected launcher.
+The live desktop exposes the SDK Wi-Fi service so Developer options can read
+its scan and logging settings. Apps can see the base Wi-Fi feature, but there
+is no radio or access point. Network traffic uses Ethernet.
 The guest uses the existing single IPv4 link and DNS proxy. Packet accounting,
 traffic filtering and network policy enforcement are incomplete.
 
@@ -131,23 +161,42 @@ WGL renderer instead. The Android path has been verified on Apple M4 only.
   `GLES:` line for `virgl`. Look for `Android VirGL` at shutdown for command
   and error counts. Vulkan remains on SwiftShader. Apps that draw in software
   can still do so.
+* A fresh `--virgl` boot uses the virtio-gpu connector's 720 × 1280 mode at
+  60 Hz. Check the `activeMode=` line printed at boot. The SDK's
+  [display finder](https://android.googlesource.com/device/generic/goldfish/+/refs/heads/android17-release/hals/hwc3/DisplayFinder.cpp)
+  reads the DRM mode. Its Gem5 placeholder, still used with software
+  rendering, has a fixed 30 Hz mode. The [Android 17 adapter](../framework/api37/platform.sh)
+  requests [BGRA](https://android.googlesource.com/device/generic/goldfish/+/refs/heads/android17-release/hals/hwc3/Common.cpp)
+  for the guest composer's DRM buffers. The host continues to show the
+  RGBA mirror. Logical density stays at 240 dpi. Resuming an older snapshot
+  retains its original display mode until the next cold boot.
 * The pinned Chromium build cannot create its ES3 context on this Mesa
   driver. A [guest adapter](../framework/api37/browser-angle.c) selects
   the system ANGLE and SwiftShader for `org.chromium.chrome` and its child
   processes, including launches from the home screen. The browser keeps its
   existing software page rasterizer. SurfaceFlinger still uses VirGL.
 * Use one rendering mode per session. The `--gpu` and `--gpu-canvas` modes
-  use a separate layer extraction path tuned for ANGLE. The 3D resource
-  state lives on the host, so `--snapshot` is unavailable with `--virgl`.
-  Append `--persist` for a cold boot with user data. This discards any
-  suspended session on the same disk.
+  use a separate layer extraction path tuned for ANGLE. For an experimental
+  VirGL snapshot, start with `--virgl --snapshot`, close normally and wait
+  for `Android snapshot saved`. Run the same command again on the same
+  GPU, driver and virglrenderer build. To cold boot with user data, replace
+  `--snapshot` with `--persist`. This discards the suspended session.
+* Only `--virgl --snapshot` records rendering commands and changes to
+  upload buffers. Treat the file as sensitive. It can include old content.
+  Only restore trusted snapshots. History accumulates across resumes and
+  adds to restore time. The GPU section and active 3D backing each have a
+  512 MiB limit. If recording fails or exceeds a limit the disk is synced
+  but no new snapshot is saved. See [the library notes](../../../docs/library.md)
+  for other limits. The tested workloads cover GLES and the Android UI.
+  This is experimental and GPU timing and query results can change on replay.
 
 To compare the two drivers on the same device, run these commands separately.
 
 ```bash
 src/Rulidroid/run.sh --api37 --live-test --gles
 src/Rulidroid/run.sh --api37 --live-test --gles --virgl
-src/Rulidroid/run.sh --api37 --live-test --virgl
+src/Rulidroid/run.sh --api37 --live-test --gles --virgl --snapshot
+src/Rulidroid/run.sh --api37 --live-test --virgl --snapshot
 ```
 
 The [GLES sample](../apps/gles/GlesActivity.java) draws a shaded triangle on
@@ -155,8 +204,10 @@ a GLSurfaceView. After five warmups it times 31 draws, each with a synchronous
 one-pixel readback. `RulidroidGL` reports the renderer, size, median and p95
 in microseconds. These times exclude presentation and input. The test also
 checks the blue triangle on the mirrored display, taps it and verifies the
-orange result. Use `--live --gles --virgl` to try it interactively. The last
-test above exercises Launcher3, Gallery, Settings and the keyboard.
+orange result. With `--snapshot`, the second VM must show orange before input
+and turn blue after a tap in the restored GL context. Use `--live --gles --virgl`
+to try it interactively. The last test above exercises Launcher3, Gallery,
+Settings and the keyboard, then resumes in Settings and returns home.
 
 One local run on Apple M4 with Hypervisor.framework gave the following
 results in milliseconds. The GLES window measured 720 × 1244. The second
@@ -170,6 +221,24 @@ the two measurements exercise different parts of the rendering pipeline.
 | Counter tap to host draw | 45.266 | 42.916 | 66.998 | 57.391 |
 
 Timings vary between runs. Neither benchmark measures physical scanout.
+
+A separate Apple M4 test compared the VirGL fence wait before and after
+adding a 50 µs window for polling the existing fence. It used Hypervisor.framework
+in efficiency mode, `RULIDOT_ANDROID_BENCHMARK=1`, `RULIDOT_AUDIO=none` and
+`--live-test --no-webview --gles --virgl` without recording. Four boots per
+build ran with no other Android VM. A fifth pair overlapped a diagnostic run
+and is excluded. Each cell is the median of the four per-boot statistics.
+
+| GLES draw and pixel read | Median | p95 |
+| --- | ---: | ---: |
+| Original fence wait | 0.899 ms | 5.056 ms |
+| Short poll before waiting | 0.865 ms | 2.802 ms |
+
+The p95 decreased in three of the four pairs. The small change in median
+is within run-to-run variation. With `--snapshot` in a separate test, the
+GLES app first appeared after 35.32 s on cold boot and 2.56 s on resume.
+The VirGL recording took 5.54 MiB in the first snapshot. Longer sessions
+can require much more storage and replay time.
 
 ## App storage
 
@@ -310,12 +379,17 @@ src/Rulidroid/run.sh --api37 --live-test --chromium
 src/Rulidroid/run.sh --api37 --live-test --chromium --virgl
 src/Rulidroid/run.sh --api37 --live-test --gpu --snapshot
 src/Rulidroid/run.sh --api37 --live-test --adb --gpu --snapshot
+src/Rulidroid/run.sh --api37 --live-test --adb --virgl --snapshot
 src/Rulidroid/run.sh --api37 --live-test --counter --gpu --snapshot
 src/Rulidroid/run.sh --api37 --live-test --counter --gpu-canvas --snapshot
 src/Rulidroid/run.sh --api37 --live-test --chromium --gpu --snapshot
 ```
 
-The ADB test installs a [storage test APK](../apps/storage/StorageTest.java)
+The ADB test opens Developer options, checks that the activity stays in
+the foreground and turns off its master switch. It also checks that the
+connectivity diagnostic completes and that the system process survives.
+
+The test installs a [storage test APK](../apps/storage/StorageTest.java)
 without storage permissions on a disposable guest. It checks the mounted
 volume, app files, cache and a published MediaStore download. ADB reads the
 same download. With `--persist` or `--snapshot`, a second run verifies the
@@ -414,9 +488,8 @@ isolated data pages on demand. When the next data miss is one page ahead,
 it fills the rest of the aligned 16-page group where permissions allow.
 A miss at the start of the next group continues the sequence. Switching
 address spaces resets this prediction. Each retained mapping is checked
-against the guest page tables on return. The process's shadow mappings
-are discarded on the next switch after 131,072 successful checks.
-This reduces the number of speculative pages checked on every Binder round trip.
+against the guest page tables on return. Sequential prefetching limits the
+number of speculative mappings checked on every Binder round trip.
 
 In a separate comparison on the M4, both versions ran in `efficiency` mode.
 Each had two fresh boots with three IPC sets per boot. The table shows
@@ -471,6 +544,14 @@ and the same limit for parent entries per address space. Larger sets use
 full checks until the shadow is cleared. Multiple guest CPUs also use full
 checks because another CPU can modify the tables during inspection.
 
+The CPU limits how much work it spends rechecking a process's mappings.
+When a full walk confirms a mapping, it costs four units. A matching leaf
+entry costs one. The next return after 524,288 units clears the shadow and
+lets the process fault its pages back in on demand. This keeps the previous
+limit of 131,072 successful full walks. It also keeps frequently used pages
+mapped longer during short Binder exchanges when their entries stay the
+same. The checks, tracking limits and flush rules above still apply.
+
 On an Apple M4, each version ran three IPC sets on each of two fresh
 Android 17 boots in `efficiency` mode. The same IPC APK verified every
 reply. Values are medians of the six per-set percentiles.
@@ -490,6 +571,156 @@ switches, the median of the interval means fell from 319.6 to 0.83 full
 page walks per switch. The shadow switch itself, including comparisons,
 took 4.43 and 0.77 µs respectively. The new path reduced switch time and
 echo p50 in all eight pairs. Other tasks can contribute to these intervals.
+
+### Task switches during Binder calls on macOS
+
+In `efficiency` mode the host [hands work between kernel task threads](../../../docs/architecture.md)
+with Mach semaphores. This avoids spinning while unrelated tasks run between
+a request and its reply. A very short reply can take longer when the caller
+has already gone to sleep. The `latency` mode retains managed semaphores.
+
+The following comparison kept the hypervisor in `efficiency` mode for both
+versions on an Apple M4. It used the original SDK Settings app, ADB, no
+Chromium, and the same unmodified Android kernel at `d0a167c`. Each column
+summarizes three fresh boots. For each boot we took the median of five IPC
+sets and six taps from the Settings list after warm-up, then the median
+across boots. The IPC test checked every reply.
+
+| Metric | Managed semaphore | Mach semaphore |
+| --- | ---: | ---: |
+| Binder echo p50 / p95 | 15 / 33 µs | 18 / 27 µs |
+| Echo average from batches | 19.55 µs | 20.25 µs |
+| Missing authority p50 / p95 | 155 / 245 µs | 117 / 200 µs |
+| Missing authority average from batches | 159.3 µs | 120.3 µs |
+| About emulated device | 381 ms | 346.5 ms |
+| Short read/write loop | 29 ms | 31 ms |
+
+Host process CPU time across seven taps and returns, including warm-up
+and the waits between taps, fell from 26.28 to 19.87 seconds (two baseline
+boots and three Mach boots). This includes all host threads. The number of
+failed theme lookups stayed the same, with a median of 523 warnings per
+capture including the second traversal.
+
+### Where a Binder echo spends time
+
+The breakdown below predates the [ART boot image fix](#art-boot-image).
+In a separate comparison with the same probes, loading the boot image
+reduced median guest execution inside the virtual CPU from 6.67 to 2.33 µs
+per echo. Median guest kernel time was 5.63 and 5.71 µs respectively.
+Each configuration ran five sets of 500 echoes on one boot. We excluded
+three calls before the change and two after it with unmatched task handoffs.
+
+On an Apple M4 with Android 17, VirGL, one guest CPU and Hypervisor.framework
+in `efficiency` mode, a diagnostic copy timed the IPC test above. It matched
+the app's two timestamps per call to host task switches, guest kernel
+functions and the virtual CPU's counter samples. The two boots contributed
+five complete sets of 500 calls each. We discarded one additional set per
+boot because its trace buffer filled. Ten calls crossed a thread start or
+exit without a matched handoff and are excluded from the breakdown.
+
+| Non-overlapping interval, 4,990 calls | Median (µs) | Mean (µs) |
+| --- | ---: | ---: |
+| Guest execution inside virtual CPU counter samples | 6.71 | 7.09 |
+| Guest kernel including Binder and scheduling | 5.54 | 5.78 |
+| Host task thread handoff | 4.21 | 3.99 |
+| Address space switch and shadow checks | 1.96 | 2.13 |
+| Virtual CPU handoff outside the counter samples | 1.08 | 1.45 |
+| Other CPU engine work | 0.58 | 1.06 |
+| Complete echo | 20.13 | 21.50 |
+
+Medians are independent. The kernel interval includes a median 3.46 µs in
+`binder_ioctl` and 1.63 µs in the guest scheduler. Time spent asleep while
+another thread ran is counted only on the running thread. The virtual CPU
+interval measures submission and return around guest execution, including
+synchronization. A shared vCPU can stay in the hypervisor across several
+submissions. No dedicated lanes ran during these samples.
+
+The median of per-set p50s was 19.46 µs with recording disabled in this
+diagnostic build and 20.17 µs with full recording. The regular build
+reported 18 µs at whole-microsecond resolution. Use the table to identify
+costs, allowing for instrumentation and host scheduling.
+
+In 2,204 calls the guest switched directly to the thread that replied and
+then back to the caller. In 2,680 calls it switched three times. The first thread
+in the latter group often returned to waiting for work before a different
+thread replied. The three-switch path was 1.12 µs longer by the median of
+nine within-set comparisons restricted to four Binder ioctls, two address
+space switches, two transactions, no extra CPU events and at least 30
+samples per path. This observation does not establish the effect of changing
+the scheduling policy.
+
+### Keeping frequently checked pages mapped
+
+In a diagnostic build, six pairs of taps on the same boot alternated between
+limits of 131,072 and 524,288 checks, counting all checks equally. Between
+the activity creation request and the launch event, Settings' main thread
+entered the virtual CPU a median of 110,257 and 62,174 times respectively.
+The time inside its execution engine fell from 124.6 to 109.8 ms. Timing
+each entry adds overhead, so we measured the actual change separately.
+
+The table compares the previous limit with the weighted checks described
+above. Both versions used Mach semaphores, the stock Settings APK and the
+same Android kernel on the M4 in `efficiency` mode. Neither had the timing
+probes. As above, each value is the median of three boot medians, with six
+measured taps and five IPC sets per boot after warm-up.
+
+| Metric | Equal cost | Weighted checks |
+| --- | ---: | ---: |
+| Activity creation | 139.5 ms | 126.0 ms |
+| First traversal to draw start | 92.0 ms | 90.1 ms |
+| About emulated device displayed | 341.5 ms | 341.5 ms |
+| Activity creation request to focus | 474.6 ms | 494.2 ms |
+| Host CPU time across seven taps and returns | 20.42 s | 18.69 s |
+| Binder echo p50 / p95 | 18 / 27 µs | 18 / 25 µs |
+| Missing authority p50 / p95 | 121 / 211 µs | 124 / 173 µs |
+
+All three boots with weighted checks used less host CPU time across the
+seven taps, including warm-up, than any of the three original boots.
+Time to focus varied enough to reverse the comparison when pooling the
+18 measured taps per version (485.9 and 473.7 ms). These runs establish
+no consistent improvement in time to display or focus.
+
+### Binder waits during the second traversal
+
+On an Apple M4 in `efficiency` mode, a single-CPU diagnostic build traced
+Settings' synchronous Setup Wizard theme lookups. It matched the caller,
+the receiving Binder thread in `system_server`, the reply and the caller's
+return to user space. The table gives mean totals per tap in milliseconds
+for second traversals with 48 lookups. Each renderer had a separate boot.
+One of eight VirGL taps had no lookups during this traversal and is excluded
+from this table.
+
+| Renderer | Taps | Send to receipt | Receipt to reply | Reply to return |
+| --- | ---: | ---: | ---: | ---: |
+| ANGLE and SwiftShader | 8 | 33.63 | 7.38 | 2.81 |
+| Host composition (`--gpu`) | 8 | 33.69 | 6.47 | 4.62 |
+| Virtual GPU (`--virgl`) | 7 | 13.54 | 5.25 | 2.71 |
+
+With the default renderer, 33.38 ms elapsed between the start of waking
+the receiver and switching to it. During the send-to-receipt interval,
+SurfaceFlinger's `Thread<00>` ran for 12.57 ms and Settings' worker of the
+same name for 3.87 ms. These intervals include guest kernel work and can
+include host preemption. The time attributed to an outstanding Binder call
+therefore includes competing rendering work. Changing the SurfaceFlinger
+worker's scheduling policy in a test guest showed no consistent benefit
+across the six pairs of taps with matching lookup counts.
+
+We checked the effect on the desktop separately using the regular build
+with no tracing. We booted in the order default, VirGL, VirGL, default,
+with temporary data, ADB and `--no-webview`. We verified the driver in
+`dumpsys SurfaceFlinger` on each boot. Each entry averages two boot
+medians, with six measured taps and five IPC sets per boot after warm-up.
+
+| Metric | Default | VirGL |
+| --- | ---: | ---: |
+| About emulated device displayed | 349.5 ms | 284.0 ms |
+| Activity creation request to focus | 474.0 ms | 370.5 ms |
+| Second traversal overlapping the wait for focus after display | 116.2 ms | 81.2 ms |
+| Binder echo p50 / p95 | 18 / 26 µs | 18 / 27.5 µs |
+
+Both VirGL boots had shorter median display and focus times than either
+default boot. The isolated echo median stayed the same. See [Virtual GPU](#virtual-gpu)
+for host requirements and snapshot limitations.
 
 ### Timing About emulated device
 
@@ -543,6 +774,13 @@ and second-frame measurements can overlap these intervals. Missing
 landmarks leave empty cells. Focus indicates delivery of a window focus
 event to the app. It does not measure when a subsequent tap is handled.
 
+`start_to_focus_ms` uses the timestamps of `wm_create_activity` and the
+app's focus event. `second_traversal_in_focus_wait_ms` measures how much of
+the interval from `wm_activity_launch_time` to focus overlaps the second
+frame's traversal up to `DrawStart`. This excludes work done before the
+launch event. A zero means no overlap. The column is empty if either the
+second frame or an unambiguous focus event is missing.
+
 To check which window drew first, keep the Settings homepage in the
 framestats dump. `frame_interval_ms` gives the nominal period of the
 first target frame. A negative `intended_vsync_from_create_end_ms` means
@@ -571,6 +809,42 @@ class with the activity off and in utility with it on. The guest used
 `efficiency` throughout. This isolates a source of variation in unattended
 measurements. It does not predict a speedup for an active window.
 
+#### Testing SetupCompat's theme checks
+
+On API 37, Settings calls `PartnerConfigHelper.shouldApplyModalDialog`
+when resolving the theme. The two partner flags cannot change the result
+after user setup. The [optional SetupCompat patch](setupcompat-theme.patch)
+checks the current user's setup state first. It keeps the original order
+of the two flag checks during setup and stores no result across calls.
+
+For a custom AOSP build, apply the patch in
+[`external/setupcompat`](https://android.googlesource.com/platform/external/setupcompat/+/d4476639e7c7f9bda7bff68e810da2367b8626d2/partnerconfig/java/com/google/android/setupcompat/partnerconfig/PartnerConfigHelper.java)
+at revision `d4476639e7c7f9bda7bff68e810da2367b8626d2`
+and rebuild Settings with its matching platform signing configuration.
+The default Rulidroid setup keeps the original SDK image and APK.
+
+On an Apple M4 at `d0a167c` in `efficiency` mode, two local test builds
+of Settings for SDK image 16571990 differed only in the order of these
+checks. The experiment compiled the predicates separately and linked
+them into the SDK app. Both ran as app updates on one disposable guest
+with `--adb --no-webview` and all three animation scales at zero.
+Each of four pairs used one install of each build, with each build going
+first twice. After each install, we excluded one warm-up tap and timed
+five more taps from the Settings list, pressing Back after each one.
+
+| Median across 20 taps per build | Original order | Setup state first |
+| --- | ---: | ---: |
+| Android launch time | 387.5 ms | 270.5 ms |
+| Activity creation | 159.5 ms | 62.0 ms |
+| First traversal to `DrawStart` | 95.6 ms | 80.0 ms |
+| Failed partner lookups before `DrawStart` | 475 | 0 |
+
+The launch time fell in all four pairs. In a separate check on the
+modified build, changing `user_setup_complete` from 1 to 0 and back to 1
+in the same process restored the lookups and then stopped them again.
+These results cover the Settings list path on this image with no partner
+provider. Other applications may use different versions of SetupCompat.
+
 ### Measuring input to draw
 
 Use the [Counter benchmark](../DisplayBenchmark.cs) with a real desktop
@@ -582,6 +856,8 @@ export RULIDOT_ANDROID_BENCHMARK=1 RULIDOT_HYPERVISOR=required
 export RULIDOT_ANDROID_RENDERER=metal
 src/Rulidroid/run.sh --api37 --live --counter
 src/Rulidroid/run.sh --api37 --live --counter --gpu
+# With virglrenderer installed
+src/Rulidroid/run.sh --api37 --live --counter --virgl
 unset RULIDOT_ANDROID_BENCHMARK RULIDOT_HYPERVISOR RULIDOT_ANDROID_RENDERER
 ```
 
@@ -590,6 +866,15 @@ run measured 60 taps after five warm-ups. Mean tap-to-draw time was
 47.28 and 47.26 ms with guest composition and 44.87 and 45.06 ms with
 `--gpu`. This measures through host draw submission. GPU completion and
 physical scanout are outside the measurement. Results depend on the app.
+
+On Apple M4 in `efficiency` mode, changing VirGL display discovery from
+the placeholder to DRM reduced mean Counter tap-to-draw time from **42.6
+to 31.3 ms**. We used `--counter --virgl --no-webview` with temporary
+data and no audio. Runs were ordered 30, 60, 60, 30 Hz, each with five
+warm-ups and 60 measured taps. The two 30 Hz runs averaged 43.2 and
+42.0 ms. The 60 Hz runs averaged 28.8 and 33.7 ms. These measurements
+include the change of composer. The Android image, kernel and Counter
+APK were unchanged.
 
 ### Repeated paths
 
@@ -636,8 +921,8 @@ varies with frame scheduling and how often layer composition applies.
   display 0 using DisplayManager.
 * By default the VM provides a 2D virtio-gpu for minigbm, independently of `--gpu`.
   Snapshots preserve its queues and resources alongside guest memory. The
-  [device snapshot](../../Rulidot.Host/Devices/VirtioGpuSnapshot.cs) excludes
-  virgl 3D contexts.
+  experimental [VirGL replay](../../Rulidot.Host/Devices/VirtioGpuReplay.cs)
+  recreates 3D contexts when launched with `--virgl --snapshot`.
 * Live sessions start the SDK's `zygote_next` for native isolated services.
   The [guest launcher](../framework/api34/zygote.c) reserves the lowest free
   descriptor with `O_CLOEXEC` while opening the server socket. This lets

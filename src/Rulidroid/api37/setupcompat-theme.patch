@@ -1,0 +1,20 @@
+Android 17 SetupCompat experiment for Rulidroid
+Based on platform/external/setupcompat at d4476639e7c7f9bda7bff68e810da2367b8626d2
+Copyright (C) 2018 The Android Open Source Project
+SPDX-License-Identifier: Apache-2.0
+
+Skip both partner lookups once setup is complete. Keep reading the current
+user's setup state on each call so a change takes effect immediately.
+
+diff --git a/partnerconfig/java/com/google/android/setupcompat/partnerconfig/PartnerConfigHelper.java b/partnerconfig/java/com/google/android/setupcompat/partnerconfig/PartnerConfigHelper.java
+--- a/partnerconfig/java/com/google/android/setupcompat/partnerconfig/PartnerConfigHelper.java
++++ b/partnerconfig/java/com/google/android/setupcompat/partnerconfig/PartnerConfigHelper.java
+@@ -1464,5 +1464,5 @@
+   public static boolean shouldApplyModalDialog(@NonNull Context context) {
+-    return isSuwUseModalDialogEnabled(context)
+-        && isGlifExpressiveEnabled(context)
+-        && !WizardManagerHelper.isUserSetupComplete(context);
++    return !WizardManagerHelper.isUserSetupComplete(context)
++        && isSuwUseModalDialogEnabled(context)
++        && isGlifExpressiveEnabled(context);
+   }
