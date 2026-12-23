@@ -326,6 +326,13 @@ image, starting guest tasks and waiting for the first visible frame.
 The 59, 40 and 59 readable color images in these runs matched byte for byte
 after restore. The checkpoints took 39–59 ms to create in this comparison.
 
+The recorder also trims unchanged bytes from both ends of each changed
+4 KiB upload page. Re-encoding the original uncompressed journals on Apple
+M4 reduced their sizes by 9.4% (ADB and media), 11.4% (GLES triangle) and
+13.6% (Launcher). All 157 readable images matched after replay. These
+figures describe GPU history before compression or checkpoint creation.
+The patch format and existing snapshot limits are unchanged.
+
 In a separate stress test we restored an ADB recording and added a 512 × 512
 BGRA texture. Each cycle uploaded 100 different solid colors (100 MiB), saved
 the GPU state and restored it on a fresh device. All six snapshots occupied

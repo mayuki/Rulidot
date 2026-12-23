@@ -239,11 +239,13 @@ public sealed partial class VirtioGpu
             {
                 var page = input[..Math.Min(4096, input.Length)];
                 var saved = last.AsSpan(offset, page.Length);
-                if (!page.SequenceEqual(saved))
+                var (first, length) = ChangedRange(page, saved);
+                if (length != 0)
                 {
-                    if (!journal.Fits(16 + page.Length)) return;
-                    page.CopyTo(saved);
-                    Patch(offset, saved);
+                    if (!journal.Fits(16 + length)) return;
+                    var delta = saved.Slice(first, length);
+                    page.Slice(first, length).CopyTo(delta);
+                    Patch(offset + first, delta);
                 }
                 offset += page.Length;
                 input = input[page.Length..];
@@ -260,6 +262,20 @@ public sealed partial class VirtioGpu
             writer.Write(bytes.Length);
             writer.Write(bytes);
         }
+    }
+
+    // Mesa reuses staging pages for small vertex and texture uploads. Keep
+    // one patch per dirty page, trimming unchanged bytes at both ends. The
+    // reader accepts byte offsets, including across non-contiguous backings.
+    internal static (int Start, int Length) ChangedRange(ReadOnlySpan<byte> page, ReadOnlySpan<byte> saved)
+    {
+        if (page.SequenceEqual(saved)) return default;
+        int first = page.CommonPrefixLength(saved);
+        int end = page.Length;
+        while (end - first >= 64 && page.Slice(end - 64, 64).SequenceEqual(saved.Slice(end - 64, 64)))
+            end -= 64;
+        while (end > first && page[end - 1] == saved[end - 1]) end--;
+        return (first, end - first);
     }
 
     private static byte[] RendererIdentity(VirglRenderer renderer)

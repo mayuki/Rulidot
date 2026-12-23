@@ -246,6 +246,50 @@ public sealed class VirtioGpu3DTests : IDisposable
     }
 
     [Fact]
+    public void SparseUploadsTrimBothEndsIncludingPartialPages()
+    {
+        foreach (int length in new[] { 1, 63, 64, 65, 127, 128, 4095, 4096 })
+        {
+            var page = new byte[length];
+            var saved = new byte[length];
+            Assert.Equal((0, 0), VirtioGpu.ChangedRange(page, saved));
+            for (int first = 0; first < length; first++)
+            {
+                page[first] = 1;
+                Assert.Equal((first, 1), VirtioGpu.ChangedRange(page, saved));
+                page[first] = 0;
+            }
+            page[0] = page[^1] = 1;
+            Assert.Equal((0, length), VirtioGpu.ChangedRange(page, saved));
+        }
+    }
+
+    [Fact]
+    public void SparseUploadsReplayAcrossPagesAndScatteredBackings()
+    {
+        var gpu = Start(record: true);
+        CreateContext(Context, "sparse");
+        CreatePicture(Picture, FormatBgra);
+        var pixels = new byte[Width * Height * 4];
+        foreach (int index in new[] { 0, 4095, 4096, Part1 - 1, Part1, Part1 + 777, pixels.Length - 1, 4095 })
+        {
+            pixels[index] ^= 0xff;
+            WriteBacking(pixels);
+            Transfer(VirtioGpu.CmdTransferToHost3D, Picture);
+        }
+        var snapshot = gpu.SaveState(_host!.SaveState(0));
+        Assert.True(snapshot.State.Length < 2048);
+        WriteBacking(new byte[pixels.Length]);
+        gpu.Dispose();
+        gpu = Start(record: true);
+        gpu.RestoreState(snapshot);
+        byte[]? read = null;
+        Assert.NotNull(gpu.ReadResource(Picture, ref read));
+        Assert.Equal(pixels, read);
+        Assert.Equal(new byte[pixels.Length], ReadBacking());
+    }
+
+    [Fact]
     public void InvalidCheckpointImageIsRejectedAndTheRendererCanRetry()
     {
         var gpu = Start(record: true);
