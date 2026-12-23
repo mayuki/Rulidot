@@ -4,7 +4,9 @@ namespace Rulidot.GuestCpu.Test;
 /// <summary>
 /// The Android CPU (src/Rulidroid/api34/tbi.patch) ignores the top byte of a data address, as AArch64 does with TBI:
 /// on the TLB, and in a virtual machine of the host's hypervisor by exits and by the mailbox. Those need a host that
-/// has one for generated code, and are skipped elsewhere.
+/// has one for generated code, and are skipped elsewhere. Where the guest's code runs unchanged in the machine instead
+/// (Windows on Arm, macOS on Apple silicon), the processor ignores the byte itself (TBI0), and the machine's page
+/// tables and the fault are of the address without it: in both modes.
 /// </summary>
 [Collection(nameof(OneVirtualMachine))]
 public unsafe class TaggedAddressTests
@@ -12,15 +14,36 @@ public unsafe class TaggedAddressTests
     private const ulong At = 0x50_0000, Data = TestMachine.DataAt, Tag = 0xB4UL << 56;
     private const uint Svc = 0xD4000001;
 
-    public enum Way { Tlb, Exits, Mailbox }
+    public enum Way { Tlb, Exits, Mailbox, Unchanged, UnchangedExits }
 
     private static TestMachine NewMachine(Way way, params uint[] words)
     {
-        if (way != Way.Tlb) Assert.SkipWhen(CpuEngine.HypervisorUnsupported is not null, $"generated code cannot run in a virtual machine here: {CpuEngine.HypervisorUnsupported}");
+        bool unchanged = way is Way.Unchanged or Way.UnchangedExits;
+        if (unchanged)
+        {
+            Assert.SkipUnless(CpuEngine.UnchangedHost, "the guest's code runs unchanged on macOS on Apple silicon and on Windows on Arm");
+            Assert.SkipWhen(CpuEngine.WhyNoHypervisor() is not null, CpuEngine.WhyNoHypervisor() ?? "");
+        }
+        else if (way != Way.Tlb) Assert.SkipWhen(CpuEngine.HypervisorUnsupported is not null, $"generated code cannot run in a virtual machine here: {CpuEngine.HypervisorUnsupported}");
         else Assert.SkipUnless(CpuEngine.IsSupported, "no generated code on this host");
-        var m = new TestMachine(way == Way.Tlb ? new CpuEngineOptions { Complete = true, SvcExits = true }
-            : new CpuEngineOptions { Complete = true, SvcExits = true, Hypervisor = true, HypervisorRequired = true, HypervisorEfficiency = way == Way.Exits });
-        Assert.Equal(way != Way.Tlb, m.Engine.InVm);
+        // (the guest's code unchanged: every run enters the machine. A stretch on the engine's code, which the efficiency
+        // mode has between the kernel's calls, is the TLB's way)
+        long stretchMost = CpuEngine.StretchMost;
+        if (unchanged) CpuEngine.StretchMost = 0;
+        TestMachine m;
+        try
+        {
+            m = new TestMachine(way == Way.Tlb ? new CpuEngineOptions { Complete = true, SvcExits = true }
+                : new CpuEngineOptions { Complete = true, SvcExits = true, Hypervisor = true, HypervisorRequired = true, HypervisorEfficiency = way is Way.Exits or Way.UnchangedExits });
+        }
+        finally
+        {
+            CpuEngine.StretchMost = stretchMost;
+        }
+        Assert.Equal(unchanged, m.Engine.RunsUnchanged);
+        Assert.Equal(way is Way.Exits or Way.Mailbox, m.Engine.InVm);
+        // (the budget is time there: a run that is to end by itself gets ten seconds)
+        if (unchanged) m.Budget = 10_000_000_000;
         words.CopyTo(new Span<uint>(m.Page(TestMachine.SparePage), words.Length));
         m.Map(At, TestMachine.SparePage, execute: true);
         m.Map(Data + 4096, TestMachine.SparePage + 1, write: true);
@@ -57,6 +80,8 @@ public unsafe class TaggedAddressTests
     [InlineData(Way.Tlb)]
     [InlineData(Way.Exits)]
     [InlineData(Way.Mailbox)]
+    [InlineData(Way.Unchanged)]
+    [InlineData(Way.UnchangedExits)]
     public void EveryAccessIgnoresTheTopByte(Way way)
     {
         // CMP X5, X6; the access; CSET X7, LO; CSET X8, GT: the flags live across the access
@@ -80,13 +105,15 @@ public unsafe class TaggedAddressTests
         for (int i = 0; i < s_accesses.Length; i++)
             Assert.True(RunOne(i, 0)!.AsSpan().SequenceEqual(RunOne(i, Tag)), $"{s_accesses[i].Name} does something else through a tagged address");
         // An access that leaves the machine for the interpreter costs thousands of others
-        if (way != Way.Tlb) Assert.Contains("; 0 guest faults,", m.Engine.HypervisorReport);
+        if (way is Way.Exits or Way.Mailbox) Assert.Contains("; 0 guest faults,", m.Engine.HypervisorReport);
     }
 
     [Theory]
     [InlineData(Way.Tlb)]
     [InlineData(Way.Exits)]
     [InlineData(Way.Mailbox)]
+    [InlineData(Way.Unchanged)]
+    [InlineData(Way.UnchangedExits)]
     public void ALoadExclusiveAndItsStoreTakeATaggedAddress(Way way)
     {
         // LDXR X0, [X1]; ADD X0, X0, #1; STXR W2, X0, [X1]; LDXP X3, X4, [X1]; STXP W5, X3, X3, [X1]; SVC
@@ -104,6 +131,8 @@ public unsafe class TaggedAddressTests
     [InlineData(Way.Tlb)]
     [InlineData(Way.Exits)]
     [InlineData(Way.Mailbox)]
+    [InlineData(Way.Unchanged)]
+    [InlineData(Way.UnchangedExits)]
     public void AStackPointerMayHaveATagToo(Way way)
     {
         // STP X3, X4, [SP, #-16]!; LDR X0, [SP, #8]; LDR Q0, [SP]; LDP X5, X6, [SP], #16; SVC
@@ -123,15 +152,23 @@ public unsafe class TaggedAddressTests
     [InlineData(Way.Tlb, 0xB400_0000_7000_0010UL)]
     [InlineData(Way.Exits, 0xB400_0000_7000_0010UL)]
     [InlineData(Way.Mailbox, 0xB400_0000_7000_0010UL)]
+    [InlineData(Way.Unchanged, 0xB400_0000_7000_0010UL)]
+    [InlineData(Way.UnchangedExits, 0xB400_0000_7000_0010UL)]
     [InlineData(Way.Tlb, 0x0001_0000_0080_0000UL)]
     [InlineData(Way.Exits, 0x0001_0000_0080_0000UL)]
     [InlineData(Way.Mailbox, 0x0001_0000_0080_0000UL)]
+    [InlineData(Way.Unchanged, 0x0001_0000_0080_0000UL)]
+    [InlineData(Way.UnchangedExits, 0x0001_0000_0080_0000UL)]
     [InlineData(Way.Tlb, 0xB480_0000_0080_0000UL)]
     [InlineData(Way.Exits, 0xB480_0000_0080_0000UL)]
     [InlineData(Way.Mailbox, 0xB480_0000_0080_0000UL)]
+    [InlineData(Way.Unchanged, 0xB480_0000_0080_0000UL)]
+    [InlineData(Way.UnchangedExits, 0xB480_0000_0080_0000UL)]
     [InlineData(Way.Tlb, 0xFFFF_FFFF_FFFF_FFF0UL)]
     [InlineData(Way.Exits, 0xFFFF_FFFF_FFFF_FFF0UL)]
     [InlineData(Way.Mailbox, 0xFFFF_FFFF_FFFF_FFF0UL)]
+    [InlineData(Way.Unchanged, 0xFFFF_FFFF_FFFF_FFF0UL)]
+    [InlineData(Way.UnchangedExits, 0xFFFF_FFFF_FFFF_FFF0UL)]
     public void AFaultHasTheAddressWithoutItsTag(Way way, ulong address)
     {
         foreach (var (word, write) in (ReadOnlySpan<(uint, bool)>)[(0xF9400020, false), (0xF9000020, true), (0x3DC00020, false), (0xF8408C20, false)])
@@ -150,6 +187,8 @@ public unsafe class TaggedAddressTests
     [InlineData(Way.Tlb)]
     [InlineData(Way.Exits)]
     [InlineData(Way.Mailbox)]
+    [InlineData(Way.Unchanged)]
+    [InlineData(Way.UnchangedExits)]
     public void ABranchKeepsTheTopByte(Way way)
     {
         using var m = NewMachine(way, 0xD61F0020, Svc); // BR X1
@@ -162,6 +201,8 @@ public unsafe class TaggedAddressTests
     [InlineData(Way.Tlb)]
     [InlineData(Way.Exits)]
     [InlineData(Way.Mailbox)]
+    [InlineData(Way.Unchanged)]
+    [InlineData(Way.UnchangedExits)]
     public void ATaggedAccessMayLieInTwoPages(Way way)
     {
         // STP X3, X4, [X1]; LDP X5, X6, [X1]; SVC
@@ -180,9 +221,13 @@ public unsafe class TaggedAddressTests
     [InlineData(Way.Tlb, 0xF9400020u)] // LDR X0, [X1]
     [InlineData(Way.Exits, 0xF9400020u)]
     [InlineData(Way.Mailbox, 0xF9400020u)]
+    [InlineData(Way.Unchanged, 0xF9400020u)]
+    [InlineData(Way.UnchangedExits, 0xF9400020u)]
     [InlineData(Way.Tlb, 0xC87F1020u)] // LDXP X0, X4, [X1]
     [InlineData(Way.Exits, 0xC87F1020u)]
     [InlineData(Way.Mailbox, 0xC87F1020u)]
+    [InlineData(Way.Unchanged, 0xC87F1020u)]
+    [InlineData(Way.UnchangedExits, 0xC87F1020u)]
     public void AFlushTakesWhatATaggedAccessFound(Way way, uint word)
     {
         using var m = NewMachine(way, word, 0xF9400043, Svc); // and LDR X3, [X2]
@@ -211,6 +256,8 @@ public unsafe class TaggedAddressTests
     [InlineData(Way.Tlb)]
     [InlineData(Way.Exits)]
     [InlineData(Way.Mailbox)]
+    [InlineData(Way.Unchanged)]
+    [InlineData(Way.UnchangedExits)]
     public void AnAddressSpaceThatComesBackReadsItsOwnPages(Way way)
     {
         using var m = NewMachine(way, 0xF9400020, Svc); // LDR X0, [X1]

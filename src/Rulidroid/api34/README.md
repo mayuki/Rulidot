@@ -102,6 +102,23 @@ addresses, CRCs, address spaces and generated code in the virtual machine instea
 dotnet run --project tests/Rulidot.GuestCpu.Test -c Release -p:RulidotTestAndroidCpu=true -- -class Rulidot.GuestCpu.Test.TaggedAddressTests -class Rulidot.GuestCpu.Test.CrcTests -class Rulidot.GuestCpu.Test.MachineAddressSpaceTests -class Rulidot.GuestCpu.Test.KernelContractTests -class Rulidot.GuestCpu.Test.HypervisorTests
 ```
 
+On Windows on Arm with the Windows Hypervisor Platform, test tagged addresses on
+the TLB and in the virtual machine that runs the guest's code unchanged.
+
+```bash
+dotnet run --project tests/Rulidot.GuestCpu.Test -c Release -p:RulidotTestAndroidCpu=true -- -class Rulidot.GuestCpu.Test.TaggedAddressTests -class Rulidot.GuestCpu.Test.UnchangedTests
+```
+
+That machine's code at EL1 is assembled ahead of time. [tbi.patch](tbi.patch)
+changes its source (`Arm64Shim.asm`) and the code made of it (`Arm64Shim.g.cs`)
+alike, and `kernel.sh` applies both on any host. After changing the source,
+make the code again on Windows with the MSVC ARM64 build tools and put both
+differences into the patch.
+
+```powershell
+pwsh eng/gen-arm64-shim.ps1 artifacts/android/api34-cpu
+```
+
 Run one command at a time. The last command opens the interactive desktop. The desktop fetches the Debian image on first use and enables guest networking. The service tests use the base initramfs with networking disabled.
 
 ```bash
@@ -866,7 +883,7 @@ settings. No kiosk configuration is supplied.
 ## How the sample boots
 
 * The [single-CPU Binder kernel](../../../kernel/patches/android/) supplies separate `/dev/binder` and `/dev/hwbinder` devices. Android 14 opens the latter even at `app_process64` shutdown. The Java RPC uses /dev/binder and the sender label test uses /dev/hwbinder.
-* The [CPU patch](tbi.patch) implements AArch64 Top Byte Ignore for user data accesses. The software CPU keeps tagged addresses in its TLB and walks untagged pages. The patch also updates fault addresses, cross-page accesses, invalidation and address-space history. On Apple silicon it sets TBI0 and TBID0 for user data and removes the tag from data fault addresses before looking up shadow mappings or reporting a Linux fault. In an x64 virtual machine (Windows Hypervisor Platform or KVM) generated code clears the top byte before each access. Accesses through SP and to literals are not masked, since they carry no tag. A tagged SP still works through the interpreter, slowly. It provides no MTE or tagged syscall ABI. [kernel.sh](kernel.sh) works on a copy and embeds the CPU in the experimental saved kernel assembly. The host uses a separate build with `RulidotKernelCpuBeside=false` so the regular CPU cannot replace it. Re-run that script when the Binder kernel or runtime changes.
+* The [CPU patch](tbi.patch) implements AArch64 Top Byte Ignore for user data accesses. The software CPU keeps tagged addresses in its TLB and walks untagged pages. The patch also updates fault addresses, cross-page accesses, invalidation and address-space history. On Apple silicon it sets TBI0 and TBID0 for user data and removes the tag from data fault addresses before looking up shadow mappings or reporting a Linux fault. On Windows on Arm with the Windows Hypervisor Platform (`RULIDOT_HYPERVISOR`) it sets the same two bits for the virtual machine that runs the guest's code unchanged. The code at EL1 there removes the tag from a data abort's address before it walks the kernel's page tables, and the Linux fault has none. In an x64 virtual machine (Windows Hypervisor Platform or KVM) generated code clears the top byte before each access. Accesses through SP and to literals are not masked, since they carry no tag. A tagged SP still works through the interpreter, slowly. It provides no MTE or tagged syscall ABI. [kernel.sh](kernel.sh) works on a copy and embeds the CPU in the experimental saved kernel assembly. The host uses a separate build with `RulidotKernelCpuBeside=false` so the regular CPU cannot replace it. Re-run that script when the Binder kernel or runtime changes.
 * [guest.sh](../common/guest.sh) sequences the boot. The [SDK image script](../images/sdk/api34/image.sh) mounts four logical partitions read-only. [runtime.sh](../framework/api34/runtime.sh) extracts APEX payloads in guest tmpfs, configures linker namespaces and runs Android's `derive_classpath`. The Zygote tests also mount the adbd APEX for its client library. Only live sessions with [`--adb`](#android-debug-bridge) start the daemon.
 * [properties.c](../framework/api34/properties.c) builds a short-value bionic property area. The system_server probes run a single writer on the v2 property socket. It checks the peer UID and a per-UID key list, publishes serial changes and wakes readers. All properties live in guest memory. In framework mode, the writer can start the two fixed binaries `idmap2d` and `artd` on specific requests from the system and root UIDs respectively. For vold, requests from UID 0 to relabel a fixed list of user 0 directories run the SDK restorecon recursively before publishing the completed path. Other init control requests are rejected. Warnings for boot animation and unavailable services are expected. Other probes use a static property area. [zygote.c](../framework/api34/zygote.c) supplies the inherited sockets, verifies the ABI and PID and keeps Zygote alive for the service checks.
 * In the single-use base VM, [selinux.sh](../framework/api34/selinux.sh) verifies the pinned vendor policy and its platform mapping digest, mounts selinuxfs and loads the SDK's precompiled policy. The service-launch shell enters the init domain. The SDK executable labels and policy select the domains of Zygote, both service managers and keystore2. Zygote makes the transition to system_server. The probes check these domains in /proc. The kernel runs in permissive mode. Denials are logged, with no SELinux enforcement. Only run the trusted SDK image in this guest.

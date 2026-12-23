@@ -99,7 +99,7 @@ public unsafe class UnchangedTests
             ulong fault = address;
 #if RULIDOT_ANDROID_CPU
             // Android ignores the tag on data addresses. Instruction addresses keep it.
-            if (AppleHypervisor.IsHost) fault &= 0x00FF_FFFF_FFFF_FFFFUL;
+            fault &= 0x00FF_FFFF_FFFF_FFFFUL;
 #endif
             Assert.Equal((At, fault), (m.Pc, m.Engine.FaultAddress));
         }

@@ -110,6 +110,89 @@
 +                ulong address = kind == ClassDataAbort ? DataAddress(apple.Address) : apple.Address;
                  // (cache maintenance is said to write, and asks for a page that may be read)
                  PageRights need = kind == ClassInstructionAbort ? PageRights.Execute
+--- a/Arm64Machine.cs
++++ b/Arm64Machine.cs
+@@ -76,6 +76,8 @@
+     private const ulong SctlrUci = 1 << 26, SctlrUct = 1 << 15;
+     // TCR_EL1: 48 bits of addresses in either half, 4 KiB pages, walks of inner shareable write-back memory, ASIDs of 16
+-    // bits out of TTBR0_EL1, 40 bits of physical addresses
+-    private const ulong TcrValue = 16UL | 1UL << 8 | 1UL << 10 | 3UL << 12 | 16UL << 16 | 1UL << 24 | 1UL << 26 | 3UL << 28 | 2UL << 30 | 2UL << 32 | 1UL << 36;
++    // bits out of TTBR0_EL1, 40 bits of physical addresses. Android tags data pointers: with TBI0 and TBID0 a data
++    // access of EL0's ignores the top byte of its address (the shim takes it off FAR_EL1, abort_address), a pc's stays.
++    private const ulong Tbi0 = 1UL << 37, Tbid0 = 1UL << 51;
++    private const ulong TcrValue = 16UL | 1UL << 8 | 1UL << 10 | 3UL << 12 | 16UL << 16 | 1UL << 24 | 1UL << 26 | 3UL << 28 | 2UL << 30 | 2UL << 32 | 1UL << 36 | Tbi0 | Tbid0;
+     private const ulong El1 = 0x3C5;                                // PSTATE: EL1 on SP_EL1, D, A, I and F masked
+ 
+--- a/CpuEngine.UnchangedWindows.cs
++++ b/CpuEngine.UnchangedWindows.cs
+@@ -92,5 +92,6 @@
+                 // ESR_EL1, as in RunUnchanged: cache maintenance is said to write, and asks for a page that may be read
+                 uint syndrome = (uint)machine.Syndrome;
+-                FaultAddress = machine.Address;
++                // (FAR_EL1 has a data address's tag. Linux looks for the address without it; a pc's top byte is part of it.)
++                FaultAddress = syndrome >> 26 == ClassInstructionAbort ? machine.Address : DataAddress(machine.Address);
+                 FaultExec = syndrome >> 26 == ClassInstructionAbort;
+                 FaultWrite = !FaultExec && (syndrome & (AbortWrite | AbortCacheMaintenance)) == AbortWrite;
+--- a/Arm64Shim.asm
++++ b/Arm64Shim.asm
+@@ -503,5 +503,5 @@
+         stp     x14, x15, [sp, #112]
+         str     x30, [sp, #128]
+-        mrs     x4, FAR_EL1
++        bl      abort_address           ; X4: the address, a data access's without its top byte
+         lsr     x5, x4, #48
+         cbnz    x5, abort_kernel
+@@ -837,4 +837,17 @@
+         b       irq_back
+ 
++; ---------------------------------------------------------------------------------------------------------------
++; The address of an abort from EL0, to X4. Android tags data pointers, and TCR_EL1 has TBI0 and TBID0 for them
++; (Arm64Machine.cs): a data access of EL0's ignores the top byte of its address, and FAR_EL1 has that byte all the
++; same. The kernel's tables, this machine's and TLBI are asked without it. An instruction's address keeps its top
++; byte: nothing is mapped there, and the fault is the kernel's. X3 is what the kernel's entry must have, with PTE_X
++; for an instruction abort. (At the shim's end: the rest of its code is where it is without this.)
++abort_address
++        mrs     x4, FAR_EL1
++        tbnz    x3, #3, abort_address_kept
++        and     x4, x4, #0x00FFFFFFFFFFFFFF
++abort_address_kept
++        ret
++
+         EXPORT  shim_end
+ shim_end
+--- a/Arm64Shim.g.cs
++++ b/Arm64Shim.g.cs
+@@ -9,5 +9,5 @@
+     public const int shim_start = 0x0834;
+     public const int shim_loop = 0x0928;
+-    public const int shim_end = 0x11C8;
++    public const int shim_end = 0x11D8;
+ 
+     /// <summary>Every label, by address, for naming where the virtual processor was.</summary>
+@@ -75,5 +75,7 @@
+         (0x11A8, "cache_next"),
+         (0x11B8, "cache_done"),
+-        (0x11C8, "shim_end"),
++        (0x11C8, "abort_address"),
++        (0x11D4, "abort_address_kept"),
++        (0x11D8, "shim_end"),
+     ];
+ 
+@@ -285,5 +287,5 @@
+         0x21, 0x04, 0x00, 0xD1, 0x3F, 0x08, 0x00, 0xF1, 0x68, 0xF2, 0xFF, 0x54, 0xE4, 0x17, 0x02, 0xA9,
+         0xE6, 0x1F, 0x03, 0xA9, 0xE8, 0x27, 0x04, 0xA9, 0xEA, 0x2F, 0x05, 0xA9, 0xEC, 0x37, 0x06, 0xA9,
+-        0xEE, 0x3F, 0x07, 0xA9, 0xFE, 0x43, 0x00, 0xF9, 0x04, 0x60, 0x38, 0xD5, 0x85, 0xFC, 0x70, 0xD3,
++        0xEE, 0x3F, 0x07, 0xA9, 0xFE, 0x43, 0x00, 0xF9, 0x3C, 0x01, 0x00, 0x94, 0x85, 0xFC, 0x70, 0xD3,
+         0x25, 0x16, 0x00, 0xB5, 0x85, 0xD0, 0x38, 0xD5, 0xA6, 0x9C, 0x40, 0xF9, 0xA7, 0xA0, 0x40, 0xF9,
+         0xA8, 0xA4, 0x40, 0xF9, 0xA9, 0x84, 0x40, 0xF9, 0xEA, 0xFF, 0xFF, 0xD2, 0x29, 0x8D, 0x74, 0x92,
+@@ -364,5 +366,6 @@
+         0x63, 0x3C, 0x41, 0xF9, 0x21, 0x00, 0x80, 0x52, 0x41, 0xFC, 0x9F, 0x88, 0x42, 0x10, 0x00, 0x91,
+         0x5F, 0x00, 0x03, 0xEB, 0xA3, 0xFF, 0xFF, 0x54, 0x21, 0x40, 0x38, 0xD5, 0x21, 0x10, 0x00, 0x91,
+-        0x21, 0x40, 0x18, 0xD5, 0xB0, 0xFE, 0xFF, 0x17,
++        0x21, 0x40, 0x18, 0xD5, 0xB0, 0xFE, 0xFF, 0x17, 0x04, 0x60, 0x38, 0xD5, 0x43, 0x00, 0x18, 0x37,
++        0x84, 0xDC, 0x40, 0x92, 0xC0, 0x03, 0x5F, 0xD6,
+     ];
+ }
 --- a/Translator.cs
 +++ b/Translator.cs
 @@ -1192,4 +1192,10 @@
