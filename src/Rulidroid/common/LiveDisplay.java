@@ -302,8 +302,10 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
             int w = landscape ? HEIGHT : WIDTH, h = landscape ? WIDTH : HEIGHT;
             // The optional layer extractor understands portrait planes only.
             reader = platform.createReader(w, h, !landscape && frame.capacity() > BYTES);
-            display = platform.mirror(reader.getSurface(), w, h);
+            // SurfaceFlinger can publish the only frame of a static page
+            // before mirror() returns. Subscribe before exposing the surface.
             reader.setOnImageAvailableListener(this, handler);
+            display = platform.mirror(reader.getSurface(), w, h);
         } catch (Exception e) {
             throw new IllegalStateException("Cannot configure Android display", e);
         }
