@@ -386,6 +386,25 @@ public sealed class KernelHost : IDisposable
     public static long UnusedLowMemoryOf(WasmModule kernel)
         => kernel.GetLowestDataAddress() is { } lowest and >= 4096 ? (long)Math.Min(lowest, 65536) : 0;
 
+    /// <summary>
+    /// The kernel's function that multiplies two 128-bit integers, for the compiler of its code
+    /// (<see cref="WasmCompilerOptions.Multiply128Function"/>): compiler-rt's <c>__multi3</c>, by its name and its
+    /// signature, which the kernel's compiler calls wherever the kernel multiplies into an <c>__int128</c>; -1
+    /// where the kernel has none. The scheduler does that for every task it picks, queues and takes off its queue
+    /// (the keys of its entities by their weights), so a switch between two tasks makes about a dozen calls.
+    /// </summary>
+    public static int Multiply128FunctionOf(WasmModule kernel)
+    {
+        var address = kernel.IsMemory64 ? ValType.I64 : ValType.I32;
+        foreach (var (index, name) in kernel.FunctionNames)
+        {
+            if (name != "__multi3" || index < kernel.ImportedFunctionCount || index >= kernel.TotalFunctionCount) continue;
+            var type = kernel.GetFunctionType(index);
+            if (type.Results.Length == 0 && type.Params.Length == 5 && type.Params[0] == address && !type.Params.AsSpan(1).ContainsAnyExcept(ValType.I64)) return index;
+        }
+        return -1;
+    }
+
     /// <summary>Whether the kernel's CPU for guest code is the one in the kernel's own assembly, and not of an assembly beside it (once the kernel has started).</summary>
     public bool GuestCpuIsOfTheKernelsAssembly => _parts.Count > 0 && _parts.All(p => p.InTheKernelsAssembly);
 
@@ -747,7 +766,7 @@ public sealed class KernelHost : IDisposable
             // keeps are data that the executable rehydrates at every start, before Main)
             if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
                 throw new PlatformNotSupportedException("this process can neither load nor compile a kernel (Native AOT): it runs the one linked into it");
-            var compilerOptions = (_options.CompilerOptions ?? new WasmCompilerOptions()) with { GuardedMemory = _memory.IsGuarded, StateMode = StateModeOf(_module), UnusedLowMemory = UnusedLowMemoryOf(_module) };
+            var compilerOptions = (_options.CompilerOptions ?? new WasmCompilerOptions()) with { GuardedMemory = _memory.IsGuarded, StateMode = StateModeOf(_module), UnusedLowMemory = UnusedLowMemoryOf(_module), Multiply128Function = Multiply128FunctionOf(_module) };
             if (_options.SplitKernelFunctions) compilerOptions = compilerOptions with { SplitFunctions = compilerOptions.SplitFunctions ?? FunctionSplitOptions.OutsideLoops };
             another = () => WasmCompiler.Compile(_module, compilerOptions);
             if (compilerOptions.StateMode == WasmStateMode.Argument)

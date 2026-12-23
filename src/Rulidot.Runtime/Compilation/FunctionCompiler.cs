@@ -582,15 +582,23 @@ internal sealed partial class FunctionCompiler
     private void PopAddress() => Pop(_ctx.AddressType);
 
     /// <summary>Whether code accesses memory with loads and stores (on a guarded memory, those need the base).</summary>
-    private static bool UsesMemory(ReadOnlySpan<byte> code)
+    private bool UsesMemory(ReadOnlySpan<byte> code)
     {
         var reader = new InstructionReader(code);
         while (reader.Read(out var ins))
         {
-            if (ins.Opcode is >= 0x28 and <= 0x3E || IsSimdAccess(in ins) || IsAtomicAccess(in ins)) return true;
+            if (AccessesMemory(in ins)) return true;
         }
         return false;
     }
+
+    /// <summary>
+    /// Whether an instruction's IL forms an address of the memory: a load or a store, and the call that is
+    /// compiled as a store of its product (<see cref="EmitMultiply128"/>).
+    /// </summary>
+    private bool AccessesMemory(in Instruction ins)
+        => ins.Opcode is >= 0x28 and <= 0x3E || IsSimdAccess(in ins) || IsAtomicAccess(in ins)
+            || (ins.Opcode == 0x10 && (int)ins.Imm == _ctx.Multiply128Function);
 
     private void EmitOffset(long offset)
     {
@@ -963,7 +971,8 @@ internal sealed partial class FunctionCompiler
                 _unreachable = true;
                 break;
             case 0x10: // call
-                EmitCall((int)ins.Imm);
+                if ((int)ins.Imm == _ctx.Multiply128Function) EmitMultiply128();
+                else EmitCall((int)ins.Imm);
                 break;
             case 0x11: // call_indirect
                 EmitCallIndirect((int)ins.Imm, (int)ins.Imm2, tail: false);
@@ -1282,6 +1291,26 @@ internal sealed partial class FunctionCompiler
                 }
                 throw new WasmCompileException($"{_name}: unsupported instruction {OpcodeInfo.GetName(ins.Opcode)}");
         }
+    }
+
+    /// <summary>
+    /// A call of the function that multiplies two 128-bit integers (<see cref="WasmCompilerOptions.Multiply128Function"/>:
+    /// the result's address, then the low and the high half of each factor): the product is made here, by the
+    /// processor's multiplication, and stored at the address as a store of 16 bytes would be.
+    /// </summary>
+    private void EmitMultiply128()
+    {
+        var halves = new LocalBuilder[4];
+        for (int i = 3; i >= 0; i--)
+        {
+            Pop(ValType.I64);
+            halves[i] = Temp(ValType.I64, i);
+            _il.Emit(OpCodes.Stloc, halves[i]);
+        }
+        PopAddress();
+        EmitAddress(0, 16);
+        foreach (var half in halves) _il.Emit(OpCodes.Ldloc, half);
+        _il.Emit(OpCodes.Call, CompilationContext.Op("Multiply128"));
     }
 
     private void EmitCall(int funcIndex)

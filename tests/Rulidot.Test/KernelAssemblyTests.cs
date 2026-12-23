@@ -572,6 +572,39 @@ public class KernelAssemblyTests
         Assert.Equal(65536, KernelHost.UnusedLowMemoryOf(smpKernel));
     }
 
+    /// <summary>
+    /// The kernels multiply into 128 bits by compiler-rt's <c>__multi3</c> (the scheduler's keys by their weights),
+    /// which the compiler of their code is told (<see cref="WasmCompilerOptions.Multiply128Function"/>): the host
+    /// finds the function by its name and its signature, and its callers are the scheduler's.
+    /// </summary>
+    [Fact]
+    public void TheKernelsNameTheirMultiplicationInto128Bits()
+    {
+        string kernelPath = RepositoryKernelOrSkip();
+        byte[] bundle = File.ReadAllBytes(kernelPath);
+        foreach (byte[]? file in new[] { bundle, KernelPatch.SmpKernelFromBundle(bundle) })
+        {
+            if (file is null) continue;
+            var kernel = WasmModule.Parse(file);
+            int multiply = KernelHost.Multiply128FunctionOf(kernel);
+            Assert.True(multiply >= kernel.ImportedFunctionCount, "the kernel has no __multi3");
+            Assert.Equal("__multi3", kernel.GetFunctionName(multiply));
+            // (a call of it: the opcode and the function's index)
+            var callers = new List<string>();
+            for (int i = 0; i < kernel.Bodies.Count; i++)
+            {
+                var reader = new InstructionReader(kernel.Bodies[i].Code.Span);
+                while (reader.Read(out var ins))
+                {
+                    if (ins.Opcode != 0x10 || (int)ins.Imm != multiply) continue;
+                    callers.Add(kernel.GetFunctionName(kernel.ImportedFunctionCount + i));
+                    break;
+                }
+            }
+            Assert.Contains("pick_next_entity", callers);
+        }
+    }
+
     /// <summary>The same for kernel/unkernel.smp.cil.dll, the assembly of the SMP kernel that the kernel file carries.</summary>
     [Fact]
     public void TheRepositorysSmpKernelAssemblyIsCurrent()
