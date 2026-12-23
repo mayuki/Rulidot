@@ -154,7 +154,14 @@ prepare_platform_zygotes() {
     # The browser may also be launched from a persistent home screen.
     if [ "${RULIDOT_VIRGL:-}" = 1 ]; then
         cp "$bundle/browser-angle.so" /run/android/
-        export LD_PRELOAD="$LD_PRELOAD:/run/android/browser-angle.so"
+        if LD_PRELOAD=/run/android/browser-angle.so /system/bin/true --rulidroid-chromium-probe |
+                grep -qx virgl; then
+            export RULIDOT_CHROMIUM_VIRGL=1
+            echo "Chromium graphics: VirGL (GLES 3, MSAA 4x)"
+        else
+            export LD_PRELOAD="$LD_PRELOAD:/run/android/browser-angle.so"
+            echo "Chromium graphics: SwiftShader fallback (VirGL GLES 3 / MSAA probe failed)"
+        fi
     fi
     if [ -f /dev/shm/android.canvas ] && [ "$(cat /dev/shm/android.canvas)" = RCA1 ]; then
         cp "$bundle/canvas.so" /run/android/

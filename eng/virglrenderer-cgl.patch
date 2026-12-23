@@ -41,3 +41,31 @@
 +   if (strcmp(a, "ARM") == 0 || strcmp(a, "Apple") == 0)
        return true;
     return false;
+@@ -8665,2 +8666,3 @@
+    const bool format_can_texture_storage = has_feature(feat_texture_storage) &&
++        (pr->nr_samples <= 1 || has_feature(feat_storage_multisample)) &&
+         (tex_conv_table[format].flags & VIRGL_TEXTURE_CAN_TEXTURE_STORAGE);
+@@ -8822,3 +8824,3 @@
+-   if (!format_can_texture_storage) {
++   if (!format_can_texture_storage && pr->nr_samples <= 1) {
+       glTexParameteri(gr->target, GL_TEXTURE_BASE_LEVEL, 0);
+       glTexParameteri(gr->target, GL_TEXTURE_MAX_LEVEL, pr->last_level);
+--- a/src/vrend/vrend_formats.c
++++ b/src/vrend/vrend_formats.c
+@@ -652,12 +652,12 @@
+    for (int i = 0; i < VIRGL_FORMAT_MAX_EXTENDED; i++) {
+-      bool function_available =
+-         (table[i].flags & VIRGL_TEXTURE_CAN_TEXTURE_STORAGE) ? enable_storage : is_desktop_gl;
++      bool use_storage = enable_storage &&
++         (table[i].flags & VIRGL_TEXTURE_CAN_TEXTURE_STORAGE);
+
+       if (table[i].internalformat != 0 &&
+           !(table[i].flags & VIRGL_TEXTURE_CAN_MULTISAMPLE) &&
+-          function_available) {
++          (use_storage || is_desktop_gl)) {
+          GLuint tex_id;
+          glGenTextures(1, &tex_id);
+          glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, tex_id);
+-         if (table[i].flags & VIRGL_TEXTURE_CAN_TEXTURE_STORAGE) {
++         if (use_storage) {
+             glTexStorage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, 2,

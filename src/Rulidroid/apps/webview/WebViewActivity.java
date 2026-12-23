@@ -115,7 +115,7 @@ public final class WebViewActivity extends Activity {
                         if (page == null || failed || !url.equals(page.getUrl())) return;
                         Log.i(TAG, "Ready " + url + " title=" + page.getTitle()
                                 + " back=" + page.canGoBack() + " PID=" + Process.myPid()
-                                + " UID=" + Process.myUid());
+                                + " UID=" + Process.myUid() + " accelerated=" + page.isHardwareAccelerated());
                     }
                 });
             }

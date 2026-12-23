@@ -229,11 +229,28 @@ WGL renderer instead. The Android path has been verified on Apple M4 only.
   for the guest composer's DRM buffers. The host continues to show the
   RGBA mirror. Logical density stays at 240 dpi. Resuming an older snapshot
   retains its original display mode until the next cold boot.
-* The pinned Chromium build cannot create its ES3 context on this Mesa
-  driver. A [guest adapter](../framework/api37/browser-angle.c) selects
-  the system ANGLE and SwiftShader for `org.chromium.chrome` and its child
-  processes, including launches from the home screen. The browser keeps its
-  existing software page rasterizer. SurfaceFlinger still uses VirGL.
+* With `--virgl --chromium`, the [guest probe](../framework/api37/browser-angle.c)
+  creates a temporary GLES 3 context before Zygote starts. It checks for
+  VirGL and at least four samples on each required non-integer renderbuffer
+  format. This lets [Chromium's ANGLE](https://github.com/google/angle/blob/main/src/libANGLE/renderer/gl/renderergl_utils.cpp#L686-L695)
+  initialize ES 3 and choose GPU rasterization. On Apple silicon the CGL
+  patch uses `glTexImage2DMultisample` for both probing and allocation and
+  skips mipmap parameters on these textures. If the probe fails, only
+  `org.chromium.chrome` and its children use the system ANGLE and SwiftShader
+  with software rasterization. Both paths keep the native fence workaround
+  and renderer isolation. The decision also covers launches from Home.
+* Run `dotnet run --project src/Rulidroid -c Release -- --live-test --virgl --chromium --adb`
+  with SDK Platform-Tools to check Chromium's own GL renderer, compositing
+  and rasterization status over a temporary ADB forward. The test reads back
+  a known RGBA pixel from an antialiased WebGL 2 canvas before exercising
+  typing, page navigation and scrolling. On Apple M4 the pinned browser
+  reported `ANGLE (Mesa, virgl (Apple M4), OpenGL ES 3.0 Mesa 26.0.8)`
+  with compositing and rasterization enabled.
+* The [WebView sample](../apps/webview/AndroidManifest.xml) enables hardware
+  acceleration for its window. Run `--live-test --virgl --webview` to check
+  the view, the rendered link, scrolling, Back and Reload. The page's
+  JavaScript and local file access settings are unchanged. Other APKs keep
+  control of their own window and layer settings.
 * Use one rendering mode per session. The `--gpu` and `--gpu-canvas` modes
   use a separate layer extraction path tuned for ANGLE. For an experimental
   VirGL snapshot, start with `--virgl --snapshot`, close normally and wait

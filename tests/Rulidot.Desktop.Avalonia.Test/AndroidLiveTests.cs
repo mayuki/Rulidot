@@ -591,6 +591,12 @@ public partial class AndroidLiveTests
                         Assert.Contains(boot, s => s.Contains("ActivityTaskManager Displayed org.chromium.chrome/"));
                         Assert.Contains(boot, s => s.Contains("org.chromium.chrome:sandboxed_process") &&
                             (target.Api != "37" || s.Contains("NativeOnlySandboxedProcessService")));
+                        if (target.Api == "37" && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_VIRGL") == "1")
+                        {
+                            var driver = Assert.Single(boot, s => s.StartsWith("Chromium graphics: "));
+                            if (window.AdbEndpoint is { } endpoint)
+                                await CheckChromiumGpu(endpoint, driver.StartsWith("Chromium graphics: VirGL"), timeout.Token);
+                        }
 
                         Assert.True(events.Contains("Rulidot keyboard ime"), "Refresh the guest with build.sh --keyboard");
                         Assert.NotNull(window.Clipboard);
@@ -668,10 +674,11 @@ public partial class AndroidLiveTests
                         if (apk == null) return false;
                         var identity = apk["WebView APK ".Length..apk.IndexOf(" parent=", StringComparison.Ordinal)];
                         return events.Skip(from).Contains($"RulidotWebView Ready {url} title={title} " +
-                            $"back={(back ? "true" : "false")} {identity}");
+                            $"back={(back ? "true" : "false")} {identity} accelerated=true");
                     }
-                    await Wait("webview", () => (resume || ReadyPage(0, home, "Example Domains", false)) &&
-                        LinkSettled(), resume ? 45 : 480);
+                    if (!resume)
+                        await Wait("webview-ready", () => ReadyPage(0, home, "Example Domains", false), 480);
+                    await Wait("webview", LinkSettled, 45);
                     int beforeLink = events.Count;
                     Click(200, linkY);
                     await Wait("webview-linked", () => ReadyPage(beforeLink, reserved,

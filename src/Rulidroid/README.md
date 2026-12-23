@@ -113,6 +113,25 @@ dotnet run --project src/Rulidroid -c Release -- --webview
 dotnet run --project src/Rulidroid -c Release -- --chromium
 ```
 
+To use the host GPU for Chromium or the WebView sample, run either command.
+
+```sh
+dotnet run --project src/Rulidroid -c Release -- --virgl --chromium
+dotnet run --project src/Rulidroid -c Release -- --virgl --webview
+```
+
+On a cold boot, look for `Chromium graphics: VirGL` in the log. The same
+driver selection applies when you open Chromium from Home. If the log says
+`SwiftShader fallback`, check the [GLES requirements](api37/README.md#virtual-gpu).
+On Apple silicon, older builds of virglrenderer lack multisample support.
+Setup reuses installed libraries. Run `eng/build-virglrenderer-macos.sh`
+from the repository root to update the checkout, then rebuild Rulidroid.
+Keep the previous library if you need to resume a snapshot made with it.
+
+The WebView sample requests Android hardware acceleration. Its `accelerated=true`
+log entry describes the Android view. Check the `GLES:` line for `virgl` to
+confirm the guest driver. `Android desktop renderer` refers to the host window.
+
 ### Prepare or check without booting
 
 ```sh

@@ -137,6 +137,7 @@ check_boot() {
         sed -n '/activeMode=/{p;q;}' /data/compositor
     fi
     if [ "$trace" = --live ]; then
+        configure_chromium
         # SdkSetup normally finishes the initial setup of this empty emulator.
         # Without that step WindowManager ignores HOME and Recents. The boot
         # flag and user unlock above must come from Android before this runs.
@@ -313,19 +314,35 @@ install_apk() {
     /system/bin/cmd package install -r --user 0 -S "$(wc -c <"$apk")" <"$apk"
 }
 
+configure_chromium() {
+    # Keep the native fence workaround for both drivers. Let Chromium
+    # select GPU rasterization normally on compatible VirGL devices.
+    command_file=/data/local/tmp/chrome-command-line
+    common='_ --no-first-run --disable-fre --disable-background-networking --disable-sync --disable-android-native-fence-sync-for-testing'
+    software="$common --disable-gpu-rasterization --disable-features=SkiaGraphite"
+    accelerated="$common --disable-features=SkiaGraphite"
+    # Refresh our own flags when switching a persistent device's renderer,
+    # even if this boot will only launch Chromium from the home screen.
+    if [ -z "$chromium" ]; then
+        [ -n "$persist" ] && [ -f "$command_file" ] || return 0
+        case "$(cat "$command_file")" in
+            "$software"|"$accelerated") ;;
+            *) return 0 ;;
+        esac
+    fi
+    if [ "${RULIDOT_CHROMIUM_VIRGL:-}" = 1 ]; then
+        echo "$accelerated" >"$command_file"
+    else
+        echo "$software" >"$command_file"
+    fi
+    chmod 644 "$command_file"
+}
+
 start_apk() {
     install_apk "$1" "$2"
     if [ "$1" = ChromePublic ]; then
         package=org.chromium.chrome
         component=$package/.browser.ChromeTabbedActivity
-        # ANGLE on SwiftShader advertises Android native fences but fails to
-        # create them. Use Chromium's software GL fallback so SurfaceControl
-        # never presents a buffer before its drawing commands have finished.
-        # Keep CPU rasterization for SVGs and preserve renderer isolation.
-        echo '_ --no-first-run --disable-fre --disable-background-networking --disable-sync' \
-            '--disable-android-native-fence-sync-for-testing' \
-            '--disable-gpu-rasterization --disable-features=SkiaGraphite' >/data/local/tmp/chrome-command-line
-        chmod 644 /data/local/tmp/chrome-command-line
         # Setup installs the launcher entry. Only the explicit demo should
         # open a browser tab or navigate to an external site.
         if [ "$web_demo" != chromium ]; then

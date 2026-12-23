@@ -31,6 +31,9 @@ source_tree virglrenderer https://deb.debian.org/debian/pool/main/v/virglrendere
 # the extension directive emitted by virglrenderer 1.3.0 (e.g. in Settings).
 # Also preserve integer vertex inputs in the OpenGL 4.1 path. Skia uses
 # them for glyph atlas coordinates and otherwise draws no text.
+# CGL supports ordinary texture storage but needs glTexImage2DMultisample
+# for MSAA. Use that path for both format probing and resource allocation.
+# CGL rejects mipmap parameters on multisample textures (GL_INVALID_ENUM).
 patch -d subprojects/virglrenderer -p1 < "$eng/virglrenderer-cgl.patch"
 
 python3 -m venv venv
