@@ -428,7 +428,7 @@ of a system call. It was more, and most of it was not the mask.
 ### Measured beside a reference loop
 
 The comparisons above are medians of runs taken in turns, on a host whose timings "vary by a tenth from run to
-run and by more within minutes". Looked at closer, a virtual machine of this kind does three things to a loop of
+run and by more within minutes". Looked at closer, a virtual machine of this kind does two things to a loop of
 system calls, each larger than the difference looked for:
 
 - **The host's CPU is a quarter faster for some seconds now and then** (1.28 times: a loop of pure arithmetic
@@ -436,19 +436,77 @@ system calls, each larger than the difference looked for:
 - **What the host's other tenants do** takes the CPU's caches and the other hardware thread of its core: `stat`
   took 290 ns, then 470 to 590 ns for seconds, while a loop of arithmetic that waits for one multiplication after
   another slowed down by a tenth.
-- **Free page reporting**: what the guest frees is given back to the host every two seconds and found again page
-  by page. A `stat` took 250 to 550 ns from round to round with it, and 314 to 318 ns without
-  (`--no-free-page-reporting`).
+
+Free page reporting was first named as a third: a `stat` had taken 250 to 550 ns from round to round with it and
+314 to 318 ns in a run without (`--no-free-page-reporting`). It is not one (Free page reporting is not what moves
+a system call's time, below).
 
 `eng/a64x/bench/os/sysr.c` therefore times every round of a system call's loop between two runs of a reference
 loop in the same process: the guest's own work and no system call, made so that the host's CPU is as busy with it
 as with a kernel's code (four chains that do not wait for each other, loads from 256 KiB, a branch that depends on
-the data), which the first two show in. `abr.py` boots the builds in turns, without free page reporting, and
+the data), which both show in. `abr.py` boots the builds in turns, without free page reporting (its one cycle
+after a boot, and a cycle every two seconds in the modes that free memory, are then in no round), and
 keeps the rounds whose reference loop ran at the host's usual speed (within 2% of where most of a run's rounds
 are); a round is its time as a multiple of its loop, a boot the median of its rounds, a build the median of its
 boots. On a host that is disturbed half of the time, half of the rounds count, and the boots of one build then
 agree within 1 to 2% (`stat`: 275 to 279 ns in five boots), where the plain medians of the same boots were 280 to
 460 ns.
+
+### Free page reporting is not what moves a system call's time
+
+The two runs that had reporting look like the cause, 250 to 550 ns with it and 314 to 318 ns without, were taken
+one after the other on a host whose speed changes by itself: the first in a disturbed phase, the second in a
+quiet one. Taken at the same time, a machine with reporting and one without do not differ. What was measured, on
+a Linux x64 host of four cores (a virtual machine, Linux 6.18, transparent huge pages for memory that asks,
+.NET 11.0.1), in the base shell with 256 MiB, rounds of 120,000 `stat`:
+
+- **While `stat` runs, reporting does one thing, once.** Two seconds after the boot the guest reports all of its
+  free memory in one cycle: 59 blocks of 4 MiB, 236 MiB that it never touched, 0.4 to 0.5 ms in the host's
+  `madvise`. The round that the cycle falls into was 14 to 20 ms longer in four runs of seven (two were in a
+  slow phase of the host, and in one nothing showed). After it the guest frees no block of 4 MiB and reports
+  nothing more (`-v`: "2 reports of 236.0 MiB", however long the run), and the same holds for `open` with
+  `close`, `mmap` with `munmap` and `fork` with `wait`. In the rounds after the cycle the process took 0 to 75
+  page faults of the host a round (the median: none), 0 to 73 without reporting, and the host split and
+  allocated no huge page.
+- **A slow round is not in the host's kernel.** `perf record -e cpu-clock` over 250 rounds with reporting (the
+  first 15 left out): the 180 rounds under 400 ns had 0.15% of their samples in the host's kernel, and the 55
+  over 550 ns had 0.24%, in its scheduler and timers. The rest was the process's own code: the kernel's compiled
+  code (74 and 80%) and the engine's (24 and 18%). Page faults, pages zeroed, `madvise` and flushes of the TLB
+  from other threads would all be samples in the host's kernel.
+- **Two machines at once do not differ** (`eng/a64x/bench/os/pair.py`: one with reporting and one without, each
+  on two of the host's CPUs, which they change from one pair to the next; 150 rounds each). In eight pairs the
+  rounds over 450 ns were 7% of the rounds with reporting and 8% of those without: from 0 to 32% in a run, and
+  alike for the two machines of a pair (24 and 32%, 8 and 8%, 0 and 4%). The medians were 317 to 344 ns and 318
+  to 337 ns, the fastest tenths from 311 ns in both. An hour later the host was disturbed most of the time: 63%
+  and 60% of the rounds slow in four pairs, the least round 313 and 307 ns. (Of the sixteen machines, thirteen
+  began with four to seven rounds of 700 to 950 ns while the reference loop ran at its usual time, with
+  reporting and without; why was not looked into. Without each machine's first seven rounds, 5% and 6% of the
+  rounds were over 450 ns.)
+- **The host does it to a loop without Rulidot** (`hostnoise.c`: three loops on one CPU, 45 s). Four times, for
+  half a second to a second and a half, loads from 1 MiB that wait for each other took 13 to 29 ns instead of 9.6,
+  and calls of functions spread over 16 MiB of code 43 to 68 ns instead of 32, while a chain of multiplications
+  stayed at 1.33 ns. A loop of system calls is the second and third kind of work, the reference loop mostly the
+  first: a `stat` of twice the time beside a reference loop a fifth slower, which is what the slow rounds are.
+  Such a phase comes over one of two machines that run side by side and not the other, whichever has reporting.
+- **Huge pages are not in it either.** With `RULIDOT_HUGEPAGES=0` all of the guest's memory is on the host's
+  4 KiB pages. Beside a machine on huge pages (four pairs, neither with reporting) the least rounds were 305 to
+  320 ns (417 ns in the one run that was slow from its first round to its last), and 302 to 324 ns on huge
+  pages. What a report used to do to the host's huge pages ([architecture.md](architecture.md), Free page
+  reporting) could therefore not show in a `stat`.
+
+So the swings are the host's, the second of the two things above, and no setting of Rulidot's takes them away;
+the reference loop and rounds enough are what a measurement has against them.
+
+Reporting does cost where memory is freed and taken again within seconds. sysr's `fault` with 20,000 pages a
+round (78 MiB written and unmapped, 30 ms a round) has a cycle every two seconds or so, in 9 to 13 of 600
+rounds, and such a round is some 3 ms longer (from none to 8 ms, by the mean of a run's): the blocks that are
+free at that moment are given back, the loop takes them again at once, and the host zeroes what it hands out a
+second time (290 µs for 2 MiB). That is a thousandth or two of the loop's time and the price of giving memory
+back at all. What it did not have to cost, the host's huge pages split with every block, is gone: the guest's
+memory now starts at a multiple of 2 MiB, which takes nothing from a system call either (`stat`, `fork` with
+`wait` and a byte to another process and back, four pairs of each with a machine whose memory starts as before:
+the least rounds 296 to 310 ns for 297 to 311 ns, 33.3 to 34.3 µs for 33.6 to 34.7 µs, 4.86 to 5.08 µs for
+4.86 to 5.19 µs). [architecture.md](architecture.md), Free page reporting, has the numbers of the host's side.
 
 ### What it cost
 
@@ -549,7 +607,7 @@ executable's signal is the memory64 kernel's less 3%, and the JIT's code gained 
 ## Reproducing
 
 ```bash
-eng/a64x/bench/os/build.sh              # osb, the least program, vex-mix: gcc-aarch64-linux-gnu, libc6-dev-arm64-cross
+eng/a64x/bench/os/build.sh              # osb, sysr, the least program, vex-mix, ...: gcc-aarch64-linux-gnu, libc6-dev-arm64-cross
 B=eng/a64x/bench/os/out
 dotnet run --project src/Rulidot.Cli -c Release -- --distro none --no-net --mount $B:/b:ro \
   --exec 'cp /b/osb.a64 /tmp/osb; cp /b/true.a64 /tmp/true; sh /b/run-osb.sh /tmp/osb /tmp/true; sh /b/shell-loops.sh 1500'
@@ -564,6 +622,11 @@ builds in turns: `BASE=<a build's directory> NEW=<another's> python3 eng/a64x/be
 command>' [-- <options of the CLI>]`. System calls by rounds beside a reference loop (The memory64 kernel's system
 calls): `BASE=... NEW=... python3 eng/a64x/bench/os/abr.py 6 30 ['stat:120000 open:60000']`, with `BUILDS` and
 `NAME_ENV` as for `ab.py` and `DUMP=FILE.json` to keep the rounds (`abr.py FILE.json` makes the table of them again).
+Two machines at once that differ in one thing (Free page reporting is not what moves a system call's time):
+`python3 eng/a64x/bench/os/pair.py 8 150 ['stat:120000']`, by default one with free page reporting and one
+without (`A_ARGS`, `B_ARGS`, `A_ENV`, `B_ENV` for anything else). What the host does to a loop by itself:
+`$B/hostnoise 1 45` (a CPU, seconds). What giving memory back and touching it again costs the host:
+`$B/refault 192 0 1 4` (MiB, KiB past a multiple of 2 MiB, huge pages or not, MiB a block).
 A build's directory may also be one of a Native AOT executable (`dotnet publish src/Rulidot.Cli -c Release -r
 linux-x64 -p:RulidotAot=true -o DIRECTORY`; `-p:StripSymbols=false` for `perf` and `objdump` to name its functions). The other workloads so: `BENCH=eng/a64x/bench ... ab.py 6 'sh
 /b/node/node-bench.sh /node' -- --distro debian --mem 2048 --mount <node-v22.12.0-linux-arm64>:/node:ro`, and

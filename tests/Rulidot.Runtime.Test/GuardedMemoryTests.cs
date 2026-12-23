@@ -47,6 +47,37 @@ public class GuardedMemoryTests
     }
 
     [Fact]
+    public unsafe void AGuardedMemoryStartsAtAMultipleOfTheHostsLargePage()
+    {
+        RequireGuards();
+        // Linux's transparent huge pages: one is given only to a range of its own alignment, and a block that the guest
+        // reports as free (4 MiB at a multiple of 4 MiB) is whole large pages only from such a start
+        const string SizeFile = "/sys/kernel/mm/transparent_hugepage/hpage_pmd_size";
+        Assert.SkipUnless(OperatingSystem.IsLinux() && File.Exists(SizeFile), "no transparent huge pages here");
+        Assert.SkipWhen(Environment.GetEnvironmentVariable("RULIDOT_HUGEPAGES") == "0", "large pages are not asked for");
+        ulong large = ulong.Parse(File.ReadAllText(SizeFile).AsSpan().Trim(), CultureInfo.InvariantCulture);
+        Assert.SkipUnless(ulong.IsPow2(large) && large <= 1UL << 30, $"a large page of {large} bytes");
+
+        // (several at once, so that no two can have the start by chance)
+        LinearMemory[] memories = [.. Enumerable.Range(1, 5).Select(pages => LinearMemory.TryAllocateGuarded((ulong)pages)!)];
+        try
+        {
+            foreach (var memory in memories)
+            {
+                Assert.Equal(0ul, (ulong)memory.Pointer % large);
+                // All of it is there and gives its host pages back
+                memory.WriteU64(memory.Size - 8, 0x0102030405060708);
+                Assert.Equal(memory.Size, memory.Discard(0, memory.Size));
+                Assert.Equal(0ul, memory.ReadU64(memory.Size - 8));
+            }
+        }
+        finally
+        {
+            foreach (var memory in memories) memory.Dispose();
+        }
+    }
+
+    [Fact]
     public unsafe void TheReservationBehindAGuardedMemoryIsInaccessible()
     {
         RequireGuards();

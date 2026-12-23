@@ -13,12 +13,13 @@
 # MODES: sysr.sh's ("stat:120000 open:60000"; default: all).
 #
 # The builds are booted in turns, BOOTS times each, in the base shell without the network and without free page
-# reporting (what the guest frees is given back to the host every two seconds, and found again page by page: a
-# stat took 250 to 550 ns with it and 314 to 318 without). Every boot runs sysr.sh: ROUNDS rounds of each mode in
-# one process. Of all rounds of the run, the reference loop's usual time is where most of them are (the fullest
-# three bins of 1% in a row); a round counts if its loop is within 2% of that, and is then its time as a multiple
-# of its loop, in ns at that usual speed. A boot's value is the median of its rounds that count (four at least),
-# a build's the median of its boots; the table has those, the ratios to the first build, and every boot's value.
+# reporting (a cycle of it two seconds after the boot, and one every two seconds in the modes that free memory,
+# would each make one round longer by milliseconds; it does not move the others: pair.py). Every boot runs
+# sysr.sh: ROUNDS rounds of each mode in one process. Of all rounds of the run, the reference loop's usual time is
+# where most of them are (the fullest three bins of 1% in a row); a round counts if its loop is within 2% of that,
+# and is then its time as a multiple of its loop, in ns at that usual speed. A boot's value is the median of its
+# rounds that count (four at least), a build's the median of its boots; the table has those, the ratios to the
+# first build, and every boot's value.
 import collections, json, math, os, re, statistics, subprocess, sys
 
 def table(raw, names):

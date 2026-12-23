@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 
 namespace Rulidot.Runtime.Execution;
@@ -33,6 +34,28 @@ internal static unsafe partial class VirtualMemory
         => OperatingSystem.IsWindows()
             ? VirtualAlloc(address, (nuint)size, MemCommit, PageReadWrite) != null
             : mprotect((nint)address, (nuint)size, ProtRead | ProtWrite) == 0;
+
+    /// <summary>
+    /// The size of the large pages that <see cref="PreferLargePages"/> asks for, or 0 where there are none to ask for:
+    /// on Linux a transparent huge page's (<c>/sys/kernel/mm/transparent_hugepage/hpage_pmd_size</c>: 2 MiB on x64 and
+    /// on arm64 with 4 KiB pages). The system gives one only to a range of that size that starts at a multiple of it.
+    /// </summary>
+    public static ulong LargePageSize { get; } = ReadLargePageSize();
+
+    private static ulong ReadLargePageSize()
+    {
+        if (!OperatingSystem.IsLinux()) return 0;
+        try
+        {
+            // (absent in a kernel built without transparent huge pages; 512 MiB on arm64 with 64 KiB pages)
+            ReadOnlySpan<char> text = File.ReadAllText("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size");
+            return ulong.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out ulong size) && ulong.IsPow2(size) && size <= 1UL << 30 ? size : 0;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
 
     /// <summary>
     /// Asks the operating system to back a committed range with large pages where it can. Only Linux has such a

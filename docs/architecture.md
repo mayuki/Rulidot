@@ -282,7 +282,12 @@ On Linux a guarded memory also asks for large pages (`VirtualMemory.PreferLargeP
 the decoded ops, the software TLBs): tens of megabytes that the interpreter reads at scattered addresses, each read a
 miss of the host's TLB on 4 KiB pages. Most distributions give 2 MiB pages only to memory that asks (`madvise` in
 `/sys/kernel/mm/transparent_hugepage/enabled`; with `always` nothing needs to be asked, with `never` nothing is
-given), and the request is advice: a kernel that refuses it leaves the memory as it was. The boot measured in
+given), and the request is advice: a kernel that refuses it leaves the memory as it was. The memory starts at a
+multiple of a large page's size (`VirtualMemory.LargePageSize`, which is the system's
+`transparent_hugepage/hpage_pmd_size`: 2 MiB), inside a reservation that is one large page longer: the system
+gives a large page only to a range of its own alignment, and puts a reservation of this length (8 GiB and 64 KiB)
+wherever it fits, 64 KiB short of such a multiple on the host at hand. Whole large pages are also what the guest
+gives back (Free page reporting, below). The boot measured in
 [dotnet-guest-performance.md](dotnet-guest-performance.md) (Large pages, and the interpreter's loop) is 7% shorter
 with it. A touched page then costs 2 MiB instead of 4 KiB: a boot that only runs `sleep` took 172 MiB of the host's
 memory instead of 163 MiB (`--mem 2048`), and the SDK benchmark, which fills 1.5 GiB, showed no difference. Where
@@ -936,13 +941,52 @@ which Linux does not mind of a free page. A kernel that poisons or zeroes what i
 `page_poison`) needs the content of free pages kept: its driver turns reporting off by itself, since the device does
 not offer VIRTIO_BALLOON_F_PAGE_POISON. A kernel without the driver leaves the device alone.
 
-The kernel reports blocks of 2^`page_reporting_order` pages (its `pageblock_order` by default) once they have been
-free for a while (two seconds after the last report), so the process gives back what the guest has freed a few
-seconds after it did, in blocks large enough to cost nothing to find again. `LinuxMachine.FreePageReporting` counts
+The kernel reports blocks of 2^`page_reporting_order` pages (its `pageblock_order` by default: 4 MiB, at multiples
+of 4 MiB of its addresses) in cycles two seconds apart, for as long as there are blocks it has not reported, so the
+process gives back what the guest has freed a few seconds after it did. `LinuxMachine.FreePageReporting` counts
 the reports and the bytes given back (`-v` prints them). The measurement above again: the guest's memory held
 539 MiB of the process after the 500 MiB were written, 283 MiB two seconds after they were deleted and 35 MiB two
 seconds later, and so after each round of 300 MiB more (343, then 43 MiB). A snapshot keeps the balloon's queues
 (`DeviceSnapshots.Balloon`), and a restore needs the device offered as it was.
+
+**A block is two of the host's large pages.** On Linux the guest's memory is on 2 MiB pages where the system
+gives them (Guarded memory, above), and since the memory starts at a multiple of 2 MiB, a reported block is two
+of them exactly: `madvise` gives each back whole, and the first touch of either brings a whole one again. Before
+the memory started so (64 KiB short of a multiple, on the host at hand), every block ended inside two large
+pages: to give a part of one back the system splits it into 4 KiB pages, and what the guest touches there again
+stays on 4 KiB pages. sysr's `fault` (`eng/a64x/bench/os`: 78 MiB written and unmapped in each round of 30 ms,
+600 rounds, `--mem 256`; three runs of each, one x64 host, Linux 6.18) on a memory from either start:
+
+| | 1,984 KiB past a multiple of 2 MiB | At a multiple (as it is) | No reporting |
+|---|---|---|---|
+| Blocks given back | 166 to 190 | 167 to 205 | |
+| The host's time in `madvise` | 8.0 to 10.1 ms (48 to 53 µs a block) | 3.3 to 3.7 ms (18 to 20 µs a block) | |
+| Large pages split | 59 | 0 | 0 |
+| Page faults of the process | 13,100 to 16,200 | 1,340 to 1,370 | 938 |
+| Of the guest's 97 MiB at the end, on large pages | 56 MiB | 96 MiB | 96 MiB |
+
+By itself (`refault.c`: 192 MiB, every second block of 4 MiB given back and written again), the host writes
+96 MiB again in 14 ms with 48 faults from a multiple of 2 MiB (290 µs for a large page, which it zeroes), and
+gives a block back in 12 to 20 µs; from 1,984 KiB past one in 19 to 21 ms with 3,168 faults, a block given back
+in 38 to 84 µs, and 98 of 194 MiB left on large pages; without large pages in 41 ms with 24,576 faults, a block
+given back in 290 to 330 µs.
+
+**What it costs.** A cycle reports whatever is free at that moment, also a block that was freed a millisecond
+before and is taken again in the next: the kernel keeps no age of a free block. A program that frees and takes
+memory by the block therefore meets a cycle every two seconds, in which the host gives back and then zeroes again
+what the program is about to use: some 0.15 ms for each MiB on the host above, beside what the guest's kernel
+spends on a page it hands out. In the loop of the table, a round with a cycle is some 3 ms longer than the 30 ms
+of the others (from none to 8 ms, by the mean of a run's), with the memory at either start: a thousandth or two
+of the loop's time. A program that frees no whole block has no cycle but the first, two seconds after the boot,
+which reports all free memory at once (59 blocks with `--mem 256`: half a millisecond in `madvise`, since none
+of it was ever touched; a loop that runs then is 14 to 20 ms late). Free page reporting was once taken for what
+moves the time of a system call from round to round; it is not
+([process-start-performance.md](process-start-performance.md), Free page reporting is not what moves a system
+call's time). `eng/bench`'s `memory.reclaim` (400 MB taken and freed in a container of 1 GiB) gives back what it
+did before the memory started at a multiple: 584 MiB of the process tree at the peak, 332 MiB after the cycle
+that follows the program's end and 216 to 225 MiB from the next, two seconds later, to the container's end, in
+both builds. (Its "memory at the end" is 220 MiB or, where the last sample falls into the machine's end, 104 to
+167 MiB, in both builds as well.)
 
 ## The guest's CPU
 
