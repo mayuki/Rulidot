@@ -94,6 +94,13 @@ storage when testing a different build against an existing installation.
 
 ## Live desktop
 
+The [device controls](../README.md#device-controls) use Android power, audio
+and window services inside the guest. They work without ADB. The display
+client recreates the mirror between completed frames when the orientation
+changes. The RGBA buffer has the same byte count in both orientations.
+In landscape, `--gpu` and `--gpu-canvas` use the composited Android frame.
+Portrait restores the optional layer split. VirGL works in both orientations.
+
 Launcher3 uses round adaptive icons on Home and in the app drawer. Each cold
 boot applies the `android_icon_mask` path from [target.properties](target.properties)
 through Android's overlay service. Resume keeps the shape from the snapshot.

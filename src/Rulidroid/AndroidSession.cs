@@ -35,6 +35,9 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
     public bool SnapshotEnabled { get; } = Environment.GetEnvironmentVariable("RULIDOT_ANDROID_SNAPSHOT") == "1";
     public event Action<string>? Log;
     public event Action<string>? Selection;
+    public event Action<bool>? ScreenPower;
+    public event Action<int, int>? Volume;
+    public event Action<string>? PanelError;
     public bool HasText { get; private set; }
     public bool HasKeyboard { get; private set; }
 
@@ -352,10 +355,22 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
                     HasText = true;
                     HasKeyboard = line == "Rulidot keyboard ime";
                 }
+                if (display && line is "RULIDOT_PANEL ON" or "RULIDOT_PANEL OFF")
+                {
+                    bool awake = line == "RULIDOT_PANEL ON";
+                    ScreenPower?.Invoke(awake);
+                    if (!awake && firstFrame) Send("KEY 224");
+                }
+                if (display && line.StartsWith("RULIDOT_VOLUME ", StringComparison.Ordinal) &&
+                    line.Split(' ') is [_, var level, var maximum] &&
+                    int.TryParse(level, out int value) && int.TryParse(maximum, out int max) && value >= 0 && value <= max)
+                    Volume?.Invoke(value, max);
+                if (display && line.StartsWith("RULIDOT_PANEL_ERROR ", StringComparison.Ordinal))
+                    PanelError?.Invoke(line.Split(' ')[1]);
                 if (display && line.StartsWith("RULIDOT_FRAME", StringComparison.Ordinal))
                 {
-                    var (slot, ui, rows) = AndroidFrame.Parse(line, _layers);
-                    var incoming = new AndroidFrame(frame, slot, ui, rows);
+                    var (slot, ui, rows, landscape) = AndroidFrame.Parse(line, _layers);
+                    var incoming = new AndroidFrame(frame, slot, ui, rows, landscape);
                     if (incoming.Layered && !reportedLayers)
                     {
                         Report("Android layer composition active");

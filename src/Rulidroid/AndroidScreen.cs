@@ -10,8 +10,11 @@ namespace Rulidroid;
 
 internal sealed class AndroidScreen : Control, IDisposable
 {
-    private static readonly PixelSize Pixels = new(AndroidSession.Width, AndroidSession.Height);
-    private readonly WriteableBitmap _bitmap = new(Pixels, new Vector(96, 96), PixelFormat.Rgba8888, AlphaFormat.Opaque);
+    private static WriteableBitmap CreateBitmap(bool landscape) => new(
+        landscape ? new PixelSize(AndroidSession.Height, AndroidSession.Width) : new PixelSize(AndroidSession.Width, AndroidSession.Height),
+        new Vector(96, 96), PixelFormat.Rgba8888, AlphaFormat.Opaque);
+    private WriteableBitmap _bitmap = CreateBitmap(false);
+    public bool Landscape => _bitmap.PixelSize.Width > _bitmap.PixelSize.Height;
     private readonly AndroidOverlay _ui = new(), _overlay = new();
     internal int LayerFrames { get; private set; }
     internal int UiFrames { get; private set; }
@@ -25,10 +28,21 @@ internal sealed class AndroidScreen : Control, IDisposable
     public unsafe void Present(AndroidFrame frame)
     {
         Benchmark?.Receiving(frame);
+        if (frame.Landscape != Landscape)
+        {
+            _bitmap.Dispose();
+            _bitmap = CreateBitmap(frame.Landscape);
+            if (_metal != null)
+            {
+                _metal.Dispose();
+                _metal = null;
+                _enableMetal = true;
+            }
+        }
         if (_enableMetal)
         {
             _enableMetal = false;
-            _metal = MetalDisplay.Create(Pixels);
+            _metal = MetalDisplay.Create(_bitmap.PixelSize);
             Console.WriteLine(_metal == null ? "Metal shared textures unavailable" : "Using shared Metal textures");
         }
 
@@ -43,14 +57,13 @@ internal sealed class AndroidScreen : Control, IDisposable
             // Also used while the render thread identifies its backend, or
             // if it has not finished with any of the shared textures yet.
             using var pixels = _bitmap.Lock();
-            const int row = AndroidSession.Width * 4;
-            if (pixels.RowBytes != row) throw new InvalidOperationException("Unexpected display stride");
-            frame.Read(0, new Span<byte>((void*)pixels.Address, row * AndroidSession.Height));
+            if (pixels.RowBytes != _bitmap.PixelSize.Width * 4) throw new InvalidOperationException("Unexpected display stride");
+            frame.Read(0, new Span<byte>((void*)pixels.Address, AndroidFrame.Bytes));
             _bitmapFrames++;
         }
         if (frame.Layered) LayerFrames++;
         if (frame.HasUi) UiFrames++;
-        _ui.Update(frame.Storage, frame.UiOffset, frame.HasUi ? Pixels.Height : 0);
+        _ui.Update(frame.Storage, frame.UiOffset, frame.HasUi ? AndroidSession.Height : 0);
         _overlay.Update(frame.Storage, 0, frame.OverlayRows);
         _totalRows += frame.OverlayRows;
         Benchmark?.Copied();

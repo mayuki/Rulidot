@@ -22,6 +22,8 @@ dotnet run --project src/Rulidroid -c Release
 
 To keep several independent Android installations, open the
 [virtual device manager](#virtual-devices) with `--devices`.
+Use the [device controls](#device-controls) above the screen to sleep,
+wake, adjust volume and rotate Android.
 
 On first launch the **Set up Android 17** window shows the missing files,
 their sources and download sizes. The defaults download about 1.36 GiB.
@@ -184,6 +186,26 @@ plaintext guest memory. System images, the WebView/Chromium selection and
 the host ADB key are shared. The unnamed desktop still uses temporary
 storage by default and its original disk with `--persist` or `--snapshot`.
 `--live-test --device Work` uses a disposable disk.
+
+## Device controls
+
+The top bar of the Android 17 window has five buttons. Hover over a button
+to see its shortcut. Some keyboards require holding Fn for function keys.
+
+| Button | Key | Action |
+| --- | --- | --- |
+| Power | F4 | Put Android to sleep or wake it. The VM keeps running. |
+| Volume down / up | F7 / F8 | Change the guest media volume by one step. |
+| Rotate left / right | F5 / F6 | Turn the Android display by 90 degrees. |
+
+F2 also wakes Android. The host volume stays unchanged. The status line
+shows the current media level after a volume change. Close the window
+to stop the VM or save a snapshot.
+
+The desktop follows Android between 720 × 1280 and 1280 × 720. A normal
+window swaps its screen dimensions. A maximized window keeps its size.
+Touch, drag and wheel input follow the displayed orientation. Android may
+letterbox apps that request a fixed orientation.
 
 ## Run an app
 

@@ -167,7 +167,7 @@ check_boot() {
     # Match the launcher itself in both input focus and the layer list.
     until "$dumpsys" input >/data/input-state &&
             grep -A1 'FocusedWindows:' /data/input-state | grep -Fq "$window" &&
-            grep -F "$window" /data/input-state | grep -Fq "touchableRegion=[0,0][720,1280]" &&
+            grep -F "$window" /data/input-state | grep -Eq 'touchableRegion=\[0,0\]\[(720,1280|1280,720)\]' &&
             "$dumpsys" activity activities >/data/activities &&
             grep -F 'topResumedActivity=' /data/activities | grep -Fq "$launcher" &&
             "$dumpsys" SurfaceFlinger --list >/data/layers &&

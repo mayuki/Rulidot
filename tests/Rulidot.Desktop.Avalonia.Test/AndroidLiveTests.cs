@@ -11,6 +11,7 @@ using Avalonia.Input.TextInput;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
+using Avalonia.VisualTree;
 using Rulidot.Devices;
 using Rulidroid;
 
@@ -33,10 +34,13 @@ public partial class AndroidLiveTests
     [Fact]
     public void BoundDisplayPlanesAndAcceptSingleFrameFallback()
     {
-        Assert.Equal((-1, false, 0), AndroidFrame.Parse("RULIDOT_FRAME", false));
-        Assert.Equal((-1, false, 0), AndroidFrame.Parse("RULIDOT_FRAME", true));
-        Assert.Equal((0, false, 36), AndroidFrame.Parse("RULIDOT_FRAME 0 1 36", true));
-        Assert.Equal((3, true, 1280), AndroidFrame.Parse("RULIDOT_FRAME 3 2 1280", true));
+        Assert.Equal((-1, false, 0, false), AndroidFrame.Parse("RULIDOT_FRAME", false));
+        Assert.Equal((-1, false, 0, false), AndroidFrame.Parse("RULIDOT_FRAME", true));
+        Assert.Equal((-1, false, 0, true), AndroidFrame.Parse("RULIDOT_FRAME L", true));
+        Assert.Equal((-1, false, 0, true), AndroidFrame.Parse("RULIDOT_FRAME L", false));
+        Assert.Throws<IOException>(() => AndroidFrame.Parse("RULIDOT_FRAME L 0 1 36", true));
+        Assert.Equal((0, false, 36, false), AndroidFrame.Parse("RULIDOT_FRAME 0 1 36", true));
+        Assert.Equal((3, true, 1280, false), AndroidFrame.Parse("RULIDOT_FRAME 3 2 1280", true));
         Assert.Throws<IOException>(() => AndroidFrame.Parse("RULIDOT_FRAME 1 1 0", false));
         foreach (string bad in new[] { "-1 1 0", "4 1 0", "0 0 36", "0 3 0", "1 2 -1", "3 2 1281", "0 1 0 1" })
             Assert.Throws<IOException>(() => AndroidFrame.Parse($"RULIDOT_FRAME {bad}", true));
@@ -112,6 +116,10 @@ public partial class AndroidLiveTests
         Assert.Equal(new PixelPoint(719, 0), AndroidWindow.MapPoint(new Point(600, -12), wide, true));
         Assert.Null(AndroidWindow.MapPoint(new Point(20, 50), new Size(360, 800), false));
         Assert.Null(AndroidWindow.MapPoint(default, default, true));
+        var landscape = new Size(640, 480);
+        Assert.Equal(new PixelPoint(960, 268), AndroidWindow.MapPoint(new Point(480, 194), landscape, false, true));
+        Assert.Null(AndroidWindow.MapPoint(new Point(480, 59), landscape, false, true));
+        Assert.Equal(new PixelPoint(1279, 719), AndroidWindow.MapPoint(new Point(646, 470), landscape, true, true));
     }
 
     [Fact]
@@ -375,6 +383,58 @@ public partial class AndroidLiveTests
                         Assert.Equal("1", await Device("shell", "getprop", "ro.adb.secure"));
                         if (target.Api == "37")
                         {
+                            if (!restoring)
+                            {
+                                void Control(string name)
+                                {
+                                    var button = window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == name);
+                                    Assert.True(button.IsEffectivelyEnabled);
+                                    var center = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), window)!.Value;
+                                    window.MouseDown(center, MouseButton.Left);
+                                    window.MouseUp(center, MouseButton.Left);
+                                }
+
+                                async Task<int> MediaVolume() => int.Parse(await Device("shell",
+                                    "dumpsys audio | grep -A7 '^- STREAM_MUSIC:' | sed -n 's/.*streamVolume://p'"));
+                                async Task CheckPower(string expected)
+                                {
+                                    // Android stops accepting input while it is still entering sleep.
+                                    string state;
+                                    var end = clock.Elapsed + TimeSpan.FromSeconds(10);
+                                    do
+                                    {
+                                        state = await Device("shell", "dumpsys power | grep mWakefulness=");
+                                        if (state.Contains("mWakefulness=" + expected)) return;
+                                        await Task.Delay(150, timeout.Token);
+                                    } while (clock.Elapsed < end);
+                                    Assert.Fail($"Expected {expected}, got {state}");
+                                }
+                                int original = await MediaVolume();
+                                Control("VolumeUp");
+                                await Wait("volume-up", () => events.Any(s => s.StartsWith($"RULIDOT_VOLUME {original + 1} ")), 10);
+                                Assert.Equal(original + 1, await MediaVolume());
+                                Control("VolumeDown");
+                                await Wait("volume-down", () => events.Any(s => s.StartsWith($"RULIDOT_VOLUME {original} ")), 10);
+                                Assert.Equal(original, await MediaVolume());
+
+                                Control("RotateLeft");
+                                await Wait("landscape", () => window.ScreenImage.Landscape &&
+                                    window.ScreenImage.Bounds.Size == new Size(640, 360), 20);
+                                Assert.Equal("lock 1", await Device("shell", "wm", "user-rotation"));
+                                Click(970, 360);
+                                await Wait("landscape-touch", () => events.Contains("Android input 1 970 360"), 10);
+                                Control("Power");
+                                await Wait("sleep", () => events.Contains("RULIDOT_PANEL OFF"), 15);
+                                await CheckPower("Asleep");
+                                int wake = events.Count;
+                                Control("Power");
+                                await Wait("wake", () => events.Skip(wake).Contains("RULIDOT_PANEL ON"), 15);
+                                await CheckPower("Awake");
+                                Control("RotateRight");
+                                await Wait("portrait", () => !window.ScreenImage.Landscape &&
+                                    window.ScreenImage.Bounds.Size == new Size(360, 640), 20);
+                                Assert.Equal("lock 0", await Device("shell", "wm", "user-rotation"));
+                            }
                             await CheckAdbTunnels(Device, Path.Combine(demo, target.Bundle, "devnet.apk"), timeout.Token);
                         }
                         Assert.Equal("Service apexservice: found", await Device("shell", "service", "check", "apexservice"));

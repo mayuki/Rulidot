@@ -5,6 +5,7 @@ import android.net.LocalSocketAddress;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
+import android.os.Message;
 import android.os.SystemClock;
 import android.util.Base64;
 import android.view.InputDevice;
@@ -27,10 +28,15 @@ import java.nio.charset.StandardCharsets;
 // Runs once in the Android guest, with app_process and no Activity.
 // The virtual display mirrors the default display's layer stack. No secure
 // content is requested. The frame buffer stays in guest tmpfs.
-public final class LiveDisplay implements ImageReader.OnImageAvailableListener, Runnable {
+public final class LiveDisplay implements ImageReader.OnImageAvailableListener, Handler.Callback, Runnable {
     private ImageReader reader;
     private static final int WIDTH = 720, HEIGHT = 1280;
-    private static final int ROW = WIDTH * 4;
+    private volatile boolean landscape;
+    private boolean requestedLandscape;
+    private IBinder display;
+    private Handler handler;
+    private Boolean awake;
+    private boolean panel;
 
     private final DisplayPlatform platform = new DisplayPlatform();
     private final MotionEvent.PointerProperties[] finger = { new MotionEvent.PointerProperties() };
@@ -40,12 +46,12 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
     private boolean ready = true;
     // In layer mode each display buffer has an opaque background and an
     // optional UI plane. Keep the image acquired until the host copies them.
-    private static final int BYTES = ROW * HEIGHT, SLOTS = 4;
+    private static final int BYTES = WIDTH * HEIGHT * 4, SLOTS = 4;
     private static final int TABLE = (1 + 2 * SLOTS) * BYTES;
     private Image held;
 
     private int layerSlot(Image image) {
-        if (frame.capacity() == BYTES) return -1;
+        if (landscape || frame.capacity() == BYTES) return -1;
         long id = platform.bufferId(image);
         for (int i = 0; i < SLOTS; i++) {
             int offset = TABLE + i * 16;
@@ -117,25 +123,26 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
     // On NEXT acquire the newest queued image, discarding older frames.
     @Override
     public void onImageAvailable(ImageReader reader) {
-        if (!ready) return;
+        if (!ready || reader != this.reader) return;
         Image image = reader.acquireLatestImage();
         if (image == null) return;
         try {
             Image.Plane plane = image.getPlanes()[0];
+            int row = image.getWidth() * 4;
             int stride = plane.getRowStride();
-            if (plane.getPixelStride() != 4 || stride < ROW)
+            if (plane.getPixelStride() != 4 || stride < row || row * image.getHeight() != BYTES)
                 throw new IllegalStateException("Unexpected pixel layout");
             ByteBuffer src = plane.getBuffer();
             int slot = layerSlot(image);
-            int rows = slot < 0 ? HEIGHT : frame.getInt(TABLE + slot * 16 + 12);
-            if (rows < 0 || rows > HEIGHT) throw new IllegalStateException("Invalid overlay height");
+            int rows = slot < 0 ? image.getHeight() : frame.getInt(TABLE + slot * 16 + 12);
+            if (rows < 0 || rows > image.getHeight()) throw new IllegalStateException("Invalid overlay height");
             frame.clear();
-            if (stride == ROW) {
-                src.limit(ROW * rows);
+            if (stride == row) {
+                src.limit(row * rows);
                 frame.put(src);
             } else {
                 for (int y = 0; y < rows; y++) {
-                    src.limit(y * stride + ROW);
+                    src.limit(y * stride + row);
                     src.position(y * stride);
                     frame.put(src);
                 }
@@ -146,7 +153,8 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
                 held = image;
             }
             ready = false;
-            System.out.println(slot < 0 ? "RULIDOT_FRAME" : "RULIDOT_FRAME " + slot + " " + planes + " " + rows);
+            System.out.println(landscape ? "RULIDOT_FRAME L" : slot < 0 ? "RULIDOT_FRAME" :
+                    "RULIDOT_FRAME " + slot + " " + planes + " " + rows);
         } finally {
             if (held != image) image.close();
         }
@@ -162,6 +170,23 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
     private void input(String line) throws Exception {
         String[] args = line.split(" ");
         long now = SystemClock.uptimeMillis();
+        if (line.equals("POWER") || args[0].equals("ROTATE") || args[0].equals("VOLUME")) {
+            try {
+                if (line.equals("POWER")) {
+                    int key = platform.isInteractive() ? KeyEvent.KEYCODE_SLEEP : KeyEvent.KEYCODE_WAKEUP;
+                    for (int action = 0; action <= 1; action++)
+                        platform.inject(new KeyEvent(now, now, action, key, 0), false);
+                } else if (args[0].equals("ROTATE")) {
+                    platform.rotate(args[1].equals("LEFT") ? 1 : -1);
+                } else {
+                    platform.volume(args[1].equals("UP") ? 1 : -1);
+                }
+                if (!args[0].equals("VOLUME")) checkDisplaySoon();
+            } catch (Exception e) {
+                System.out.println("RULIDOT_PANEL_ERROR " + args[0] + " " + e);
+            }
+            return;
+        }
         // Synchronous key injection can block for the entire input timeout
         // while asleep, including any wake command queued behind it.
         if ((args[0].equals("KEY") || args[0].equals("TEXT")) &&
@@ -182,6 +207,7 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
             return;
         } else if (args[0].equals("KEY")) {
             int code = Integer.parseInt(args[1]);
+            if (panel && code == KeyEvent.KEYCODE_WAKEUP) checkDisplaySoon();
             int meta = args.length > 2 ? KeyEvent.normalizeMetaState(Integer.parseInt(args[2])) : 0;
             // Keep edits on the same InputConnection as the preceding text.
             boolean enter = code == KeyEvent.KEYCODE_ENTER && meta == 0;
@@ -202,9 +228,10 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
         } else {
             int action = Integer.parseInt(args[0]);
             int x = Integer.parseInt(args[1]), y = Integer.parseInt(args[2]);
-            if (action < 0 || action > MotionEvent.ACTION_CANCEL ||
-                    x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT)
-                throw new IllegalArgumentException("Invalid touch");
+            if (action < 0 || action > MotionEvent.ACTION_CANCEL) throw new IllegalArgumentException("Invalid touch");
+            // An input already in the pipe may belong to the previous orientation.
+            boolean wide = landscape;
+            if (x < 0 || x >= (wide ? HEIGHT : WIDTH) || y < 0 || y >= (wide ? WIDTH : HEIGHT)) return;
             if (action == MotionEvent.ACTION_DOWN) down = now;
             // DocumentsUI distinguishes fingers from the unknown tool used
             // by the short obtain() overload, even with a touchscreen source.
@@ -220,12 +247,66 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
 
     @Override
     public void run() {
+        if (reader == null) {
+            if (panel) refreshDisplay();
+            changeMirror();
+            return;
+        }
         if (held != null) {
             held.close();
             held = null;
         }
         ready = true;
+        if (requestedLandscape != landscape) changeMirror();
         onImageAvailable(reader);
+    }
+
+    // A headless app_process may receive no display-listener callbacks.
+    // Check after asynchronous transitions, and occasionally for changes
+    // made outside the panel (e.g. timeout or an app requesting landscape).
+    private void checkDisplaySoon() {
+        handler.sendEmptyMessageDelayed(1, 100);
+        handler.sendEmptyMessageDelayed(1, 450);
+    }
+
+    @Override public boolean handleMessage(Message message) {
+        refreshDisplay();
+        if (message.what == 0) handler.sendEmptyMessageDelayed(0, 1000);
+        return true;
+    }
+
+    private void refreshDisplay() {
+        try {
+            boolean interactive = platform.isInteractive();
+            if (awake == null || awake != interactive) {
+                awake = interactive;
+                System.out.println(interactive ? "RULIDOT_PANEL ON" : "RULIDOT_PANEL OFF");
+            }
+            requestedLandscape = (platform.rotation() & 1) != 0;
+            if (reader != null && ready && requestedLandscape != landscape) changeMirror();
+        } catch (Exception e) {
+            System.out.println("RULIDOT_PANEL_ERROR DISPLAY " + e);
+        }
+    }
+
+    // Only change readers between credits. The host must have copied all
+    // planes before we can release the previous reader and its held image.
+    private void changeMirror() {
+        try {
+            if (reader != null) {
+                reader.setOnImageAvailableListener(null, null);
+                platform.destroy(display);
+                reader.close();
+            }
+            landscape = requestedLandscape;
+            int w = landscape ? HEIGHT : WIDTH, h = landscape ? WIDTH : HEIGHT;
+            // The optional layer extractor understands portrait planes only.
+            reader = platform.createReader(w, h, !landscape && frame.capacity() > BYTES);
+            display = platform.mirror(reader.getSurface(), w, h);
+            reader.setOnImageAvailableListener(this, handler);
+        } catch (Exception e) {
+            throw new IllegalStateException("Cannot configure Android display", e);
+        }
     }
 
     private void start() throws Exception {
@@ -237,15 +318,15 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
         }
         HandlerThread thread = new HandlerThread("frames");
         thread.start();
-        Handler handler = new Handler(thread.getLooper());
+        handler = new Handler(thread.getLooper(), this);
         boolean layers = frame.capacity() > BYTES;
         if (layers) {
             for (int i = TABLE; i < frame.capacity(); i += 8) frame.putLong(i, 0);
         }
-        reader = platform.createReader(WIDTH, HEIGHT, layers);
-        reader.setOnImageAvailableListener(this, handler);
-        IBinder display = platform.mirror(reader.getSurface(), WIDTH, HEIGHT);
         System.out.println("Rulidot keyboard " + (keyboardUid == 0 ? "keys" : "ime"));
+        panel = platform.preparePanel();
+        handler.post(this);
+        if (panel) handler.sendEmptyMessageDelayed(0, 1000);
         System.out.println("Rulidot display connected");
         try {
             BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
@@ -258,11 +339,11 @@ public final class LiveDisplay implements ImageReader.OnImageAvailableListener, 
                 }
             }
         } finally {
-            platform.destroy(display);
             thread.quitSafely();
             thread.join();
+            if (reader != null) platform.destroy(display);
             if (held != null) held.close();
-            reader.close();
+            if (reader != null) reader.close();
         }
     }
 

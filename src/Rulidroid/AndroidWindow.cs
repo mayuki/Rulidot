@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
@@ -20,7 +21,14 @@ internal sealed class AndroidWindow : Window
         Text = "Starting Linux", FontSize = 16, TextWrapping = TextWrapping.Wrap,
         HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center
     };
-    private readonly TextBlock _label = new() { Foreground = Accent, Text = "Starting", FontSize = 13 };
+    private readonly TextBlock _label = new() { Foreground = Accent, Text = "Starting", FontSize = 11 };
+    private readonly StackPanel _controls = new()
+    {
+        Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, IsEnabled = false
+    };
+    private readonly Border _screenOff = new() { Background = Brushes.Black, IsVisible = false };
+    private readonly DispatcherTimer _volumeTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private bool _hasPanel;
     private readonly Border _loading;
     private readonly ProgressBar _progress = new()
     {
@@ -73,14 +81,24 @@ internal sealed class AndroidWindow : Window
         MinHeight = 400;
         Background = Chrome;
         var grid = new Grid { RowDefinitions = new("44,*,52") };
-        var header = new Grid { ColumnDefinitions = new("*,Auto"), Margin = new Thickness(16, 0) };
-        header.Children.Add(new TextBlock
+        var header = new Grid { ColumnDefinitions = new("*,Auto"), Margin = new Thickness(12, 0, 6, 0) };
+        header.Children.Add(new StackPanel
         {
-            Text = target.Name, FontSize = 15, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { new TextBlock { Text = target.Name, FontSize = 13, FontWeight = FontWeight.SemiBold }, _label }
         });
-        _label.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(_label, 1);
-        header.Children.Add(_label);
+        Grid.SetColumn(_controls, 1);
+        header.Children.Add(_controls);
+        AddControl("Power", "Sleep / wake", Key.F4, "POWER", "M12 2 V11 M7 5 A9 9 0 1 0 17 5");
+        Divider();
+        const string speaker = "M3 9 H7 L12 5 V19 L7 15 H3 Z M16 12 H22";
+        AddControl("VolumeDown", "Volume down", Key.F7, "VOLUME DOWN", speaker);
+        AddControl("VolumeUp", "Volume up", Key.F8, "VOLUME UP", speaker + " M19 9 V15");
+        Divider();
+        AddControl("RotateLeft", "Rotate left", Key.F5, "ROTATE LEFT",
+            "M3 3 V8 H8 M3 8 A10 10 0 0 1 21 12 M5 14 L11 8 19 16 13 22 Z");
+        AddControl("RotateRight", "Rotate right", Key.F6, "ROTATE RIGHT",
+            "M21 3 V8 H16 M21 8 A10 10 0 0 0 3 12 M19 14 L13 8 5 16 11 22 Z");
         grid.Children.Add(header);
 
         var panel = new Grid { Background = Brushes.Black };
@@ -110,7 +128,7 @@ internal sealed class AndroidWindow : Window
         ScreenImage.PointerWheelChanged += (_, e) =>
         {
             if (!_navigation.IsEnabled || !_session.HasText || _pointer != null ||
-                MapPoint(e.GetPosition(ScreenImage), ScreenImage.Bounds.Size, false) is not { } p) return;
+                PointerPosition(e, false) is not { } p) return;
             _session.Send(FormattableString.Invariant($"WHEEL {p.X} {p.Y} {e.Delta.X} {e.Delta.Y}"));
             e.Handled = true;
         };
@@ -124,6 +142,29 @@ internal sealed class AndroidWindow : Window
             }
         };
         panel.Children.Add(_loading);
+        panel.Children.Add(_screenOff);
+        _volumeTimer.Tick += (_, _) => ShowStatus();
+        _session.ScreenPower += awake => Dispatcher.UIThread.Post(() =>
+        {
+            if (_closing) return;
+            _hasPanel = true;
+            _controls.IsEnabled = Frames > 0 || !awake;
+            _navigation.IsEnabled = Frames > 0 && awake;
+            _screenOff.IsVisible = !awake;
+            if (!awake) CancelGesture();
+            ShowStatus();
+        });
+        _session.Volume += (level, max) => Dispatcher.UIThread.Post(() =>
+        {
+            if (_closing) return;
+            _label.Text = $"Volume {level}/{max}";
+            _volumeTimer.Stop();
+            _volumeTimer.Start();
+        });
+        _session.PanelError += action => Dispatcher.UIThread.Post(() =>
+        {
+            if (!_closing) Notice($"Android could not apply {action.ToLowerInvariant()}.", error: true, dismiss: true);
+        });
         _apkNotice.Child = _apkMessage;
         panel.Children.Add(_apkNotice);
         _dismiss.Tick += (_, _) => HideNotice();
@@ -177,6 +218,8 @@ internal sealed class AndroidWindow : Window
             e.Cancel = true;
             if (_closing) return;
             _closing = true;
+            _controls.IsEnabled = false;
+            _volumeTimer.Stop();
             _navigation.IsEnabled = false;
             if (_session.SnapshotEnabled && Frames > 0) _label.Text = "Saving snapshot";
             else if (_session.Persistent) _label.Text = "Saving";
@@ -187,9 +230,59 @@ internal sealed class AndroidWindow : Window
         Closed += (_, _) =>
         {
             _dismiss.Stop();
+            _volumeTimer.Stop();
             ScreenImage.Dispose();
             _stop.Dispose();
         };
+    }
+
+    private void ShowStatus()
+    {
+        _volumeTimer.Stop();
+        _label.Text = _screenOff.IsVisible ? "Screen off" : Frames == 0 ? "Starting" :
+            _session.HostLoopback != null ? "IPv4 · Host" : _session.NetworkEnabled ? "IPv4" : "Offline";
+    }
+
+    private void Divider() => _controls.Children.Add(new Border
+    {
+        Width = 1, Height = 18, Margin = new Thickness(3, 0), Background = Brush.Parse("#394250")
+    });
+
+    private readonly Dictionary<Key, string> _shortcuts = [];
+
+    private void AddControl(string name, string label, Key key, string command, string path)
+    {
+        var button = new Button
+        {
+            Name = name, Width = 36, Height = 36, Padding = new Thickness(0), CornerRadius = new(6),
+            HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
+            Background = Brushes.Transparent, BorderThickness = new Thickness(0), Focusable = false,
+            Content = new Avalonia.Controls.Shapes.Path
+            {
+                Data = Geometry.Parse(path), Stroke = command == "POWER" ? Accent : Brushes.White,
+                StrokeThickness = 1.8, StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round,
+                RenderTransform = new ScaleTransform(0.84, 0.84), Width = 24, Height = 24
+            }
+        };
+        AutomationProperties.SetName(button, label);
+        ToolTip.SetTip(button, $"{label} ({key})");
+        button.Click += (_, _) => ControlDevice(command);
+        _shortcuts.Add(key, command);
+        _controls.Children.Add(button);
+    }
+
+    private void ControlDevice(string command)
+    {
+        if (command == "POWER" || command.StartsWith("ROTATE", StringComparison.Ordinal)) CancelGesture();
+        _session.Send(command);
+    }
+
+    private void CancelGesture()
+    {
+        if (_pointer is not { } pointer) return;
+        _pointer = null;
+        Touch(3, _last);
+        pointer.Capture(null);
     }
 
     private void HideNotice()
@@ -298,6 +391,9 @@ internal sealed class AndroidWindow : Window
             _progress.IsVisible = false;
             _loading.IsVisible = true;
             _navigation.IsEnabled = false;
+            _controls.IsEnabled = false;
+            _volumeTimer.Stop();
+            _screenOff.IsVisible = false;
             _label.Text = "Stopped";
         }
     }
@@ -322,15 +418,26 @@ internal sealed class AndroidWindow : Window
     private void Present(AndroidFrame frame)
     {
         if (_closing) return;
+        if (frame.Landscape != ScreenImage.Landscape)
+        {
+            CancelGesture();
+            if (WindowState == WindowState.Normal)
+            {
+                // Header and navigation keep their height in either orientation.
+                var width = ClientSize.Width;
+                Width = Math.Max(MinWidth, ClientSize.Height - 96);
+                Height = Math.Max(MinHeight, width + 96);
+            }
+        }
         ScreenImage.Present(frame);
         if (Frames++ == 0)
         {
             _loading.IsVisible = false;
-            _navigation.IsEnabled = true;
-            _label.Text = _session.NetworkEnabled ? "IPv4" : "Offline";
+            _navigation.IsEnabled = !_screenOff.IsVisible;
+            _controls.IsEnabled = _hasPanel;
+            ShowStatus();
             if (_session.HostLoopback is { } alias)
             {
-                _label.Text = "IPv4 · Host";
                 ToolTip.SetTip(_label, alias);
             }
             if (AdbEndpoint != null) Title += $" · ADB {AdbEndpoint}";
@@ -339,16 +446,20 @@ internal sealed class AndroidWindow : Window
         }
     }
 
-    // The Android display is fixed in portrait. Keep the aspect ratio on
-    // resize, ignore clicks in the bars and clamp an already captured drag.
-    internal static PixelPoint? MapPoint(Point point, Size size, bool captured)
+    private PixelPoint? PointerPosition(PointerEventArgs e, bool captured) =>
+        MapPoint(e.GetPosition(ScreenImage), ScreenImage.Bounds.Size, captured, ScreenImage.Landscape);
+
+    // The guest mirror and injected events both use Android's logical coordinates.
+    internal static PixelPoint? MapPoint(Point point, Size size, bool captured, bool landscape = false)
     {
-        double scale = Math.Min(size.Width / AndroidSession.Width, size.Height / AndroidSession.Height);
+        int width = landscape ? AndroidSession.Height : AndroidSession.Width;
+        int height = landscape ? AndroidSession.Width : AndroidSession.Height;
+        double scale = Math.Min(size.Width / width, size.Height / height);
         if (scale <= 0) return null;
-        double x = (point.X - size.Width / 2) / scale + AndroidSession.Width / 2;
-        double y = (point.Y - size.Height / 2) / scale + AndroidSession.Height / 2;
-        if (!captured && (x < 0 || y < 0 || x >= AndroidSession.Width || y >= AndroidSession.Height)) return null;
-        return new PixelPoint((int)Math.Clamp(x, 0, AndroidSession.Width - 1), (int)Math.Clamp(y, 0, AndroidSession.Height - 1));
+        double x = (point.X - size.Width / 2) / scale + width / 2;
+        double y = (point.Y - size.Height / 2) / scale + height / 2;
+        if (!captured && (x < 0 || y < 0 || x >= width || y >= height)) return null;
+        return new PixelPoint((int)Math.Clamp(x, 0, width - 1), (int)Math.Clamp(y, 0, height - 1));
     }
 
     private void Touch(int action, PixelPoint point)
@@ -360,7 +471,7 @@ internal sealed class AndroidWindow : Window
     private void Press(object? sender, PointerPressedEventArgs e)
     {
         if (_pointer != null || !_navigation.IsEnabled ||
-            MapPoint(e.GetPosition(ScreenImage), ScreenImage.Bounds.Size, false) is not { } p) return;
+            PointerPosition(e, false) is not { } p) return;
         if (!_installing) HideNotice();
         if (e.GetCurrentPoint(ScreenImage).Properties.IsRightButtonPressed)
         {
@@ -378,7 +489,7 @@ internal sealed class AndroidWindow : Window
     private void Move(object? sender, PointerEventArgs e)
     {
         if (e.Pointer != _pointer || Environment.TickCount64 - _lastMove < 16) return;
-        if (MapPoint(e.GetPosition(ScreenImage), ScreenImage.Bounds.Size, true) is not { } p || p == _last) return;
+        if (PointerPosition(e, true) is not { } p || p == _last) return;
         _lastMove = Environment.TickCount64;
         Touch(2, p);
     }
@@ -387,7 +498,7 @@ internal sealed class AndroidWindow : Window
     {
         if (e.Pointer != _pointer) return;
         _pointer = null;
-        var end = MapPoint(e.GetPosition(ScreenImage), ScreenImage.Bounds.Size, true) ?? _last;
+        var end = PointerPosition(e, true) ?? _last;
         if (end != _last) Touch(2, end);
         Touch(1, end);
         e.Pointer.Capture(null);
@@ -397,7 +508,13 @@ internal sealed class AndroidWindow : Window
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (!e.Handled && _navigation.IsEnabled && ScreenImage.IsFocused)
+        if (e.Handled) return;
+        if (_controls.IsEnabled && e.KeyModifiers == KeyModifiers.None && _shortcuts.TryGetValue(e.Key, out var command))
+        {
+            ControlDevice(command);
+            e.Handled = true;
+        }
+        else if (ScreenImage.IsFocused && (_navigation.IsEnabled || (_screenOff.IsVisible && e.Key == Key.F2)))
             e.Handled = _keyboard.KeyDown(e.Key, e.KeyModifiers);
     }
 }

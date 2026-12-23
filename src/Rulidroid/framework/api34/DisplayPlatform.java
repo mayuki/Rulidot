@@ -1,6 +1,7 @@
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.media.AudioManager;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Build;
@@ -17,14 +18,51 @@ final class DisplayPlatform {
     private final Object manager = inputManager.getMethod("getInstance").invoke(null);
     private final Method inject = inputManager.getMethod("injectInputEvent", InputEvent.class, int.class);
     private final Method interactive = Class.forName("android.os.IPowerManager").getMethod("isInteractive");
-    private final Object power;
+    private final Object power = service("power", "android.os.IPowerManager");
+    private Object window;
+    private Class<?> wm;
+    private Method getRotation;
     private Method hardwareBuffer, bufferId;
 
-    DisplayPlatform() throws Exception {
+    DisplayPlatform() throws Exception { }
+
+    private static Object service(String name, String type) throws Exception {
         IBinder binder = (IBinder) Class.forName("android.os.ServiceManager")
-                .getMethod("getService", String.class).invoke(null, "power");
-        power = Class.forName("android.os.IPowerManager$Stub").getMethod("asInterface", IBinder.class)
+                .getMethod("getService", String.class).invoke(null, name);
+        return Class.forName(type + "$Stub").getMethod("asInterface", IBinder.class)
                 .invoke(null, binder);
+    }
+
+    boolean preparePanel() throws Exception {
+        if (Build.VERSION.SDK_INT < 37) return false;
+        wm = Class.forName("android.view.IWindowManager");
+        window = service("window", wm.getName());
+        getRotation = wm.getMethod("getDefaultDisplayRotation");
+        return true;
+    }
+
+    int rotation() throws Exception {
+        return (int) getRotation.invoke(window);
+    }
+
+    void rotate(int delta) throws Exception {
+        int target = (rotation() + delta + 4) % 4;
+        wm.getMethod("freezeDisplayRotation", int.class, int.class, String.class)
+                .invoke(window, 0, target, "Rulidroid");
+        // Launcher3 requests portrait on phones. Follow the panel while
+        // rotated and return to the normal app policy in natural orientation.
+        wm.getMethod("setFixedToUserRotation", int.class, int.class).invoke(window, 0, target == 0 ? 0 : 2);
+    }
+
+    void volume(int direction) throws Exception {
+        Class<?> type = Class.forName("android.media.IAudioService");
+        Object audio = service("audio", type.getName());
+        int music = AudioManager.STREAM_MUSIC;
+        type.getMethod("adjustStreamVolume", int.class, int.class, int.class, String.class)
+                .invoke(audio, music, direction, AudioManager.FLAG_SHOW_UI, "android");
+        int value = (int) type.getMethod("getStreamVolume", int.class).invoke(audio, music);
+        int max = (int) type.getMethod("getStreamMaxVolume", int.class).invoke(audio, music);
+        System.out.println("RULIDOT_VOLUME " + value + " " + max);
     }
 
     static void loadFonts() throws Exception {
