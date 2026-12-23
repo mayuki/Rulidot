@@ -196,8 +196,12 @@ still composes the display. No kernel or system image changes are needed.
 
 Use trusted images and apps. Native virglrenderer processes guest commands
 in the host process. The Apple driver reports no ARB/KHR robustness support.
-On Apple silicon, install the Xcode command line tools and Python 3. Run
-the following from the repository root after the SDK and vendor setup above.
+For a checkout with the shipped Android guest, follow
+[VirGL setup](../README.md#virgl-graphics). You can run
+`dotnet run --project src/Rulidroid -c Release -- --virgl` directly.
+For a custom guest build on Apple silicon, install the Xcode command line
+tools and Python 3. Run the following from the repository root after the
+SDK and vendor setup above.
 
 ```bash
 eng/build-virglrenderer-macos.sh

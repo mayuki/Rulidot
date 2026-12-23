@@ -652,10 +652,13 @@ public sealed class VirtioGpu3DTests : IDisposable
         }
         Assert.Null(VirtioGpu.TryCreate(new VirtioGpuOptions { Virgl = VirglMode.Required }, () => _memory, log.Add));
         Assert.Contains(log, line => line.Contains("no 3D"));
+        Assert.Throws<InvalidOperationException>(() => VirtioGpu.ProbeRenderer());
 
         // Disposed, its renderer is the next one's, with nothing left of the first's
         CreateContext(Context, "first");
+        var description = gpu.Renderer;
         gpu.Dispose();
+        Assert.Equal(description, VirtioGpu.ProbeRenderer());
         using var third = VirtioGpu.TryCreate(new VirtioGpuOptions { Virgl = VirglMode.Required }, () => _memory, log.Add);
         Assert.NotNull(third);
         Assert.True(third.Is3D);

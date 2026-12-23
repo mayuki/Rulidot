@@ -25,6 +25,7 @@ internal sealed class AndroidDeviceWindow : Window
     private DeviceEntry[] _entries = [];
     private string? _selected;
     private bool _editing;
+    private VirglSetup? _renderer;
 
     public AndroidDeviceWindow(AndroidDevices devices, Action<string, bool> launch)
     {
@@ -143,7 +144,9 @@ internal sealed class AndroidDeviceWindow : Window
         DeviceEntry[] entries;
         try { entries = _devices.List(Error).ToArray(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Error(ex.Message); return; }
-        if (onlyChanges && _entries.SequenceEqual(entries)) return;
+        var renderer = entries.Any(e => e.Profile.Renderer == "--virgl") ? VirglSetup.Discover(AndroidAssets.Checkout()) : null;
+        if (onlyChanges && _entries.SequenceEqual(entries) && renderer == _renderer) return;
+        _renderer = renderer;
         _editing = false;
         _entries = entries;
         var active = entries.FirstOrDefault(e => e.Profile.Name == (select ?? _selected)) ?? entries.FirstOrDefault();
@@ -185,6 +188,8 @@ internal sealed class AndroidDeviceWindow : Window
                 Detail("ADB", adb), Detail("On close", p.Snapshot ? "Save snapshot" : "Keep user data"))
         });
         var actions = Row(8);
+        bool supported = p.Renderer != "--virgl" || renderer != null;
+        if (p.Renderer == "--virgl") _page.Children.Add(Text(VirglStatus(renderer), 13, supported ? Muted : Red));
         if (!busy)
         {
             bool resume = p.Snapshot && active.SnapshotBytes > 0;
@@ -194,8 +199,8 @@ internal sealed class AndroidDeviceWindow : Window
                 _launch(p.Name, cold);
                 Refresh();
             }
-            actions.Children.Add(Button(resume ? "Resume" : "Start", () => Start(false), primary: true));
-            if (resume) actions.Children.Add(Button("Cold boot", () => Confirm(p, "Cold boot",
+            if (supported) actions.Children.Add(Button(resume ? "Resume" : "Start", () => Start(false), primary: true));
+            if (supported && resume) actions.Children.Add(Button("Cold boot", () => Confirm(p, "Cold boot",
                 "Restart Android with the saved apps and data. This discards the suspended session.",
                 () => Start(true))));
             actions.Children.Add(Button("Edit", () => Edit(p, false)));
@@ -211,6 +216,13 @@ internal sealed class AndroidDeviceWindow : Window
                 Button("Delete device", () => Erase(p, true), danger: true)));
         }
     }
+
+    private static string VirglStatus(VirglSetup? renderer) => renderer switch
+    {
+        null => VirglSetup.Unsupported,
+        { Installed: true } gpu => gpu.Description,
+        var gpu => $"VirGL setup will open on start. {gpu.Description}"
+    };
 
     private void Erase(AndroidDevice p, bool delete) =>
         Confirm(p, delete ? "Delete device" : "Reset data",
@@ -236,6 +248,14 @@ internal sealed class AndroidDeviceWindow : Window
         var name = new TextBox { Text = p.Name, MaxLength = 48, PlaceholderText = "e.g. staging", Name = "DeviceName" };
         var memory = new TextBox { Text = p.MemoryMiB.ToString(), Name = "MemoryMiB" };
         var graphics = new ComboBox { ItemsSource = Graphics, SelectedIndex = Array.IndexOf(Modes, p.Renderer), HorizontalAlignment = HorizontalAlignment.Stretch };
+        var graphicsHint = Text("", 13, Muted);
+        void UpdateGraphics()
+        {
+            graphicsHint.IsVisible = graphics.SelectedItem is "VirGL";
+            if (graphicsHint.IsVisible) graphicsHint.Text = VirglStatus(VirglSetup.Discover(AndroidAssets.Checkout()));
+        }
+        graphics.SelectionChanged += (_, _) => UpdateGraphics();
+        UpdateGraphics();
         var network = new ComboBox
         {
             ItemsSource = new[] { "Offline", "IPv4", "IPv4 + host ports" }, HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -275,6 +295,7 @@ internal sealed class AndroidDeviceWindow : Window
         _page.Children.Add(Text(create ? copy ? "Copy settings" : "New device" : $"Edit {p.Name}", 23, bold: true));
         if (create) _page.Children.Add(Field("Device name", name));
         _page.Children.Add(Pair(Field($"Memory ({AndroidDevice.MemoryRange})", memory), Field("Graphics", graphics), "*,*"));
+        _page.Children.Add(graphicsHint);
         _page.Children.Add(Pair(Field("Network", network), host, "*,*"));
         _page.Children.Add(Pair(adb, bridge, "*,*"));
         _page.Children.Add(Column(2, snapshot, Text(create ? "Each device starts with a fresh user disk." :

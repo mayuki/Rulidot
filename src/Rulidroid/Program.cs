@@ -42,7 +42,7 @@ internal sealed class App(Func<Action, Window>? setup) : Application
 
                     // Check once before starting the UI. A ready checkout opens directly into Android.
                     var plan = launcher.PlanAsync(CancellationToken.None).GetAwaiter().GetResult();
-                    if (plan.Pending.Length == 0 && plan.Choose == null) plan.Configure();
+                    if (!plan.NeedsSetup) plan.Configure();
                     else setupWindow = launch => new AndroidSetupWindow(launcher.PlanAsync, launch, launcher.AcceptSdkLicense, plan);
                 }
             }

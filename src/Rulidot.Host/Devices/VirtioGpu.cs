@@ -199,6 +199,22 @@ public sealed partial class VirtioGpu : IVirtioDevice, IDisposable
     /// </summary>
     public static string? FindRenderer(string? directory = null) => VirglRenderer.FindLibrary(directory);
 
+    /// <summary>The native renderer build for this process, or null on unsupported platforms.</summary>
+    public static string? RendererRuntimeIdentifier => VirglRenderer.RuntimeIdentifier;
+
+    /// <summary>
+    /// Start the process's default native renderer and check its GL context and capsets without a VM.
+    /// Returns the GPU and GL version or throws with the initialization error. Like a device, this
+    /// loads trusted native code and keeps the renderer in the process for subsequent use.
+    /// </summary>
+    public static string ProbeRenderer(Action<string>? log = null)
+    {
+        var renderer = VirglRenderer.TryAcquire(null, log ?? (_ => { }), static _ => { }, out string reason)
+            ?? throw new InvalidOperationException($"VirGL is unavailable. {reason}");
+        renderer.Release();
+        return renderer.Description;
+    }
+
     /// <summary>The device offers 3D: the guest's Mesa renders on the host's GPU.</summary>
     public bool Is3D => _renderer is not null;
 

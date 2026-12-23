@@ -172,7 +172,7 @@ internal sealed class AndroidImageCache(HttpClient http, Action<string> log, Act
         }
     }
 
-    private static async Task<FileStream> LockAsync(string path, CancellationToken token)
+    internal static async Task<FileStream> LockAsync(string path, CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromMinutes(35));

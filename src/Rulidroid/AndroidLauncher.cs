@@ -6,7 +6,11 @@ using Rulidot.Devices;
 namespace Rulidroid;
 
 internal sealed record AndroidSetupPlan(AndroidImage[] Pending, Action Configure,
-    WebComponents Selection = WebComponents.None, Func<WebComponents, AndroidSetupPlan>? Choose = null);
+    WebComponents Selection = WebComponents.None, Func<WebComponents, AndroidSetupPlan>? Choose = null,
+    VirglSetup? Virgl = null, Action? ConfigureWithVirgl = null)
+{
+    internal bool NeedsSetup => Pending.Length != 0 || Choose != null || Virgl is { Installed: false };
+}
 
 // The desktop, disposable tests and boot probes all select the same Android guest.
 internal sealed record AndroidLauncher(string Mode, string? App, string? Renderer, bool Adb,
@@ -23,11 +27,11 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
           --persist                Keep the user disk, discard any suspended session
           --snapshot               Keep the disk and suspend on close
           --drop-apk               Test an APK drop with --live-test and persistent storage
-          --setup                  Fetch and verify missing images without booting
-          --components             Choose WebView and Chromium again in the desktop setup
+          --setup                  Prepare images without booting. Add --virgl to set up host 3D
+          --components             Choose WebView, Chromium and optional VirGL in desktop setup
           --no-webview             Use the stock SDK provider, skip Chromium downloads
           --accept-sdk-license     Accept https://developer.android.com/studio/terms for this download
-          --check                  Verify local files only, without downloading or booting
+          --check                  Verify local files offline. Add --virgl to test host OpenGL
 
         Virtual devices
           --devices                Open the device manager
@@ -149,6 +153,11 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
     {
         var saved = assets.ReadComponents();
         bool choose = Components || (saved == null && !Browser && !NoWebView && !AcceptSdkLicense && !assets.CanvasBenchmark);
+        // A profile or an existing user disk can have suspended graphics state.
+        // Only offer a one-run switch on an unconfigured, temporary desktop.
+        bool optional = choose && Desktop && Renderer == null && !Persistent && !assets.CanvasBenchmark;
+        var virgl = optional || Renderer == "--virgl" ? VirglSetup.Discover(assets.Root) : null;
+        if (Renderer == "--virgl" && virgl == null) throw new InvalidOperationException(VirglSetup.Unsupported);
         var selection = assets.CanvasBenchmark ? WebComponents.None : SelectComponents(saved);
         var candidates = assets.RequiredImages(this, choose ? WebComponents.Chromium : selection);
         var missing = await AndroidImageCache.FindMissingAsync(candidates, false, token);
@@ -158,11 +167,14 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         AndroidSetupPlan Plan(WebComponents web)
         {
             var pending = assets.RequiredImages(this, web).Intersect(missing).ToArray();
-            return new(pending, () =>
+            void Configure(AndroidLauncher launcher)
             {
-                ConfigureSession(assets, web);
+                if (launcher.Renderer != Renderer) assets.VerifyGuest(launcher);
+                launcher.ConfigureSession(assets, web);
                 if (choose) assets.SaveComponents(web);
-            }, web, choose ? Plan : null);
+            }
+            return new(pending, () => Configure(this), web, choose ? Plan : null, virgl,
+                optional && virgl != null ? () => Configure(this with { Renderer = "--virgl" }) : null);
         }
     }
 
@@ -170,7 +182,8 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
     {
         var assets = ResolveAssets();
         var web = assets.CanvasBenchmark ? WebComponents.None : SelectComponents(Live ? assets.ReadComponents() : null);
-        PrepareImages(assets.RequiredImages(this, web));
+        if (Check && Renderer == "--virgl") VirglSetup.Check(Console.WriteLine);
+        Prepare(assets, web);
         if (Check || Setup)
         {
             if (web != WebComponents.None) assets.VerifyWebSupport();
@@ -222,8 +235,10 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         }
     }
 
-    private void PrepareImages(AndroidImage[] images)
+    private void Prepare(AndroidAssets assets, WebComponents web)
     {
+        var virgl = Setup && Renderer == "--virgl" ? VirglSetup.Discover(assets.Root)
+            ?? throw new InvalidOperationException(VirglSetup.Unsupported) : null;
         using var http = AndroidImageCache.CreateClient();
         using var stop = new CancellationTokenSource();
         void Cancel(object? sender, ConsoleCancelEventArgs args)
@@ -245,11 +260,16 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         try
         {
             var cache = new AndroidImageCache(http, Console.WriteLine);
-            cache.PrepareAsync(images, Check, Confirm, stop.Token).GetAwaiter().GetResult();
+            cache.PrepareAsync(assets.RequiredImages(this, web), Check, Confirm, stop.Token).GetAwaiter().GetResult();
+            if (virgl != null)
+            {
+                virgl.InstallAsync(stop.Token).GetAwaiter().GetResult();
+                VirglSetup.Check(Console.WriteLine);
+            }
         }
         catch (OperationCanceledException ex)
         {
-            throw new IOException(stop.IsCancellationRequested ? "Image setup cancelled." : "Image setup timed out.", ex);
+            throw new IOException(stop.IsCancellationRequested ? "Setup cancelled." : "Setup timed out.", ex);
         }
         finally { Console.CancelKeyPress -= Cancel; }
     }

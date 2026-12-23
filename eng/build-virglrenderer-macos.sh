@@ -6,7 +6,8 @@ if [[ $(uname -sm) != "Darwin arm64" ]]; then
     exit 1
 fi
 eng=$(cd "$(dirname "$0")" && pwd)
-root="$eng/../artifacts/virglrenderer"
+# Rulidroid can stage the build in a private directory until it succeeds.
+root="${1:-$eng/../artifacts/virglrenderer}"
 out="$root/osx-arm64"
 mkdir -p "$out/licenses"
 work=$(mktemp -d "$root/build-cgl.XXXXXX")

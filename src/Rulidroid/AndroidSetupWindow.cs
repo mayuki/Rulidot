@@ -19,6 +19,7 @@ internal sealed class AndroidSetupWindow : Window
     private readonly CheckBox _provider = new();
     private readonly CheckBox _browser = new();
     private readonly TextBlock _webSource = Label("", 13, color: Muted);
+    private readonly CheckBox _virgl = new() { Name = "VirGL", IsVisible = false };
     private readonly Dictionary<AndroidImageSource, TextBlock> _states = [];
     private readonly CheckBox _agree = new() { Content = "I accept the Android SDK License Agreement." };
     private readonly HyperlinkButton _terms = new() { Content = "Read terms ↗", Foreground = Mint, Padding = new(4, 6) };
@@ -59,7 +60,7 @@ internal sealed class AndroidSetupWindow : Window
         Width = 564;
         MinWidth = 496;
         MinHeight = 270;
-        MaxHeight = 640;
+        MaxHeight = 744;
         SizeToContent = SizeToContent.Height;
         Background = Brush.Parse("#0f151e");
         Foreground = Brush.Parse("#f3f7fb");
@@ -69,6 +70,7 @@ internal sealed class AndroidSetupWindow : Window
             ? WebComponents.WebView : WebComponents.None);
         _browser.IsCheckedChanged += (_, _) => SelectWeb(_browser.IsChecked == true
             ? WebComponents.Chromium : WebComponents.WebView);
+        _virgl.IsCheckedChanged += (_, _) => { if (_plan != null) UpdateSelection(_plan); };
         _agree.IsCheckedChanged += (_, _) => _primary.IsEnabled = _agree.IsChecked == true;
         _primary.Click += (_, _) =>
         {
@@ -128,7 +130,7 @@ internal sealed class AndroidSetupWindow : Window
             Children =
             {
                 header, new StackPanel { Spacing = 7, Children = { _heading, _summary } },
-                _files, _options, _license, _progress, _error
+                _files, _options, _virgl, _license, _progress, _error
             }
         };
         var actions = new StackPanel
@@ -208,17 +210,29 @@ internal sealed class AndroidSetupWindow : Window
         if (_selection is { } previous && plan.Choose != null) plan = plan.Choose(previous);
         var downloads = AndroidImageCache.Downloads(plan.Pending);
         var terms = AndroidImageCache.SdkTerms(downloads);
-        if (plan.Choose == null && (downloads.Length == 0 || (terms != null && _accepted))) return false;
+        if (plan.Choose == null && plan.Virgl is not { Installed: false } &&
+            (downloads.Length == 0 || (terms != null && _accepted))) return false;
 
         _heading.Text = $"Set up {AndroidTarget.Current.Name}";
         _options.IsVisible = plan.Choose != null;
+        _plan = null;
+        _virgl.IsVisible = plan.Virgl != null;
+        if (plan.Virgl is { } gpu)
+        {
+            bool optional = plan.ConfigureWithVirgl != null;
+            _virgl.IsEnabled = optional;
+            if (!optional) _virgl.IsChecked = true;
+            _virgl.Content = Option(optional ? "Use VirGL for this launch" : "VirGL graphics",
+                gpu.Description);
+            ToolTip.SetTip(_virgl, gpu.Library ?? gpu.Script);
+        }
         ListFiles(plan.Choose == null ? plan.Pending : plan.Choose(WebComponents.None).Pending);
         UpdateSelection(plan);
         _progress.IsVisible = false;
         _agree.IsChecked = false;
-        _license.IsVisible = terms != null;
+        _license.IsVisible = terms != null && !_accepted;
         if (terms != null) _terms.NavigateUri = new Uri(terms);
-        _primary.IsEnabled = terms == null;
+        _primary.IsEnabled = !_license.IsVisible;
         _primary.IsVisible = true;
         return true;
     }
@@ -249,17 +263,18 @@ internal sealed class AndroidSetupWindow : Window
         // Only one temporary archive is present at a time.
         long space = plan.Pending.Sum(image => image.Source.Size) +
             downloads.Select(source => source.ArchiveSize).DefaultIfEmpty().Max();
-        _summary.Text = downloads.Length == 0 ? "No download needed." :
+        bool install = _virgl.IsChecked == true && plan.Virgl is { Installed: false };
+        _summary.Text = downloads.Length == 0 ? (install ? "Android images are ready." : "No download needed.") :
             $"Download {SizeOf(downloads.Sum(source => source.ArchiveSize))} once.";
         if (space > 0) _summary.Text += $" Allow {Math.Ceiling(space / 1073741824.0)} GiB of free space for setup.";
-        _primary.Content = downloads.Length == 0 ? "Start Android" : "Download and start";
+        _primary.Content = install ? "Set up VirGL and start" : downloads.Length == 0 ? "Start Android" : "Download and start";
     }
 
     private async Task RunAsync(AndroidSetupPlan? approved)
     {
         using var stop = new CancellationTokenSource();
         _active = stop;
-        _primary.IsVisible = _options.IsVisible = _license.IsVisible = _error.IsVisible = false;
+        _primary.IsVisible = _options.IsVisible = _virgl.IsVisible = _license.IsVisible = _error.IsVisible = false;
         _heading.Text = $"Preparing {AndroidTarget.Current.Name}";
         _summary.Text = "Android will start automatically after SHA-256 verification.";
         _status.Text = "Checking local files…";
@@ -280,12 +295,18 @@ internal sealed class AndroidSetupWindow : Window
                 {
                     if (_active == stop && !stop.IsCancellationRequested) Report(update);
                 }));
-            await Task.Run(async () =>
+            await Task.Run(() => cache.InstallAsync(approved.Pending, stop.Token), stop.Token);
+            stop.Token.ThrowIfCancellationRequested();
+            bool useVirgl = approved.Virgl != null && _virgl.IsChecked == true;
+            if (useVirgl && approved.Virgl is { Installed: false } gpu)
             {
-                await cache.InstallAsync(approved.Pending, stop.Token);
-                stop.Token.ThrowIfCancellationRequested();
-                approved.Configure();
-            }, stop.Token);
+                _status.Text = gpu.Build ? "Building virglrenderer…" : "Downloading virglrenderer…";
+                _summary.Text = gpu.Description;
+                _bar.IsIndeterminate = true;
+                _percent.Text = "";
+                await Task.Run(() => gpu.InstallAsync(stop.Token), stop.Token);
+            }
+            await Task.Run(useVirgl ? approved.ConfigureWithVirgl ?? approved.Configure : approved.Configure, stop.Token);
             stop.Token.ThrowIfCancellationRequested();
             _launch();
         }

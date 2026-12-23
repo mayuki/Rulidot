@@ -166,6 +166,8 @@ internal sealed class AndroidSession(ISoundSink? soundSink = null)
         AndroidTarget.Current.CheckApi(Environment.GetEnvironmentVariable("RULIDOT_ANDROID_API"));
         if (_virgl && (!AndroidTarget.Current.VirtioGpu || _layers))
             throw new InvalidOperationException("--virgl requires Android 17 without --gpu or --gpu-canvas.");
+        // Fail before opening a disk or reading a potentially large snapshot.
+        if (_virgl) VirglSetup.Check(Report);
         if (SnapshotEnabled && !Persistent) throw new InvalidOperationException("Snapshots require a user data disk.");
         using var dataLock = Persistent ? AndroidDevices.LockDisk(_data!) : null;
         if (DeviceName != null)

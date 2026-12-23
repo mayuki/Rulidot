@@ -8,7 +8,7 @@ partial hardware and network services.
 ## Start from a checkout
 
 Use the .NET 10 SDK and a graphical desktop. The [Binder kernel](../../kernel/android/)
-and [guest binaries](api37/prebuilt/) are included. Starting the desktop needs
+and [guest binaries](api37/prebuilt/) are included. The default desktop needs
 no Bash, Zig, JDK, Android build tools or kernel build. Linux needs the usual
 [Avalonia desktop libraries](https://docs.avaloniaui.net/docs/platform-specific-guides/linux).
 The Android 17 desktop has been tested on Apple silicon. Windows and Linux
@@ -32,10 +32,11 @@ Allow 4 GiB of free space, plus space for user data and snapshots.
 1. **System WebView** is selected by default. Select **Chromium browser**
    to add the browser to the app drawer as well. Both use the same 429 MiB
    download. Clear both to keep the SDK's original WebView and skip this ZIP.
+   On supported hosts you can also select [VirGL](#virgl-graphics) for this launch.
 2. If the Google system image needs downloading, select **Read terms** to
    review the [Android SDK License Agreement](https://developer.android.com/studio/terms).
    Check the box only if you agree.
-3. Select **Download and start**. Rulidroid verifies and extracts the files,
+3. Select **Download and start** or **Set up VirGL and start**. Rulidroid verifies and extracts the files,
    mounts the selected provider before Android scans system apps and installs
    Chromium if selected. Android opens on the home screen. Later launches
    reuse the verified files.
@@ -48,6 +49,43 @@ On Apple silicon, Rulidroid tries [Hypervisor.framework](api37/README.md#hypervi
 in `efficiency` mode by default. Set `RULIDOT_HYPERVISOR_MODE=latency` to use
 the previous mode. Set `RULIDOT_HYPERVISOR=required` to fail if hardware
 virtualization is unavailable.
+
+### VirGL graphics
+
+VirGL lets Android's Mesa driver submit OpenGL ES work to the host GPU.
+It is experimental. Use trusted guests and APKs because the native renderer
+processes their commands inside Rulidroid.
+
+* Choose **Use VirGL for this launch** in first-run setup or `--components`
+  on a temporary desktop. Software rendering remains the default.
+* For a saved device, select **VirGL** under **Graphics** in `--devices`.
+  The manager shows whether the library is present. Start the device to
+  review setup if it is missing. Resume with the same GPU, driver and
+  renderer build used to save the session.
+* Run `--virgl` to request it directly. Rulidroid will ask before running
+  the setup script. It never switches the device to another mode on failure.
+
+To prepare or diagnose a checkout without booting Android, run
+
+```sh
+dotnet run --project src/Rulidroid -c Release -- --setup --virgl
+dotnet run --project src/Rulidroid -c Release -- --check --virgl
+```
+
+On Apple silicon, install Xcode Command Line Tools and Python 3 first.
+Setup runs [the macOS build](../../eng/build-virglrenderer-macos.sh) using a
+temporary Python environment. On Windows x64 or ARM64, setup runs
+[the PowerShell script](../../eng/fetch-virglrenderer.ps1) for the current
+process architecture. It uses Windows tar and pinned MSYS2 packages.
+The native files go into `artifacts/virglrenderer/<RID>/`. A new checkout
+can reuse them by setting `RULIDOT_VIRGLRENDERER` to a trusted directory
+containing the library and its dependencies.
+
+The offline check loads the library, creates a GL context and reports the
+library path, GPU and OpenGL version. If a library is found but cannot start,
+check the reported path and driver error. See the [Android 17 notes](api37/README.md#virtual-gpu)
+for limitations and tests. Linux and Intel Macs can use Software or
+GPU composition (`--gpu`).
 
 ### WebView and Chromium
 

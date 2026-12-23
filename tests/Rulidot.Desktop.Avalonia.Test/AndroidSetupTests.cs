@@ -117,7 +117,16 @@ public sealed class AndroidSetupTests : AndroidImageFixture
         Capture(window, "first-run");
         var button = Button(window, "Download and start");
         Assert.False(button.IsEnabled);
-        var boxes = Visible<CheckBox>(window).ToArray();
+        var boxes = Visible<CheckBox>(window).Where(box => box.Name != "VirGL").ToArray();
+        if (plan.Virgl != null)
+        {
+            var gpu = Assert.Single(Visible<CheckBox>(window), box => box.Name == "VirGL");
+            Assert.False(gpu.IsChecked);
+            Click(window, gpu);
+            Assert.True(gpu.IsChecked);
+            Assert.False(button.IsEnabled);
+            Click(window, gpu);
+        }
         Assert.Equal(3, boxes.Length);
         var (provider, browser, license) = (boxes[0], boxes[1], boxes[2]);
         Assert.True(provider.IsChecked);
@@ -148,6 +157,75 @@ public sealed class AndroidSetupTests : AndroidImageFixture
         Assert.Equal(0, handler.Requests);
         Assert.Null(assets.ReadComponents());
         Assert.Empty(_root.GetFiles());
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task OptionalVirglFollowsTheCheckboxAcrossWebSelections(bool enabled) => Desk.RunAsync(async () =>
+    {
+        var gpu = new VirglSetup(_root.FullName, "osx-arm64", "local");
+        string? mode = null;
+        WebComponents? web = null;
+        void Configure(WebComponents selection, string renderer) => (web, mode) = (selection, renderer);
+        AndroidSetupPlan Choose(WebComponents selection) => new([], () => Configure(selection, "software"),
+            selection, Choose, gpu, () => Configure(selection, "virgl"));
+        var window = new AndroidSetupWindow(NoRetry, () => { }, false, Choose(WebComponents.WebView));
+        window.Show();
+        Desk.Pump();
+        if (enabled) Click(window, Visible<CheckBox>(window).Single(box => box.Name == "VirGL"));
+        Click(window, Visible<CheckBox>(window).ElementAt(1));
+        Click(window, Button(window, "Start Android"));
+        await window.Operation;
+        Assert.Equal(enabled ? "virgl" : "software", mode);
+        Assert.Equal(WebComponents.Chromium, web);
+    });
+
+    [Fact]
+    public Task MissingRequiredVirglWaitsEvenWithLocalImagesAndSdkConsent() => Desk.RunAsync(async () =>
+    {
+        var gpu = new VirglSetup(_root.FullName, "osx-arm64", null);
+        bool launched = false;
+        var plan = new AndroidSetupPlan([], () => { }, Virgl: gpu);
+        Assert.True(plan.NeedsSetup);
+        Assert.False((plan with { Virgl = gpu with { Library = "local" } }).NeedsSetup);
+        var window = new AndroidSetupWindow(NoRetry, () => launched = true, true, plan);
+        window.Show();
+        Capture(window, "virgl-required");
+        var option = Assert.Single(Visible<CheckBox>(window));
+        Assert.True(option.IsChecked);
+        Assert.False(option.IsEnabled);
+        Assert.True(Button(window, "Set up VirGL and start").IsEnabled);
+        Click(window, Button(window, "Cancel"));
+        await window.Operation;
+        Assert.False(window.IsVisible);
+        Assert.False(launched);
+        Assert.Empty(_root.GetFileSystemInfos());
+    });
+
+    [Fact]
+    public Task VirglDeviceShowsHostRequirementsBeforeLaunching() => Desk.RunAsync(async () =>
+    {
+        var devices = new AndroidDevices(_root.FullName);
+        devices.Save(new AndroidDevice("Gaming") { Renderer = "--virgl" });
+        var window = new AndroidDeviceWindow(devices, (_, _) => Assert.Fail("Must not launch."));
+        window.Show();
+        try
+        {
+            var gpu = VirglSetup.Discover(_root.FullName);
+            void CheckHint() => Assert.Contains(Visible<TextBlock>(window),
+                text => text.Text?.Contains(gpu?.Description ?? VirglSetup.Unsupported) == true);
+            Capture(window, "virgl-device");
+            CheckHint();
+            Assert.Equal(gpu != null, Visible<Button>(window).Any(button => Equals(button.Content, "Start")));
+            Click(window, Button(window, "Edit"));
+            CheckHint();
+            Visible<ComboBox>(window).First().SelectedIndex = 0;
+            Assert.DoesNotContain(Visible<TextBlock>(window),
+                text => text.Text?.Contains(gpu?.Description ?? VirglSetup.Unsupported) == true);
+        }
+        finally { window.Close(); }
+        await Task.CompletedTask;
     });
 
     [Theory]
