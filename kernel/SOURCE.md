@@ -68,14 +68,14 @@ the host reads and writes in place, and answers the host's requests and the ioct
 [ShmHostServices](modules/Shm/ShmHostServices.cs) binds the machine's device on every CPU.
 All six drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build 0c39ee5d9484
+## Provenance of build 2bf99ae71a44
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `e83890085ade`,
-which is commit `6cfbb84ed870` with the managed sound changes. Both include the in-kernel TCP relay.
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `c81a72b76fbd`,
+which is commit `a3aeafe5835d` with the managed shared memory changes. Both include the in-kernel TCP relay.
 The compiler was clang 22.1.8 as apt.llvm.org packages it for Ubuntu 24.04, and the linker the wasm-ld
 that upstream's `kernel/build.sh` builds from LLVM 22.1.8 with its patches.
 The Linux link used the generated CPU archives for UP and SMP.
-The module linker added CPU, input, Ethernet, vsock, virtio and sound control exports to each memory64 kernel before the upstream
+The module linker added CPU, input, Ethernet, vsock, virtio, sound and shared memory control exports to each memory64 kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
 from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and
 rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The saved kernel assemblies
