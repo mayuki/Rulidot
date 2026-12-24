@@ -291,7 +291,8 @@ Vectors of floats: arithmetic, FMLA and FMLS, maxima and minima, comparisons, FA
 instructions, the conversions to and from integers of 32 bits (of 64: SCVTF and the FCVTs; of 32 also with a
 binary point), FCVTL, FCVTN, FMUL, FMLA and FMLS by an element, FADDP of a pair, FMAXV and FMINV. FRINTA and FCVTAS round halves away from zero, for which the host has no mode: the
 value is cut off, and one added where what was cut is a half or more, both steps exact. With the host's
-extensions: AES (AES-NI), SHA-1 and SHA-256 (SHA-NI), PMULL (PCLMULQDQ). SHA-512 has none on the hosts at hand
+extensions: AES (AES-NI), SHA-1 and SHA-256 (SHA-NI; without it, by the host's other instructions:
+Node.js, below), PMULL (PCLMULQDQ). SHA-512 has none on the hosts at hand
 and is rotations and sums in the scratch registers; SHA-3's four instructions are shifts of vectors.
 
 Not yet: the pairs of exclusives and CASP, the estimates (FRECPE and kin), CRC32 and CRC32C, TBX, the saturating
@@ -402,6 +403,26 @@ milliseconds (`crypto-parts.js`; 8 MiB each for the hashes and ciphers):
 
 (Before `vzeroupper` at the entry of generated code, SHA-256 took 1,338 ms and SHA-1 314 ms in every process after
 the zlib step: see above.)
+
+Not every x64 host has the SHA extension (Intel's servers have it from Ice Lake on). Where it was missing, SHA-1's and
+SHA-256's instructions had no translation: each was the interpreter's, for which generated code was left and
+entered again, 48.6 M times for the 80 MiB of SHA-256 and 40 MiB of SHA-1 below, and hashing took up to
+twice as long as with the interpreter alone. Now they are made of the host's other instructions
+(`Translator.Sha.cs`): the rounds on general registers, six of which the guest's registers in them lend for the
+four rounds of an instruction, and the schedule's steps as shifts of vectors. SHA256H and SHA256H2 are the same
+four rounds, and where the words show that the two stand on the same values they are computed once, as in blocks made
+as CIL (below). `RULIDOT_CPU_SHA=0` has a host with the extension do without. 8 MiB each on one
+host (a Xeon of 2.1 GHz with the extension), in milliseconds, the third to fifth of five runs in one process:
+
+| `eng/a64x`, code as | The SHA extension | Without it, before | Without it, now | The interpreter |
+|---|---|---|---|---|
+| SHA-256, OpenSSL's | 21 to 24 | 310 to 440 | 30 to 45 | 142 to 143 |
+| SHA-256, clang's | 21 to 27 | 292 to 418 | 29 to 36 | 144 to 147 |
+| SHA-1, clang's | 14 to 15 | 181 to 182 | 16 to 26 | 104 to 121 |
+
+The SHA-256 step of `docs/perf/workloads/node-bench.js` (`rulic run`, 8 MiB, three runs each in turns) takes 0.04 to 0.07 s
+without the extension, where it took 0.48 to 0.66 s; the interpreter alone takes 0.21 to 0.26 s, and with the
+extension it is 0.03 to 0.04 s before and after.
 
 ### A browser
 
@@ -1121,6 +1142,7 @@ interpreter was called for and how often (and `file.handback`: the translated in
 before x64 code is made (0: the first time) and small pages; `RULIDOT_CPU_COUNT=1` has generated code count its host instructions (Counting host instructions,
 above) and `RULIDOT_CPU_COUNT=kinds`, on the arm64 back end, also by what they are for, with the accesses that
 were not at a multiple of their size (`RULIDOT_CPU_ALIGNED=0`: no look assumes that they are),
+`RULIDOT_CPU_SHA=0` has x64 code do without the host's SHA extension (Node.js, above),
 `RULIDOT_CPU_ADAPT=0` leaves every address space the first register map, and `RULIDOT_CPU_ADAPT_AFTER`
 and `RULIDOT_CPU_ADAPT_BLOCKS` say after how many instructions a map is looked at and how many blocks a new
 address space waits for; `RULIDOT_CPU_ARM64_REGION_KB` and `RULIDOT_CPU_ARM64_REACH_KB` give the arm64 back

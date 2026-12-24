@@ -262,7 +262,7 @@ internal unsafe sealed class Asm
     public void Xchg(int size, int bas, int disp, int reg) => Locked(size, 0x86, bas, disp, reg);
 
     /// <summary>rorx dst, src, imm8 (BMI2): src turned right into dst, in one instruction and without the flags.</summary>
-    public void Rorx(int dst, int src, int imm) => VI(PF2, M3A, 0xF0, dst, 0, src, imm, w: true);
+    public void Rorx(int dst, int src, int imm, bool w = true) => VI(PF2, M3A, 0xF0, dst, 0, src, imm, w);
 
     public void Ldmxcsr(int bas, int disp) { Rex(false, 0, 0, bas); B(0x0F); B(0xAE); ModMem(2, bas, disp); }
     public void Stmxcsr(int bas, int disp) { Rex(false, 0, 0, bas); B(0x0F); B(0xAE); ModMem(3, bas, disp); }

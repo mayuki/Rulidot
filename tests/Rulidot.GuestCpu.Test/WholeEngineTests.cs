@@ -16,11 +16,14 @@ public unsafe class WholeEngineTests
     /// <summary>A machine with the words at <see cref="At"/>, and its pc there.</summary>
     private static TestMachine NewMachine(CpuBackend backend, params uint[] words) => NewMachine(backend, false, words);
 
-    private static TestMachine NewMachine(CpuBackend backend, bool everyFlag, params uint[] words)
+    private static TestMachine NewMachine(CpuBackend backend, bool everyFlag, params uint[] words) => NewMachine(backend, everyFlag, true, words);
+
+    // (sha: false for x64 code as on a host without the SHA extension)
+    private static TestMachine NewMachine(CpuBackend backend, bool everyFlag, bool sha, params uint[] words)
     {
         if (backend == CpuBackend.Il) Assert.SkipUnless(CpuEngine.IlSupported, "blocks as CIL need a 64-bit process that compiles dynamic code");
         else if (backend == CpuBackend.Native) Assert.SkipUnless(CpuEngine.IsSupported, "the engine makes x64 code (AVX2, BMI) and arm64 code, where the host lets the process run it");
-        var m = new TestMachine(new CpuEngineOptions { Backend = backend, Complete = true, SvcExits = true, AlwaysSaveFlags = everyFlag });
+        var m = new TestMachine(new CpuEngineOptions { Backend = backend, Complete = true, SvcExits = true, AlwaysSaveFlags = everyFlag, HostSha = sha && new CpuEngineOptions().HostSha });
         words.CopyTo(new Span<uint>(m.Page(TestMachine.SparePage), words.Length));
         m.Map(At, TestMachine.SparePage, execute: true);
         m.Pc = At;
@@ -395,15 +398,18 @@ public unsafe class WholeEngineTests
     }
 
     // SHA256H and SHA256H2 on the same words, as code has them (OpenSSL's copy of abcd before SHA256H, clang's
-    // SHA256H into the copy, SHA256H2 first, efgh copied too), which blocks made as CIL compute as one, and words
-    // that only look so (the copy undone, the new abcd read, another wk, the two apart, a load between, a copy of
-    // another register), which they compute one by one
+    // SHA256H into the copy, SHA256H2 first, efgh copied too, wk copied and its register written), which blocks made as
+    // CIL and x64 code without the host's SHA extension compute as one, and words that only look so (the copy undone,
+    // the new abcd read, another wk, the two apart, a load between, a copy of another register), which they compute
+    // one by one
     public static TheoryData<string, uint[], int> Sha256Pairs => new()
     {
         { "OpenSSL's", [0x4EA01C02, 0x5E104020, 0x5E105041], 1 },             // MOV V2, V0; SHA256H Q0, Q1, V16; SHA256H2 Q1, Q2, V16
         { "clang's", [0x4EBE1FC9, 0x5E282BBC, 0x5E1F4349, 0x5E1F53DA], 1 },   // MOV V9, V30; SHA256SU0 V28, V29; SHA256H Q9, Q26, V31; SHA256H2 Q26, Q30, V31
         { "SHA256H2 first", [0x4EA41C85, 0x5E065064, 0x5E0640A3], 1 },        // MOV V5, V4; SHA256H2 Q4, Q3, V6; SHA256H Q3, Q5, V6
         { "efgh copied too", [0x4EB81F1A, 0x4EB71EFE, 0x5E1D431E, 0x5E1D52FA], 1 }, // MOV V26, V24; MOV V30, V23; SHA256H Q30, Q24, V29; SHA256H2 Q26, Q23, V29
+        { "wk copied, its register written", [0x4EA11C30, 0x4EA01C02, 0x5E014020, 0x5E105041], 1 }, // MOV V16, V1; MOV V2, V0; SHA256H Q0, Q1, V1; SHA256H2 Q1, Q2, V16
+        { "the halves the same", [0x4EA01C01, 0x5E104000, 0x5E105021], 1 },   // MOV V1, V0; SHA256H Q0, Q0, V16; SHA256H2 Q1, Q1, V16
         { "the copy undone", [0x4EA01C02, 0x4EA38442, 0x5E104020, 0x5E105041], 0 }, // ... ADD V2.4S, V2.4S, V3.4S between
         { "the new abcd read", [0x5E104020, 0x5E105001], 0 },                 // SHA256H Q0, Q1, V16; SHA256H2 Q1, Q0, V16
         { "another wk", [0x4EA01C02, 0x5E104020, 0x5E115041], 0 },            // ... SHA256H2 Q1, Q2, V17
@@ -417,21 +423,65 @@ public unsafe class WholeEngineTests
     public void PairsOfSha256hAndSha256h2AreMadeAsOneWhereTheWordsShowIt(string name, uint[] words, int pairs)
     {
         Assert.SkipUnless(CpuEngine.IlSupported, "blocks as CIL need a 64-bit process that compiles dynamic code");
-        (byte[] Registers, long Pairs) Run(CpuBackend backend)
-        {
-            using var m = NewMachine(backend, [.. words, Udf]);
-            var random = new Random(name.Length * 7919);
-            random.NextBytes(new Span<byte>(m.Regs, 31 * 8));
-            random.NextBytes(new Span<byte>(m.Regs + 288, 32 * 16));
-            m.X(1) = TestMachine.DataAt;
-            Assert.Equal(CpuExit.Illegal, m.Run(out long used));
-            Assert.Equal(words.Length, used);
-            return ([.. new Span<byte>(m.Regs, 32 * 8), .. new Span<byte>(m.Regs + 288, 32 * 16)], m.Engine.IlSha256Pairs);
-        }
-        var (expected, _) = Run(CpuBackend.None);
-        var (registers, made) = Run(CpuBackend.Il);
+        var (expected, _) = RunOnRandomRegisters(CpuBackend.None, name.Length * 7919, words);
+        var (registers, made) = RunOnRandomRegisters(CpuBackend.Il, name.Length * 7919, words);
         Assert.True(expected.AsSpan().SequenceEqual(registers), $"{name}: blocks made as CIL leave other registers than the interpreter");
         Assert.Equal(pairs, made);
+    }
+
+    [Theory]
+    [MemberData(nameof(Sha256Pairs))]
+    public void X64CodeWithoutTheShaExtensionMakesPairsAsOneToo(string name, uint[] words, int pairs)
+    {
+        Assert.SkipUnless(CpuEngine.IsSupported && CpuEngine.DefaultHost == System.Runtime.InteropServices.Architecture.X64, "x64 code");
+        var (expected, _) = RunOnRandomRegisters(CpuBackend.None, name.Length * 7919, words);
+        var (registers, made) = RunOnRandomRegisters(CpuBackend.Native, name.Length * 7919, words);
+        Assert.True(expected.AsSpan().SequenceEqual(registers), $"{name}: x64 code leaves other registers than the interpreter");
+        Assert.Equal(pairs, made);
+    }
+
+    /// <summary>
+    /// The instructions of SHA-1 and SHA-256, each on registers drawn anew (the same one twice or three times among
+    /// them), as x64 code makes them on a host without the SHA extension: every register as the interpreter leaves
+    /// it, those too whose host registers the rounds borrow, and NZCV where the code after reads it.
+    /// </summary>
+    [Fact]
+    public void X64CodeWithoutTheShaExtensionComputesWhatTheInterpreterDoes()
+    {
+        Assert.SkipUnless(CpuEngine.IsSupported && CpuEngine.DefaultHost == System.Runtime.InteropServices.Architecture.X64, "x64 code");
+        uint[] three = [0x5E000000, 0x5E001000, 0x5E002000, 0x5E003000, 0x5E004000, 0x5E005000, 0x5E006000]; // SHA1C, SHA1P, SHA1M, SHA1SU0, SHA256H, SHA256H2, SHA256SU1
+        uint[] two = [0x5E280800, 0x5E281800, 0x5E282800]; // SHA1H, SHA1SU1, SHA256SU0
+        var random = new Random(1804);
+        for (int round = 0; round < 60; round++)
+        {
+            // CMP X3, X4, a dozen of them on few registers, CSET X5, HI, and sums that read what the rounds borrowed
+            var words = new List<uint> { 0xEB04007F };
+            for (int i = 0; i < 12; i++)
+            {
+                uint d = (uint)random.Next(4), n = (uint)random.Next(4), m = (uint)random.Next(4);
+                int which = random.Next(three.Length + two.Length);
+                words.Add(which < three.Length ? three[which] | m << 16 | n << 5 | d : two[which - three.Length] | n << 5 | d);
+            }
+            words.AddRange([0x9A9F97E5, 0x8B010006, 0x8B090107, 0x8B14026B, 0x8B0A004C]); // CSET X5, HI; ADD X6, X0, X1; X7, X8, X9; X11, X19, X20; X12, X2, X10
+            uint[] code = [.. words];
+            var (expected, _) = RunOnRandomRegisters(CpuBackend.None, round, code);
+            var (registers, _) = RunOnRandomRegisters(CpuBackend.Native, round, code);
+            Assert.True(expected.AsSpan().SequenceEqual(registers), $"other registers than the interpreter's after {string.Join(' ', code.Select(w => w.ToString("X8")))}");
+        }
+    }
+
+    /// <summary>Runs words on registers drawn by a seed: X0 to X30, SP and V0 to V31 after them, and the pairs made as one.</summary>
+    private static (byte[] Registers, long Pairs) RunOnRandomRegisters(CpuBackend backend, int seed, uint[] words)
+    {
+        using var m = NewMachine(backend, everyFlag: false, sha: false, [.. words, Udf]);
+        var random = new Random(seed);
+        random.NextBytes(new Span<byte>(m.Regs, 31 * 8));
+        random.NextBytes(new Span<byte>(m.Regs + 288, 32 * 16));
+        m.X(1) = TestMachine.DataAt;
+        Assert.Equal(CpuExit.Illegal, m.Run(out long used));
+        Assert.Equal(words.Length, used);
+        if (backend == CpuBackend.Native) Assert.Equal(0, m.Engine.Statistics.OwnInstructions); // (nothing of it was the interpreter's)
+        return ([.. new Span<byte>(m.Regs, 32 * 8), .. new Span<byte>(m.Regs + 288, 32 * 16)], m.Engine.Sha256Pairs);
     }
 
     [Theory]
