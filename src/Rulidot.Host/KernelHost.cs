@@ -658,14 +658,15 @@ public sealed class KernelHost : IDisposable
     private static (ReadOnlyMemory<byte>? Initrd, string? CommandLine) BundledBootInPlace(WasmModule module)
         => (module.GetCustomSection("unkernel.initrd")?.Data, module.GetCustomSectionString("unkernel.cmdline"));
 
-    internal static string BootCommandLine(KernelOptions options, string? bundled, int cpus, bool linked)
+    internal static string BootCommandLine(KernelOptions options, string? bundled, int cpus)
     {
         string cmdline = options.CommandLine ?? bundled ?? "";
         if (!string.IsNullOrWhiteSpace(options.ExtraCommandLine)) cmdline = $"{cmdline} {options.ExtraCommandLine}".Trim();
-        if (!linked || cpus <= 1 || options.Restore is not null) return cmdline;
+        if (cpus <= 1 || options.Restore is not null) return cmdline;
 
-        // On Native AOT, short timers can keep CPU 0 below the kernel's 20 ms idle threshold
-        // for hundreds of ms while kwtty waits for the other CPUs. Try a 5 ms idle instead.
+        // Short timers (the kernel's 10 ms tick, kwtty's own poll) can keep CPU 0 below the kernel's
+        // 20 ms idle threshold for hundreds of ms while kwtty waits for the other CPUs, on CoreCLR
+        // as on Native AOT. Try a 5 ms idle instead.
         const string idle = "kw.smp=5000000";
         if (cmdline.Length == 0) return idle;
         // Leave room for the caller's entire line and its NUL (arch/wasm COMMAND_LINE_SIZE).
@@ -844,7 +845,7 @@ public sealed class KernelHost : IDisposable
         var compile = sw.Elapsed - parse;
         StartTrace.Mark(precompiled ? "kernel: assembly loaded" : "kernel: compiled");
 
-        string cmdline = BootCommandLine(_options, bundled.CommandLine, Cpus, _linked);
+        string cmdline = BootCommandLine(_options, bundled.CommandLine, Cpus);
         var args = string.IsNullOrEmpty(cmdline) ? new[] { "vmlinux" } : ["vmlinux", cmdline];
         var files = new Dictionary<string, ReadOnlyMemory<byte>>();
         if (initrd is { } ramfs) files["initrd"] = ramfs;
