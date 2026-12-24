@@ -133,7 +133,7 @@ Set `Framebuffer = new FramebufferOptions { Width = 1024, Height = 768 }` to giv
 (`Mode`, `ModeChanged`, `TryCopyPixels`, `TryCopyRgba`), and offer another size with `SetSize`. The framebuffer is
 off by default. See [the framebuffer example](kernel-modules.md#use-the-framebuffer).
 
-### Sound Card (`kwsnd`)
+### Sound Card (`rulidot-snd`)
 Set `Sound = new SoundOptions { Output = ..., Input = ... }` to give the guest a sound card (ALSA `hw:0,0` and OSS `/dev/dsp`): its playback goes to an `ISoundSink` and, with `Input`, its capture comes from an `ISoundSource`, both called on the kernel's thread with spans over guest memory.
 - `Rulidot.Audio`'s `HostAudio.OpenOutput()` / `OpenInput()` give the host's default speakers and microphone (WASAPI, AudioQueue, PulseAudio or ALSA, with format conversion and drift correction); `null` where the host has no audio system.
 - `SoundSinks.Null`, `SoundSinks.Wav(path)`, `SoundSinks.Create(...)`; `SoundSources.Silence`, `Tone(...)`, `Wav(path)`, `FromSamples(...)`, and `MonoSoundSource` for float sources.

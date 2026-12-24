@@ -5,7 +5,7 @@ using Rulidot.Host;
 
 namespace Rulidot.Test;
 
-/// <summary>The guest's sound card (kwsnd, docs/sound.md) with the real kernel: the base shell's OSS /dev/dsp.</summary>
+/// <summary>The guest's sound card (rulidot-snd, docs/sound.md) with the real kernel: the base shell's OSS /dev/dsp.</summary>
 public class SoundTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -59,10 +59,10 @@ public class SoundTests
         var (machine, _) = await BootAsync();
         await using var _m = machine;
         // (the kernel has no /proc/asound: the card's names are in sysfs and its log)
-        var r = await machine.ExecuteAsync("sh", ["-c", "cat /sys/class/sound/card0/id; dmesg | grep -i kwsnd; ls /dev/snd /dev/dsp"], cancellationToken: Token);
+        var r = await machine.ExecuteAsync("sh", ["-c", "cat /sys/class/sound/card0/id; dmesg | grep rulidot-snd; ls /dev/snd /dev/dsp"], cancellationToken: Token);
         Assert.Equal(0, r.ExitCode);
-        Assert.Contains("kwsnd", r.StandardOutput);
-        Assert.True(r.StandardOutput.Contains("48000"), r.StandardOutput);
+        Assert.StartsWith("rulidot\n", r.StandardOutput);
+        Assert.True(r.StandardOutput.Contains("rulidot-snd: Rulidot host audio, 48000 Hz preferred"), r.StandardOutput);
         Assert.Contains("pcmC0D0p", r.StandardOutput);
         Assert.DoesNotContain("pcmC0D0c", r.StandardOutput); // no capture without an Input
         Assert.True(machine.Sound!.Probed);
@@ -73,10 +73,10 @@ public class SoundTests
     {
         await using var machine = BootedMachine.CreateOrSkip();
         await machine.StartAsync(Token);
-        var r = await machine.ExecuteAsync("sh", ["-c", "ls /sys/class/sound /dev/snd 2>&1; dmesg | grep -i kwsnd"], cancellationToken: Token);
+        var r = await machine.ExecuteAsync("sh", ["-c", "ls /sys/class/sound /dev/snd 2>&1; dmesg | grep rulidot-snd"], cancellationToken: Token);
         Assert.DoesNotContain("card0", r.StandardOutput);
         Assert.DoesNotContain("pcmC0D0p", r.StandardOutput);
-        Assert.Contains("kwsnd: no host audio", r.StandardOutput);
+        Assert.Contains("rulidot-snd: no host audio", r.StandardOutput);
         Assert.Null(machine.Sound);
     }
 

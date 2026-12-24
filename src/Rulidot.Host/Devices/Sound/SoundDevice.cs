@@ -1,27 +1,25 @@
 using System.Diagnostics;
 using Rulidot.Host;
-using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Devices;
 
 /// <summary>
-/// The host's end of kwsnd, upstream's sound card driver (ALSA card 0 "kwsnd", <c>hw:0,0</c>, with OSS's
-/// <c>/dev/dsp</c>; docs/sound.md; upstream js/core/sound.ts). The kernel plays and records by its own clock: an
-/// hrtimer every 2 to 10 ms hands the frames due to <c>wasm_driver_sound_write</c> and asks for those due of
-/// <c>wasm_driver_sound_read</c>, and reports each change of a stream (open, prepare, start, stop, close). Every import
-/// is made on CPU 0's kernel thread (on the SMP kernel too: kwsnd defers what other CPUs do to CPU 0) and none blocks:
-/// the PCM goes to <see cref="SoundOptions.Output"/> and comes from <see cref="SoundOptions.Input"/> as spans over the
-/// guest's memory, and nothing they throw reaches the kernel.
+/// Host services for the rulidot-snd driver (ALSA card 0 "rulidot", <c>hw:0,0</c>, with OSS's <c>/dev/dsp</c>;
+/// docs/sound.md). The kernel plays and records by its own clock: a timer every 2 to 10 ms hands the frames due to
+/// <see cref="Write"/> and asks <see cref="Read"/> for those due, and <see cref="Event"/> reports each change of a
+/// stream (open, prepare, start, stop, close). Every call is made on CPU 0's kernel thread (on the SMP kernel too:
+/// the driver defers what other CPUs do to CPU 0) and none blocks: the PCM goes to <see cref="SoundOptions.Output"/>
+/// and comes from <see cref="SoundOptions.Input"/> as spans over the stream's ring in the guest's memory, borrowed for
+/// the call, and nothing they throw reaches the kernel.
 /// </summary>
 public sealed class SoundDevice
 {
-    private const int ENODEV = 19;
-    // wasm_driver_sound_init's answer: the preferred rate, and this bit when the card has a capture substream
+    private const string Module = "rulidot_snd";
+    // Init's answer: the preferred rate, and this bit when the card has a capture substream
     internal const long InitCapture = 1L << 30;
-    // The formats a prepare may name (kwsnd's are within these)
+    // The formats a prepare may name (the driver's are within these)
     private const int MinRate = 1000, MaxRate = 384_000;
 
-    private readonly Func<LinearMemory> _memory;
     private readonly Action<string> _log;
     private readonly Lock _gate = new();
     private readonly HashSet<string> _logged = [];
@@ -43,12 +41,22 @@ public sealed class SoundDevice
     private long _startTimestamp, _received;
     private double _maxLagSeconds;
 
-    internal SoundDevice(SoundOptions options, Func<LinearMemory> memory, Action<string> log)
+    internal SoundDevice(SoundOptions options, Action<string> log)
     {
         Options = options;
-        _memory = memory;
         _log = log;
     }
+
+    internal void RegisterServices(KernelHostServices services) => services.Register(Module, cpu: 0, Resolve);
+
+    private Delegate Resolve(string name) => name switch
+    {
+        nameof(Init) => new Func<long>(Init),
+        nameof(Event) => new Action<int, int, int, int, int>(Event),
+        nameof(Write) => new Func<ReadOnlySpan<byte>, int>(Write),
+        nameof(Read) => new Func<Span<byte>, int>(Read),
+        _ => throw new MissingMethodException($"Unknown {Module} host service: {name}"),
+    };
 
     /// <summary>What the machine was given.</summary>
     public SoundOptions Options { get; }
@@ -56,7 +64,7 @@ public sealed class SoundDevice
     /// <summary>The card has a capture substream (<see cref="SoundOptions.Input"/>).</summary>
     public bool HasCapture => Options.Input is not null;
 
-    /// <summary>The kernel asked for the card (<c>wasm_driver_sound_init</c>); false for a kernel without kwsnd, or before it booted that far.</summary>
+    /// <summary>The kernel's driver asked for the card (<see cref="Init"/>); false for a kernel without the driver, or before it booted that far.</summary>
     public bool Probed { get; private set; }
 
     /// <summary>The playback stream.</summary>
@@ -104,9 +112,9 @@ public sealed class SoundDevice
         }
     }
 
-    // ---- The imports ----
+    // ---- The driver's calls ----
 
-    /// <summary>wasm_driver_sound_init(): the probe. The preferred rate, with <see cref="InitCapture"/> for a capture substream.</summary>
+    /// <summary>The probe. The preferred rate, with <see cref="InitCapture"/> for a capture substream.</summary>
     internal long Init()
     {
         Probed = true;
@@ -114,16 +122,12 @@ public sealed class SoundDevice
         return (rate is > 0 and < 1_000_000 ? (long)rate : 0L) | (HasCapture ? InitCapture : 0L);
     }
 
-    /// <summary>wasm_driver_sound_event(event, rate, channels, format): the playback stream changed.</summary>
-    internal void PlaybackEvent(int ev, int rate, int channels, int format)
+    /// <summary>The playback stream changed, or with <paramref name="capture"/> the capture stream.</summary>
+    internal void Event(int capture, int ev, int rate, int channels, int format)
     {
-        if (Parse(ev, rate, channels, format) is { } parsed) ApplyPlayback(parsed.Change, parsed.Format, count: true);
-    }
-
-    /// <summary>wasm_driver_sound_capture_event(event, rate, channels, format): the capture stream changed.</summary>
-    internal void CaptureEvent(int ev, int rate, int channels, int format)
-    {
-        if (Parse(ev, rate, channels, format) is { } parsed) ApplyCapture(parsed.Change, parsed.Format, count: true);
+        if (Parse(ev, rate, channels, format) is not { } parsed) return;
+        if (capture != 0) ApplyCapture(parsed.Change, parsed.Format, count: true);
+        else ApplyPlayback(parsed.Change, parsed.Format, count: true);
     }
 
     private void ApplyPlayback(SoundEvent change, SoundFormat? format, bool count)
@@ -175,14 +179,13 @@ public sealed class SoundDevice
     }
 
     /// <summary>
-    /// wasm_driver_sound_write(buf, bytes): PCM the guest played. Returns the frames the sink says are still queued
-    /// after it, or 0.
+    /// PCM the guest played, in the prepared format. Returns the frames the sink says are still queued after it, or 0.
     /// </summary>
-    internal long Write(long buffer, long bytes)
+    internal int Write(ReadOnlySpan<byte> pcm)
     {
-        if (_playbackFormat is not { } f || bytes <= 0) return 0;
-        long frames = Math.Min(bytes, int.MaxValue) / f.FrameBytes;
-        if (frames == 0 || !TryGuest(buffer, frames * f.FrameBytes, out var memory)) return 0;
+        if (_playbackFormat is not { } f) return 0;
+        int frames = pcm.Length / f.FrameBytes;
+        if (frames == 0) return 0;
         lock (_gate)
         {
             if (_startTimestamp != 0)
@@ -198,7 +201,7 @@ public sealed class SoundDevice
         int queued;
         try
         {
-            queued = sink.Write(memory.GetSpan((ulong)buffer, (int)(frames * f.FrameBytes)), f);
+            queued = sink.Write(pcm[..(frames * f.FrameBytes)], f);
         }
         catch (Exception ex)
         {
@@ -209,20 +212,20 @@ public sealed class SoundDevice
     }
 
     /// <summary>
-    /// wasm_driver_sound_read(buf, bytes): recording for the guest. Returns the bytes of the whole frames the source
-    /// wrote; the kernel fills the rest with silence.
+    /// Recording for the guest, in the prepared format. Returns the bytes of the whole frames the source wrote; the
+    /// kernel fills the rest with silence.
     /// </summary>
-    internal long Read(long buffer, long bytes)
+    internal int Read(Span<byte> pcm)
     {
-        if (_captureFormat is not { } f || !_captureRunning || bytes <= 0) return 0;
-        long frames = Math.Min(bytes, int.MaxValue) / f.FrameBytes;
-        if (frames == 0 || !TryGuest(buffer, frames * f.FrameBytes, out var memory)) return 0;
+        if (_captureFormat is not { } f || !_captureRunning) return 0;
+        int frames = pcm.Length / f.FrameBytes;
+        if (frames == 0) return 0;
         int got = 0;
         if (Options.Input is { } source)
         {
             try
             {
-                got = Math.Clamp(source.Read(memory.GetSpan((ulong)buffer, (int)(frames * f.FrameBytes)), f), 0, (int)frames);
+                got = Math.Clamp(source.Read(pcm[..(frames * f.FrameBytes)], f), 0, frames);
             }
             catch (Exception ex)
             {
@@ -235,7 +238,7 @@ public sealed class SoundDevice
             _captureFrames += frames;
             _silentFrames += frames - got;
         }
-        return (long)got * f.FrameBytes;
+        return got * f.FrameBytes;
     }
 
     /// <summary>The kernel has ended: the streams hold the timer's resolution no longer (the sink and source are the application's to dispose).</summary>
@@ -346,14 +349,7 @@ public sealed class SoundDevice
         }
     }
 
-    /// <summary>Whether [buffer, buffer + length) is in the guest's memory.</summary>
-    private bool TryGuest(long buffer, long length, out LinearMemory memory)
-    {
-        memory = _memory();
-        return buffer >= 0 && (ulong)buffer + (ulong)length <= memory.Size;
-    }
-
-    /// <summary>Logs a failure once per kind: the imports are called hundreds of times a second.</summary>
+    /// <summary>Logs a failure once per kind: the driver calls hundreds of times a second.</summary>
     private void LogOnce(string kind, string message)
     {
         lock (_logged)
