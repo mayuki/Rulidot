@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Mayuki Sawatari
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 using System.Runtime.Intrinsics;
 
@@ -18,8 +19,10 @@ public sealed unsafe partial class CpuEngine
         public ulong Lo, Hi;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong El(byte* v, int size, int i) => size switch { 0 => v[i], 1 => ((ushort*)v)[i], 2 => ((uint*)v)[i], _ => ((ulong*)v)[i] };
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void SetEl(byte* v, int size, int i, ulong value)
     {
         switch (size)
@@ -31,9 +34,11 @@ public sealed unsafe partial class CpuEngine
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong MaskOf(int size) => size >= 3 ? ulong.MaxValue : (1UL << (8 << size)) - 1;
 
     /// <summary>An element as an integer: signed, or not.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Int128 Wide(ulong v, int size, bool unsigned)
         => unsigned ? (Int128)(UInt128)v : size switch { 0 => (sbyte)v, 1 => (short)v, 2 => (int)v, _ => (long)v };
 
