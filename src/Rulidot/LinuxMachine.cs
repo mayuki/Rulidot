@@ -85,6 +85,13 @@ public sealed record LinuxMachineOptions
     /// </summary>
     public bool EnableInput { get; init; }
     /// <summary>
+    /// Offer a USB host controller with this many ports, at most 8 (<see cref="LinuxMachine.Usb"/>): the root hub
+    /// of the guest's <c>usb1</c> and, for SuperSpeed devices, <c>usb2</c>. <see cref="UsbDevice"/>s that the
+    /// application attaches appear to the guest's drivers and usbfs programs as devices on a cable. Zero, the
+    /// default, for none.
+    /// </summary>
+    public int UsbPorts { get; init; }
+    /// <summary>
     /// Offer a virtio-gpu device with this display (/dev/dri/card0 and renderD128 in the guest,
     /// <see cref="LinuxMachine.Gpu"/> on the host): KMS for the guest's programs on one scanout. The guest renders in
     /// software, or with <see cref="VirtioGpuOptions.Virgl"/>, where the host can, on the host's OpenGL. Null, the
@@ -192,7 +199,7 @@ public sealed record LinuxMachineOptions
     /// Resume this snapshot (<see cref="LinuxMachine.SnapshotAsync"/>) instead of booting. It needs the same kernel, the
     /// same disks unchanged (<see cref="DistroImage"/>, <see cref="Disks"/> and <see cref="DataDiskPath"/> as they were;
     /// <see cref="KernelSnapshot.DistroDisk"/> names the distro image) and the same devices (<see cref="EnableVsock"/>,
-    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="EnableInput"/>, <see cref="FreePageReporting"/>, <see cref="Sound"/> with or
+    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="EnableInput"/>, <see cref="UsbPorts"/>, <see cref="FreePageReporting"/>, <see cref="Sound"/> with or
     /// without its <see cref="SoundOptions.Input"/>; no <see cref="Gpu"/>), and runs on the
     /// snapshot's CPUs: <see cref="Cpus"/>, <see cref="MemoryMiB"/>, <see cref="CommandLine"/>,
     /// <see cref="ExtraCommandLine"/> and <see cref="Initrd"/> do not apply. <see cref="LinuxMachine.StartAsync"/> fails
@@ -323,6 +330,7 @@ public sealed class LinuxMachine : IAsyncDisposable
             EnableVsock = options.EnableVsock,
             EnableShm = options.EnableShm,
             EnableInput = options.EnableInput,
+            UsbPorts = options.UsbPorts,
             FreePageReporting = options.FreePageReporting,
             Gpu = options.Gpu,
             ManagedDevices = options.ManagedDevices,
@@ -872,6 +880,12 @@ public sealed class LinuxMachine : IAsyncDisposable
 
     /// <summary>Virtual evdev devices, or null unless <see cref="LinuxMachineOptions.EnableInput"/> was set.</summary>
     public VirtualInput? Input => _host.Input;
+
+    /// <summary>
+    /// The ports of the USB host controller, to attach and detach devices while the machine runs, or null
+    /// without <see cref="LinuxMachineOptions.UsbPorts"/>.
+    /// </summary>
+    public UsbController? Usb => _host.Usb;
 
     /// <summary>
     /// What free page reporting gave back to the operating system so far, or null without it

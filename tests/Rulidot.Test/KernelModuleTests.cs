@@ -69,6 +69,13 @@ public class KernelModuleTests
         foreach (string suffix in new[] { "words", "option", "text", "close" })
             Assert.Contains(kernel.Exports, e => e.Name == $"{module}_{suffix}");
 
+        foreach (string call in new[] { "Init", "Interrupt", "Resync", "Restored", "Enqueue", "Dequeue", "HubStatus", "HubControl" })
+            Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_usb" && f.Name == call);
+        Assert.DoesNotContain(kernel.FunctionImports, f => f.Name.StartsWith("wasm_driver_usb_", StringComparison.Ordinal));
+        Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kwusb_", StringComparison.Ordinal));
+        foreach (string suffix in new[] { "words", "option", "text", "close", "link", "finish" })
+            Assert.Contains(kernel.Exports, e => e.Name == $"rulidot_usb_{suffix}");
+
         using var pe = new PEReader(File.OpenRead(assembly));
         var md = pe.GetMetadataReader();
         string[] types = [.. md.TypeDefinitions.Select(h => md.GetString(md.GetTypeDefinition(h).Name))];
@@ -78,6 +85,7 @@ public class KernelModuleTests
         Assert.Contains("RulidotNetDriver", types);
         Assert.Contains("RulidotVsockDriver", types);
         Assert.Contains("RulidotInputDriver", types);
+        Assert.Contains("RulidotUsbDriver", types);
         Assert.Equal(proc, types.Contains("Hooks"));
         Assert.Equal(proc, types.Contains("Example"));
         Assert.DoesNotContain(md.AssemblyReferences, h => md.GetString(md.GetAssemblyReference(h).Name)
