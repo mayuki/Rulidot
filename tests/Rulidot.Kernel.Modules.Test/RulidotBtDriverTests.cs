@@ -277,12 +277,14 @@ public sealed unsafe class RulidotBtDriverTests : IDisposable
     }
 
     [Fact]
-    public void PacketsForAStaleDeviceAreDroppedAndCloseDropsOnlyItsOwnQueue()
+    public void PacketsForAStaleDeviceAreRefusedAndCloseDropsOnlyItsOwnQueue()
     {
         var (linux, host, driver) = Attached();
         long hdev = Device, skb = Skb([1, 3, 12, 0]);
+        // Refused, and left alone: hci_send_frame() frees the skb of a send that failed.
         Assert.Equal(-19, driver.Transmit(Link, hdev + 8, skb, cpu: 0));
-        Assert.Equal(1, linux.Dropped);
+        Assert.Equal(0, linux.Dropped);
+        Assert.Empty(linux.Tx);
 
         host.SendResult = -11;
         Assert.Equal(0, driver.Transmit(Link, hdev, skb, cpu: 0));

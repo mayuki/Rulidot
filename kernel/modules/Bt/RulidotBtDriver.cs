@@ -189,7 +189,8 @@ public sealed class RulidotBtDriver
     public void Down(int id) => Host.Close(id);
 
     // hdev->send, in process context on any CPU. Only CPU 0 reaches the host: another CPU
-    // queues the packet and has CPU 0's interrupt handler send it.
+    // queues the packet and has CPU 0's interrupt handler send it. A refused packet stays the
+    // caller's: hci_send_frame() frees the skb when this returns an error.
     public int Transmit(long link, long hdev, long skb, int cpu)
     {
         var api = Api;
@@ -198,8 +199,7 @@ public sealed class RulidotBtDriver
         if (state.Device != hdev || state.Id == 0)
         {
             api.Unlock();
-            api.Drop(skb); // Detached or stale: the device is on its way out.
-            return -Enodev;
+            return -Enodev; // Detached or stale: the device is on its way out.
         }
         api.Enqueue(skb);
         if (cpu == 0) Drain(api, Host, ref state);

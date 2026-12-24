@@ -27,7 +27,7 @@ diff --git a/kernel/patches/linux/wasm-managed-bt.patch b/kernel/patches/linux/w
 new file mode 100644
 --- /dev/null
 +++ b/kernel/patches/linux/wasm-managed-bt.patch
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,300 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: Claude <noreply@anthropic.com>
 +Date: Thu, 24 Dec 2026 05:00:00 +0000
@@ -64,7 +64,7 @@ new file mode 100644
 +new file mode 100644
 +--- /dev/null
 ++++ b/drivers/bluetooth/rulidot_bt.c
-+@@ -0,0 +1,261 @@
++@@ -0,0 +1,263 @@
 ++// SPDX-License-Identifier: GPL-2.0-only
 ++/*
 ++ * Linux bindings for the Rulidot C# Bluetooth HCI transport. Based on unkernel
@@ -168,7 +168,10 @@ new file mode 100644
 ++	return 0;
 ++}
 ++
-++/* Process context (the hci workqueue), on any CPU. */
+++/*
+++ * Process context (the hci workqueue), on any CPU. A refused skb is left to
+++ * the caller: hci_send_frame() frees it when this returns an error.
+++ */
 ++static int link_send(struct hci_dev *hdev, struct sk_buff *skb)
 ++{
 ++	switch (hci_skb_pkt_type(skb)) {
@@ -184,7 +187,6 @@ new file mode 100644
 ++	case HCI_ISODATA_PKT:
 ++		break;
 ++	default:
-++		kfree_skb(skb);
 ++		return -EILSEQ;
 ++	}
 ++	memcpy(skb_push(skb, 1), &hci_skb_pkt_type(skb), 1);
