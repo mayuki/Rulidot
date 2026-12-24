@@ -2,13 +2,13 @@
   "upstream": "https://github.com/pithings/unkernel",
   "kernel": {
     "file": "kernel/unkernel.wasm",
-    "sha256": "adb8401c0d0b6baa51c406b536d5c7c9633da54bafc6637f1fdd195fce81dc64",
+    "sha256": "b61778b2bac011bc641bd7de03546361caad93e34a0d522a72010cad2560ab20",
     "description": "UP and SMP Linux kernels built from the pinned source with kernel/patches as upstream builds them, wasm64 modules of a memory64 and a table64 (vmlinux, optimized by wasm-opt -O2 as upstream's lowering to vmlinux32.wasm is, without the lowering), and linked to the rulidot_cpu, rulidot_input, rulidot_net, rulidot_vsock, rulidot_virtio, rulidot_snd, rulidot_shm, rulidot_fb, rulidot_usb, rulidot_bt and rulidot_cam modules. Includes the release initramfs with Rulidot X.Org input identifiers, the camera's names in the rc script, rebuilt kwbox and updated init and rc scripts from kernel/guest, the command line, disk template and an SMP patch.",
     "commit": "8a09fc177abc18a8b5b92dba0ddb2f1ee2a0ae2f",
     "patches": "kernel/patches",
     "cpu": "kernel/cpu",
     "modules": "kernel/modules",
-    "linuxBanner": "Linux version 7.3.8-rulidot-g85bcd87b9639 (unkernel@unkernel) (Ubuntu clang version 22.1.8 (++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80), LLD 22.1.8 (https://github.com/llvm/llvm-project.git c279247058ee0689f9a79f2e2071cbf87c3c820d)) #745ec462cb08 Thu Dec 24 05:00:00 UTC 2026",
+    "linuxBanner": "Linux version 7.3.8-rulidot-g2c48a0cb8ec2 (unkernel@unkernel) (Ubuntu clang version 22.1.8 (++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80), LLD 22.1.8 (https://github.com/llvm/llvm-project.git d74e28cf14a476a84a7cc21c94ef27faf78f3629)) #d0cb269b4e2c Thu Dec 24 05:00:00 UTC 2026",
     "kwAbiVersion": 7,
     "targetFeatures": ["mutable-globals", "nontrapping-fptoint", "bulk-memory", "sign-ext", "reference-types", "multivalue", "memory64", "bulk-memory-opt", "call-indirect-overlong"]
   },

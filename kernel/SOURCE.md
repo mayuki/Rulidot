@@ -97,17 +97,17 @@ the video device, its buffers and the stream's timer. [CamHost](modules/Cam/CamH
 machine's camera on CPU 0. [CamState](modules/Cam/CamState.cs) is the driver's record in Linux memory.
 All ten drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build 745ec462cb08
+## Provenance of build d0cb269b4e2c
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `85bcd87b9639`,
-which is commit `70c98106eab5` with the managed Bluetooth changes. Both include the in-kernel TCP relay.
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `2c48a0cb8ec2`,
+which is commit `f06f48aac0ba` with the managed camera changes. Both include the in-kernel TCP relay.
 The compiler was clang 22.1.8 as apt.llvm.org packages it for Ubuntu 24.04, and the linker the wasm-ld
 that upstream's `kernel/build.sh` builds from LLVM 22.1.8 with its patches.
 The Linux link used the generated CPU archives for UP and SMP.
-The module linker added CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB and Bluetooth control exports to each memory64 kernel before the upstream
+The module linker added CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth and camera control exports to each memory64 kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
-from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and
-rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The saved kernel assemblies
+from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and the camera's
+names in `rc`, rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The saved kernel assemblies
 and Native AOT profile were regenerated with this kernel.
 
 ## What is changed of upstream (`patches/`)
