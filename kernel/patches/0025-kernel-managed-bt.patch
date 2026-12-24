@@ -89,8 +89,8 @@ new file mode 100644
 ++
 ++#define DRIVER(name) __attribute__((import_module("rulidot_bt"), import_name(#name)))
 ++#define API(ret, name, ...) \
-++	ret rb_##name(__VA_ARGS__) __attribute__((export_name("rulidot_bt_" #name), used)); \
-++	ret rb_##name(__VA_ARGS__)
+++	ret rbt_##name(__VA_ARGS__) __attribute__((export_name("rulidot_bt_" #name), used)); \
+++	ret rbt_##name(__VA_ARGS__)
 ++
 ++/* The driver's state, under state_lock. The driver reads and writes it in place. */
 ++struct link {
@@ -101,14 +101,14 @@ new file mode 100644
 ++	u32 tx_full;			/* the host refused a packet: wait for room */
 ++};
 ++
-++int rb_driver_init(void) DRIVER(Init);
-++void rb_driver_service(struct link *, int) DRIVER(Service);
-++void rb_driver_follow(struct link *) DRIVER(Follow);
-++int rb_driver_up(u32) DRIVER(Up);
-++void rb_driver_down(u32) DRIVER(Down);
-++int rb_driver_tx(struct link *, struct hci_dev *, struct sk_buff *, int) DRIVER(Transmit);
-++void rb_driver_purge(struct link *, struct hci_dev *) DRIVER(Purge);
-++void rb_driver_restored(struct link *) DRIVER(Restored);
+++int rbt_driver_init(void) DRIVER(Init);
+++void rbt_driver_service(struct link *, int) DRIVER(Service);
+++void rbt_driver_follow(struct link *) DRIVER(Follow);
+++int rbt_driver_up(u32) DRIVER(Up);
+++void rbt_driver_down(u32) DRIVER(Down);
+++int rbt_driver_tx(struct link *, struct hci_dev *, struct sk_buff *, int) DRIVER(Transmit);
+++void rbt_driver_purge(struct link *, struct hci_dev *) DRIVER(Purge);
+++void rbt_driver_restored(struct link *) DRIVER(Restored);
 ++
 ++static DEFINE_SPINLOCK(state_lock);
 ++static unsigned long state_flags;	/* the holder's */
@@ -117,14 +117,14 @@ new file mode 100644
 ++static struct platform_device *pdev;
 ++
 ++/* Both on CPU 0, where the host answers. A work item never runs twice at once. */
-++static void attach_worker(struct work_struct *work) { rb_driver_follow(&state); }
-++static void rx_worker(struct work_struct *work) { rb_driver_service(&state, 0); }
+++static void attach_worker(struct work_struct *work) { rbt_driver_follow(&state); }
+++static void rx_worker(struct work_struct *work) { rbt_driver_service(&state, 0); }
 ++static DECLARE_WORK(attach_work, attach_worker);
 ++static DECLARE_DELAYED_WORK(rx_work, rx_worker);
 ++
 ++static irqreturn_t interrupt(int irq, void *data)
 ++{
-++	rb_driver_service(data, 1);
+++	rbt_driver_service(data, 1);
 ++	return IRQ_HANDLED;
 ++}
 ++
@@ -134,8 +134,8 @@ new file mode 100644
 ++	unsigned long bits = (unsigned long)arg;
 ++
 ++	if (bits & 1)
-++		return rb_driver_up(bits >> 1);
-++	rb_driver_down(bits >> 1);
+++		return rbt_driver_up(bits >> 1);
+++	rbt_driver_down(bits >> 1);
 ++	return 0;
 ++}
 ++
@@ -157,14 +157,14 @@ new file mode 100644
 ++
 ++static int link_close(struct hci_dev *hdev)
 ++{
-++	rb_driver_purge(&state, hdev);
+++	rbt_driver_purge(&state, hdev);
 ++	link_set_power(hdev, false);
 ++	return 0;
 ++}
 ++
 ++static int link_flush(struct hci_dev *hdev)
 ++{
-++	rb_driver_purge(&state, hdev);
+++	rbt_driver_purge(&state, hdev);
 ++	return 0;
 ++}
 ++
@@ -190,7 +190,7 @@ new file mode 100644
 ++		return -EILSEQ;
 ++	}
 ++	memcpy(skb_push(skb, 1), &hci_skb_pkt_type(skb), 1);
-++	return rb_driver_tx(&state, hdev, skb, raw_smp_processor_id());
+++	return rbt_driver_tx(&state, hdev, skb, raw_smp_processor_id());
 ++}
 ++
 ++API(void, lock, void)
@@ -306,7 +306,7 @@ new file mode 100644
 ++/* Runs while every other task is parked, so the driver only queues work. */
 ++static int restored(struct notifier_block *nb, unsigned long action, void *data)
 ++{
-++	rb_driver_restored(&state);
+++	rbt_driver_restored(&state);
 ++	return NOTIFY_OK;
 ++}
 ++
@@ -314,7 +314,7 @@ new file mode 100644
 ++
 ++static int __init rulidot_bt_init(void)
 ++{
-++	int err = rb_driver_init();
+++	int err = rbt_driver_init();
 ++
 ++	if (err == -ENODEV) {
 ++		pr_info("rulidot-bt: no host Bluetooth\n");
