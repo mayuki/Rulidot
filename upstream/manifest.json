@@ -2,13 +2,13 @@
   "upstream": "https://github.com/pithings/unkernel",
   "kernel": {
     "file": "kernel/unkernel.wasm",
-    "sha256": "8096ab7f9376f087fb720a50851cc8592ed205b06bbea7df957249093ecc9e00",
-    "description": "UP and SMP Linux kernels built from the pinned source with kernel/patches as upstream builds them, wasm64 modules of a memory64 and a table64 (vmlinux, optimized by wasm-opt -O2 as upstream's lowering to vmlinux32.wasm is, without the lowering), and linked to the rulidot_cpu, rulidot_input, rulidot_net, rulidot_vsock and rulidot_virtio modules. Includes the release initramfs with Rulidot X.Org input identifiers, rebuilt kwbox and updated init and rc scripts from kernel/guest, the command line, disk template and an SMP patch.",
+    "sha256": "ffe1b99febc4bc775b330731d83d902d499954d2902f05898e0b4348f9c84fe4",
+    "description": "UP and SMP Linux kernels built from the pinned source with kernel/patches as upstream builds them, wasm64 modules of a memory64 and a table64 (vmlinux, optimized by wasm-opt -O2 as upstream's lowering to vmlinux32.wasm is, without the lowering), and linked to the rulidot_cpu, rulidot_input, rulidot_net, rulidot_vsock, rulidot_virtio, rulidot_snd and rulidot_shm modules. Includes the release initramfs with Rulidot X.Org input identifiers, rebuilt kwbox and updated init and rc scripts from kernel/guest, the command line, disk template and an SMP patch.",
     "commit": "8a09fc177abc18a8b5b92dba0ddb2f1ee2a0ae2f",
     "patches": "kernel/patches",
     "cpu": "kernel/cpu",
     "modules": "kernel/modules",
-    "linuxBanner": "Linux version 7.3.8-rulidot-g4608f4a62d04-dirty (unkernel@unkernel) (Ubuntu clang version 22.1.8 (++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80), LLD 22.1.8 (https://github.com/llvm/llvm-project.git 428911c4b32c993c467b280196dad93135b69318)) #3e01e5368bf1 Thu Dec 24 05:00:00 UTC 2026",
+    "linuxBanner": "Linux version 7.3.8-rulidot-ge83890085ade (unkernel@unkernel) (Ubuntu clang version 22.1.8 (++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80), LLD 22.1.8 (https://github.com/llvm/llvm-project.git 27fa01f2fb9702e8562e5c2155170d69c7b4db8d)) #0c39ee5d9484 Thu Dec 24 05:00:00 UTC 2026",
     "kwAbiVersion": 7,
     "targetFeatures": ["mutable-globals", "nontrapping-fptoint", "bulk-memory", "sign-ext", "reference-types", "multivalue", "memory64", "bulk-memory-opt", "call-indirect-overlong"]
   },
