@@ -7,7 +7,7 @@ Subject: [PATCH] kernel: link the Rulidot C# vsock transport
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 --- a/kernel/patches/linux/series
 +++ b/kernel/patches/linux/series
-@@ -35,3 +35,3 @@
+@@ -57,3 +57,3 @@
  wasm-kwsnd-ALSA-playback-and-capture-with-the-JavaSc.patch
 -wasm-kwvsock-an-AF_VSOCK-transport-to-the-JavaScript.patch
 +wasm-managed-vsock.patch
@@ -15,7 +15,7 @@ diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
 --- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
 +++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
-@@ -130,7 +130,7 @@
+@@ -143,7 +143,7 @@
  +CONFIG_NETLINK_DIAG=y
 -+# AF_VSOCK to the host (kwvsock, when the host offers it); ss --vsock
 ++# AF_VSOCK to the host via rulidot-vsock

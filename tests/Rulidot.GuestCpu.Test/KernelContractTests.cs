@@ -67,7 +67,7 @@ public unsafe class KernelContractTests
             foreach (string option in options) Option(option);
             try
             {
-                ((Action<long, long, int>)_imports[nameof(KernelCpu.Seat.CpuInit)])(Cpu, 4096, KernelCpu.AbiVersion);
+                ((Action<long, long, int, int>)_imports[nameof(KernelCpu.Seat.CpuInit)])(Cpu, 4096, KernelCpu.AbiVersion, KernelCpu.RulidotAbiVersion);
             }
             catch (InvalidOperationException e) when (how != "engine")
             {
@@ -163,7 +163,7 @@ public unsafe class KernelContractTests
         /// <summary>kw_cpu_init again: the CPU as new, in the address space it had (the block is cleared, so its words are written again).</summary>
         public void Init()
         {
-            ((Action<long, long, int>)_imports[nameof(KernelCpu.Seat.CpuInit)])(Cpu, 4096, KernelCpu.AbiVersion);
+            ((Action<long, long, int, int>)_imports[nameof(KernelCpu.Seat.CpuInit)])(Cpu, 4096, KernelCpu.AbiVersion, KernelCpu.RulidotAbiVersion);
             *(ulong*)(_memory + Cpu + 16) = Irq;
             SetSpace(Root);
         }
