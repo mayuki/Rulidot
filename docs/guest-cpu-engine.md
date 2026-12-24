@@ -1545,7 +1545,12 @@ checks of code, the run loop and its ways out are the engine's own; what a block
   FSQRT, FRINT* and the scalar forms of the vector instructions, `ConvertIn` for FCVT between singles and
   doubles, which were `LaneFp`'s call with the register's address) are marked `AggressiveInlining`: the JIT
   inlines them into the block and keeps the one case the constant picks, an FADD of doubles some 35 instructions
-  of the host with no call. The interpreter and the helpers of a vector's lanes reach the same code through
+  of the host with no call. What such a method calls is inlined with it (`FusedError` and its `TwoSum`, which the
+  JIT finds not worth inlining there): a method that only blocks call is the JIT's first, unoptimized code until
+  the runtime compiles it again, which is seconds later while other methods are still compiled for the first
+  time. The helpers a block called were that code at first, too: the benchmark below of FMADD alone, which is
+  over in a second, takes 33 to 40 ns an instruction with the helper called (7 with `DOTNET_TieredCompilation=0`)
+  and 5.3 from its second round with it inlined. The interpreter and the helpers of a vector's lanes reach the same code through
   `Arith`, `Fused`, `Compare`, `ToInteger` and `One`, which are `NoInlining`: a caller that inlined one of those
   small methods would take the whole body with it at each call (`LaneFp` was eleven times its size so, in a
   Native AOT executable), and so what the other engines run is as it was. An integer's conversion to FP tells an
@@ -1555,8 +1560,8 @@ checks of code, the run loop and its ways out are the engine's own; what a block
 
   | | FADD d | FMUL d | FDIV d | FMADD d | FCMP d | SCVTF d, x | FCVTZS x, d | FMAX d | FSQRT d | FRINTM d | FCVT d, s |
   |---|---|---|---|---|---|---|---|---|---|---|---|
-  | a call each | 6.0 | 4.6 | 5.5 | 6.8 | 2.8 | 7.2 | 6.0 | 15.0 | 14.0 | 16.9 | 6.2 |
-  | inlined | 3.0 | 3.6 | 4.7 | 5.7 | 0.9 | 1.4 | 3.0 | 1.3 | 3.3 | 1.1 | 0.8 |
+  | a call each | 5.7 | 4.6 | 5.5 | 6.9 | 2.8 | 7.6 | 6.5 | 15.0 | 14.9 | 16.4 | 6.3 |
+  | inlined | 3.2 | 3.6 | 4.6 | 5.1 | 1.0 | 1.5 | 3.1 | 1.3 | 3.3 | 1.1 | 0.8 |
   | x64 machine code | 0.5 | 0.5 | 1.3 | 0.6 | 0.9 | 0.3 | 0.9 | 0.5 | 1.9 | 0.6 | 0.5 |
 
   A vector's FP arithmetic is still `LaneFp`'s call, 40 to 60 ns an instruction of four singles.
