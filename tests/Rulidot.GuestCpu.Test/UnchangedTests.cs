@@ -247,7 +247,7 @@ public unsafe class UnchangedTests
             m.Pc = At;
             ulong before = (ulong)clock.Now;
             Assert.Equal(CpuExit.Syscall, m.Run(out _));
-            ulong after = (ulong)clock.Now;
+            ulong after = (ulong)(clock.Now + Ahead);
             for (int i = 0; i < 31; i++)
             {
                 Assert.InRange(m.X(i), before, after);
@@ -283,9 +283,65 @@ public unsafe class UnchangedTests
             long before = clock.Now;
             Assert.Equal(CpuExit.Stop, m.Run(out long used, budget: 1_000_000));
             Assert.Equal(1_000_000, used);
-            Assert.InRange((long)m.X(0), before, clock.Now);
+            Assert.InRange((long)m.X(0), before, clock.Now + Ahead);
         }
     }
+
+#if RULIDOT_ANDROID_CPU
+    // The Android CPU's machine on Windows on Arm answers a read of the clock itself (Arm64Machine.SetClock): what the
+    // guest reads is never behind the host's clock, and ahead by no more than the way back from the machine takes.
+    // That is 0.2 µs once the machine has been left a few times, and more just after a rest.
+    private static long Ahead => Arm64Machine.IsHost ? 100_000 : 0;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheMachineAnswersReadsOfTheClockItself(bool efficiency)
+    {
+        Assert.SkipUnless(Arm64Machine.IsHost, "the machine of Windows on Arm answers them; macOS's has the processor's counter be the host's clock");
+        // MRS X0, CNTVCT_EL0; MRS X9, CNTVCT_EL0; MRS X30, CNTVCT_EL0; SVC; B .-16
+        uint[] words = [0xD53BE040, 0xD53BE049, 0xD53BE05E, Svc, 0x17FFFFFC];
+        using var m = efficiency ? EfficiencyMachine(0, words) : NewMachine(Options(), words);
+        var clock = new GuestClock(System.Diagnostics.Stopwatch.GetTimestamp() - System.Diagnostics.Stopwatch.Frequency, 5_000_000_000);
+        m.Engine.Clock = clock;
+        ulong last = 0;
+        for (int i = 0; i < 3000; i++)
+        {
+            // (a rest: the bias is found anew, and what the guest reads is still not behind)
+            if (i == 2000) Thread.Sleep(1100);
+            long before = clock.Now;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            long after = clock.Now;
+            Assert.True((long)m.X(0) >= before, $"run {i}: {m.X(0)} read where the host's clock had been {before} before");
+            Assert.True(m.X(0) > last && m.X(9) > m.X(0) && m.X(30) > m.X(9), $"run {i}: {last}, {m.X(0)}, {m.X(9)}, {m.X(30)}");
+            if (i is < 2000 or >= 2100) Assert.True((long)m.X(30) <= after + Ahead, $"run {i}: {m.X(30)} read where the host's clock was {after} afterwards");
+            last = m.X(30);
+            if (i % 50 != 49) continue;
+            // The engine reads the clock too (a stretch on its own code, the interpreter), by the host's alone: after the machine's
+            ulong engine = m.Engine.Counter;
+            Assert.True(engine > last && (long)engine <= clock.Now + Ahead, $"run {i}: the engine read {engine} after {last}");
+            last = engine;
+        }
+        Assert.Equal(9000, m.Engine.MachineClockReads);
+        Assert.Contains(" 0 other exceptions", m.Engine.HypervisorReport);
+    }
+
+    [Fact]
+    public void WithSeveralCpusTheEngineAnswersReadsOfTheClock()
+    {
+        Assert.SkipUnless(Arm64Machine.IsHost, "the machine of Windows on Arm");
+        // MRS X0, CNTVCT_EL0; SVC
+        using var m = NewMachine(Options(peers: new CpuEnginePeers()), 0xD53BE040, Svc);
+        var clock = new GuestClock(System.Diagnostics.Stopwatch.GetTimestamp(), 7_000_000_000);
+        m.Engine.Clock = clock;
+        long before = clock.Now;
+        Assert.Equal(CpuExit.Syscall, m.Run(out _));
+        Assert.InRange((long)m.X(0), before, clock.Now);
+        Assert.Equal(0, m.Engine.MachineClockReads);
+    }
+#else
+    private static long Ahead => 0;
+#endif
 
     [Theory]
     [InlineData(false)]

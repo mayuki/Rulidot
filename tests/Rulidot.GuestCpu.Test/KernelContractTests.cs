@@ -691,6 +691,11 @@ public unsafe class KernelContractTests
         long before = clock.Now;
         Assert.Equal(Syscall, m.RunOn());
         long after = clock.Now;
+#if RULIDOT_ANDROID_CPU
+        // (the Android CPU's machine on Windows on Arm answers the read itself: never behind the host's clock, and
+        // ahead by no more than the way back from the machine takes, UnchangedTests.TheMachineAnswersReadsOfTheClockItself)
+        if (Arm64Machine.IsHost) after += 100_000;
+#endif
         Assert.Equal(1_000_000_000UL, m.X[3]);
         Assert.InRange((long)m.X[4], before, after);
         Assert.InRange((long)m.X[5], (long)m.X[4], after);

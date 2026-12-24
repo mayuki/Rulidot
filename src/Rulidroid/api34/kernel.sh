@@ -17,9 +17,10 @@ fi
 cpu="$PWD/artifacts/android/api$android_api-cpu"
 mkdir -p "$cpu"
 cp kernel/cpu/*.cs "$cpu/"
-# tbi.patch changes the shim of Windows on Arm's virtual machine: the source and
-# the code made of it (Arm64Shim.g.cs). Keep them side by side. Only Windows
-# can make the code again: pwsh eng/gen-arm64-shim.ps1 artifacts/android/api34-cpu
+# tbi.patch and counter.patch change the shim of Windows on Arm's virtual
+# machine: the source and the code made of it (Arm64Shim.g.cs). Keep them side
+# by side. Only Windows can make the code again:
+# pwsh eng/gen-arm64-shim.ps1 artifacts/android/api34-cpu
 cp kernel/cpu/Arm64Shim.asm "$cpu/"
 cp kernel/SourceHash.targets "$cpu/../"
 project=Rulidot.Kernel.Cpu.csproj

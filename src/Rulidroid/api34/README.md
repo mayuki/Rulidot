@@ -67,7 +67,19 @@ table or an incomplete record triggers a full check.
 The [efficiency patch](efficiency.patch) lets the shared
 processor wait briefly for another run when all thread-local processors
 are in use. The [counter patch](counter.patch) handles Android clock reads
-inside the virtual CPU on compatible Apple silicon hosts.
+inside the virtual CPU on compatible Apple silicon hosts. On Windows on Arm
+with the Windows Hypervisor Platform it handles them in the machine's code at
+EL1, for a guest with one CPU. A read used to leave the machine for the
+engine, and a quarter of all such ways out during an Android 17 boot were
+clock reads. On a Snapdragon X Elite in `efficiency` mode, where each one is an
+exit of 25 µs or more, the boot went from 40.5 s to 34 s with half as many
+exits. `latency` mode took 14.1 s either way. The machine cannot ask the
+hypervisor how its counter relates to the host's clock, so the host compares
+the two around calls. What the guest reads is never behind the kernel's clock.
+It can be ahead by the time a return from the machine takes. Compared with the
+host's clock once a call had returned, it was not ahead in `latency` mode. In
+`efficiency` mode one read in forty was ahead, by 0.1 µs as a rule and by 4 to
+6 µs at the most.
 Two patches are for generated code on x64, above all in a virtual machine
 (Windows Hypervisor Platform or KVM), where each way out of it is an exit.
 The [CRC patch](crc32.patch) translates CRC32 and CRC32C, which Android runs
@@ -110,10 +122,11 @@ dotnet run --project tests/Rulidot.GuestCpu.Test -c Release -p:RulidotTestAndroi
 ```
 
 That machine's code at EL1 is assembled ahead of time. [tbi.patch](tbi.patch)
-changes its source (`Arm64Shim.asm`) and the code made of it (`Arm64Shim.g.cs`)
-alike, and `kernel.sh` applies both on any host. After changing the source,
-make the code again on Windows with the MSVC ARM64 build tools and put both
-differences into the patch.
+and [counter.patch](counter.patch) each change its source (`Arm64Shim.asm`) and
+the code made of it (`Arm64Shim.g.cs`) alike, and `kernel.sh` applies both on
+any host. After changing the source, make the code again on Windows with the
+MSVC ARM64 build tools and put both differences into the patch that the change
+belongs to.
 
 ```powershell
 pwsh eng/gen-arm64-shim.ps1 artifacts/android/api34-cpu

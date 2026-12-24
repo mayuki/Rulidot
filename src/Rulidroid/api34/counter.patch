@@ -155,9 +155,412 @@
          void Each(int shift, int width, int list, uint tlbi)
 --- a/CpuEngine.Interpreter.Rare.cs
 +++ b/CpuEngine.Interpreter.Rare.cs
-@@ -620,4 +620,5 @@
+@@ -620,4 +620,7 @@
              if (_isClock != (value is not null) && !_alone && _pageCodes.Count != 0) FlushCode();
              _clock = value;
 +            _apple?.SetClock(value);
++            // (Windows on Arm: one CPU's reads are its machine's to answer; several would need one last read for all)
++            _machine?.SetClock(Opt.Peers is null ? value : null);
              _isClock = value is not null;
              _clockStart = value?.Start ?? 0;
+@@ -675,7 +678,11 @@
+     /// <summary>What MRS CNTVCT_EL0 reads now.</summary>
+     internal ulong Counter
+-        => _isClock ? (ulong)(GuestClock.Nanoseconds(System.Diagnostics.Stopwatch.GetTimestamp() - _clockStart) + _clockOffset)
++        => _isClock ? CounterAfterMachine(GuestClock.Nanoseconds(System.Diagnostics.Stopwatch.GetTimestamp() - _clockStart) + _clockOffset)
+             : (ulong)(CounterBase + _runBudget - _stepBudget + _ranInStep);
+ 
++    /// <summary>The clock as the engine reads it, where the machine of the guest's unchanged code reads it too (Windows on Arm): never behind a read there.</summary>
++    [MethodImpl(MethodImplOptions.AggressiveInlining)]
++    private ulong CounterAfterMachine(long clock) => _machine is { } machine ? machine.Later(clock) : (ulong)clock;
++
+     /// <summary>MRS Xt, CNTVCT_EL0, by its word.</summary>
+     internal const uint MrsCounter = 0xD53BE040, MrsCounterMask = 0xFFFFFFE0;
+--- a/Arm64Machine.cs
++++ b/Arm64Machine.cs
+@@ -301,4 +301,168 @@
+         if (frequency <= 0) throw new InvalidOperationException("the virtual machine's counter says no frequency");
+         Word(Tick) = (ulong)(_tick * frequency / 1_000_000);
++        // (the counter's ticks as nanoseconds, in lowest terms: 625 for 12 at 19.2 MHz)
++        long common = (long)System.Numerics.BigInteger.GreatestCommonDivisor(frequency, 1_000_000_000);
++        Word(ClockDenominator) = (ulong)(frequency / common);
++        Word(ClockNumerator) = (ulong)(1_000_000_000 / common);
++    }
++
++    // ---- the guest's counter where it is a clock: read in the machine ----
++
++    // The box's words for it (Arm64Shim.asm, B_CLOCK*)
++    private const int Clock = 0x2C0, ClockBias = 0x2C8, ClockDenominator = 0x2D0, ClockNumerator = 0x2D8, ClockRaw = 0x2E0, ClockReads = 0x2E8, ClockLast = 0x2F0;
++    private const long AskCounter = 3 << 8;                         // (go_asked: the processor's counter, and none of the guest's code)
++    private const int ClockSamples = 64;                            // at most, where the bias is found anew
++    private const long ClockLook = 16, ClockGap = 1000;             // ms: how often the bias is looked at, and a time without a call after which it is found anew
++    private const int ClockSoon = 16;                               // looks at the calls after that, in the latency mode
++
++    private GuestClock? _clock;
++    private bool _clockOn;
++    private long _clockSeen, _leftAt, _clockFound, _clockLooks, _clockNearer;
++    private int _clockSoon;
++
++    /// <summary>
++    /// The clock that the guest's counter is (CpuEngine.Clock: the kernel's, by the host's Stopwatch), which the guest
++    /// reads all the time (the vDSO, at every clock_gettime); null: none, or one that the engine alone answers. A read
++    /// left the machine for the engine, 25 to 40 µs in the efficiency mode, and a quarter of all that Android's start
++    /// left it for. The shim answers it now, by the processor's own counter: the hardware's, as the host's Stopwatch
++    /// is, less what the hypervisor takes off for the partition. What that is the host cannot ask, so it is found
++    /// before the next call (<see cref="LookAtClock(long, long)"/>).
++    /// </summary>
++    public void SetClock(GuestClock? clock)
++    {
++        _clock = clock;
++        _clockOn = clock is not null;
++        Word(Clock) = 0;
++        // (a clock that is set again may read less than before: a snapshot restored)
++        Word(ClockLast) = 0;
++        _clockSeen = 0;
++        _clockSoon = 0;
++    }
++
++    /// <summary>Reads of the guest's counter that the shim answered.</summary>
++    public long ClockReadsInMachine => (long)Word(ClockReads);
++
++    /// <summary>
++    /// Before a call: a look at what the shim has of the clock, every 16 ms of the system's ticks (which cost a read of
++    /// memory), and at each of the first calls after it was found anew in the latency mode.
++    /// </summary>
++    [MethodImpl(MethodImplOptions.AggressiveInlining)]
++    private void LookAtClock()
++    {
++        long now = Environment.TickCount64, since = now - _clockSeen;
++        if (since >= ClockLook || _clockSoon != 0) LookAtClock(now, since);
++    }
++
++    /// <summary>
++    /// What the clock reads where the processor's counter is zero (the bias), found or looked at again. The shim reads
++    /// its counter and comes back at once (<see cref="SampleClock"/>), and the host has read its clock before and reads
++    /// it after: the true bias lies between the two differences, which are as far apart as the read took. The shim is
++    /// given the upper one, the least that was seen of it: the clock that it tells is then never behind the host's,
++    /// which is the kernel's, and ahead by no more than the way back from the machine takes. Measured against the
++    /// host's clock when a call came back: not ahead of that in the latency mode; in the efficiency mode ahead of it
++    /// in one read of forty, by 0.1 µs as a rule and by 4 to 6 µs at the most. It must not be behind: the kernel's
++    /// vDSO has the guest subtract what the kernel last read from what the guest reads.
++    /// <para>
++    /// A look is one more read: a lesser upper difference is taken, and a lower one above what the shim has says that
++    /// the counter is not where it was by the host's clock, so the bias is found anew. So it is after a second
++    /// without a call: the host may have slept meanwhile (the system's tick count goes on then, and the hypervisor is
++    /// not known to have the partition's counter do so). The reads after a rest take a hundred times as long as
++    /// others, for milliseconds (the threads' cores have to wake): those go on until one is as quick as a call is.
++    /// What they leave, the next calls bring nearer: looks at each of them in the latency mode, where a look is
++    /// half a microsecond, and <see cref="ClockLeft"/> in the efficiency mode.
++    /// </para>
++    /// </summary>
++    [MethodImpl(MethodImplOptions.NoInlining)]
++    private void LookAtClock(long now, long since)
++    {
++        _clockSeen = now;
++        GuestClock clock = _clock!.Value;
++        if (since < ClockGap && Word(Clock) != 0)
++        {
++            if (_clockSoon != 0) _clockSoon--;
++            _clockLooks++;
++            (long least, long most) = SampleClock(clock);
++            long has = (long)Word(ClockBias);
++            if (least <= has)
++            {
++                if (most + ClockTick < has) Word(ClockBias) = (ulong)(most + ClockTick);
++                return;
++            }
++        }
++        long found = long.MaxValue, quick = _stays ? 2_000 : 60_000;
++        for (int i = 0; i < ClockSamples; i++)
++        {
++            (long least, long most) = SampleClock(clock);
++            found = Math.Min(found, most);
++            if (i >= 3 && most - least <= quick) break;
++        }
++        Word(ClockBias) = (ulong)(found + ClockTick);
++        Volatile.Write(ref Word(Clock), 1);
++        _clockSoon = _stays ? ClockSoon : 0;
++        _clockFound++;
++    }
++
++    // (the host's clock reads the start of its tick, of 100 ns on Windows: a tick more, and the shim's is not behind)
++    private static readonly long ClockTick = GuestClock.Nanoseconds(1) + 1;
++
++    /// <summary>The clock less the processor's counter as nanoseconds, by the host's clock before the counter was read and after.</summary>
++    private (long Least, long Most) SampleClock(GuestClock clock)
++    {
++        long before = Stopwatch.GetTimestamp(), after;
++        if (_stays)
++        {
++            Ask(Go | AskCounter, null);
++            after = Stopwatch.GetTimestamp();
++        }
++        else
++        {
++            Enter(Go | AskCounter);
++            after = _leftAt;
++        }
++        long counted = Counted(Word(ClockRaw));
++        return (GuestClock.Nanoseconds(before - clock.Start) + clock.Offset - counted, GuestClock.Nanoseconds(after - clock.Start) + clock.Offset - counted);
++    }
++
++    /// <summary>
++    /// The efficiency mode, after every call: the host's clock as the machine was left (56 ns to read, where leaving
++    /// takes 25 µs and more) against the counter that the shim read last, for the guest or for a look. That read was
++    /// before, so the difference is an upper one too, and a lesser one is taken: a call that comes back just after the
++    /// guest has read its clock is as near as can be told, and nearer than a look, whose exit takes up to 8 µs longer
++    /// than one after the guest's code (measured). With these the clock that the guest has read is not ahead of the
++    /// host's once the host runs again, which is when the kernel reads its own. (The latency mode has no clock read
++    /// for a call: a look there is as near as a call.)
++    /// </summary>
++    [MethodImpl(MethodImplOptions.AggressiveInlining)]
++    private void ClockLeft()
++    {
++        if (Word(Clock) == 0) return;
++        GuestClock clock = _clock.GetValueOrDefault();
++        long most = GuestClock.Nanoseconds(_leftAt - clock.Start) + clock.Offset - Counted(Word(ClockRaw)) + ClockTick;
++        if (most < (long)Word(ClockBias))
++        {
++            Word(ClockBias) = (ulong)most;
++            _clockNearer++;
++        }
++    }
++
++    /// <summary>The counter's ticks as nanoseconds, as the shim computes them.</summary>
++    private long Counted(ulong counter)
++    {
++        ulong denominator = Word(ClockDenominator), numerator = Word(ClockNumerator);
++        (ulong whole, ulong rest) = Math.DivRem(counter, denominator);
++        return (long)(whole * numerator + rest * numerator / denominator);
++    }
++
++    /// <summary>
++    /// What the engine reads of the clock (a stretch on its own code, the interpreter), given the host's: no less than
++    /// that, and more than the last read in the machine, which may be ahead of it (<see cref="LookAtClock(long, long)"/>).
++    /// </summary>
++    [MethodImpl(MethodImplOptions.AggressiveInlining)]
++    public ulong Later(long clock)
++    {
++        if (!_clockOn) return (ulong)clock;
++        ulong last = Word(ClockLast) + 1, value = (ulong)clock > last ? (ulong)clock : last;
++        Word(ClockLast) = value;
++        return value;
+     }
+ 
+@@ -429,4 +593,5 @@
+     {
+         _entries++;
++        if (_clockOn) LookAtClock();
+         if (regs != _regsAsked)
+         {
+@@ -458,4 +623,5 @@
+             _calls++;
+             long done = _stays ? Ask(go, pending) : Enter(go);
++            if (_clockOn && !_stays) ClockLeft();
+             var reason = (Reason)(done >> 8 & 0xFF);
+             long ticks = done >> 16;
+@@ -609,4 +775,5 @@
+         {
+             byte* exit = _cpu.Run();
++            if (_clockOn) _leftAt = Stopwatch.GetTimestamp();       // (for the clock, before anything else takes time)
+             // (a store into a page that the engine has made code of: Arm64Machine.Watch.cs)
+             if (*(uint*)exit is 0x80000000 or 0x80000001 && Written(exit, ref strays)) continue;
+@@ -656,5 +823,6 @@
+         $"in the machine {Word(Fills):N0} faults answered, {Word(Around):N0} pages mapped beside them, {Word(TablesMade):N0} tables, {Word(TicksSeen):N0} ticks; " +
+         $"{_spaces:N0} address spaces taken, {_flushes:N0} flushes of {_flushedPages:N0} pages; {_kicks:N0} calls back, {(_placement is null ? "" : _placement + ", ")}{_parks:N0} times out of the machine for want of calls, {_hostSleeps:N0} sleeps of the kernel's thread; " +
+-        $"{_cpu.Runs:N0} runs of the platform's";
++        $"{_cpu.Runs:N0} runs of the platform's" +
++        (_clockOn ? $"; {Word(ClockReads):N0} reads of the clock answered in the machine, by what the counter is to the host's clock, found {_clockFound:N0} times, looked at {_clockLooks:N0} times and brought nearer {_clockNearer:N0} times as the machine was left" : "");
+ 
+     public void Dispose()
+--- a/CpuEngine.UnchangedWindows.cs
++++ b/CpuEngine.UnchangedWindows.cs
+@@ -24,6 +24,10 @@
+         _cachePoll = _machine.CachePoll;
+         if (_pages.Tables is { } tables) _machine.Space(tables.Root, tables.PhysicalBase);
++        if (Opt.Peers is null) _machine.SetClock(_clock);
+     }
+ 
++    /// <summary>Reads of the guest's counter, where it is a clock, that the machine answered itself (Arm64Machine.SetClock).</summary>
++    internal long MachineClockReads => _machine?.ClockReadsInMachine ?? 0;
++
+     private int* _cachePoll;
+     internal bool PollShim => _cachePoll != null;
+--- a/Arm64Shim.asm
++++ b/Arm64Shim.asm
+@@ -247,5 +247,5 @@
+ go_space
+         ubfx    x2, x0, #8, #8
+-        cbnz    x2, go_flush
++        cbnz    x2, go_asked
+ go_flushed
+         str     xzr, [x1, #B_SEEN]
+@@ -363,5 +363,5 @@
+         b.eq    el0_abort
+         cmp     x1, #0x18               ; trapped MRS, MSR or system instruction
+-        b.eq    el0_system
++        b.eq    el0_trapped
+ el0_other
+         mov     x2, #R_OTHER
+@@ -426,5 +426,5 @@
+         stp     q28, q29, [x2, #448]
+         stp     q30, q31, [x2, #480]
+-        ldr     x2, [x1, #B_REASON]
++leave_done ldr     x2, [x1, #B_REASON]
+         ldr     x3, [x1, #B_SEEN]
+         lsl     x2, x2, #8
+@@ -765,5 +765,5 @@
+         movk    w2, #0x8444, lsl #16    ; as in CpuEngine.RareSystem, neither DIC nor IDC
+         str     x2, [sp, x1, lsl #3]
+-        ldp     x4, x5, [sp, #32]
++cache_restore ldp     x4, x5, [sp, #32]
+         ldp     x6, x7, [sp, #48]
+         ldp     x8, x9, [sp, #64]
+@@ -850,4 +850,83 @@
+         ret
+ 
++; ---------------------------------------------------------------------------------------------------------------
++; A trapped MRS, MSR or system instruction of EL0's, ESR in X0. Android reads its clock all the time, by the vDSO:
++; MRS Xt, CNTVCT_EL0. Where the guest's counter is that clock (B_CLOCK), the read is answered here, and does not
++; leave the machine: this processor's own counter as nanoseconds, and what the host found the clock to read where
++; the counter is zero. The host's clock and this counter count the same ticks, and the bias is what the host found
++; at the latest, so the clock here is never behind the kernel's. Neither is a read less than the one before it, or
++; the same: the engine reads the clock too (a stretch on its own code), by the host's clock alone.
++; (At the shim's end, as abort_address is, and the box's words for it here: the code before is where it is without
++; this, and so is every line of it.)
++
++; In the box, behind B_BAD: what the host says of the clock, and what each side says
++B_CLOCK         EQU 0x2C0   ; nonzero: a read of EL0's is answered here, by the three words behind this one
++B_CLOCK_BIAS    EQU 0x2C8   ; what the clock reads where this processor's counter is zero
++B_CLOCK_DENOM   EQU 0x2D0   ; the counter's ticks are nanoseconds times this, by the numerator behind it
++B_CLOCK_NUMER   EQU 0x2D8
++B_CLOCK_RAW     EQU 0x2E0   ; the counter as it was read last: for EL0, or as a call asked for it alone (go_asked)
++B_CLOCK_READS   EQU 0x2E8   ; reads answered here
++B_CLOCK_LAST    EQU 0x2F0   ; what the clock read last, here or in the engine: it never reads that again, or less
++
++el0_trapped
++        ubfx    x1, x0, #0, #22         ; ISS without Rt, as el0_system has it
++        bic     x1, x1, #0x3E0
++        movz    x2, #0xF801
++        movk    x2, #0x34, lsl #16
++        cmp     x1, x2                  ; MRS Xt, CNTVCT_EL0
++        b.ne    el0_system
++        mrs     x3, TPIDR_EL1
++        ldr     x2, [x3, #B_CLOCK]
++        cbz     x2, el0_system
++        stp     x4, x5, [sp, #32]       ; (as cache_register)
++        stp     x6, x7, [sp, #48]
++        stp     x8, x9, [sp, #64]
++        stp     x10, x11, [sp, #80]
++        stp     x12, x13, [sp, #96]
++        stp     x14, x15, [sp, #112]
++        stp     x16, x17, [sp, #128]
++        stp     x18, x19, [sp, #144]
++        stp     x20, x21, [sp, #160]
++        stp     x22, x23, [sp, #176]
++        stp     x24, x25, [sp, #192]
++        stp     x26, x27, [sp, #208]
++        stp     x28, x29, [sp, #224]
++        stp     x30, xzr, [sp, #240]
++        mrs     x4, CNTVCT_EL0
++        str     x4, [x3, #B_CLOCK_RAW]  ; (for the host, which reads its clock when the machine is left)
++        ldr     x5, [x3, #B_CLOCK_DENOM]
++        ldr     x6, [x3, #B_CLOCK_NUMER]
++        udiv    x7, x4, x5              ; (the whole multiples and the rest apart: nothing overflows)
++        msub    x4, x7, x5, x4
++        mul     x4, x4, x6
++        udiv    x4, x4, x5
++        madd    x4, x7, x6, x4
++        ldr     x5, [x3, #B_CLOCK_BIAS]
++        add     x4, x4, x5
++        ldr     x5, [x3, #B_CLOCK_LAST]
++        add     x5, x5, #1
++        cmp     x4, x5
++        csel    x2, x4, x5, hi
++        str     x2, [x3, #B_CLOCK_LAST]
++        ldr     x5, [x3, #B_CLOCK_READS]
++        add     x5, x5, #1
++        str     x5, [x3, #B_CLOCK_READS]
++        ubfx    x1, x0, #5, #5
++        str     x2, [sp, x1, lsl #3]
++        b       cache_restore
++
++; What a call asks for besides the guest's code (X2: bits 8 to 15 of B_STATE). 1 and 2 are flushes. 3 is this
++; processor's counter and nothing else, for the host to compare with its own clock: none of the guest's code runs,
++; and the call is done at once.
++go_asked
++        cmp     x2, #3
++        b.ne    go_flush
++        mrs     x2, CNTVCT_EL0
++        str     x2, [x1, #B_CLOCK_RAW]
++        mov     x2, #R_SLICE
++        str     x2, [x1, #B_REASON]
++        str     xzr, [x1, #B_SEEN]
++        b       leave_done
++
+         EXPORT  shim_end
+ shim_end
+--- a/Arm64Shim.g.cs
++++ b/Arm64Shim.g.cs
+@@ -9,5 +9,5 @@
+     public const int shim_start = 0x0834;
+     public const int shim_loop = 0x0928;
+-    public const int shim_end = 0x11D8;
++    public const int shim_end = 0x12AC;
+ 
+     /// <summary>Every label, by address, for naming where the virtual processor was.</summary>
+@@ -39,4 +39,5 @@
+         (0x0B20, "leave_far"),
+         (0x0B24, "leave_registers"),
++        (0x0BE4, "leave_done"),
+         (0x0C14, "el0_irq"),
+         (0x0C74, "irq_again"),
+@@ -68,4 +69,5 @@
+         (0x1048, "el0_system"),
+         (0x1094, "cache_register"),
++        (0x10E0, "cache_restore"),
+         (0x111C, "cache_clean"),
+         (0x113C, "clean_level"),
+@@ -77,5 +79,7 @@
+         (0x11C8, "abort_address"),
+         (0x11D4, "abort_address_kept"),
+-        (0x11D8, "shim_end"),
++        (0x11D8, "el0_trapped"),
++        (0x128C, "go_asked"),
++        (0x12AC, "shim_end"),
+     ];
+ 
+@@ -234,5 +238,5 @@
+         0xF2, 0xFF, 0xFF, 0x17, 0x22, 0x84, 0x40, 0xF9, 0x03, 0x20, 0x38, 0xD5, 0x5F, 0x00, 0x03, 0xEB,
+         0x60, 0x00, 0x00, 0x54, 0x02, 0x20, 0x18, 0xD5, 0xDF, 0x3F, 0x03, 0xD5, 0x02, 0x3C, 0x48, 0xD3,
+-        0x62, 0x08, 0x00, 0xB5, 0x3F, 0x04, 0x01, 0xF9, 0x22, 0x08, 0x41, 0xF9, 0x02, 0x07, 0x00, 0xB4,
++        0x62, 0x48, 0x00, 0xB5, 0x3F, 0x04, 0x01, 0xF9, 0x22, 0x08, 0x41, 0xF9, 0x02, 0x07, 0x00, 0xB4,
+         0x20, 0x80, 0x40, 0xF9, 0x10, 0x00, 0x80, 0xF9, 0x10, 0x20, 0x80, 0xF9, 0x10, 0x80, 0x80, 0xF9,
+         0x02, 0x80, 0x04, 0x91, 0x40, 0x04, 0x40, 0xAD, 0x42, 0x0C, 0x41, 0xAD, 0x44, 0x14, 0x42, 0xAD,
+@@ -258,5 +262,5 @@
+         0x0A, 0x00, 0x00, 0x14, 0x63, 0x0A, 0x80, 0xD2, 0x3F, 0x90, 0x00, 0xF1, 0xA0, 0x0D, 0x00, 0x54,
+         0x23, 0x0B, 0x80, 0xD2, 0x3F, 0x80, 0x00, 0xF1, 0xA0, 0x0D, 0x00, 0x54, 0x3F, 0x60, 0x00, 0xF1,
+-        0x40, 0x2A, 0x00, 0x54, 0x82, 0x00, 0x80, 0xD2, 0x81, 0xD0, 0x38, 0xD5, 0x22, 0x00, 0x01, 0xF9,
++        0xC0, 0x36, 0x00, 0x54, 0x82, 0x00, 0x80, 0xD2, 0x81, 0xD0, 0x38, 0xD5, 0x22, 0x00, 0x01, 0xF9,
+         0x5F, 0x04, 0x00, 0xF1, 0x80, 0x00, 0x00, 0x54, 0x20, 0xC0, 0x00, 0xF9, 0x00, 0x60, 0x38, 0xD5,
+         0x20, 0xC4, 0x00, 0xF9, 0x20, 0x80, 0x40, 0xF9, 0xE2, 0x0F, 0x40, 0xA9, 0x02, 0x0C, 0x00, 0xA9,
+@@ -367,5 +371,18 @@
+         0x5F, 0x00, 0x03, 0xEB, 0xA3, 0xFF, 0xFF, 0x54, 0x21, 0x40, 0x38, 0xD5, 0x21, 0x10, 0x00, 0x91,
+         0x21, 0x40, 0x18, 0xD5, 0xB0, 0xFE, 0xFF, 0x17, 0x04, 0x60, 0x38, 0xD5, 0x43, 0x00, 0x18, 0x37,
+-        0x84, 0xDC, 0x40, 0x92, 0xC0, 0x03, 0x5F, 0xD6,
++        0x84, 0xDC, 0x40, 0x92, 0xC0, 0x03, 0x5F, 0xD6, 0x01, 0x54, 0x40, 0xD3, 0x21, 0xE8, 0x76, 0x92,
++        0x22, 0x00, 0x9F, 0xD2, 0x82, 0x06, 0xA0, 0xF2, 0x3F, 0x00, 0x02, 0xEB, 0xE1, 0xF2, 0xFF, 0x54,
++        0x83, 0xD0, 0x38, 0xD5, 0x62, 0x60, 0x41, 0xF9, 0x82, 0xF2, 0xFF, 0xB4, 0xE4, 0x17, 0x02, 0xA9,
++        0xE6, 0x1F, 0x03, 0xA9, 0xE8, 0x27, 0x04, 0xA9, 0xEA, 0x2F, 0x05, 0xA9, 0xEC, 0x37, 0x06, 0xA9,
++        0xEE, 0x3F, 0x07, 0xA9, 0xF0, 0x47, 0x08, 0xA9, 0xF2, 0x4F, 0x09, 0xA9, 0xF4, 0x57, 0x0A, 0xA9,
++        0xF6, 0x5F, 0x0B, 0xA9, 0xF8, 0x67, 0x0C, 0xA9, 0xFA, 0x6F, 0x0D, 0xA9, 0xFC, 0x77, 0x0E, 0xA9,
++        0xFE, 0x7F, 0x0F, 0xA9, 0x44, 0xE0, 0x3B, 0xD5, 0x64, 0x70, 0x01, 0xF9, 0x65, 0x68, 0x41, 0xF9,
++        0x66, 0x6C, 0x41, 0xF9, 0x87, 0x08, 0xC5, 0x9A, 0xE4, 0x90, 0x05, 0x9B, 0x84, 0x7C, 0x06, 0x9B,
++        0x84, 0x08, 0xC5, 0x9A, 0xE4, 0x10, 0x06, 0x9B, 0x65, 0x64, 0x41, 0xF9, 0x84, 0x00, 0x05, 0x8B,
++        0x65, 0x78, 0x41, 0xF9, 0xA5, 0x04, 0x00, 0x91, 0x9F, 0x00, 0x05, 0xEB, 0x82, 0x80, 0x85, 0x9A,
++        0x62, 0x78, 0x01, 0xF9, 0x65, 0x74, 0x41, 0xF9, 0xA5, 0x04, 0x00, 0x91, 0x65, 0x74, 0x01, 0xF9,
++        0x01, 0x24, 0x45, 0xD3, 0xE2, 0x7B, 0x21, 0xF8, 0x96, 0xFF, 0xFF, 0x17, 0x5F, 0x0C, 0x00, 0xF1,
++        0xE1, 0xBF, 0xFF, 0x54, 0x42, 0xE0, 0x3B, 0xD5, 0x22, 0x70, 0x01, 0xF9, 0x62, 0x00, 0x80, 0xD2,
++        0x22, 0x00, 0x01, 0xF9, 0x3F, 0x04, 0x01, 0xF9, 0x4F, 0xFE, 0xFF, 0x17,
+     ];
+ }
