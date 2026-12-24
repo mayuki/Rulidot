@@ -1077,7 +1077,7 @@ public sealed record SoundSnapshot(bool Probed, SoundState State);
 /// <summary>The virtio balloon of free page reporting in a snapshot: its transport, and the size its driver said it has.</summary>
 public sealed record BalloonSnapshot(VirtioDeviceSnapshot Transport, uint Actual);
 
-/// <summary>A kwvirtio device's transport in a snapshot: its virtio ID, the driver's status and features, and its queues.</summary>
+/// <summary>A rulidot-virtio device's transport in a snapshot: its virtio ID, the driver's status and features, and its queues.</summary>
 public sealed record VirtioDeviceSnapshot(int DeviceId, int Status, ulong Features, IReadOnlyList<VirtqueueSnapshot> Queues);
 
 /// <summary>A split virtqueue in a snapshot: its rings in the kernel's memory and the next available slot the device takes.</summary>
