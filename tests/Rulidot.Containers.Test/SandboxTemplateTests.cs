@@ -146,14 +146,23 @@ public sealed class SandboxTemplateTests : IAsyncLifetime
     [Fact]
     public async Task AContainerOfTwoCpusHasATemplateMadeWithoutWaitingForItsMachine()
     {
+        // (the CPUs the kernel has brought up; the image has no nproc)
+        ContainerSpec cpus = new() { Image = Image, Cpus = 2, Command = ["sh", "-c", "grep -c ^processor /proc/cpuinfo"] };
+        // A machine of two CPUs runs the SMP kernel, whose precompiled image is another than the one-CPU kernel's.
+        // Where the cache has none yet (a new build of the kernel or of Rulidot.Runtime, an empty cache), the first
+        // machine of two CPUs builds it (KernelPrecompiler): ten seconds of crossgen2, more beside the other tests.
+        // No other test of the project runs such a machine, so that would be in the time measured below, which is
+        // for the template's machine alone. A container that boots, of an engine without templates, has the image
+        // built first
+        var booted = await RunAsync(await OpenAsync(templates: false), cpus);
+        Assert.SkipWhen(booted.Output == "1\n", "the kernel file carries no SMP kernel");
+        Assert.Equal((0, "2\n"), booted);
+
         var engine = await OpenAsync();
         var templates = engine.Containers.Templates!;
         var started = System.Diagnostics.Stopwatch.StartNew();
-        // (the CPUs the kernel has brought up; the image has no nproc)
-        ContainerSpec cpus = new() { Image = Image, Cpus = 2, Command = ["sh", "-c", "grep -c ^processor /proc/cpuinfo"] };
         var first = await RunAsync(engine, cpus);
         var took = started.Elapsed;
-        Assert.SkipWhen(first.Output == "1\n", "the kernel file carries no SMP kernel");
         Assert.Equal((0, "2\n"), first);
         Assert.Equal((1, 1), (templates.Made, templates.Resumed));
         Assert.True(took < TimeSpan.FromSeconds(10), $"the first container of two CPUs took {took.TotalSeconds:F1} s");
