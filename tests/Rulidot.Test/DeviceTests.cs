@@ -42,8 +42,8 @@ public class DeviceTests
     }
 
     /// <summary>
-    /// The kernel has its CPU compute the CRC-32C of ext4's and jbd2's metadata (kw_crc32c, the contract's version
-    /// 7): what it then writes to the data disk, whose file system has metadata checksums, is what e2fsprogs
+    /// The kernel has its CPU compute the CRC-32C of ext4's and jbd2's metadata (kw_crc32c, version 3 of what
+    /// Rulidot's CPU adds to the contract): what it then writes to the data disk, whose file system has metadata checksums, is what e2fsprogs
     /// computes for the same blocks, and what e2fsprogs wrote (the template) is what the kernel accepts.
     /// </summary>
     [Fact]
@@ -133,7 +133,7 @@ public class DeviceTests
         Assert.True(network.Statistics.TcpOpened >= 1);
     }
 
-    /// <summary>virtio-gpu over kwvirtio: the stock driver finds the card, on one CPU and on several.</summary>
+    /// <summary>virtio-gpu over rulidot-virtio: the stock driver finds the card, on one CPU and on several.</summary>
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
@@ -143,9 +143,9 @@ public class DeviceTests
         await m.StartAsync(Token);
         // The connector's modes come from the host's EDID once it is probed
         var r = await m.ExecuteAsync("sh", ["-c", "ls /dev/dri; cd /sys/class/drm/card0-Virtual-1 && echo detect > status && cat status modes; " +
-            "dmesg | grep -o 'Initialized virtio_gpu [0-9.]* for kwvirtio.0'"], cancellationToken: Token);
+            "dmesg | grep -o 'Initialized virtio_gpu [0-9.]* for rulidot-virtio.0'"], cancellationToken: Token);
         Assert.Equal(0, r.ExitCode);
-        Assert.Matches(@"^card0\nrenderD128\nconnected\n1024x600\nInitialized virtio_gpu [0-9.]+ for kwvirtio\.0\n$", r.StandardOutput);
+        Assert.Matches(@"^card0\nrenderD128\nconnected\n1024x600\nInitialized virtio_gpu [0-9.]+ for rulidot-virtio\.0\n$", r.StandardOutput);
         Assert.Equal((1024, 600, 96), m.Gpu!.DisplaySize);
         Assert.Equal(0, m.Gpu.Statistics.Errors);
         Assert.True(m.Gpu.Statistics.Commands >= 2); // the display info and the EDID at least
@@ -183,7 +183,7 @@ public class DeviceTests
         await using var m = BootedMachine.CreateOrSkip(o => o with { FreePageReporting = false });
         await m.StartAsync(Token);
         Assert.Null(m.Gpu);
-        var r = await m.ExecuteAsync("sh", ["-c", "ls /dev/dri /sys/bus/virtio/devices 2>&1; dmesg | grep -c -i -E 'kwvirtio|drm'"], cancellationToken: Token);
+        var r = await m.ExecuteAsync("sh", ["-c", "ls /dev/dri /sys/bus/virtio/devices 2>&1; dmesg | grep -c -i -E 'rulidot-virtio|rulidot_virtio|drm'"], cancellationToken: Token);
         Assert.Equal("ls: /dev/dri: No such file or directory\n/sys/bus/virtio/devices:\n0\n", r.StandardOutput);
     }
     [Fact]

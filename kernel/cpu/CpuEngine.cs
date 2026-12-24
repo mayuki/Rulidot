@@ -294,6 +294,11 @@ public sealed class CpuEngineOptions
     internal int Arm64RegionBytes { get; init; } = int.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_ARM64_REGION_KB"), out int kb) && kb > 0 ? kb << 10 : 1 << 26;
     internal int Arm64Reach { get; init; } = int.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_ARM64_REACH_KB"), out int kb) && kb > 0 ? kb << 10 : (1 << 27) - (1 << 21);
     /// <summary>
+    /// x64: whether blocks use the host's SHA extension where it has one. Without it SHA-1 and SHA-256 are made of
+    /// the host's other instructions, as on a CPU that has none; <c>RULIDOT_CPU_SHA=0</c> is that, to test and to time.
+    /// </summary>
+    internal bool HostSha { get; init; } = Environment.GetEnvironmentVariable("RULIDOT_CPU_SHA") != "0";
+    /// <summary>
     /// Entries of each data TLB, a power of two up to 65536. An entry is found by its page's number alone, so two
     /// pages in use can want the same one: with 16384 entries half of a compiler run's fills were for that.
     /// </summary>
@@ -337,7 +342,8 @@ public sealed class CpuEngineOptions
     /// <summary>
     /// The engine's interpreter: of how many pages of code it keeps the decoded form
     /// (CpuEngine.Interpreter.Decode.cs; <c>RULIDOT_CPU_DECODED_PAGES</c>). A page's is 20 KiB of the host's
-    /// memory from when its code is first interpreted; one page more than this takes the decoded form of a page
+    /// memory from when its code is first interpreted (on Linux 32 KiB of one range in large pages, of which the
+    /// page's ops touch 24); one page more than this takes the decoded form of a page
     /// the interpreter has not started in for longest, which is decoded again when it runs. 0: no decoded form,
     /// every instruction from its word (what the decoded forms must agree with). Less than 0: 2048 for an engine
     /// that makes no blocks, 512 for one whose interpreter stands behind its blocks.
@@ -1089,6 +1095,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
         _writeNext = _writeFirst + WriteChains;
         _writeOn = _writeNext + Opt.TlbEntries;
         _tlbAges = (TlbAge*)(_writeOn + Opt.TlbEntries);
+        StartSecond();
         _side = new CodeSide { SlotsAt = SSlots, JumpsAt = SJc, SlotWas = _history, AgeSlot = (byte*)NativeMemory.AllocZeroed(SlotCount) };
         _sides = [_side];
         _filledSlots = _side.FilledSlots;
@@ -2640,6 +2647,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private bool FillTlb(ulong address, bool write)
     {
         ulong vpage = address >> 12;
+        // (put out of its place by another page, and nothing else since: in again, without a walk)
+        if (s_second != 0 && BackIn(vpage, write)) return true;
         _pages.Accessing = true;
         byte* page = vpage >> 36 == 0 ? _pages.ResolveData(vpage, write) : null;
         _pages.Accessing = false;
@@ -2665,6 +2674,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
         // (an empty entry, listed for the flushes: all ones, or zero anywhere but in the first, where zero is the
         // page at the address 0, filled; EmptyAtZero)
         if (entry[0] == ulong.MaxValue || entry[0] == 0 && i != 0) (write ? _filledWrite : _filledRead).Add(i);
+        else if (s_second != 0 && entry[0] != vpage << 12) PutOut(write, entry, i);
+        if (s_second != 0) DropSecond(write, vpage);
         entry[0] = vpage << 12;
         entry[1] = (ulong)page - (vpage << 12);
         (write ? WriteAges : ReadAges)[i] = new TlbAge { Age = age, Life = life };
@@ -2686,23 +2697,25 @@ public sealed unsafe partial class CpuEngine : IDisposable
     private Span<int> WriteNext => new(_writeNext, Opt.TlbEntries);   // by entry: the one after it on its chain
     private Span<int> WriteOn => new(_writeOn, Opt.TlbEntries);       // by entry: the chain it is on, as the page's bits plus one
 
-    private void Chain(int index, int bit)
+    private void Chain(int index, int bit) => ChainAt(_writeFirst, _writeNext, _writeOn, index, bit);
+
+    // (static, by the tables themselves: the interpreter's forms put an entry back in its place too, LeftMissW)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ChainAt(int* first, int* next, int* onOf, int index, int bit)
     {
-        ref int chain = ref WriteOn[index];
-        int on = chain - 1;
+        int on = onOf[index] - 1;
         if (on == bit) return;
-        Span<int> first = WriteFirst, next = WriteNext;
         if (on >= 0)
         {
             // (off the chain of the page that the place held before: found from the chain's start, which is a few
             // entries at most)
-            ref int link = ref first[on];
-            while (link != index + 1) link = ref next[link - 1];
-            link = next[index];
+            int* link = &first[on];
+            while (*link != index + 1) link = &next[*link - 1];
+            *link = next[index];
         }
         next[index] = first[bit];
         first[bit] = index + 1;
-        chain = bit + 1;
+        onOf[index] = bit + 1;
     }
 
     /// <summary>The write TLB is being emptied (its filled entries are still listed): no entry is on a chain.</summary>
@@ -2752,6 +2765,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             ulong* entry = (ulong*)(_state + STlbW + (long)(at - 1) * 16);
             if (entry[0] != ulong.MaxValue && entry[0] + entry[1] == (ulong)source) entry[0] = ulong.MaxValue;
         }
+        if (s_second != 0) ProtectSecond(source);
     }
 
     private void ClearTlb(bool read = true)
@@ -2759,6 +2773,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
         if (read) Clear(STlbR, _filledRead);
         Unchain();
         Clear(STlbW, _filledWrite);
+        if (s_second != 0)
+        {
+            if (read) ClearSecond(false);
+            ClearSecond(true);
+        }
 
         void Clear(int tlb, List<int> filled)
         {
@@ -2987,8 +3006,11 @@ public sealed unsafe partial class CpuEngine : IDisposable
             space.LeftAt = _flushClock;
             _spaces[_space] = space;
         }
+        // (the pages put out by another come back first, and are put out again by the same)
+        if (s_second != 0) ClearSecond(false, space?.Read);
         Take(STlbR, _filledRead, ReadAges, space?.Read);
         Unchain();
+        if (s_second != 0) ClearSecond(true, space?.Write);
         Take(STlbW, _filledWrite, WriteAges, space?.Write);
         foreach (CodeSide side in _sides)
         {
@@ -3120,6 +3142,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
             // (they stay in the lists of filled entries, where one more index does no harm)
             if (*(ulong*)(_state + STlbR + i * 16) == vpage << 12) *(ulong*)(_state + STlbR + i * 16) = ulong.MaxValue;
             if (*(ulong*)(_state + STlbW + i * 16) == vpage << 12) *(ulong*)(_state + STlbW + i * 16) = ulong.MaxValue;
+            if (s_second != 0) { DropSecond(false, vpage); DropSecond(true, vpage); }
             if (!_vmBehind) _vm?.UnmapGuest(vpage);
             int index = (int)(vpage & (SlotCount - 1));
             foreach (CodeSide side in _sides)
@@ -3189,6 +3212,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
 
     public void Dispose()
     {
+        FreeSecond();
         Opt.Peers?.Remove(this);
         foreach (CodeSide side in _sides) NativeMemory.Free(side.AgeSlot);
         NativeMemory.Free(_flushedAt);

@@ -14,7 +14,7 @@ public enum BlockDeviceFeatures
 }
 
 /// <summary>
-/// A disk attached to the guest as a kwblk device (/dev/wda, /dev/wdb, ... in the order given).
+/// A disk attached to the guest by rulidot-blk (/dev/wda, /dev/wdb, ... in the order given).
 /// Offsets and lengths are in bytes and are multiples of 512 (or of <see cref="BlockSize"/>).
 /// </summary>
 /// <remarks>

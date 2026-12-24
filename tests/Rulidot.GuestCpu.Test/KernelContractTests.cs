@@ -67,7 +67,7 @@ public unsafe class KernelContractTests
             foreach (string option in options) Option(option);
             try
             {
-                ((Action<long, long, int>)_imports[nameof(KernelCpu.Seat.CpuInit)])(Cpu, 4096, KernelCpu.AbiVersion);
+                ((Action<long, long, int, int>)_imports[nameof(KernelCpu.Seat.CpuInit)])(Cpu, 4096, KernelCpu.AbiVersion, KernelCpu.RulidotAbiVersion);
             }
             catch (InvalidOperationException e) when (how != "engine")
             {
@@ -163,7 +163,7 @@ public unsafe class KernelContractTests
         /// <summary>kw_cpu_init again: the CPU as new, in the address space it had (the block is cleared, so its words are written again).</summary>
         public void Init()
         {
-            ((Action<long, long, int>)_imports[nameof(KernelCpu.Seat.CpuInit)])(Cpu, 4096, KernelCpu.AbiVersion);
+            ((Action<long, long, int, int>)_imports[nameof(KernelCpu.Seat.CpuInit)])(Cpu, 4096, KernelCpu.AbiVersion, KernelCpu.RulidotAbiVersion);
             *(ulong*)(_memory + Cpu + 16) = Irq;
             SetSpace(Root);
         }
@@ -213,7 +213,7 @@ public unsafe class KernelContractTests
 
     /// <summary>
     /// Whether the CPU marks an entry as accessed or written itself, as the engine does, where the virtual machine has
-    /// the kernel do it at a fault (the contract's version 5 allows both). In the efficiency mode with stretches
+    /// the kernel do it at a fault (version 1 of what Rulidot's CPU adds to the contract allows both). In the efficiency mode with stretches
     /// (RULIDOT_CPU_WHP_STRETCH, not 0), what follows a fault or a system call runs on the engine's code: every run of
     /// these tests but the first.
     /// </summary>
@@ -282,7 +282,7 @@ public unsafe class KernelContractTests
         *m.Entry(DataAt) = page >> 12 << 10 | V | R | U;
         // An entry that allows the access and is not marked as accessed, or for a store as written: a CPU may mark
         // it itself, as the engine does, or have the kernel do it at a fault, as the virtual machine does
-        // (the contract's version 5)
+        // (version 1 of what Rulidot's CPU adds to the contract)
         bool marks = Marks(how);
         if (!marks)
         {

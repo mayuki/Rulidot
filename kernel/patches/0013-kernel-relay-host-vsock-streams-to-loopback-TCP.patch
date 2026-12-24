@@ -69,7 +69,7 @@ index 0000000..cc34b85
 +diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
 +--- a/arch/wasm/configs/kw_defconfig
 ++++ b/arch/wasm/configs/kw_defconfig
-+@@ -87,6 +87,7 @@ CONFIG_VSOCKETS=y
++@@ -100,6 +100,7 @@ CONFIG_VSOCKETS=y
 + CONFIG_VSOCKETS_DIAG=y
 + # CONFIG_VSOCKETS_LOOPBACK is not set
 + CONFIG_RULIDOT_VSOCK=y

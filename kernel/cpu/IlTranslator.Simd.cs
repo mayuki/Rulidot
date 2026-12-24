@@ -275,13 +275,13 @@ internal sealed unsafe partial class IlTranslator
     private static readonly MethodInfo s_saturating = typeof(IlTranslator).GetMethod(nameof(Saturating), BindingFlags.NonPublic | BindingFlags.Static)!;
 
     /// <summary>The bits of a's and b's sum's rounding error (TwoSum, exact where nothing overflows), as zero or not.</summary>
-    private static bool Rounded(double a, double b, double s)
+    internal static bool Rounded(double a, double b, double s)
     {
         double bb = s - a;
         return (a - (s - bb)) + (b - bb) != 0;
     }
 
-    private static bool Rounded(float a, float b, float s)
+    internal static bool Rounded(float a, float b, float s)
     {
         float bb = s - a;
         return (a - (s - bb)) + (b - bb) != 0;

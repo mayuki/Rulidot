@@ -48,6 +48,17 @@ def input_labels(config):
     return config
 
 
+def camera_labels(rc):
+    """The rc script's udev entry for the camera, by the names of the rulidot-cam device."""
+    for old, new, count in ((b'[ "$n" = kwcam ]', b'[ "$n" = rulidot-cam ]', 1),
+                            (b"platform-kwcam", b"platform-rulidot-cam", 3),
+                            (b"ID_V4L_PRODUCT=unkernel host camera", b"ID_V4L_PRODUCT=Rulidot host camera", 1)):
+        if rc.count(old) != count:
+            raise ValueError(f"unexpected camera entry in the rc script for {old!r}")
+        rc = rc.replace(old, new)
+    return rc
+
+
 def entries(archive):
     pos = 0
     while archive[pos:pos+6] == b"070701":
@@ -133,6 +144,7 @@ def main():
         changes = {BOX: args.baseline.read_bytes() if name == "base" else box,
                    XORG: input_labels(files[XORG])}
         changes.update(patch_scripts(files, patches))
+        changes[RC] = camera_labels(changes.get(RC, files[RC]))
         archive = replace(original, changes)
         if {key: archive[start:end] for key, _, start, end in entries(archive)} != {**files, **changes}:
             raise ValueError("unexpected change in initramfs")

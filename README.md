@@ -16,23 +16,23 @@ Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/p
 
 ```text
 $ rulidot
-[    0.000000] Linux version 7.3.8-rulidot-gf23d7e64f8d0 ...
-[    0.377477] kwblk: wda: 3 MiB, ro
+[    0.000000] Linux version 7.4.0-rulidot-g77ef52ec7656 ...
+[    0.377477] rulidot-blk: wda: 3 MiB, ro
 [    0.752467] erofs (device wda): mounted with root inode @ nid 128.
 Welcome to Alpine Linux v3.24 on unkernel (aarch64)
 ~ ⇒ uname -a
-Linux unkernel 7.3.8-rulidot-gf23d7e64f8d0 #f4f23b1ef649 Thu Dec 10 17:13:54 UTC 2026 aarch64 Linux
+Linux unkernel 7.4.0-rulidot-g77ef52ec7656 #2d938f8e58bf Thu Dec 24 12:00:00 UTC 2026 aarch64 Linux
 ```
 ```text
 C:\>dnx rulic run -it --rm busybox uname -a
-Linux fb9a1de38536 7.3.8-rulidot-0.1.0-ga3e7a9dc4e16 #7ed72b0b7aa0 Mon Dec 14 05:51:58 UTC 2026 aarch64 GNU/Linux
+Linux bc32f6cb81e1 7.4.0-rulidot-g77ef52ec7656 #2d938f8e58bf Thu Dec 24 12:00:00 UTC 2026 aarch64 GNU/Linux
 ```
 
 ![Chromium (Debian arm64) and foot running as native windows via Rulidot Desktop on Windows](docs/images/desktop-chromium.png)
 
 ## Highlights
 
-- **Pure managed .NET** — Boots Linux 7.3 with no Node.js, Wasmtime, Docker daemon, or hypervisor required (optional host hypervisor supported via `--hypervisor`).
+- **Pure managed .NET** — Boots Linux 7.4 with no Node.js, Wasmtime, Docker daemon, or hypervisor required (optional host hypervisor supported via `--hypervisor`).
 - **Fast execution & instant boot** — Custom AArch64-to-x64/ARM64 JIT runs **3–4× faster** than upstream `kwemu` (**~3×** QEMU user-mode on .NET SDK, **5.7×** on Speedometer); in-process VMs boot in **~105–136 ms** and restore from snapshot in **~25–34 ms**.
 - **Dockerless Aspire & Testcontainers** — Runs `linux/arm64` OCI containers in template-restored micro-VMs with shared `erofs` layers and a built-in Docker Engine API 1.48 server.
 - **Programmable Linux from C#** — Mount Plan 9-style C# file systems, expose C# methods as guest executables, serve custom `/dev/*` devices, forward ports, and snapshot/restore live VMs.
@@ -185,7 +185,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 
 | Category | Feature | Status | Details |
 |---|---|---|---|
-| **Kernel & CPU** | Linux 7.3 Wasm kernel (`memory64`) | ✅ Supported | Bundled `unkernel.wasm` (wasm64: 64-bit linear memory and table), saved CIL assemblies (`unkernel.cil.dll`), and ReadyToRun precompilation (`--precompile`); kernels lowered to a 32-bit memory (`vmlinux32.wasm`) still run, up to 4 GiB |
+| **Kernel & CPU** | Linux 7.4 Wasm kernel (`memory64`) | ✅ Supported | Bundled `unkernel.wasm` (wasm64: 64-bit linear memory and table), saved CIL assemblies (`unkernel.cil.dll`), and ReadyToRun precompilation (`--precompile`); kernels lowered to a 32-bit memory (`vmlinux32.wasm`) still run, up to 4 GiB |
 | | More than 4 GiB of guest memory | ✅ Supported | `--mem` / `MemoryMiB` up to 1 TiB; the host hypervisor modes are limited by the host's physical address width |
 | | Guest AArch64 CPU engine | ✅ Supported | Direct AArch64→x64 (Linux, Windows) and AArch64→ARM64 (Linux, Windows, macOS) JIT, CIL backend, and interpreter |
 | | Optional host hypervisor (`--hypervisor`) | ✅ Supported | Off by default; opt-in Windows x64 WHP, Linux x64 KVM, and, with unchanged AArch64 guest code, Windows Arm64 WHP and macOS Apple silicon Hypervisor.framework, with `latency` / `efficiency` modes |
@@ -197,11 +197,16 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | | Managed file systems (C# / Plan 9) | ✅ Supported | Virtual `ManagedFileSystem`, `ManagedFileTree`, `ManagedFile.FromPipe`, concurrent 9P requests, snapshot-aware ([guide](docs/library.md#host-directories--managed-file-systems-plan-9-style), [design](docs/managed-file-systems.md)) |
 | | Host commands (`kwcmd`) | ⚠️ Partial | Expose C# methods or host binaries by name (`/run/kw/bin`) or path, dynamic add/remove, snapshot-aware; signals other than exit and raw terminal/resize are not supported yet ([design](docs/host-commands.md)) |
 | | Managed character devices (`/dev/*`) | ⚠️ Partial | `open`, `read`, `write`, `ioctl`, `poll`/`select`/`epoll`, `O_NONBLOCK`, `SIGIO`, hot-add/remove via `rlcdev`; `mmap` and snapshots are not supported yet ([design](docs/managed-devices.md)) |
-| | Block devices (`kwblk`) | ✅ Supported | File-backed, in-memory, copy-on-write overlays, distro images (Alpine, Debian), persistent `/data` disk |
+| | Block devices (`rulidot-blk`) | ✅ Supported | File-backed, in-memory, copy-on-write overlays, distro images (Alpine, Debian), persistent `/data` disk |
 | | Networking (`rulidot-net`) & port forwarding | ⚠️ Partial | User-mode TCP/UDP NAT (DHCP, DNS, `host.docker.internal`), TCP & UDP port forwarding; IPv6 is not supported |
 | | Graphics (`virtio-gpu`) & Wayland GUI | ⚠️ Partial | Software 2D KMS + C# Wayland compositor with Avalonia (Windows, Linux, macOS) and WPF (Windows) desktop apps; 3D OpenGL via `virglrenderer` on Windows (verified on x64, built for arm64); clipboard and IME are not supported yet |
-| | Sound (`kwsnd`) | ⚠️ Partial | ALSA `hw:0,0` and OSS `/dev/dsp` (8/16-bit, 1–2 channels, 8–48 kHz, one stream at a time) on the host's speakers and microphone via `Rulidot.Audio` (played on Windows with WASAPI, macOS with AudioQueue, and Linux with PulseAudio and ALSA), WAV files or C# sinks and sources; snapshots keep the streams ([design](docs/sound.md)) |
-| | Other devices | ❌ Not supported | Input, camera, serial, USB, Bluetooth |
+| | Sound (`rulidot-snd`) | ⚠️ Partial | ALSA `hw:0,0` and OSS `/dev/dsp` (8/16-bit, 1–2 channels, 8–48 kHz, one stream at a time) on the host's speakers and microphone via `Rulidot.Audio` (played on Windows with WASAPI, macOS with AudioQueue, and Linux with PulseAudio and ALSA), WAV files or C# sinks and sources; snapshots keep the streams ([design](docs/sound.md)) |
+| | Framebuffer (`rulidot-fb`) | ⚠️ Partial | fbdev `/dev/fb0` (32-bit XRGB8888) that the host application reads in place through `LinuxMachine.Framebuffer`, kept across snapshots; library API only, no CLI option or desktop viewer yet ([guide](docs/kernel-modules.md#use-the-framebuffer)) |
+| | USB (`rulidot-usb`) | ⚠️ Partial | A host controller with up to 8 ports for devices written in C# (`UsbDevice`, `StandardUsbDevice`): low to SuperSpeed, hot plug, the guest's own drivers and usbfs; the host's own USB devices are not passed through yet ([guide](docs/kernel-modules.md#use-usb)) |
+| | Bluetooth (`rulidot-bt`) | ⚠️ Partial | An HCI transport: the guest has `hci0` on a controller that the application supplies (`IBluetoothController`), attached and detached while the machine runs; library API only, no controller ships and the host's own adapter is not passed through yet ([guide](docs/bluetooth.md)) |
+| | Camera (`rulidot-cam`) | ⚠️ Partial | V4L2 capture on `/dev/video0` (YUV420, NV12, YUYV, and H.264 from an encoding source; 320x240 to 1280x720, up to 30 fps) fed by an application's `ICameraSource` or a test pattern (`--camera`); the host's cameras are not captured yet ([guide](docs/kernel-modules.md#use-the-camera)) |
+| | Serial ports (`rulidot-serial`) | ⚠️ Partial | `/dev/ttyACM0`–`3` with termios settings, modem signals, breaks and receive errors, whose host's ends the application reads and writes through `LinuxMachine.SerialPorts`; library API only, no CLI option or bridge to the host's serial devices yet ([guide](docs/kernel-modules.md#use-serial-ports)) |
+| | Other devices | ❌ Not supported | Input |
 | **Containers** | OCI container runtime (`rulic`) | ⚠️ Partial | `linux/arm64` images only, `rulic load` of `docker save` and OCI archives, shared `erofs` layers, volumes, bind mounts, tmpfs, `cp`, DNS networks, TTY (`-it`), health checks, restart policies; `docker build` and `rulic top` are not supported yet |
 | | Bundles (`rulic bundle`) | ⚠️ Partial | An image and Rulidot as one executable: container arguments, `--rulidot` options, ports, volumes, consent for host access; tested on Linux, not yet for macOS ([guide](docs/containers-guide.md#bundles-an-image-as-one-executable-rulic-bundle)) |
 | | Docker Engine API daemon | ✅ Supported | Docker Engine API 1.48 over Unix socket, Windows named pipe, or TCP, with built-in Testcontainers Ryuk emulation |
@@ -248,7 +253,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | [Host Commands](docs/host-commands.md) | Exposing C# methods as guest programs (`kwcmd` over vsock) |
 | [Managed File Systems](docs/managed-file-systems.md) | Serving Plan 9-style C# file trees over 9P2000.L |
 | [Managed Devices](docs/managed-devices.md) | Serving guest `/dev/*` character devices from C# (`rlcdev`) |
-| [Sound](docs/sound.md) | Playing and recording through the guest's sound card (kwsnd) on the host's audio devices |
+| [Sound](docs/sound.md) | Playing and recording through the guest's sound card (rulidot-snd) on the host's audio devices |
 | [.NET Guest Performance Study](docs/dotnet-guest-performance.md) | Profiling and performance investigation of .NET workloads in the guest |
 | [Process Starts & System Calls](docs/process-start-performance.md) | Profiling and optimizing process creation, syscalls, and task hand-overs on the CPU engine |
 | [Exits of the Hypervisor Modes](docs/hypervisor-exits.md) | What a hypervisor exit costs on each host, ways to make the efficiency mode's exits cheaper or fewer, and lanes on macOS |

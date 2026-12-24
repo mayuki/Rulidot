@@ -85,6 +85,30 @@ public sealed record LinuxMachineOptions
     /// </summary>
     public bool EnableInput { get; init; }
     /// <summary>
+    /// Offer a USB host controller with this many ports, at most 8 (<see cref="LinuxMachine.Usb"/>): the root hub
+    /// of the guest's <c>usb1</c> and, for SuperSpeed devices, <c>usb2</c>. <see cref="UsbDevice"/>s that the
+    /// application attaches appear to the guest's drivers and usbfs programs as devices on a cable. Zero, the
+    /// default, for none.
+    /// </summary>
+    public int UsbPorts { get; init; }
+    /// <summary>
+    /// Offer a display as the guest's <c>/dev/fb0</c> (<see cref="LinuxMachine.Framebuffer"/> on the host): 32-bit
+    /// XRGB8888 pixels that the host reads in place while a guest program has the device open. Null, the default,
+    /// for none.
+    /// </summary>
+    public FramebufferOptions? Framebuffer { get; init; }
+    /// <summary>
+    /// The serial ports to offer, 0 to 4: <c>/dev/ttyACM0</c> and up in the guest. A guest program's bytes and modem
+    /// signals reach the host's code through <see cref="LinuxMachine.SerialPorts"/>. None by default.
+    /// </summary>
+    public int SerialPorts { get; init; }
+
+    /// <summary>
+    /// Offer the Bluetooth transport: the guest has <c>hci0</c> while a controller is attached with
+    /// <see cref="LinuxMachine.Bluetooth"/> (docs/bluetooth.md). Off by default.
+    /// </summary>
+    public bool EnableBluetooth { get; init; }
+    /// <summary>
     /// Offer a virtio-gpu device with this display (/dev/dri/card0 and renderD128 in the guest,
     /// <see cref="LinuxMachine.Gpu"/> on the host): KMS for the guest's programs on one scanout. The guest renders in
     /// software, or with <see cref="VirtioGpuOptions.Virgl"/>, where the host can, on the host's OpenGL. Null, the
@@ -119,6 +143,13 @@ public sealed record LinuxMachineOptions
     /// of the sink and source and disposes them.
     /// </summary>
     public SoundOptions? Sound { get; init; }
+    /// <summary>
+    /// Offer a camera (<see cref="LinuxMachine.Camera"/>): the V4L2 capture device <c>/dev/video0</c> in the guest,
+    /// whose frames come from this source, e.g. <see cref="CameraSources.TestPattern"/> or code of the
+    /// application's. An <see cref="ICameraEncoder"/> also offers its H.264 stream. Null, the default, for none.
+    /// The caller keeps ownership of the source.
+    /// </summary>
+    public ICameraSource? Camera { get; init; }
     /// <summary>
     /// How the kernel's CPU engine (kernel/cpu, docs/guest-cpu-engine.md) runs the guest's code: by its interpreter
     /// alone, with blocks of hot code as CIL, or with blocks as machine code of its own. Default: the best this
@@ -192,7 +223,7 @@ public sealed record LinuxMachineOptions
     /// Resume this snapshot (<see cref="LinuxMachine.SnapshotAsync"/>) instead of booting. It needs the same kernel, the
     /// same disks unchanged (<see cref="DistroImage"/>, <see cref="Disks"/> and <see cref="DataDiskPath"/> as they were;
     /// <see cref="KernelSnapshot.DistroDisk"/> names the distro image) and the same devices (<see cref="EnableVsock"/>,
-    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="EnableInput"/>, <see cref="FreePageReporting"/>, <see cref="Sound"/> with or
+    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="EnableInput"/>, <see cref="Framebuffer"/>, <see cref="UsbPorts"/>, <see cref="EnableBluetooth"/>, <see cref="Camera"/>, <see cref="FreePageReporting"/>, <see cref="Sound"/> with or
     /// without its <see cref="SoundOptions.Input"/>; no <see cref="Gpu"/>), and runs on the
     /// snapshot's CPUs: <see cref="Cpus"/>, <see cref="MemoryMiB"/>, <see cref="CommandLine"/>,
     /// <see cref="ExtraCommandLine"/> and <see cref="Initrd"/> do not apply. <see cref="LinuxMachine.StartAsync"/> fails
@@ -323,11 +354,16 @@ public sealed class LinuxMachine : IAsyncDisposable
             EnableVsock = options.EnableVsock,
             EnableShm = options.EnableShm,
             EnableInput = options.EnableInput,
+            Framebuffer = options.Framebuffer,
+            UsbPorts = options.UsbPorts,
+            EnableBluetooth = options.EnableBluetooth,
+            SerialPorts = options.SerialPorts,
             FreePageReporting = options.FreePageReporting,
             Gpu = options.Gpu,
             ManagedDevices = options.ManagedDevices,
             Network = options.Network,
             Sound = options.Sound,
+            Camera = options.Camera,
             CpuEngine = options.CpuEngine,
             Hypervisor = options.Hypervisor,
             HypervisorMode = options.HypervisorMode,
@@ -873,6 +909,27 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// <summary>Virtual evdev devices, or null unless <see cref="LinuxMachineOptions.EnableInput"/> was set.</summary>
     public VirtualInput? Input => _host.Input;
 
+    /// <summary>The host's end of <c>/dev/fb0</c>, or null unless <see cref="LinuxMachineOptions.Framebuffer"/> was set.</summary>
+    public VirtualFramebuffer? Framebuffer => _host.Framebuffer;
+
+    /// <summary>
+    /// The host's ends of the guest's serial ports (<see cref="LinuxMachineOptions.SerialPorts"/>): the port of
+    /// index 0 is the guest's <c>/dev/ttyACM0</c>. Empty when the guest is offered none.
+    /// </summary>
+    public IReadOnlyList<VirtualSerialPort> SerialPorts => _host.SerialPorts;
+
+    /// <summary>
+    /// The ports of the USB host controller, to attach and detach devices while the machine runs, or null
+    /// without <see cref="LinuxMachineOptions.UsbPorts"/>.
+    /// </summary>
+    public UsbController? Usb => _host.Usb;
+
+    /// <summary>
+    /// The host's end of the guest's Bluetooth adapter, where a controller is attached, or null unless
+    /// <see cref="LinuxMachineOptions.EnableBluetooth"/> was set.
+    /// </summary>
+    public BluetoothHost? Bluetooth => _host.Bluetooth;
+
     /// <summary>
     /// What free page reporting gave back to the operating system so far, or null without it
     /// (<see cref="LinuxMachineOptions.FreePageReporting"/>).
@@ -887,6 +944,12 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// (<see cref="LinuxMachineOptions.Sound"/>).
     /// </summary>
     public SoundDevice? Sound => _host.Sound;
+
+    /// <summary>
+    /// The host's end of the guest's camera (its running stream and counters), or null when the machine has none
+    /// (<see cref="LinuxMachineOptions.Camera"/>).
+    /// </summary>
+    public CameraDevice? Camera => _host.Camera;
 
     /// <summary>
     /// The guest's nodes served by this machine (<see cref="ManagedDeviceCollection.AddAsync(ManagedDeviceDefinition, CancellationToken)"/>

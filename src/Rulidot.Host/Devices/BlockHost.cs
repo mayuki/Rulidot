@@ -1,15 +1,16 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using Rulidot.Host;
 using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Devices;
 
 /// <summary>
-/// The host side of kwblk (drivers/block/kwblk.c; upstream js/core/block.ts). The kernel describes a request in guest
-/// memory and calls <c>wasm_driver_block_submit</c>, which must not block. A request that completes synchronously
-/// returns its status (0 or -errno); otherwise submit returns 1, and once the device finishes, the status is written
-/// into the request, the request is queued for <c>wasm_driver_block_reap</c> and the block IRQ is raised.
-/// The request's pages stay pinned until the kernel reaps it.
+/// Host services for the rulidot-blk driver. The driver passes the address of a request that Linux described in
+/// guest memory to <see cref="Submit"/>, which must not block. A request that completes synchronously returns its
+/// status (0 or -errno). Otherwise Submit returns 1, and once the device finishes, the request is queued with its
+/// status for <see cref="Reap"/> and the block IRQ is raised. The request's pages stay pinned until the driver
+/// reaps it.
 /// </summary>
 internal sealed class BlockHost
 {
@@ -18,16 +19,17 @@ internal sealed class BlockHost
     private const int OpRead = 0, OpWrite = 1, OpFlush = 2, OpDiscard = 3, OpWriteZeroes = 4;
     private const int FlagReadOnly = 1;
     private const int EIO = 5, ENODEV = 19, EROFS = 30, EOPNOTSUPP = 95;
-    // struct kwblk_req (packed): dev u32 @0, op u32 @4, sector u64 @8, bytes u64 @16, nr_segs u32 @24,
-    // status s32 @28, segs[] { addr u64, len u64 } @32
-    private const int ReqStatus = 28, ReqSegs = 32;
+    // struct rblk_req (drivers/block/rulidot_blk.c): disk u32 @0, op u32 @4, sector u64 @8, bytes u64 @16,
+    // count u32 @24, parts[] { address u64, length u64 } @32
+    private const int ReqParts = 32;
+    private const string Module = "rulidot_blk";
 
     private readonly IBlockDevice[] _disks;
     private readonly Func<LinearMemory> _memory;
     private readonly Action<int> _raiseIrq;
     private readonly Action<string> _log;
     private readonly Lock _lock = new();
-    private readonly Queue<long> _done = new();
+    private readonly Queue<(long Request, int Status)> _done = new();
     private int _inflight;
 
     public BlockHost(IReadOnlyList<IBlockDevice> disks, Func<LinearMemory> memory, Action<int> raiseIrq, Action<string> log)
@@ -38,6 +40,16 @@ internal sealed class BlockHost
         _raiseIrq = raiseIrq;
         _log = log;
     }
+
+    internal void RegisterServices(KernelHostServices services) => services.Register(Module, cpu: 0, Resolve);
+
+    private Delegate Resolve(string name) => name switch
+    {
+        nameof(Info) => new Func<int, Span<byte>, int>(Info),
+        nameof(Submit) => new Func<long, int>(Submit),
+        nameof(Reap) => new Func<(long, int)>(Reap),
+        _ => throw new MissingMethodException($"Unknown {Module} host service: {name}"),
+    };
 
     public long Reads, Writes, Flushes, Discards, AsyncRequests, BytesRead, BytesWritten;
 
@@ -52,27 +64,26 @@ internal sealed class BlockHost
         }
     }
 
-    /// <summary>wasm_driver_block_info(dev, info): size u64 @0, flags u32 @8, block size u32 @12.</summary>
-    public int Info(int dev, long info)
+    /// <summary>A disk for the driver's 16 bytes: size u64 @0, flags u32 @8, block size u32 @12. -ENODEV past the last disk.</summary>
+    public int Info(int dev, Span<byte> info)
     {
         if ((uint)dev >= (uint)_disks.Length) return -ENODEV;
         var d = _disks[dev];
-        var mem = _memory();
         int flags = (int)d.Features & ~FlagReadOnly;
         if (d.IsReadOnly) flags |= FlagReadOnly;
-        mem.WriteU64((ulong)info, (ulong)d.Capacity);
-        mem.WriteU32((ulong)info + 8, (uint)flags);
-        mem.WriteU32((ulong)info + 12, (uint)d.BlockSize);
+        BinaryPrimitives.WriteInt64LittleEndian(info, d.Capacity);
+        BinaryPrimitives.WriteInt32LittleEndian(info[8..], flags);
+        BinaryPrimitives.WriteInt32LittleEndian(info[12..], d.BlockSize);
         return 0;
     }
 
-    /// <summary>wasm_driver_block_reap(): the next completed asynchronous request, or 0.</summary>
-    public long Reap()
+    /// <summary>The next completed asynchronous request and its status (0 or -errno), or a zero address.</summary>
+    public (long Request, int Status) Reap()
     {
-        lock (_lock) return _done.TryDequeue(out long req) ? req : 0;
+        lock (_lock) return _done.TryDequeue(out var done) ? done : default;
     }
 
-    /// <summary>wasm_driver_block_submit(req).</summary>
+    /// <summary>Starts the request at this address in guest memory.</summary>
     public unsafe int Submit(long req)
     {
         var mem = _memory();
@@ -93,8 +104,8 @@ internal sealed class BlockHost
             buffers = new Memory<byte>[segments];
             for (int i = 0; i < segments; i++)
             {
-                ulong addr = mem.ReadU64(p + ReqSegs + 16 * (ulong)i);
-                int len = (int)mem.ReadU64(p + ReqSegs + 16 * (ulong)i + 8);
+                ulong addr = mem.ReadU64(p + ReqParts + 16 * (ulong)i);
+                int len = (int)mem.ReadU64(p + ReqParts + 16 * (ulong)i + 8);
                 mem.GetSpan(addr, len); // bounds check
                 buffers[i] = new GuestMemory(mem.Pointer + addr, len).Memory;
             }
@@ -114,11 +125,10 @@ internal sealed class BlockHost
     private async Task CompleteLater(ValueTask<int> pending, long req)
     {
         int status = await pending.ConfigureAwait(false);
-        _memory().WriteU32((ulong)req + ReqStatus, (uint)status);
         // Queued and no longer in flight at once, as Busy sees it
         lock (_lock)
         {
-            _done.Enqueue(req);
+            _done.Enqueue((req, status));
             Interlocked.Decrement(ref _inflight);
         }
         _raiseIrq(Irq);

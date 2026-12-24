@@ -12,7 +12,7 @@
 #   eng/build-kernel.sh [WORK]    WORK: where upstream is cloned and built (default: artifacts/kernel-build)
 #
 # The .NET 10 module linker generates the Linux ABI from the patched include/kw_emu.h, then adds
-# the CPU, input, Ethernet and vsock control exports to each kernel. Upstream's KWEMU and KWEMU_SMP select
+# the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial control exports to each kernel. Upstream's KWEMU and KWEMU_SMP select
 # those generated archives. Zig 0.16 is used only as the C cross-compiler for the guest's kwbox.
 #
 # Linux only. It needs Zig 0.16 (zig on PATH or ZIG), tar, clang >= 21 with clang++,
@@ -24,7 +24,7 @@
 # link to another upstream checkout's, to share its toolchain). The same sources with the same toolchain give the
 # same kernel (upstream's kernel/build.sh, "Kernels are reproducible").
 #
-# The kernel's release (uname -r) carries the commit it was built from, e.g. 7.3.8-rulidot-g0904ee5f1a2b
+# The kernel's release (uname -r) carries the commit it was built from, e.g. 7.4.0-rulidot-g0904ee5f1a2b
 # (see LOCALVERSION below).
 #
 # Environment: UNKERNEL_REPO, where upstream is fetched from (default: the manifest's "upstream"; a local clone
@@ -111,14 +111,14 @@ export KBUILD_BUILD_VERSION="${KBUILD_BUILD_VERSION:-$({
   clang --version | head -1
   sha256sum < "$abi/imports.c"
   cat "$root"/eng/kernel-modules/*.cs | sha256sum
-  cat "$root"/kernel/modules/{*.cs,Input/*.cs,Net/*.cs,Vsock/*.cs,*.csproj} | sha256sum
+  cat "$root"/kernel/modules/{*.cs,Input/*.cs,Net/*.cs,Vsock/*.cs,Virtio/*.cs,Sound/*.cs,Shm/*.cs,Fb/*.cs,Usb/*.cs,Bt/*.cs,Cam/*.cs,Blk/*.cs,Serial/*.cs,*.csproj} | sha256sum
 } | sha256sum | cut -c1-12)}"
 # The kernel's release (uname -r, and the banner's "Linux version ...") names the commit of this repository it was
-# built from: 7.3.8-rulidot-g<12 hex digits of HEAD>, with -dirty when the kernel's sources here (kernel/patches,
+# built from: 7.4.0-rulidot-g<12 hex digits of HEAD>, with -dirty when the kernel's sources here (kernel/patches,
 # kernel/modules, eng/kernel-modules, this script) differ from HEAD. Not Rulidot's version: that is decided when a release is
 # made, after the kernel was built and committed, and a kernel goes into several releases unchanged. Linux appends
 # it to its version in place of the "+" it appends without one (CONFIG_LOCALVERSION_AUTO is off). LOCALVERSION in
-# the environment takes precedence, even empty (for 7.3.8 alone).
+# the environment takes precedence, even empty (for 7.4.0 alone).
 if [[ -z "${LOCALVERSION+set}" ]]; then
   LOCALVERSION="-rulidot-g$(git -C "$root" rev-parse --short=12 HEAD)"
   git -C "$root" diff --quiet HEAD -- kernel/patches kernel/modules eng/kernel-modules eng/build-kernel.sh || LOCALVERSION+="-dirty"

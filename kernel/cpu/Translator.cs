@@ -70,7 +70,7 @@ internal unsafe sealed partial class Translator : ITranslator
         _bmi2 = everything || (System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported && Environment.GetEnvironmentVariable("RULIDOT_CPU_BMI2") != "0");
         _aes = everything || System.Runtime.Intrinsics.X86.Aes.IsSupported;
         _clmul = everything || System.Runtime.Intrinsics.X86.Pclmulqdq.IsSupported;
-        _sha = everything || (System.Runtime.Intrinsics.X86.X86Base.IsSupported && (System.Runtime.Intrinsics.X86.X86Base.CpuId(7, 0).Ebx & 1 << 29) != 0);
+        _sha = everything || (_opt.HostSha && System.Runtime.Intrinsics.X86.X86Base.IsSupported && (System.Runtime.Intrinsics.X86.X86Base.CpuId(7, 0).Ebx & 1 << 29) != 0);
     }
 
     /// <summary>An instruction of the block's page; elsewhere 0, which no reader takes for more than "unknown".</summary>
@@ -650,7 +650,10 @@ internal unsafe sealed partial class Translator : ITranslator
                 }
             case 10 or 11: Branch(w, pc); return 1;
             case 4 or 6 or 12 or 14: LoadStore(w, pc); return 1;
-            case 7 or 15: Vector(w, pc, i, emit: true); return 1;
+            case 7 or 15:
+                if (Sha256Together(i)) return 2;
+                Vector(w, pc, i, emit: true);
+                return 1;
             default:
                 if (((w >> 28) & 1) == 0)
                 {

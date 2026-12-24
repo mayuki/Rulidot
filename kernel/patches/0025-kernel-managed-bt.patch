@@ -1,0 +1,338 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 05:00:00 +0000
+Subject: [PATCH] kernel: link the Rulidot C# Bluetooth transport
+
+---
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -63,2 +63,2 @@
+-wasm-kwbt-a-Bluetooth-HCI-transport-to-the-JavaScrip.patch
++wasm-managed-bt.patch
+ wasm-managed-usb.patch
+diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+--- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
++++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+@@ -148,6 +148,6 @@ new file mode 100644
+ +CONFIG_RULIDOT_VSOCK=y
+-+# Bluetooth: hci0 while the host has a controller attached (kwbt); the
+++# Bluetooth: hci0 while the host has a controller attached (rulidot-bt); the
+ +# core with LE and BR/EDR, no RFCOMM, BNEP, HIDP or vendor drivers
+ +CONFIG_BT=y
+-+CONFIG_BT_KWBT=y
+++CONFIG_BT_RULIDOT=y
+ +# CONFIG_IPV6 is not set
+diff --git a/kernel/patches/linux/wasm-managed-bt.patch b/kernel/patches/linux/wasm-managed-bt.patch
+new file mode 100644
+--- /dev/null
++++ b/kernel/patches/linux/wasm-managed-bt.patch
+@@ -0,0 +1,300 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Thu, 24 Dec 2026 05:00:00 +0000
++Subject: [PATCH] wasm: bind the Bluetooth core to the Rulidot HCI transport
++
++---
++diff --git a/drivers/bluetooth/Kconfig b/drivers/bluetooth/Kconfig
++--- a/drivers/bluetooth/Kconfig
+++++ b/drivers/bluetooth/Kconfig
++@@ -487,3 +487,13 @@ config BT_INTEL_PCIE
++ 	  Say Y here to compiler support for Intel Bluetooth PCIe device into
++ 	  the kernel or say M to compile it as module (btintel_pcie)
+++
+++config BT_RULIDOT
+++	bool "Rulidot host Bluetooth controller"
+++	depends on WASM
+++	depends on BT=y
+++	help
+++	  Provide the Linux HCI bindings for the linked Rulidot Bluetooth
+++	  transport driver. The host's controller becomes hci0 while one is
+++	  attached. Without the host device nothing is registered.
+++
++ endmenu
++diff --git a/drivers/bluetooth/Makefile b/drivers/bluetooth/Makefile
++--- a/drivers/bluetooth/Makefile
+++++ b/drivers/bluetooth/Makefile
++@@ -27,4 +27,5 @@ obj-$(CONFIG_BT_QCA)		+= btqca.o
++ obj-$(CONFIG_BT_MTK)		+= btmtk.o
++ 
+++obj-$(CONFIG_BT_RULIDOT)	+= rulidot_bt.o
++ obj-$(CONFIG_BT_VIRTIO)		+= virtio_bt.o
++ obj-$(CONFIG_BT_NXPUART)	+= btnxpuart.o
++diff --git a/drivers/bluetooth/rulidot_bt.c b/drivers/bluetooth/rulidot_bt.c
++new file mode 100644
++--- /dev/null
+++++ b/drivers/bluetooth/rulidot_bt.c
++@@ -0,0 +1,263 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * Linux bindings for the Rulidot C# Bluetooth HCI transport. Based on unkernel
+++ * drivers/bluetooth/kwbt.c, Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>.
+++ * Linux owns the hci_dev, the queued skbs, the work items and the driver's
+++ * state across restores. The driver takes the lock itself.
+++ */
+++#include <linux/init.h>
+++#include <linux/interrupt.h>
+++#include <linux/kw_park.h>
+++#include <linux/notifier.h>
+++#include <linux/platform_device.h>
+++#include <linux/skbuff.h>
+++#include <linux/spinlock.h>
+++#include <linux/workqueue.h>
+++#include <net/bluetooth/bluetooth.h>
+++#include <net/bluetooth/hci_core.h>
+++#include <asm/irq.h>
+++#include <asm/wasm.h>
+++
+++#define WORK_CPU (IS_ENABLED(CONFIG_SMP) ? 0 : WORK_CPU_UNBOUND)
+++
+++#define DRIVER(name) __attribute__((import_module("rulidot_bt"), import_name(#name)))
+++#define API(ret, name, ...) \
+++	ret rbt_##name(__VA_ARGS__) __attribute__((export_name("rulidot_bt_" #name), used)); \
+++	ret rbt_##name(__VA_ARGS__)
+++
+++/* The driver's state, under state_lock. The driver reads and writes it in place. */
+++struct link {
+++	struct hci_dev *registered;	/* what is registered: the attach work's alone */
+++	struct hci_dev *hdev;		/* registered and current, or NULL */
+++	u32 id;				/* the controller it is for (0: none or stale) */
+++	u32 host_id;			/* what the host has attached, as last read */
+++	u32 tx_full;			/* the host refused a packet: wait for room */
+++};
+++
+++int rbt_driver_init(void) DRIVER(Init);
+++void rbt_driver_service(struct link *, int) DRIVER(Service);
+++void rbt_driver_follow(struct link *) DRIVER(Follow);
+++int rbt_driver_up(u32) DRIVER(Up);
+++void rbt_driver_down(u32) DRIVER(Down);
+++int rbt_driver_tx(struct link *, struct hci_dev *, struct sk_buff *, int) DRIVER(Transmit);
+++void rbt_driver_purge(struct link *, struct hci_dev *) DRIVER(Purge);
+++void rbt_driver_restored(struct link *) DRIVER(Restored);
+++
+++static DEFINE_SPINLOCK(state_lock);
+++static unsigned long state_flags;	/* the holder's */
+++static struct link state;
+++static struct sk_buff_head txq;		/* under state_lock */
+++static struct platform_device *pdev;
+++
+++/* Both on CPU 0, where the host answers. A work item never runs twice at once. */
+++static void attach_worker(struct work_struct *work) { rbt_driver_follow(&state); }
+++static void rx_worker(struct work_struct *work) { rbt_driver_service(&state, 0); }
+++static DECLARE_WORK(attach_work, attach_worker);
+++static DECLARE_DELAYED_WORK(rx_work, rx_worker);
+++
+++static irqreturn_t interrupt(int irq, void *data)
+++{
+++	rbt_driver_service(data, 1);
+++	return IRQ_HANDLED;
+++}
+++
+++/* hdev->open and ->close run in process context: through kw_host_call() on SMP. */
+++static long link_power(void *arg)
+++{
+++	unsigned long bits = (unsigned long)arg;
+++
+++	if (bits & 1)
+++		return rbt_driver_up(bits >> 1);
+++	rbt_driver_down(bits >> 1);
+++	return 0;
+++}
+++
+++static long link_set_power(struct hci_dev *hdev, bool up)
+++{
+++	void *arg = (void *)((unsigned long)hci_get_drvdata(hdev) << 1 | up);
+++
+++#ifdef CONFIG_SMP
+++	return kw_host_call(link_power, arg);
+++#else
+++	return link_power(arg);
+++#endif
+++}
+++
+++static int link_open(struct hci_dev *hdev)
+++{
+++	return link_set_power(hdev, true);
+++}
+++
+++static int link_close(struct hci_dev *hdev)
+++{
+++	rbt_driver_purge(&state, hdev);
+++	link_set_power(hdev, false);
+++	return 0;
+++}
+++
+++static int link_flush(struct hci_dev *hdev)
+++{
+++	rbt_driver_purge(&state, hdev);
+++	return 0;
+++}
+++
+++/*
+++ * Process context (the hci workqueue), on any CPU. A refused skb is left to
+++ * the caller: hci_send_frame() frees it when this returns an error.
+++ */
+++static int link_send(struct hci_dev *hdev, struct sk_buff *skb)
+++{
+++	switch (hci_skb_pkt_type(skb)) {
+++	case HCI_COMMAND_PKT:
+++		hdev->stat.cmd_tx++;
+++		break;
+++	case HCI_ACLDATA_PKT:
+++		hdev->stat.acl_tx++;
+++		break;
+++	case HCI_SCODATA_PKT:
+++		hdev->stat.sco_tx++;
+++		break;
+++	case HCI_ISODATA_PKT:
+++		break;
+++	default:
+++		return -EILSEQ;
+++	}
+++	memcpy(skb_push(skb, 1), &hci_skb_pkt_type(skb), 1);
+++	return rbt_driver_tx(&state, hdev, skb, raw_smp_processor_id());
+++}
+++
+++API(void, lock, void)
+++{
+++	unsigned long flags;
+++
+++	spin_lock_irqsave(&state_lock, flags);
+++	state_flags = flags;
+++}
+++
+++API(void, unlock, void)
+++{
+++	unsigned long flags = state_flags;
+++
+++	spin_unlock_irqrestore(&state_lock, flags);
+++}
+++
+++API(int, prepare, void)
+++{
+++	BUILD_BUG_ON(sizeof(struct link) != 32);
+++	BUILD_BUG_ON(offsetof(struct link, hdev) != 8);
+++	BUILD_BUG_ON(offsetof(struct link, id) != 16);
+++	BUILD_BUG_ON(offsetof(struct link, tx_full) != 24);
+++	skb_queue_head_init(&txq);
+++	pdev = platform_device_register_simple("rulidot-bt", -1, NULL, 0);
+++	return PTR_ERR_OR_ZERO(pdev);
+++}
+++API(void, release, void) { platform_device_unregister(pdev); }
+++API(int, request, void) { return request_irq(WASM_IRQ_BT, interrupt, 0, "rulidot-bt", &state); }
+++API(void, queue_attach, void) { queue_work_on(WORK_CPU, system_percpu_wq, &attach_work); }
+++API(void, queue_rx, unsigned int delay_ms)
+++{
+++	mod_delayed_work_on(WORK_CPU, system_percpu_wq, &rx_work, msecs_to_jiffies(delay_ms));
+++}
+++/* Leave the sending to the interrupt handler on CPU 0. */
+++API(void, kick, void)
+++{
+++#ifdef CONFIG_SMP
+++	kw_irq_raise(0, BIT(WASM_IRQ_BT));
+++#endif
+++}
+++
+++API(struct hci_dev *, create, u32 id, u32 bus)
+++{
+++	struct hci_dev *hdev = hci_alloc_dev();
+++
+++	if (!hdev)
+++		return NULL;
+++	hdev->bus = bus > HCI_IPC ? HCI_VIRTUAL : bus;
+++	hci_set_drvdata(hdev, (void *)(uintptr_t)id);
+++	SET_HCIDEV_DEV(hdev, &pdev->dev);
+++	hdev->open = link_open;
+++	hdev->close = link_close;
+++	hdev->flush = link_flush;
+++	hdev->send = link_send;
+++	return hdev;
+++}
+++
+++/* These two may sleep. */
+++API(int, register_dev, struct hci_dev *hdev)
+++{
+++	int err = hci_register_dev(hdev);
+++
+++	if (err < 0)
+++		pr_warn("rulidot-bt: controller not registered (%d)\n", err);
+++	else
+++		pr_info("rulidot-bt: controller attached as %s\n", hdev->name);
+++	return err;
+++}
+++
+++API(void, unregister_dev, struct hci_dev *hdev)
+++{
+++	hci_unregister_dev(hdev);
+++	hci_free_dev(hdev);
+++	pr_info("rulidot-bt: controller detached\n");
+++}
+++API(void, free_dev, struct hci_dev *hdev) { hci_free_dev(hdev); }
+++
+++/* The queue of what waits to be sent, in order: under state_lock. */
+++API(void, enqueue, struct sk_buff *skb) { __skb_queue_tail(&txq, skb); }
+++API(struct sk_buff *, peek, void) { return skb_peek(&txq); }
+++API(void, sent, struct hci_dev *hdev, struct sk_buff *skb, int err)
+++{
+++	__skb_unlink(skb, &txq);
+++	if (err)
+++		hdev->stat.err_tx++;
+++	else
+++		hdev->stat.byte_tx += skb->len - 1;
+++	kfree_skb(skb);
+++}
+++API(void, purge, void) { skb_queue_purge(&txq); }
+++
+++API(struct sk_buff *, alloc, u32 len)
+++{
+++	struct sk_buff *skb = bt_skb_alloc(len, GFP_ATOMIC);
+++
+++	if (skb)
+++		skb_put(skb, len);
+++	return skb;
+++}
+++API(void *, data, struct sk_buff *skb) { return skb->data; }
+++API(u32, length, struct sk_buff *skb) { return skb->len; }
+++API(void, drop, struct sk_buff *skb) { kfree_skb(skb); }
+++/* An H4 packet: the type byte, then the event, ACL, SCO or ISO packet. */
+++API(void, deliver, struct hci_dev *hdev, struct sk_buff *skb)
+++{
+++	hci_skb_pkt_type(skb) = skb->data[0];
+++	skb_pull(skb, 1);
+++	hci_recv_frame(hdev, skb);
+++}
+++API(void, rx_error, struct hci_dev *hdev) { hdev->stat.err_rx++; }
+++
+++/* Runs while every other task is parked, so the driver only queues work. */
+++static int restored(struct notifier_block *nb, unsigned long action, void *data)
+++{
+++	rbt_driver_restored(&state);
+++	return NOTIFY_OK;
+++}
+++
+++static struct notifier_block restore_nb = { .notifier_call = restored };
+++
+++static int __init rulidot_bt_init(void)
+++{
+++	int err = rbt_driver_init();
+++
+++	if (err == -ENODEV) {
+++		pr_info("rulidot-bt: no host Bluetooth\n");
+++		return 0;
+++	}
+++	if (err)
+++		return err;
+++	kw_park_register_restore_notifier(&restore_nb);
+++	pr_info("rulidot-bt: host Bluetooth\n");
+++	return 0;
+++}
+++/* After the Bluetooth core (subsys_initcall) and its sockets. */
+++device_initcall(rulidot_bt_init);
+diff --git a/kernel/patches/linux/wasm-relay-host-vsock-streams-to-loopback-TCP.patch b/kernel/patches/linux/wasm-relay-host-vsock-streams-to-loopback-TCP.patch
+--- a/kernel/patches/linux/wasm-relay-host-vsock-streams-to-loopback-TCP.patch
++++ b/kernel/patches/linux/wasm-relay-host-vsock-streams-to-loopback-TCP.patch
+@@ -47,3 +47,3 @@ diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
+ +CONFIG_KWRELAY=y
+- # Bluetooth: hci0 while the host has a controller attached (kwbt); the
++ # Bluetooth: hci0 while the host has a controller attached (rulidot-bt); the
+  # core with LE and BR/EDR, no RFCOMM, BNEP, HIDP or vendor drivers
