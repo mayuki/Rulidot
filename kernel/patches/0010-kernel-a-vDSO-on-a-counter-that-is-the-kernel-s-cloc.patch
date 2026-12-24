@@ -2,7 +2,7 @@ From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 16 Dec 2026 17:40:47 +0000
 Subject: [PATCH] kernel: a vDSO, on a counter that is the kernel's clock
- (contract version 11)
+ (Rulidot's contract version 2)
 
 Rulidot's change to unkernel's contract with the kernel's CPU and to its
 Linux patches, for the kernel Rulidot carries.
@@ -12,7 +12,8 @@ counts kwemu's instructions and is no clock: every clock_gettime() of
 the guest was a system call. Rulidot's CPU can make that counter the
 kernel's own monotonic clock, which it has from the kernel's host.
 
-Version 11 of the contract: kw_counter_is_clock(cpu) says whether the
+Version 2 of what this CPU adds to the contract
+(KW_RULIDOT_ABI_VERSION): kw_counter_is_clock(cpu) says whether the
 counter is the clock that the kernel's clocksource reads, in nanoseconds
 and the same on every CPU. The Linux patch added to the series
 (wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch) gives user
@@ -23,26 +24,28 @@ says that it may; elsewhere its functions make the system call.
 kwemu does not answer this version: the kernel is for a CPU that does
 (Rulidot's kernel/cpu, through kernel/cpu/kw_emu.c).
 ---
- include/kw_emu.h                              |   26 +-
+ include/kw_emu.h                              |   27 +-
  kernel/patches/linux/series                   |    1 +
  ...guest-s-clocks-without-a-system-call.patch | 1014 +++++++++++++++++
- 3 files changed, 1040 insertions(+), 1 deletion(-)
+ 3 files changed, 1041 insertions(+), 1 deletion(-)
  create mode 100644 kernel/patches/linux/wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
 
 diff --git a/include/kw_emu.h b/include/kw_emu.h
-index e038cba..9b0b4b8 100644
+index 3389409..a8f2352 100644
 --- a/include/kw_emu.h
 +++ b/include/kw_emu.h
-@@ -86,7 +86,7 @@
- extern "C" {
- #endif
- 
--#define KW_ABI_VERSION 10
-+#define KW_ABI_VERSION 11
+@@ -228,8 +228,9 @@ void kw_flush_tlb_range(struct kw_cpu *cpu, uint64_t start, uint64_t end);
+  * contract of KW_ABI_VERSION, and kwemu does not. It is counted apart, so
+  * that a later version of unkernel's contract changes no number here.
+  *   1  kw_flush_icache(), and the bits A and D that the CPU may set (above)
++ *   2  kw_counter_is_clock()
+  */
+-#define KW_RULIDOT_ABI_VERSION 1
++#define KW_RULIDOT_ABI_VERSION 2
  
  /*
-  * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
-@@ -288,6 +288,30 @@ uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa);
+  * The kernel has given the pages of memory at physical [phys, phys + size)
+@@ -297,6 +298,30 @@ uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa);
   */
  void kw_host_reset(struct kw_cpu *cpu);
  
@@ -84,7 +87,7 @@ index dbc6dba..ad3d6b9 100644
 +wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
 diff --git a/kernel/patches/linux/wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch b/kernel/patches/linux/wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
 new file mode 100644
-index 0000000..1094670
+index 0000000..753cc53
 --- /dev/null
 +++ b/kernel/patches/linux/wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
 @@ -0,0 +1,1014 @@
@@ -113,7 +116,7 @@ index 0000000..1094670
 +
 +The time comes from the counter of the guest's CPU, MRS CNTVCT_EL0, as on
 +arm64. That holds only where the counter is the kernel's clocksource,
-+which it was not: kwemu's counts instructions. The contract's version 11
++which it was not: kwemu's counts instructions. KW_RULIDOT_ABI_VERSION 2
 +(asm/kw_emu.h) has the CPU say whether its counter is the clock that
 +wasm_clocksource reads, kw_counter_is_clock(), and the clocksource's
 +vdso_clock_mode follows the answer, at boot and in every new instance of a

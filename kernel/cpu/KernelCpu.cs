@@ -170,7 +170,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             AdaptRegisters = Env("RULIDOT_CPU_MAP") is null && Env("RULIDOT_CPU_ADAPT") != "0",
             Peers = severalCpus || shared is not null ? new CpuEnginePeers(shared) : null,
             PollInterrupts = severalCpus,
-            // (the contract's version 10: the kernel says which pages it has given other contents, kw_flush_icache,
+            // (Rulidot's version 1 of the contract: the kernel says which pages it has given other contents, kw_flush_icache,
             // and its flushes speak of mappings alone)
             FlushesTellContents = false,
             // Where the engine makes no machine code of its own, its blocks are CIL for the runtime's JIT; where the
@@ -216,13 +216,20 @@ public sealed unsafe partial class KernelCpu : IDisposable
     /// <summary>One engine per CPU in both the saved kernel and the runtime compiler.</summary>
     public static Seat Open() => new();
 
-    /// <summary>The version of the contract that this CPU answers (KW_ABI_VERSION of include/kw_emu.h).</summary>
-    public const int AbiVersion = 12;
+    /// <summary>The version of unkernel's contract that this CPU answers (KW_ABI_VERSION of include/kw_emu.h).</summary>
+    public const int AbiVersion = 9;
+
+    /// <summary>
+    /// The version of what this CPU answers beyond that contract (KW_RULIDOT_ABI_VERSION of include/kw_emu.h, which
+    /// kernel/patches count apart from unkernel's version, so that a later contract of unkernel's changes no number
+    /// of Rulidot's): 1 kw_flush_icache, 2 kw_counter_is_clock, 3 kw_crc32c.
+    /// </summary>
+    public const int RulidotAbiVersion = 3;
 
     /// <summary>
     /// The clock of the kernel's host, where the host has told it (<see cref="Seat.Option"/>, "clock"): the guest's
     /// counter (CNTVCT_EL0) is then that clock on every CPU, and the kernel is told so (kw_counter_is_clock, the
-    /// contract's version 11), which lets the guest compute the time from the counter, by the kernel's vDSO. Null:
+    /// contract, Rulidot's version 2), which lets the guest compute the time from the counter, by the kernel's vDSO. Null:
     /// the counter counts the guest's instructions, as kwemu's.
     /// </summary>
     public GuestClock? Clock
@@ -594,7 +601,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         /// </summary>
         public IReadOnlyDictionary<string, Delegate> Imports => new Dictionary<string, Delegate>
         {
-            [nameof(CpuInit)] = new Action<long, long, int>(CpuInit),
+            [nameof(CpuInit)] = new Action<long, long, int, int>(CpuInit),
             [nameof(Run)] = new Func<long, long, int>(Run),
             [nameof(SetPgd)] = new Action<long, long>(SetPgd),
             [nameof(FlushAll)] = new Action<long>(FlushAll),
@@ -632,7 +639,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
 
         /// <summary>
         /// kw_counter_is_clock: whether the counter that the guest reads (CNTVCT_EL0) is the kernel's monotonic clock,
-        /// in nanoseconds, the same on every CPU (the contract's version 11): it is where the kernel's host has told
+        /// in nanoseconds, the same on every CPU (the contract, Rulidot's version 2): it is where the kernel's host has told
         /// the CPU its clock (<see cref="Option"/>, "clock"). The kernel asks when its CPU is made, and again in a
         /// new instance of a snapshot.
         /// </summary>
@@ -640,7 +647,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
 
         /// <summary>
         /// kw_crc32c: the CRC-32C of bytes of the kernel's memory, continued from a value, for the kernel's own
-        /// checksums (the contract's version 12; <see cref="GuestCpu.Crc32c"/>). It asks nothing of the CPU's state and
+        /// checksums (Rulidot's version 3 of the contract; <see cref="GuestCpu.Crc32c"/>). It asks nothing of the CPU's state and
         /// may be called before the CPU is made, by any of the kernel's threads.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -659,13 +666,15 @@ public sealed unsafe partial class KernelCpu : IDisposable
         /// <summary>
         /// kw_cpu_init: the CPU's block is cleared and the CPU is as new, with every optional part of the
         /// instruction set. The kernel says how large it has made the block (upstream's version 9 of the contract;
-        /// KW_CPU_SIZE, a page, in this kernel) and the generated import adds which version of the contract the
-        /// kernel was built with (eng/kernel-modules/CpuContract.cs).
+        /// KW_CPU_SIZE, a page, in this kernel) and the generated import adds which versions the kernel was built
+        /// with, of unkernel's contract and of what this CPU answers beyond it (eng/kernel-modules/CpuContract.cs).
         /// </summary>
-        public void CpuInit(long cpu, long size, int abi)
+        public void CpuInit(long cpu, long size, int abi, int rulidotAbi)
         {
             if (abi != AbiVersion)
                 throw new InvalidOperationException($"the kernel was built with version {abi} of its contract with its CPU (include/kw_emu.h); this CPU answers version {AbiVersion}");
+            if (rulidotAbi != RulidotAbiVersion)
+                throw new InvalidOperationException($"the kernel was built with version {rulidotAbi} of what Rulidot's CPU adds to that contract (KW_RULIDOT_ABI_VERSION of include/kw_emu.h); this CPU answers version {RulidotAbiVersion}");
             Memory();
             if (size < Core.BlockUsed || (ulong)cpu > MemSize || (ulong)size > MemSize - (ulong)cpu)
                 throw new InvalidOperationException($"kw_cpu_init: a CPU's block of {size} bytes at {cpu:x}");
@@ -1013,7 +1022,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             {
                 // The entry allows the access and lacks only the accessed bit, or a store's dirty bit, and the
                 // guest makes the access now: the CPU sets the bit, as hardware that keeps them does (the
-                // contract's version 10), where the kernel would set it at a fault and send the guest back.
+                // contract, Rulidot's version 1), where the kernel would set it at a fault and send the guest back.
                 // Atomically: with several CPUs another's kernel may change the entry meanwhile, and then the
                 // fault's way decides.
                 ulong missing = need & ~pte;

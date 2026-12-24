@@ -9,7 +9,8 @@
     "cpu": "kernel/cpu",
     "modules": "kernel/modules",
     "linuxBanner": "Linux version 7.4.0-rulidot-ga3568a97cf43 (unkernel@unkernel) (Ubuntu clang version 22.1.8 (++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80), LLD 22.1.8 (https://github.com/llvm/llvm-project.git 44579e1aaf38a4cdf33e4476588de8f97cc262f1)) #4a723e0c1d7a Wed Dec 23 10:50:07 UTC 2026",
-    "kwAbiVersion": 12,
+    "kwAbiVersion": 9,
+    "rulidotAbiVersion": 3,
     "targetFeatures": ["mutable-globals", "nontrapping-fptoint", "bulk-memory", "sign-ext", "reference-types", "multivalue", "memory64", "bulk-memory-opt", "call-indirect-overlong"]
   },
   "release": {

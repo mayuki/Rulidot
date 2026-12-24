@@ -1,7 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 16 Dec 2026 23:01:51 +0000
-Subject: [PATCH] kernel: CRC-32C by the kernel's CPU (contract version 12)
+Subject: [PATCH] kernel: CRC-32C by the kernel's CPU (Rulidot's contract
+ version 3)
 
 Rulidot's change to unkernel's contract with the kernel's CPU and to its
 Linux patches, for the kernel Rulidot carries.
@@ -12,7 +13,8 @@ checksum every block of metadata with it, and where a guest makes many
 files on an ext4 file system it was a fifth of the time the kernel took
 when the tables gave a byte at a time.
 
-Version 12 of the contract: kw_crc32c(crc, p, len), the CRC-32C of bytes
+Version 3 of what this CPU adds to the contract
+(KW_RULIDOT_ABI_VERSION): kw_crc32c(crc, p, len), the CRC-32C of bytes
 of the kernel's memory as the CPU's CRC32C instructions compute it. The
 Linux patch added to the series
 (wasm-CRC-32C-by-the-kernel-s-CPU.patch) has crc32c() ask the CPU in
@@ -23,26 +25,28 @@ kwemu does not answer this version: the kernel is for a CPU that does
 (Rulidot's kernel/cpu, through the imports that eng/kernel-modules
 generates).
 ---
- include/kw_emu.h                              |  16 ++-
+ include/kw_emu.h                              |  17 ++-
  kernel/patches/linux/series                   |   1 +
  .../wasm-CRC-32C-by-the-kernel-s-CPU.patch    | 115 ++++++++++++++++++
- 3 files changed, 131 insertions(+), 1 deletion(-)
+ 3 files changed, 132 insertions(+), 1 deletion(-)
  create mode 100644 kernel/patches/linux/wasm-CRC-32C-by-the-kernel-s-CPU.patch
 
 diff --git a/include/kw_emu.h b/include/kw_emu.h
-index 9b0b4b8..b608f59 100644
+index a8f2352..698ed76 100644
 --- a/include/kw_emu.h
 +++ b/include/kw_emu.h
-@@ -86,7 +86,7 @@
- extern "C" {
- #endif
- 
--#define KW_ABI_VERSION 11
-+#define KW_ABI_VERSION 12
+@@ -229,8 +229,9 @@ void kw_flush_tlb_range(struct kw_cpu *cpu, uint64_t start, uint64_t end);
+  * that a later version of unkernel's contract changes no number here.
+  *   1  kw_flush_icache(), and the bits A and D that the CPU may set (above)
+  *   2  kw_counter_is_clock()
++ *   3  kw_crc32c()
+  */
+-#define KW_RULIDOT_ABI_VERSION 2
++#define KW_RULIDOT_ABI_VERSION 3
  
  /*
-  * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
-@@ -312,6 +312,20 @@ void kw_host_reset(struct kw_cpu *cpu);
+  * The kernel has given the pages of memory at physical [phys, phys + size)
+@@ -322,6 +323,20 @@ void kw_host_reset(struct kw_cpu *cpu);
   */
  uint32_t kw_counter_is_clock(struct kw_cpu *cpu);
  
@@ -74,7 +78,7 @@ index ad3d6b9..ae07ebf 100644
 +wasm-CRC-32C-by-the-kernel-s-CPU.patch
 diff --git a/kernel/patches/linux/wasm-CRC-32C-by-the-kernel-s-CPU.patch b/kernel/patches/linux/wasm-CRC-32C-by-the-kernel-s-CPU.patch
 new file mode 100644
-index 0000000..f821bce
+index 0000000..97e1b3b
 --- /dev/null
 +++ b/kernel/patches/linux/wasm-CRC-32C-by-the-kernel-s-CPU.patch
 @@ -0,0 +1,115 @@
@@ -92,8 +96,8 @@ index 0000000..f821bce
 +
 +The CPU for the guest's code has the CRC32C instructions and, behind
 +them, its host's. As arch/arm64 uses the CPU's instructions for
-+crc32c(), have the kernel's CPU compute it: kw_crc32c() of the
-+contract's version 12 (asm/kw_emu.h), in lib/crc's hook for an
++crc32c(), have the kernel's CPU compute it: kw_crc32c() of
++KW_RULIDOT_ABI_VERSION 3 (asm/kw_emu.h), in lib/crc's hook for an
 +architecture (lib/crc/wasm/crc32.h). Fewer than 16 bytes are done by
 +the table a byte at a time, since the way to the CPU and back is a call
 +out of the kernel's module. crc32_le() stays eight bytes at a time and
@@ -130,7 +134,7 @@ index 0000000..f821bce
 + {
 + 	*block = 0;
 +diff --git a/lib/crc/wasm/crc32.h b/lib/crc/wasm/crc32.h
-+index b6413fa0c..24df03422 100644
++index b6413fa0c..eeaddb8ed 100644
 +--- a/lib/crc/wasm/crc32.h
 ++++ b/lib/crc/wasm/crc32.h
 +@@ -1,20 +1,32 @@
@@ -150,7 +154,7 @@ index 0000000..f821bce
 ++ * The kernel is Wasm, which has no carry-less multiply or CRC instruction,
 ++ * and the base loop takes a byte at a time by a table, each step waiting on
 ++ * the last. The CPU that runs the guest's code has the CRC32C instructions
-++ * (KW_ISA_CRC32) and, behind them, its host's: the contract's version 12 has
+++ * (KW_ISA_CRC32) and, behind them, its host's: KW_RULIDOT_ABI_VERSION 3 has
 ++ * it compute for the kernel as well, kw_crc32c() (asm/kw_emu.h), as
 ++ * arch/arm64 uses the CPU's own instructions here. ext4 and jbd2 put every
 ++ * block of metadata through crc32c().

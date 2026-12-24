@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 16 Dec 2026 10:52:34 +0000
-Subject: [PATCH] kernel: the CPU is told which pages hold other code (contract
- version 10)
+Subject: [PATCH] kernel: the CPU is told which pages hold other code
+ (Rulidot's contract version 1)
 
 Rulidot's change to unkernel's contract with the kernel's CPU and to its
 Linux patches, for the kernel Rulidot carries.
@@ -16,28 +16,29 @@ of code with what it had made of it in every new process, and all of
 them after every fork: a tenth to a third of the time of a shell that
 starts programs (docs/process-start-performance.md).
 
-Version 10 of the contract: kw_flush_icache(cpu, phys, size) says of
-pages of memory that the kernel has given them other contents; a flush
-speaks of mappings alone; a PTE that gains access needs no call; and the
-CPU may set the accessed and dirty bits of a PTE that allows the access
-it makes, as hardware does, where it raised a fault for the kernel to
-set them. The Linux patch added to the series
-(wasm-tell-the-CPU-which-pages-hold-other-code.patch) keeps a flag for
-the folios the CPU has been told of, as arm64 does for its instruction
-cache (PG_dcache_clean), and tells a folio without it when it is mapped
-for a user to execute.
+Version 1 of what this CPU adds to the contract (KW_RULIDOT_ABI_VERSION,
+counted apart from unkernel's KW_ABI_VERSION, which stays as it is):
+kw_flush_icache(cpu, phys, size) says of pages of memory that the kernel
+has given them other contents; a flush speaks of mappings alone; a PTE
+that gains access needs no call; and the CPU may set the accessed and
+dirty bits of a PTE that allows the access it makes, as hardware does,
+where it raised a fault for the kernel to set them. The Linux patch
+added to the series (wasm-tell-the-CPU-which-pages-hold-other-code.patch)
+keeps a flag for the folios the CPU has been told of, as arm64 does for
+its instruction cache (PG_dcache_clean), and tells a folio without it
+when it is mapped for a user to execute.
 
 kwemu does not answer this version: the kernel is for a CPU that does
 (Rulidot's kernel/cpu, through kernel/cpu/kw_emu.c).
 ---
- include/kw_emu.h                              |  34 ++-
+ include/kw_emu.h                              |  41 ++-
  kernel/patches/linux/series                   |   1 +
  ...-the-CPU-which-pages-hold-other-code.patch | 243 ++++++++++++++++++
- 3 files changed, 270 insertions(+), 8 deletions(-)
+ 3 files changed, 278 insertions(+), 7 deletions(-)
  create mode 100644 kernel/patches/linux/wasm-tell-the-CPU-which-pages-hold-other-code.patch
 
 diff --git a/include/kw_emu.h b/include/kw_emu.h
-index 5e41308..e038cba 100644
+index 5e41308..3389409 100644
 --- a/include/kw_emu.h
 +++ b/include/kw_emu.h
 @@ -30,8 +30,11 @@
@@ -54,7 +55,7 @@ index 5e41308..e038cba 100644
   *
   * Decoded-code cache: kw_run decodes guest code into blocks of up
   * to 64 instructions inside one page (src/a64/tier.zig) and keeps them in
-@@ -44,11 +47,12 @@
+@@ -44,11 +47,13 @@
   *  - Stores by this CPU's guest code into decoded code are tracked exactly
   *    and take effect at the next instruction (self-modifying code needs no
   *    flush), including stores through another virtual alias of the page.
@@ -67,24 +68,24 @@ index 5e41308..e038cba 100644
 + *    it is in (below), and code another CPU's guest writes after IC IVAU
 + *    of the line by any guest on any CPU (+ ISB), as on hardware with
 + *    CTR_EL0.DIC = IDC = 0. A flush of a mapping says nothing of what a
-+ *    page holds (version 10; until then it was the kernel's only word for
-+ *    it, and a CPU had to check the code of every page a flush named).
++ *    page holds (KW_RULIDOT_ABI_VERSION 1; until then it was the kernel's
++ *    only word for it, and a CPU had to check the code of every page
++ *    that a flush named).
   *  - Several CPUs: IC IVAU on one CPU is seen by every other CPU at its
   *    next decoded-block boundary (at most 64 instructions later) or kw_run
   *    entry, through a code epoch in kwemu's static data; no kernel action
-@@ -82,7 +86,7 @@
- extern "C" {
- #endif
- 
--#define KW_ABI_VERSION 9
-+#define KW_ABI_VERSION 10
- 
- /*
-  * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
-@@ -218,6 +222,20 @@ void kw_set_pgd(struct kw_cpu *cpu, uint64_t pgd);
+@@ -218,6 +223,28 @@ void kw_set_pgd(struct kw_cpu *cpu, uint64_t pgd);
  void kw_flush_tlb_all(struct kw_cpu *cpu);
  void kw_flush_tlb_range(struct kw_cpu *cpu, uint64_t start, uint64_t end);
  
++/*
++ * What the CPU of this kernel (Rulidot's kernel/cpu) answers beyond the
++ * contract of KW_ABI_VERSION, and kwemu does not. It is counted apart, so
++ * that a later version of unkernel's contract changes no number here.
++ *   1  kw_flush_icache(), and the bits A and D that the CPU may set (above)
++ */
++#define KW_RULIDOT_ABI_VERSION 1
++
 +/*
 + * The kernel has given the pages of memory at physical [phys, phys + size)
 + * other contents by writes of its own, or may have: a page that it freed
@@ -113,7 +114,7 @@ index 299269c..dbc6dba 100644
 +wasm-tell-the-CPU-which-pages-hold-other-code.patch
 diff --git a/kernel/patches/linux/wasm-tell-the-CPU-which-pages-hold-other-code.patch b/kernel/patches/linux/wasm-tell-the-CPU-which-pages-hold-other-code.patch
 new file mode 100644
-index 0000000..cd0e804
+index 0000000..583a6c5
 --- /dev/null
 +++ b/kernel/patches/linux/wasm-tell-the-CPU-which-pages-hold-other-code.patch
 @@ -0,0 +1,243 @@
@@ -139,7 +140,7 @@ index 0000000..cd0e804
 +flush_dcache_folio() clears it where the kernel writes into a folio that
 +users may map. set_ptes() tells the CPU of a folio without the flag that
 +is mapped for a user to execute: kw_flush_icache(), by physical address,
-+which is the contract's version 10 (include/kw_emu.h). ptrace's writes
++which is KW_RULIDOT_ABI_VERSION 1 (include/kw_emu.h). ptrace's writes
 +into code (flush_icache_user_page()) tell their page the same way, and
 +flush nothing.
 +
@@ -207,10 +208,10 @@ index 0000000..cd0e804
 + 			    unsigned long addr, int len);
 + #define flush_icache_user_page flush_icache_user_page
 +diff --git a/arch/wasm/include/asm/pgtable.h b/arch/wasm/include/asm/pgtable.h
-+index 784603b9e..4936140a2 100644
++index b86c187a5..caaf1e88c 100644
 +--- a/arch/wasm/include/asm/pgtable.h
 ++++ b/arch/wasm/include/asm/pgtable.h
-+@@ -358,19 +358,27 @@ static inline pte_t pte_modify(pte_t pte, pgprot_t newprot)
++@@ -369,19 +369,27 @@ static inline pte_t pte_modify(pte_t pte, pgprot_t newprot)
 + #define pgprot_writecombine(prot)	(prot)
 + 
 + /*
@@ -242,10 +243,10 @@ index 0000000..cd0e804
 + 		set_pte(ptep, pte);
 + 		if (--nr == 0)
 +diff --git a/arch/wasm/kernel/kwemu_stub.c b/arch/wasm/kernel/kwemu_stub.c
-+index f47a82dfb..13db83121 100644
++index 1467a66e3..0b701702a 100644
 +--- a/arch/wasm/kernel/kwemu_stub.c
 ++++ b/arch/wasm/kernel/kwemu_stub.c
-+@@ -25,6 +25,7 @@ void kw_set_pgd(struct kw_cpu *cpu, uint64_t pgd)
++@@ -26,6 +26,7 @@ void kw_set_pgd(struct kw_cpu *cpu, uint64_t pgd)
 + 
 + void kw_flush_tlb_all(struct kw_cpu *cpu) { }
 + void kw_flush_tlb_range(struct kw_cpu *cpu, uint64_t start, uint64_t end) { }
@@ -254,10 +255,10 @@ index 0000000..cd0e804
 + 
 + uint32_t kw_abi_version(void)
 +diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
-+index 154fdb121..7df51b3fe 100644
++index f22805ba4..d71064579 100644
 +--- a/arch/wasm/mm/tlb.c
 ++++ b/arch/wasm/mm/tlb.c
-+@@ -272,20 +272,17 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
++@@ -435,20 +435,17 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
 + 
 + /*
 +  * A PTE that became present, writable, young or dirty with the same page
@@ -285,7 +286,7 @@ index 0000000..cd0e804
 + }
 + 
 + void kw_flush_tlb_fix_spurious_fault(struct vm_area_struct *vma,
-+@@ -342,30 +339,59 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
++@@ -505,30 +502,59 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
 + void update_mmu_cache_range(struct vm_fault *vmf, struct vm_area_struct *vma,
 + 			    unsigned long addr, pte_t *ptep, unsigned int nr)
 + {
