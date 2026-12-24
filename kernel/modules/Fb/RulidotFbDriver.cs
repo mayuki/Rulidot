@@ -166,7 +166,8 @@ public sealed class RulidotFbDriver
 
     /// <summary>
     /// FBIOPUT_VSCREENINFO: adjust the request to a mode that can be set. Another size needs a
-    /// new buffer, which only the single open file without a mapping may ask for.
+    /// new buffer, which only the single open file may ask for, while nothing is mapped and no
+    /// read or write of the pixels is under way.
     /// </summary>
     public int CheckVar(long state, long var)
     {
@@ -180,9 +181,9 @@ public sealed class RulidotFbDriver
                 // An mmap that has begun holds the lock and has counted itself after it.
                 var api = Api;
                 api.LockMm(1);
-                int maps = api.Mapped();
+                int busy = api.Busy();
                 api.LockMm(0);
-                if (s.Users > 1 || maps != 0) return -Ebusy;
+                if (s.Users > 1 || busy != 0) return -Ebusy;
             }
             SetVar(ref v, in s, width, height);
             return 0;
@@ -194,9 +195,10 @@ public sealed class RulidotFbDriver
     }
 
     /// <summary>
-    /// Switch to the mode CheckVar accepted. Linux maps under the mapping lock alone, so the
-    /// check for mappings, the allocation and the switch hold it: a racing mmap either counts
-    /// itself first or maps the new buffer.
+    /// Switch to the mode CheckVar accepted. Linux maps under the mapping lock alone, and a
+    /// read or write counts itself under it and copies under no lock at all. So the check, the
+    /// allocation and the switch hold that lock: a racing mmap, read or write either counted
+    /// itself first, and the old pixels stay, or uses the new buffer.
     /// </summary>
     public int SetPar(long state)
     {
@@ -212,7 +214,7 @@ public sealed class RulidotFbDriver
             api.LockMm(1);
             try
             {
-                if (api.Mapped() != 0) return -Ebusy;
+                if (api.Busy() != 0) return -Ebusy;
                 long pixels = Allocate(api, in s, width, height, out ulong size);
                 if (pixels == 0) return -Enomem;
                 Install(api, host, ref s, pixels, size, width, height);

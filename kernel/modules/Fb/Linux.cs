@@ -12,7 +12,8 @@ internal sealed class Linux(LinuxExports exports)
     internal readonly Action<long, long> Free = exports.Get<Action<long, long>>("free");
     internal readonly Action<long, int, int> Install = exports.Get<Action<long, int, int>>("install");
     internal readonly Action<int> LockMm = exports.Get<Action<int>>("lock_mm");
-    internal readonly Func<int> Mapped = exports.Get<Func<int>>("mapped");
+    // Mappings of the pixels, or a read() or write() of them under way. Asked under the mapping lock.
+    internal readonly Func<int> Busy = exports.Get<Func<int>>("busy");
     internal readonly Func<long, long, long, long, int> Remap = exports.Get<Func<long, long, long, long, int>>("remap");
     internal readonly Action<int, int, int, int> Shrunk = exports.Get<Action<int, int, int, int>>("shrunk");
 }

@@ -203,13 +203,14 @@ that already has the device keeps its mode, so scale its picture.
 The driver fits a size to 64–4096 pixels per side and one buffer of at most 4 MiB. It divides a
 larger size by the smallest integer that fits and halves it again when Linux has no contiguous
 memory. A program can set another size with `FBIOPUT_VSCREENINFO` (`fbset -g`) while it is the
-only user and has no mapping. The depth is always 32 bits. With `Dpi`, the guest learns the
-physical size of its picture in millimetres.
+only user, has no mapping and no `read` or `write` of the pixels is under way. The depth is always
+32 bits. With `Dpi`, the guest learns the physical size of its picture in millimetres.
 
 [RulidotFbDriver](../kernel/modules/Fb/RulidotFbDriver.cs) chooses and fits the mode, allocates and
 frees the buffer, applies the one-program and mode change rules and checks `mmap` requests.
 [Linux bindings](../kernel/patches/0022-kernel-managed-fb.patch) own the `fb_info`, the platform
-device and the pages, and count mappings. Open, release and mode changes run on CPU 0 in process context.
+device and the pages, and count the mappings, reads and writes that use them. Open, release and
+mode changes run on CPU 0 in process context.
 [VirtualFramebuffer](../src/Rulidot.Host/Devices/VirtualFramebuffer.cs) registers three
 [typed services](../kernel/modules/Fb/FbHost.cs) for `rulidot_fb` on CPU 0: `Init`, `Mode` and `Attach`.
 It checks every address the driver passes before it reads memory.

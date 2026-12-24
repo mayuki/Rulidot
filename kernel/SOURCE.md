@@ -179,12 +179,12 @@ on restore. The relay from `0013` starts after the transport registers.
 
 `0022` replaces the upstream Linux patch for `kwfb.c` by Pooya Parsa.
 The Wasm defconfig selects `CONFIG_FB_RULIDOT` and builds `drivers/video/fbdev/rulidot_fb.c`.
-Linux owns the `fb_info`, its platform device, the pages of the pixel buffer and the count of mappings.
+Linux owns the `fb_info`, its platform device, the pages of the pixel buffer and the counts of what uses them:
+mappings, and reads and writes under way, which fbdev runs under no lock (upstream's fix of 2026-12-23, `1cb7fb2`).
 The C# driver decides whether the device exists, fits the mode, allocates the buffer at the first open and
 frees it at the last close, keeps the display to one program and tells the host where the pixels are, again after
 a restore. Open, release and mode changes run on CPU 0 in process context. The host services are typed delegates
 of the `rulidot_fb` module in place of upstream's `wasm_driver_fb_*` imports, which Rulidot's host never served.
-(The numbers `0018` to `0021` are those of the drivers that come before the framebuffer in the same series of replacements.)
 
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next

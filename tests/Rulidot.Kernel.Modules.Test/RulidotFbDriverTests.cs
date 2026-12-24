@@ -17,7 +17,7 @@ public sealed unsafe class RulidotFbDriverTests : IDisposable
     private readonly List<string> _calls = [];
     private readonly Queue<long> _allocations = new();
     private long _nextAllocation = 0x100000;
-    private int _createError, _registerError, _mapped, _remapError, _locks;
+    private int _createError, _registerError, _busy, _remapError, _locks;
     private int _hostInit, _hostMode, _hostPhysical;
 
     public RulidotFbDriverTests()
@@ -55,7 +55,7 @@ public sealed unsafe class RulidotFbDriverTests : IDisposable
             ["free"] = new Action<long, long>((address, size) => _calls.Add($"free 0x{address:x} {size}")),
             ["install"] = new Action<long, int, int>((address, length, line) => _calls.Add($"install 0x{address:x} {length} {line}")),
             ["lock_mm"] = new Action<int>(locked => _locks += locked != 0 ? 1 : -1),
-            ["mapped"] = new Func<int>(() => { Assert.Equal(1, _locks); return _mapped; }),
+            ["busy"] = new Func<int>(() => { Assert.Equal(1, _locks); return _busy; }),
             ["remap"] = new Func<long, long, long, long, int>((vma, address, offset, size) =>
             {
                 _calls.Add($"remap {vma} 0x{address:x} {offset} {size}");
@@ -234,11 +234,11 @@ public sealed unsafe class RulidotFbDriverTests : IDisposable
         Assert.Equal(0xa5a5a5a5, U32(Request + 136));
         Assert.Equal((uint.MaxValue, uint.MaxValue), (U32(Request + 88), U32(Request + 92)));
 
-        _mapped = 1;
+        _busy = 1;
         Assert.Equal(-16, secondary.CheckVar(State, Request));
         Ask(640, 480);
         Assert.Equal(0, secondary.CheckVar(State, Request)); // the current mode is no change
-        _mapped = 0;
+        _busy = 0;
         Ask(800, 600);
         Assert.Equal(0, driver.Open(State, 0));
         Assert.Equal(-16, driver.CheckVar(State, Request));
@@ -248,9 +248,9 @@ public sealed unsafe class RulidotFbDriverTests : IDisposable
 
         // Linux copies the accepted request into the device's mode before SetPar.
         new ReadOnlySpan<byte>(_memory + Request, 160).CopyTo(new Span<byte>(_memory + Var, 160));
-        _mapped = 1; // an mmap won the race for the lock
+        _busy = 1; // an mmap, a read or a write counted itself first
         Assert.Equal(-16, driver.SetPar(State));
-        _mapped = 0;
+        _busy = 0;
         _allocations.Enqueue(0);
         Assert.Equal(-12, driver.SetPar(State));
         Assert.Equal("alloc 1921024 failed", Calls());

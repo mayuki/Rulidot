@@ -27,17 +27,17 @@ diff --git a/kernel/patches/linux/wasm-managed-fb.patch b/kernel/patches/linux/w
 new file mode 100644
 --- /dev/null
 +++ b/kernel/patches/linux/wasm-managed-fb.patch
-@@ -0,0 +1,305 @@
+@@ -0,0 +1,346 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: Claude <noreply@anthropic.com>
 +Date: Thu, 24 Dec 2026 04:36:35 +0000
 +Subject: [PATCH] wasm: bind /dev/fb0 to the rulidot-fb driver
 +
 +---
-+ drivers/video/fbdev/Kconfig      |   9 ++
++ drivers/video/fbdev/Kconfig      |   9 +
 + drivers/video/fbdev/Makefile     |   1 +
-+ drivers/video/fbdev/rulidot_fb.c | 267 +++++++++++++++++++++++++++++++
-+ 3 files changed, 277 insertions(+)
++ drivers/video/fbdev/rulidot_fb.c | 308 +++++++++++++++++++++++++++++++
++ 3 files changed, 318 insertions(+)
 + create mode 100644 drivers/video/fbdev/rulidot_fb.c
 +
 +diff --git a/drivers/video/fbdev/Kconfig b/drivers/video/fbdev/Kconfig
@@ -65,15 +65,16 @@ new file mode 100644
 +new file mode 100644
 +--- /dev/null
 ++++ b/drivers/video/fbdev/rulidot_fb.c
-+@@ -0,0 +1,267 @@
++@@ -0,0 +1,308 @@
 ++// SPDX-License-Identifier: GPL-2.0-only
 ++/*
 ++ * Linux framebuffer bindings for the Rulidot C# driver. Based on unkernel
 ++ * drivers/video/fbdev/kwfb.c, Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>.
 ++ * The linked driver chooses the mode, gives the display to one program at
 ++ * a time, sizes the buffer and tells the host where the pixels are. Linux
-++ * owns fb_info, its platform device, the pages, the count of mappings and
-++ * the driver's state, which a snapshot keeps.
+++ * owns fb_info, its platform device, the pages, the counts of what uses
+++ * them (mappings, and reads and writes under way) and the driver's state,
+++ * which a snapshot keeps.
 ++ */
 ++#include <linux/fb.h>
 ++#include <linux/gfp.h>
@@ -118,6 +119,7 @@ new file mode 100644
 ++static struct platform_device *pdev;
 ++static struct fb_info *fb;
 ++static atomic_t maps;	/* user mappings of the buffer */
+++static atomic_t io;	/* reads and writes of it under way */
 ++
 ++enum { RF_OPEN, RF_RELEASE, RF_SET_PAR, RF_USER = 4 };
 ++
@@ -171,6 +173,43 @@ new file mode 100644
 ++	return rf_host(RF_SET_PAR, 0);
 ++}
 ++
+++/*
+++ * fbdev calls fb_read and fb_write without a lock, and their user copies may
+++ * sleep in a fault. Count them, so that no mode change frees the buffer
+++ * meanwhile. A call counts itself under mm_lock, which the mode change holds
+++ * from its check to the switch: the call then either counted first or uses
+++ * the new buffer. mm_lock is not held across the copy: it nests inside
+++ * mmap_lock (fb_mmap()), which the fault takes.
+++ */
+++static void rf_io_begin(struct fb_info *info)
+++{
+++	mutex_lock(&info->mm_lock);
+++	atomic_inc(&io);
+++	mutex_unlock(&info->mm_lock);
+++}
+++
+++static ssize_t rf_read(struct fb_info *info, char __user *buf, size_t count,
+++		       loff_t *ppos)
+++{
+++	ssize_t ret;
+++
+++	rf_io_begin(info);
+++	ret = fb_sys_read(info, buf, count, ppos);
+++	atomic_dec(&io);
+++	return ret;
+++}
+++
+++static ssize_t rf_write(struct fb_info *info, const char __user *buf,
+++			size_t count, loff_t *ppos)
+++{
+++	ssize_t ret;
+++
+++	rf_io_begin(info);
+++	ret = fb_sys_write(info, buf, count, ppos);
+++	atomic_dec(&io);
+++	return ret;
+++}
+++
 ++static void rf_vm_open(struct vm_area_struct *vma)
 ++{
 ++	atomic_inc(&maps);
@@ -196,7 +235,8 @@ new file mode 100644
 ++	.owner		= THIS_MODULE,
 ++	.fb_open	= rf_open,
 ++	.fb_release	= rf_release,
-++	__FB_DEFAULT_SYSMEM_OPS_RDWR,
+++	.fb_read	= rf_read,
+++	.fb_write	= rf_write,
 ++	.fb_check_var	= rf_check_var,
 ++	.fb_set_par	= rf_set_par,
 ++	.fb_mmap	= rf_mmap,
@@ -269,7 +309,7 @@ new file mode 100644
 ++	fb->fix.line_length = line_length;
 ++}
 ++
-++/* fb_mmap() holds mm_lock, not info->lock. */
+++/* fb_mmap() and the count of a read or write hold mm_lock, not info->lock. */
 ++API(void, lock_mm, int lock)
 ++{
 ++	if (lock)
@@ -278,9 +318,10 @@ new file mode 100644
 ++		mutex_unlock(&fb->mm_lock);
 ++}
 ++
-++API(int, mapped, void)
+++/* Under mm_lock: what uses the buffer besides the open file, so it must stay. */
+++API(int, busy, void)
 ++{
-++	return atomic_read(&maps);
+++	return atomic_read(&maps) || atomic_read(&io);
 ++}
 ++
 ++/* The kernel runs in the direct map: the CPU walks to the same memory. */
