@@ -125,7 +125,8 @@ public class FramebufferTests
     }
 
     // The guest's program (tests/guest/fbmap) checks in the guest what a mapping may reach and that another size is
-    // refused while a mapping lasts. The host reads what it draws through its mappings.
+    // refused while a mapping lasts, or while a write or a read of the pixels sleeps in a page fault. The host reads
+    // what it draws through its mappings.
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
@@ -149,14 +150,16 @@ public class FramebufferTests
             if (run.IsCompleted) Assert.Fail($"fbmap's check {(await run).ExitCode} failed");
         }
 
-        // Two mappings, of the whole picture and of its last page, and the descriptor
+        // First the program changed the mode after a write and after a read, each time refused during the copy.
+        // Then two mappings, of the whole picture and of its last page, and the descriptor
+        var small = new FramebufferMode(128, 128, 512, VirtualFramebuffer.Xrgb8888);
         byte[] pixels = new byte[Mode.Stride * Mode.Height];
         await UntilDrawnAsync(Mode, pixels, 4);
         Assert.Equal([0x33, 0x22, 0x11, 0], pixels[..4]);
         Assert.Equal([1, 2, 3, 4], pixels[1280..1284]);
         Assert.Equal([0xef, 0xcd, 0xab, 0], pixels[(62 * 4096)..(62 * 4096 + 4)]);
         await RefusedAsBusyAsync(machine);
-        Assert.Equal([Mode], modes);
+        Assert.Equal([Mode, small, Mode, small, Mode], modes);
 
         // The program unmapped both, set 400x300, mapped the new pixels and closed its descriptor: the mapping alone
         // keeps the display.
@@ -172,8 +175,8 @@ public class FramebufferTests
         var ended = await run;
         Assert.True(ended.ExitCode == 0, $"fbmap's check {ended.ExitCode} failed");
         await UntilAsync(() => framebuffer.Mode is null, "the unmapping");
-        Assert.Equal([Mode, larger, null], modes);
-        Assert.Equal((2L, 1L), framebuffer.Statistics);
+        Assert.Equal([Mode, small, Mode, small, Mode, larger, null], modes);
+        Assert.Equal((6L, 1L), framebuffer.Statistics);
         await RunAsync(machine, "exec 4</dev/fb0");
     }
 

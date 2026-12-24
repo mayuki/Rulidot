@@ -55,10 +55,10 @@ It chooses the mode, owns the life of the pixel buffer and checks mode changes a
 [FbHost](modules/Fb/FbHost.cs) binds the machine's display on CPU 0.
 All four drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build e1ca71c9339f
+## Provenance of build 8e73fdbe6b77
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from the working tree
-based on Rulidot commit `4608f4a62d04` with the managed framebuffer changes. Both include the in-kernel TCP relay.
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `f620c39d34d3`,
+which has the managed framebuffer changes. Both include the in-kernel TCP relay.
 The Linux link used the generated CPU archives for UP and SMP.
 The module linker added CPU, input, Ethernet, vsock and framebuffer control exports to each memory64 kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
