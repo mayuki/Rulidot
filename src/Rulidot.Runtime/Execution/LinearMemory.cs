@@ -54,15 +54,18 @@ public sealed unsafe class LinearMemory : IDisposable
         return true;
     });
 
-    // RULIDOT_HUGEPAGES=0: a guarded memory does not ask for large pages (VirtualMemory.PreferLargePages)
+    // RULIDOT_HUGEPAGES=0: a guarded memory does not ask for large pages (VirtualMemory.PreferLargePages), and starts
+    // where the system puts it
     private static readonly bool s_largePages = Environment.GetEnvironmentVariable("RULIDOT_HUGEPAGES") != "0";
 
     private byte* _base;
-    private readonly ulong _reserved; // of a guarded memory; 0: allocated with NativeMemory
+    private readonly byte* _reservation; // of a guarded memory: where its address space starts (at or below _base)
+    private readonly ulong _reserved; // of a guarded memory: the bytes of address space from _reservation; 0: allocated with NativeMemory
 
-    private LinearMemory(byte* pointer, ulong size, ulong reserved = 0)
+    private LinearMemory(byte* pointer, ulong size, byte* reservation = null, ulong reserved = 0)
     {
         _base = pointer;
+        _reservation = reservation;
         _reserved = reserved;
         Size = size;
     }
@@ -84,23 +87,33 @@ public sealed unsafe class LinearMemory : IDisposable
     /// <summary>
     /// Allocates zero-initialized memory with the rest of its reservation (<see cref="GuardedReservationOf"/>:
     /// <see cref="GuardedReservation"/> up to 4 GiB) reserved behind it and inaccessible, or returns null when the
-    /// address space or the memory is not to be had (a 32-bit process, a limit on the address space).
+    /// address space or the memory is not to be had (a 32-bit process, a limit on the address space). Where the
+    /// memory asks for large pages (Linux), it starts at a multiple of a large page's size.
     /// </summary>
     public static LinearMemory? TryAllocateGuarded(ulong pages)
     {
         if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException("big-endian hosts are not supported");
         if (nint.Size < 8 || pages > MaximumPages) return null;
         ulong size = pages * PageSize;
-        ulong reserved = GuardedReservationOf(size);
-        byte* p = VirtualMemory.Reserve(reserved);
-        if (p == null) return null;
+        // Where large pages are asked for, the memory starts at a multiple of their size: the system gives one only
+        // to a whole range of its own alignment, and a block of pages that the guest reports as free (free page
+        // reporting: 4 MiB at a multiple of 4 MiB of the guest's addresses) is then whole large pages of the host,
+        // which Discard gives back as they are. From any other start, each block would end inside two large pages:
+        // the system splits both into small pages to give a part back, and what the guest touches there again
+        // comes back as small pages. The system aligns no mapping of this size by itself (the reservation is not a
+        // multiple of a large page), so the reservation is one large page longer and the memory starts inside it.
+        ulong alignment = s_largePages ? VirtualMemory.LargePageSize : 0;
+        ulong reserved = GuardedReservationOf(size) + alignment;
+        byte* reservation = VirtualMemory.Reserve(reserved);
+        if (reservation == null) return null;
+        byte* p = alignment != 0 ? (byte*)(((ulong)reservation + alignment - 1) & ~(alignment - 1)) : reservation;
         if (size != 0 && !VirtualMemory.Commit(p, size))
         {
-            VirtualMemory.Release(p, reserved);
+            VirtualMemory.Release(reservation, reserved);
             return null;
         }
         if (s_largePages) VirtualMemory.PreferLargePages(p, size);
-        return new LinearMemory(p, size, reserved);
+        return new LinearMemory(p, size, reservation, reserved);
     }
 
     /// <summary>
@@ -180,6 +193,11 @@ public sealed unsafe class LinearMemory : IDisposable
     /// the operating system mapped by itself, and on Linux any memory: elsewhere nothing is done. Returns the bytes
     /// given back.
     /// </summary>
+    /// <remarks>
+    /// A range that is whole large pages of the host (a guarded memory starts at a multiple of their size) is given
+    /// back as those, and is one large page again when it is touched. A range that ends inside a large page has the
+    /// system split that page into small ones, which is slower, and what is touched there again stays on small pages.
+    /// </remarks>
     public ulong Discard(ulong address, ulong length)
     {
         At(address, length);
@@ -197,7 +215,7 @@ public sealed unsafe class LinearMemory : IDisposable
         var p = _base;
         _base = null;
         if (p == null) return;
-        if (_reserved != 0) VirtualMemory.Release(p, _reserved);
+        if (_reserved != 0) VirtualMemory.Release(_reservation, _reserved);
         else NativeMemory.Free(p);
     }
 }
