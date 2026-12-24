@@ -58,7 +58,7 @@ public readonly record struct GpuPicture(int Width, int Height, bool HasAlpha);
 
 /// <summary>
 /// A virtio-gpu device model (virtio spec 5.7; upstream js/core/virtio-gpu.ts) for the guest's stock
-/// drivers/gpu/drm/virtio driver over kwvirtio (<see cref="VirtioHost"/>): /dev/dri/card0 and renderD128 in the guest
+/// drivers/gpu/drm/virtio driver over rulidot-virtio (<see cref="VirtioHost"/>): /dev/dri/card0 and renderD128 in the guest
 /// (driver name "virtio_gpu"), with KMS on one scanout.
 /// </summary>
 /// <remarks>

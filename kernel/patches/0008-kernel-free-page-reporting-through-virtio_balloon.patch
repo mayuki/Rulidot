@@ -11,7 +11,7 @@ guest has touched stays in the process's working set though the guest
 frees it: the process grows to the size of the guest's memory. Linux's
 free page reporting tells a host which blocks of pages are free, and
 the stock virtio_balloon driver reports them through
-VIRTIO_BALLOON_F_REPORTING, over kwvirtio, to Rulidot's balloon
+VIRTIO_BALLOON_F_REPORTING, over rulidot-virtio, to Rulidot's balloon
 (VirtioBalloon), which gives their memory back to the operating
 system. kw_defconfig gets CONFIG_VIRTIO_BALLOON=y (which selects
 CONFIG_PAGE_REPORTING). The patch is the last of the series.
@@ -54,7 +54,7 @@ index 0000000..278f3fc
 +blocks of pages its page allocator holds free, and keeps them off the
 +free lists while the host gives their memory back. The stock
 +virtio_balloon driver reports through VIRTIO_BALLOON_F_REPORTING, and
-+kwvirtio carries it to a host that offers a balloon: the host gives
++rulidot-virtio carries it to a host that offers a balloon: the host gives
 +the memory of the reported pages back to its operating system and
 +answers at once. Turn it on in kw_defconfig (it selects
 +CONFIG_PAGE_REPORTING).
@@ -71,7 +71,7 @@ index 0000000..278f3fc
 +--- a/arch/wasm/configs/kw_defconfig
 ++++ b/arch/wasm/configs/kw_defconfig
 +@@ -182,7 +182,9 @@ CONFIG_VIRTIO_MENU=y
-+ CONFIG_KWVIRTIO=y
++ CONFIG_RULIDOT_VIRTIO=y
 + # /dev nodes that the host serves (rlcdev), when it offers them
 + CONFIG_RLCDEV=y
 +-# CONFIG_VIRTIO_BALLOON is not set
