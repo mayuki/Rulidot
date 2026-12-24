@@ -2,13 +2,13 @@
 
 | File | What | License |
 |---|---|---|
-| `unkernel.wasm` | Linux with the `rulidot_cpu`, `rulidot_input`, `rulidot_net`, `rulidot_vsock`, `rulidot_virtio`, `rulidot_snd` and `rulidot_shm` imports, base initramfs, command line, disk template and SMP patch. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
-| `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input, Ethernet, vsock, virtio, sound and shared memory modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
+| `unkernel.wasm` | Linux with the `rulidot_cpu`, `rulidot_input`, `rulidot_net`, `rulidot_vsock`, `rulidot_virtio`, `rulidot_snd`, `rulidot_shm` and `rulidot_fb` imports, base initramfs, command line, disk template and SMP patch. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
+| `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input, Ethernet, vsock, virtio, sound, shared memory and framebuffer modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
 | `unkernel.smp.cil.dll` | The SMP kernel that `unkernel.wasm` carries as a patch (its custom section `unkernel.kernel.smp.kwpatch`, applied by `KernelPatch`), compiled to CIL the same way | GPL-2.0-only |
 | `cpu/` | The AArch64 CPU engine built into both saved kernels and available as `Rulidot.Kernel.Cpu.dll` for startup compilation. | GPL-2.0-or-later |
 | `guest/` | Guest patches and kwbox init helpers for the pinned release's initramfs | GPL-2.0-or-later |
-| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock, virtio, sound, shared memory) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
-| `modules/`, `samples/` | Standard evdev, Ethernet, vsock, virtio, sound and shared memory drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
+| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock, virtio, sound, shared memory, the framebuffer) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
+| `modules/`, `samples/` | Standard evdev, Ethernet, vsock, virtio, sound, shared memory and framebuffer drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
 | `COPYING` | The text of the GNU General Public License, version 2 | |
 
 The binaries are covered by the GNU General Public License, version 2 ([COPYING](COPYING)). See
@@ -66,16 +66,24 @@ machine's sound card on CPU 0.
 the host reads and writes in place, and answers the host's requests and the ioctls of `/dev/kwshm`.
 [Linux](modules/Shm/Linux.cs) provides per-CPU access to the files, the pinned folios, the id table and the lock.
 [ShmHostServices](modules/Shm/ShmHostServices.cs) binds the machine's device on every CPU.
-All six drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build 2bf99ae71a44
+## Framebuffer (`modules/Fb/`)
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `c81a72b76fbd`,
-which is commit `a3aeafe5835d` with the managed shared memory changes. Both include the in-kernel TCP relay.
+[RulidotFbDriver](modules/Fb/RulidotFbDriver.cs) gives the guest `/dev/fb0` when the machine has a display.
+It chooses the mode, owns the life of the pixel buffer and checks mode changes and mappings.
+[Linux](modules/Fb/Linux.cs) binds the calls to the current CPU's Linux instance and
+[FbLayouts](modules/Fb/FbLayouts.cs) describes the state the driver keeps in Linux memory.
+[FbHost](modules/Fb/FbHost.cs) binds the machine's display on CPU 0.
+All seven drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
+
+## Provenance of build 6909519bdd09
+
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `3b9a5f258b67`,
+which is commit `17aef6237b2c` with the managed framebuffer changes. Both include the in-kernel TCP relay.
 The compiler was clang 22.1.8 as apt.llvm.org packages it for Ubuntu 24.04, and the linker the wasm-ld
 that upstream's `kernel/build.sh` builds from LLVM 22.1.8 with its patches.
 The Linux link used the generated CPU archives for UP and SMP.
-The module linker added CPU, input, Ethernet, vsock, virtio, sound and shared memory control exports to each memory64 kernel before the upstream
+The module linker added CPU, input, Ethernet, vsock, virtio, sound, shared memory and framebuffer control exports to each memory64 kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
 from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and
 rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The saved kernel assemblies
@@ -218,6 +226,15 @@ the host wire format of a request is upstream's. An export's pages reach the hos
 linear addresses where upstream's driver passed 32-bit ones, which named other memory for a
 page past 4 GiB of a larger kernel.
 
+`0022` replaces the upstream Linux patch for `kwfb.c` by Pooya Parsa.
+The Wasm defconfig selects `CONFIG_FB_RULIDOT` and builds `drivers/video/fbdev/rulidot_fb.c`.
+Linux owns the `fb_info`, its platform device, the pages of the pixel buffer and the counts of what uses them:
+mappings, and reads and writes under way, which fbdev runs under no lock (upstream's fix of 2026-12-23, `1cb7fb2`).
+The C# driver decides whether the device exists, fits the mode, allocates the buffer at the first open and
+frees it at the last close, keeps the display to one program and tells the host where the pixels are, again after
+a restore. Open, release and mode changes run on CPU 0 in process context. The host services are typed delegates
+of the `rulidot_fb` module in place of upstream's `wasm_driver_fb_*` imports, which Rulidot's host never served.
+
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next
 block read ahead, shared data-TLB lookups in compiled code). They went with kwemu; the repository's history has
@@ -235,7 +252,7 @@ The complete corresponding source of `unkernel.wasm` is:
   `kernel/tools`) and the scripts that build the kernel (`kernel/build.sh`). (kwemu, in its `src/`, is no part of
   this kernel.)
 - [Rulidot's patches](patches/), [the CPU ABI generator and module linker](../eng/kernel-modules/),
-  [the CPU module](cpu/), [the input, Ethernet, vsock, virtio, sound and shared memory modules](modules/) and [the build script](../eng/build-kernel.sh).
+  [the CPU module](cpu/), [the input, Ethernet, vsock, virtio, sound, shared memory and framebuffer modules](modules/) and [the build script](../eng/build-kernel.sh).
 - **Linux** 7.3.8, the stable release from <https://www.kernel.org/>, to which unkernel's patches apply.
 - For the base initramfs, command line and data disk template from `dist/unkernel.wasm`
   of the pinned npm package `unkernel`, see **unkernel** at
@@ -271,7 +288,7 @@ The Linux source build requires the .NET 10 SDK. `eng/build-kernel.sh` checks ou
 `kernel/build.sh smp`. The script takes the `vmlinux` of each build, the wasm64 module whose memory is a memory64
 and whose table is a table64, and optimizes it with Binaryen's `wasm-opt -g -O2` as upstream's lowering to a 32-bit
 memory and table does (`vmlinux32.wasm`, which upstream's script makes too and which is not used), without the
-lowering: the kernel can have more than 4 GiB of memory. The linker adds the CPU, input, Ethernet, vsock, virtio, sound and shared memory control exports
+lowering: the kernel can have more than 4 GiB of memory. The linker adds the CPU, input, Ethernet, vsock, virtio, sound, shared memory and framebuffer control exports
 to both before upstream's `kernel/tools/bundle.mjs` generates the SMP patch. The script records the
 bundle hash and Linux banner in the manifest.
 
