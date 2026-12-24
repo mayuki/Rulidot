@@ -7,7 +7,7 @@
 | `unkernel.smp.cil.dll` | The SMP kernel that `unkernel.wasm` carries as a patch (its custom section `unkernel.kernel.smp.kwpatch`, applied by `KernelPatch`), compiled to CIL the same way | GPL-2.0-only |
 | `cpu/` | The AArch64 CPU engine built into both saved kernels and available as `Rulidot.Kernel.Cpu.dll` for startup compilation. | GPL-2.0-or-later |
 | `guest/` | Guest patches and kwbox init helpers for the pinned release's initramfs | GPL-2.0-or-later |
-| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock, virtio, sound, shared memory, the framebuffer, USB, Bluetooth, the camera, block devices, serial ports) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
+| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock, virtio, sound, shared memory, the framebuffer, USB, Bluetooth, the camera, block devices, serial ports, where a fork's child starts) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
 | `modules/`, `samples/` | Standard evdev, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
 | `COPYING` | The text of the GNU General Public License, version 2 | |
 
@@ -325,6 +325,16 @@ Linux owns the V4L2 device, the videobuf2 queue and its dma-contig buffers, the 
 stream's timer and the tracking of writable mappings. The C# driver names the device, negotiates
 formats, frame rates and buffer counts, paces raw frames and H.264 chunks and answers `KWCAM_IOC_FRAME`.
 `include/uapi/linux/kwcam.h` keeps upstream's ABI. The device is named `rulidot-cam`.
+
+`0027` has a fork's child start on the idlest CPU again, by a patch at the end of the Linux series. unkernel's
+series for Linux 7.4 has a parameter for it, `kw_fork_local`, whose default, 1, keeps a child process on its
+parent's CPU while the parent is all that CPU runs: a wakeup across CPUs is dear where the CPUs are workers of a
+JavaScript host. Rulidot's CPUs are threads of one process, and there the placement Linux makes, and this kernel
+made before, is the faster one. On two CPUs a shell that starts 600 processes one after another took 260 ms with
+0 and 350 ms with 1 (as a Native AOT executable 190 ms and 290 ms), 300 command substitutions 240 ms and 300 ms,
+and pipelines of two or three programs the same to a tenth less. So 0 is the default here;
+`kw_fork_local=1` or `2` on the kernel's command line, or written to
+`/sys/module/kernel/parameters/kw_fork_local`, chooses unkernel's placements.
 
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next
