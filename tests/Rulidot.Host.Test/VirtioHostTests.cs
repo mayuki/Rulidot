@@ -3,7 +3,7 @@ using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Host.Test;
 
-/// <summary>The kwvirtio transport, driven the way the kernel drives it.</summary>
+/// <summary>The rulidot-virtio transport's host side, driven the way the kernel's driver drives it.</summary>
 public sealed class VirtioHostTests : IDisposable
 {
     private const long Version1 = 1L << 32;
@@ -103,12 +103,60 @@ public sealed class VirtioHostTests : IDisposable
         var (host, _) = Create(device);
         const ulong buffer = 0x800;
         _memory.GetSpan(buffer, 8).Fill(0xEE);
-        host.Config(0, 2, (long)buffer, 8, 0);
+        host.ReadConfig(0, 2, _memory.GetSpan(buffer, 8));
         Assert.Equal([3, 4, 5, 6, 0, 0, 0, 0], _memory.GetSpan(buffer, 8).ToArray()); // past the end reads 0
+        _memory.GetSpan(buffer, 8).Fill(0xEE);
+        host.ReadConfig(1, 0, _memory.GetSpan(buffer, 8)); // no such device: nothing of the kernel's stack is left there
+        Assert.Equal(new byte[8], _memory.GetSpan(buffer, 8).ToArray());
 
         _memory.Write(buffer, [9, 8]);
-        host.Config(0, 1, (long)buffer, 2, 1);
+        host.WriteConfig(0, 1, _memory.GetSpan(buffer, 2));
         Assert.Equal([1, 9, 8, 4, 5, 6], device.Config);
+        host.WriteConfig(1, 1, _memory.GetSpan(buffer, 2));
+        host.WriteConfig(0, -1, _memory.GetSpan(buffer, 2));
+        Assert.Equal([1, 9, 8, 4, 5, 6], device.Config);
+    }
+
+    [Fact]
+    public void VirtioServicesBelongToOneMachineAndItsPrimaryCpu()
+    {
+        var left = new KernelHostServices();
+        var right = new KernelHostServices();
+        var device = new EchoDevice();
+        var (first, driver) = Create(device);
+        first.RegisterServices(left);
+        new VirtioHost(() => _memory, _ => { }, _log.Add).RegisterServices(right);
+        Assert.Null(left.For("rulidot_virtio", 1));
+        Assert.Null(left.For("rulidot_vsock", 0));
+        var a = left.For("rulidot_virtio", 0);
+        var b = right.For("rulidot_virtio", 0);
+        Assert.NotNull(a);
+        Assert.NotNull(b);
+        Assert.Throws<MissingMethodException>(() => a("Close"));
+        Assert.Equal(42, Assert.IsType<Func<int, int>>(a("Init"))(0));
+        Assert.Equal(0, Assert.IsType<Func<int, int>>(b("Init"))(0));
+        Assert.Equal(Version1 | 0b101, Assert.IsType<Func<int, long>>(a("Features"))(0));
+        Assert.Equal(0, Assert.IsType<Func<int, long, int>>(a("SetFeatures"))(0, Version1));
+        byte[] config = new byte[3];
+        Assert.IsType<Action<int, int, Span<byte>>>(a("ReadConfig"))(0, 4, config);
+        Assert.Equal(new byte[] { 5, 6, 0 }, config);
+        Assert.IsType<Action<int, int, ReadOnlySpan<byte>>>(a("WriteConfig"))(0, 0, [7]);
+        Assert.Equal(7, device.Config[0]);
+        Assert.Equal(VirtioDriver.QueueSize, Assert.IsType<Func<int, int, int>>(a("QueueMax"))(0, 0));
+        var status = Assert.IsType<Action<int, int>>(a("Status"));
+        status(0, 1 | 2 | 8);
+        _memory.GetSpan(VirtioDriver.Desc(0), 0x3000).Clear();
+        Assert.Equal(0, Assert.IsType<Func<int, int, int, long, long, long, int>>(a("QueueSet"))(0, 0, VirtioDriver.QueueSize,
+            (long)VirtioDriver.Desc(0), (long)VirtioDriver.Avail(0), (long)VirtioDriver.Used(0)));
+        status(0, 1 | 2 | 8 | 4);
+        ushort head = driver.Add(0, [1, 2, 3], 8);
+        Assert.IsType<Action<int, int>>(a("Notify"))(0, 0);
+        var answer = driver.Reap(0);
+        Assert.NotNull(answer);
+        Assert.Equal(head, answer.Value.Head);
+        Assert.Equal([3, 2, 1], answer.Value.Response);
+        Assert.Equal(InterruptVring, Assert.IsType<Func<int, int>>(a("Interrupt"))(0));
+        Assert.Equal(0, Assert.IsType<Func<int, int>>(b("Interrupt"))(0));
     }
 
     [Fact]

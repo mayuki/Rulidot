@@ -257,7 +257,7 @@ public sealed class ManagedDeviceTests : IDisposable
         Start(new ManagedDevicesOptions { MaxNodes = 7, MaxTransferSize = 8192 });
         var config = new byte[Rlcdev.ConfigSize];
         _memory.Write(0x100, new byte[16]);
-        _host.Config(0, 0, 0x100, Rlcdev.ConfigSize, 0);
+        _host.ReadConfig(0, 0, _memory.GetSpan(0x100, Rlcdev.ConfigSize));
         _memory.Read(0x100, config);
         Assert.Equal(7u, BinaryPrimitives.ReadUInt32LittleEndian(config));
         Assert.Equal(8192u, BinaryPrimitives.ReadUInt32LittleEndian(config.AsSpan(4)));
