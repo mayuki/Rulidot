@@ -1,0 +1,390 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 05:00:00 +0000
+Subject: [PATCH] kernel: link the Rulidot C# sound driver
+
+---
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -34,3 +34,3 @@ wasm-managed-input.patch
+ tty-sysrq-observe-keyboards-passively-on-wasm-instea.patch
+-wasm-kwsnd-ALSA-playback-and-capture-with-the-JavaSc.patch
++wasm-managed-snd.patch
+ wasm-managed-vsock.patch
+diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+--- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
++++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+@@ -186,3 +186,3 @@ new file mode 100644
+ +CONFIG_UDMABUF=y
+-+# kwsnd: ALSA playback when the host has audio, plus OSS /dev/dsp for SDL 1.2
+++# rulidot-snd: ALSA playback when the host has audio, plus OSS /dev/dsp for SDL 1.2
+ +CONFIG_SOUND=y
+@@ -196,3 +196,3 @@ new file mode 100644
+ +# CONFIG_SND_CTL_FAST_LOOKUP is not set
+-+CONFIG_SND_KWSND=y
+++CONFIG_SND_RULIDOT=y
+ +# kwcam: /dev/video0, V4L2 capture when the host has a camera. It selects
+diff --git a/kernel/patches/linux/wasm-managed-snd.patch b/kernel/patches/linux/wasm-managed-snd.patch
+new file mode 100644
+--- /dev/null
++++ b/kernel/patches/linux/wasm-managed-snd.patch
+@@ -0,0 +1,358 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Thu, 24 Dec 2026 05:00:00 +0000
++Subject: [PATCH] wasm: bind the ALSA card to the Rulidot sound driver
++
++---
++diff --git a/sound/drivers/Kconfig b/sound/drivers/Kconfig
++--- a/sound/drivers/Kconfig
+++++ b/sound/drivers/Kconfig
++@@ -78,2 +78,10 @@ config SND_PCSP
++
+++config SND_RULIDOT
+++	bool "Rulidot host audio"
+++	depends on WASM
+++	select SND_PCM
+++	help
+++	  Provide the Linux ALSA bindings for the linked Rulidot sound
+++	  driver. The card is registered only when the host has audio.
+++
++ config SND_DUMMY
++diff --git a/sound/drivers/Makefile b/sound/drivers/Makefile
++--- a/sound/drivers/Makefile
+++++ b/sound/drivers/Makefile
++@@ -18,2 +18,3 @@ snd-virmidi-y := virmidi.o
++ obj-$(CONFIG_SND_DUMMY) += snd-dummy.o
+++obj-$(CONFIG_SND_RULIDOT) += rulidot_snd.o
++ obj-$(CONFIG_SND_ALOOP) += snd-aloop.o
++diff --git a/sound/drivers/rulidot_snd.c b/sound/drivers/rulidot_snd.c
++new file mode 100644
++--- /dev/null
+++++ b/sound/drivers/rulidot_snd.c
++@@ -0,0 +1,326 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * Linux bindings for the Rulidot C# sound driver. Based on unkernel
+++ * sound/drivers/kwsnd.c, Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>.
+++ * Linux owns the card, its PCM and each open stream with its timer, work
+++ * item and state, so a restored kernel goes on without the driver's Init.
+++ * The driver reaches its host on CPU 0 alone: open, prepare and close run
+++ * there, the timer is pinned there, and a trigger on another CPU leaves
+++ * its event to a work item there.
+++ */
+++#include <linux/hrtimer.h>
+++#include <linux/init.h>
+++#include <linux/module.h>
+++#include <linux/slab.h>
+++#include <linux/workqueue.h>
+++#include <sound/core.h>
+++#include <sound/pcm.h>
+++#include <asm/wasm.h>
+++
+++#define DRIVER(name) __attribute__((import_module("rulidot_snd"), import_name(#name)))
+++#define API(ret, name, ...) \
+++	ret rs_##name(__VA_ARGS__) __attribute__((export_name("rulidot_snd_" #name), used)); \
+++	ret rs_##name(__VA_ARGS__)
+++
+++#define TIMER_MODE (IS_ENABLED(CONFIG_SMP) ? HRTIMER_MODE_REL_PINNED : HRTIMER_MODE_REL)
+++
+++/*
+++ * What the driver keeps of a stream, shared with it by layout. Linux sets
+++ * the part before flags, at open and before each Prepare.
+++ */
+++struct state {
+++	u64 area;				/* the ring */
+++	u32 rate, buffer, period, frame;	/* Hz, frames, frames, bytes */
+++	u32 capture;
+++	u32 flags;
+++	s64 base;
+++	u64 played;
+++	u64 tick;				/* ns */
+++	u32 burst, position;			/* frames */
+++};
+++
+++struct stream {
+++	struct state state;
+++	struct snd_pcm_substream *substream;
+++	struct hrtimer timer;
+++	struct work_struct work;
+++};
+++
+++enum { CALL_OPEN, CALL_PREPARE, CALL_RELEASE };
+++
+++struct call {
+++	struct stream *s;
+++	int what;
+++};
+++
+++int rs_driver_init(void) DRIVER(Init);
+++int rs_driver_open(struct stream *) DRIVER(Open);
+++void rs_driver_prepare(struct stream *, u32, u32) DRIVER(Prepare);
+++void rs_driver_release(struct stream *) DRIVER(Release);
+++void rs_driver_start(struct stream *, int, s64, u64) DRIVER(Start);
+++void rs_driver_stop(struct stream *, int, int) DRIVER(Stop);
+++void rs_driver_kick(struct stream *) DRIVER(Kick);
+++int rs_driver_tick(struct stream *, s64, u64, s64, int) DRIVER(Tick);
+++
+++static struct snd_card *card;
+++static bool has_capture;
+++
+++static const struct snd_pcm_hardware hardware = {
+++	.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID |
+++		SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER,
+++	.formats = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_U8,
+++	.rates = SNDRV_PCM_RATE_CONTINUOUS | SNDRV_PCM_RATE_8000_48000,
+++	.rate_min = 8000,
+++	.rate_max = 48000,
+++	.channels_min = 1,
+++	.channels_max = 2,
+++	.buffer_bytes_max = 64 * 1024,
+++	.period_bytes_min = 64,
+++	.period_bytes_max = 32 * 1024,
+++	.periods_min = 2,
+++	.periods_max = 1024,
+++};
+++
+++/* On CPU 0. The stream lock orders the call with a trigger's events. */
+++static long call_fn(void *arg)
+++{
+++	struct call *c = arg;
+++	struct stream *s = c->s;
+++	struct snd_pcm_runtime *rt = s->substream->runtime;
+++	unsigned long flags;
+++
+++	if (c->what == CALL_OPEN)
+++		return rs_driver_open(s);
+++	snd_pcm_stream_lock_irqsave(s->substream, flags);
+++	if (c->what == CALL_PREPARE) {
+++		s->state.area = (u64)rt->dma_area;
+++		s->state.rate = rt->rate;
+++		s->state.buffer = rt->buffer_size;
+++		s->state.period = rt->period_size;
+++		s->state.frame = frames_to_bytes(rt, 1);
+++		rt->delay = 0;
+++		rs_driver_prepare(s, rt->channels, (__force u32)rt->format);
+++	} else {
+++		rs_driver_release(s);
+++	}
+++	snd_pcm_stream_unlock_irqrestore(s->substream, flags);
+++	return 0;
+++}
+++
+++static long on_cpu0(struct stream *s, int what)
+++{
+++	struct call c = { s, what };
+++
+++#ifdef CONFIG_SMP
+++	return kw_host_call(call_fn, &c);
+++#else
+++	return call_fn(&c);
+++#endif
+++}
+++
+++static enum hrtimer_restart tick(struct hrtimer *timer)
+++{
+++	struct stream *s = container_of(timer, struct stream, timer);
+++	struct snd_pcm_runtime *rt = s->substream->runtime;
+++	s64 now = ktime_get_ns();
+++	unsigned long flags;
+++	int more;
+++
+++	snd_pcm_stream_lock_irqsave(s->substream, flags);
+++	more = rs_driver_tick(s, now, rt->status->hw_ptr,
+++			      s->state.capture ? 0 : snd_pcm_playback_hw_avail(rt),
+++			      rt->silence_size != 0);
+++	snd_pcm_stream_unlock_irqrestore(s->substream, flags);
+++	if (!more)
+++		return HRTIMER_NORESTART;
+++	hrtimer_forward_now(timer, ns_to_ktime(s->state.tick));
+++	return HRTIMER_RESTART;
+++}
+++
+++static void kick(struct work_struct *work)
+++{
+++	struct stream *s = container_of(work, struct stream, work);
+++	unsigned long flags;
+++
+++	snd_pcm_stream_lock_irqsave(s->substream, flags);
+++	rs_driver_kick(s);
+++	snd_pcm_stream_unlock_irqrestore(s->substream, flags);
+++}
+++
+++static int pcm_open(struct snd_pcm_substream *substream)
+++{
+++	struct stream *s = kzalloc_obj(*s);
+++	int err;
+++
+++	if (!s)
+++		return -ENOMEM;
+++	s->substream = substream;
+++	s->state.capture = substream->stream == SNDRV_PCM_STREAM_CAPTURE;
+++	hrtimer_setup(&s->timer, tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+++	INIT_WORK(&s->work, kick);
+++	substream->runtime->private_data = s;
+++	/*
+++	 * No timeout for a blocking read or write. The pointer moves whenever
+++	 * the kernel runs, so ALSA's would only turn a host that was held up
+++	 * into EIO, although the next tick ends the wait.
+++	 */
+++	substream->wait_time = INT_MAX;
+++	err = on_cpu0(s, CALL_OPEN);
+++	if (err) {
+++		substream->runtime->private_data = NULL;
+++		kfree(s);
+++	}
+++	return err;
+++}
+++
+++static int pcm_close(struct snd_pcm_substream *substream)
+++{
+++	struct stream *s = substream->runtime->private_data;
+++
+++	cancel_work_sync(&s->work);	/* its events go with the close */
+++	hrtimer_cancel(&s->timer);
+++	on_cpu0(s, CALL_RELEASE);
+++	kfree(s);
+++	return 0;
+++}
+++
+++static int pcm_prepare(struct snd_pcm_substream *substream)
+++{
+++	struct stream *s = substream->runtime->private_data;
+++
+++	cancel_work_sync(&s->work);	/* its events go before the prepare */
+++	hrtimer_cancel(&s->timer);
+++	on_cpu0(s, CALL_PREPARE);
+++	return 0;
+++}
+++
+++/*
+++ * Under the stream lock, in atomic context on any CPU, possibly from the
+++ * driver's own Tick (an underrun or the end of a drain).
+++ */
+++static int pcm_trigger(struct snd_pcm_substream *substream, int cmd)
+++{
+++	struct snd_pcm_runtime *rt = substream->runtime;
+++	struct stream *s = rt->private_data;
+++	int cpu = IS_ENABLED(CONFIG_SMP) ? smp_processor_id() : 0;
+++
+++	switch (cmd) {
+++	case SNDRV_PCM_TRIGGER_START:
+++		rs_driver_start(s, cpu, ktime_get_ns(), rt->status->hw_ptr);
+++		return 0;
+++	case SNDRV_PCM_TRIGGER_STOP:
+++		rs_driver_stop(s, cpu, rt->state == SNDRV_PCM_STATE_DRAINING);
+++		return 0;
+++	}
+++	return -EINVAL;
+++}
+++
+++static snd_pcm_uframes_t pcm_pointer(struct snd_pcm_substream *substream)
+++{
+++	struct stream *s = substream->runtime->private_data;
+++
+++	return s->state.position;
+++}
+++
+++static const struct snd_pcm_ops ops = {
+++	.open = pcm_open,
+++	.close = pcm_close,
+++	.prepare = pcm_prepare,
+++	.trigger = pcm_trigger,
+++	.pointer = pcm_pointer,
+++};
+++
+++API(int, card, int rate)
+++{
+++	int err = snd_card_new(NULL, -1, "rulidot", THIS_MODULE, 0, &card);
+++
+++	if (err)
+++		return err;
+++	strscpy(card->driver, "rulidot-snd");
+++	strscpy(card->shortname, "Rulidot audio");
+++	/* Programs may pick any rate. This is the one the host plays as it is. */
+++	if (rate)
+++		snprintf(card->longname, sizeof(card->longname),
+++			 "Rulidot host audio, %d Hz preferred", rate);
+++	else
+++		strscpy(card->longname, "Rulidot host audio");
+++	return 0;
+++}
+++
+++API(int, pcm, int capture)
+++{
+++	struct snd_pcm *pcm;
+++	int err = snd_pcm_new(card, "rulidot-snd", 0, 1, capture, &pcm);
+++
+++	if (err)
+++		return err;
+++	strscpy(pcm->name, "Rulidot host audio");
+++	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_PLAYBACK, &ops);
+++	if (capture)
+++		snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_CAPTURE, &ops);
+++	/* Allocated at hw_params as one linear run, which the host reads and writes. */
+++	snd_pcm_set_managed_buffer_all(pcm, SNDRV_DMA_TYPE_CONTINUOUS, NULL,
+++				       0, hardware.buffer_bytes_max);
+++	has_capture = capture;
+++	return 0;
+++}
+++
+++API(int, register_card, void) { return snd_card_register(card); }
+++API(void, free_card, void) { snd_card_free(card); }
+++
+++API(int, limit, struct stream *s, u32 period_us, u32 buffer_us)
+++{
+++	struct snd_pcm_runtime *rt = s->substream->runtime;
+++	int err;
+++
+++	rt->hw = hardware;
+++	/* Each returns 1 when it narrowed the range. */
+++	err = snd_pcm_hw_constraint_integer(rt, SNDRV_PCM_HW_PARAM_PERIODS);
+++	if (err >= 0)
+++		err = snd_pcm_hw_constraint_minmax(rt, SNDRV_PCM_HW_PARAM_PERIOD_TIME,
+++						   period_us, UINT_MAX);
+++	if (err >= 0)
+++		err = snd_pcm_hw_constraint_minmax(rt, SNDRV_PCM_HW_PARAM_BUFFER_TIME,
+++						   buffer_us, UINT_MAX);
+++	return min(err, 0);
+++}
+++
+++API(void, arm, struct stream *s)
+++{
+++	hrtimer_start(&s->timer, ns_to_ktime(s->state.tick), TIMER_MODE);
+++}
+++API(void, disarm, struct stream *s) { hrtimer_try_to_cancel(&s->timer); }
+++API(int, armed, struct stream *s) { return hrtimer_active(&s->timer); }
+++API(void, defer, struct stream *s) { queue_work_on(0, system_highpri_wq, &s->work); }
+++API(void, elapsed, struct stream *s)
+++{
+++	snd_pcm_period_elapsed_under_stream_lock(s->substream);
+++}
+++API(void, delay, struct stream *s, u32 frames) { s->substream->runtime->delay = frames; }
+++API(void, silence, struct stream *s, u32 position, u32 frames)
+++{
+++	struct snd_pcm_runtime *rt = s->substream->runtime;
+++
+++	snd_pcm_format_set_silence(rt->format, rt->dma_area + frames_to_bytes(rt, position),
+++				   frames * rt->channels);
+++}
+++
+++static int __init rulidot_snd_init(void)
+++{
+++	int err;
+++
+++	BUILD_BUG_ON(sizeof(struct state) != 64);
+++	BUILD_BUG_ON(offsetof(struct state, flags) != 28);
+++	BUILD_BUG_ON(offsetof(struct state, position) != 60);
+++	BUILD_BUG_ON(offsetof(struct stream, state) != 0);
+++	err = rs_driver_init();
+++	if (err == -ENODEV) {
+++		pr_info("rulidot-snd: no host audio\n");
+++		return 0;
+++	}
+++	if (!err)
+++		pr_info("rulidot-snd: %s%s\n", card->longname,
+++			has_capture ? ", with capture" : "");
+++	return err;
+++}
+++device_initcall(rulidot_snd_init);

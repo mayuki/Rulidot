@@ -1,25 +1,20 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using Rulidot.Devices;
-using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Host.Test;
 
-/// <summary>The host's end of kwsnd, called as the kernel calls its imports (docs/sound.md, The imports).</summary>
-public sealed class SoundDeviceTests : IDisposable
+/// <summary>The host's end of the sound card, called as the rulidot-snd driver calls its services (docs/sound.md, The host services).</summary>
+public sealed class SoundDeviceTests
 {
-    // The kernel's event numbers and formats
+    // The driver's event numbers and formats
     private const int Close = 0, Open = 1, Prepare = 2, Start = 3, Stop = 4;
     private const int U8 = 1, S16 = 2;
-    private const ulong Buffer = 0x1000;
 
-    private readonly LinearMemory _memory = LinearMemory.TryAllocateGuarded(4) ?? LinearMemory.Allocate(4);
     private readonly List<string> _log = [];
 
-    public void Dispose() => _memory.Dispose();
-
     private SoundDevice Create(ISoundSink? output = null, ISoundSource? input = null, int preferredRate = 0)
-        => new(new SoundOptions { Output = output, Input = input, PreferredRate = preferredRate }, () => _memory, _log.Add);
+        => new(new SoundOptions { Output = output, Input = input, PreferredRate = preferredRate }, _log.Add);
 
     /// <summary>A sink that keeps what it is given and answers a fixed queue.</summary>
     private sealed class RecordingSink(int queued = 0, int preferredRate = 0) : ISoundSink
@@ -73,18 +68,18 @@ public sealed class SoundDeviceTests : IDisposable
     {
         var sink = new RecordingSink();
         var device = Create(sink);
-        device.PlaybackEvent(Open, 0, 0, 0);
+        device.Event(0, Open, 0, 0, 0);
         Assert.Equal(new SoundState(true, false, null), device.Playback);
-        device.PlaybackEvent(Prepare, 48000, 2, S16);
+        device.Event(0, Prepare, 48000, 2, S16);
         var format = new SoundFormat(48000, 2, SoundSampleFormat.S16LE);
         Assert.Equal(new SoundState(true, false, format), device.Playback);
-        device.PlaybackEvent(Start, 0, 0, 0);
+        device.Event(0, Start, 0, 0, 0);
         Assert.Equal(new SoundState(true, true, format), device.Playback);
-        device.PlaybackEvent(Stop, 0, 0, 0); // an underrun
-        device.PlaybackEvent(Start, 0, 0, 0);
-        device.PlaybackEvent(Stop, 1, 0, 0); // the end of a drain
+        device.Event(0, Stop, 0, 0, 0); // an underrun
+        device.Event(0, Start, 0, 0, 0);
+        device.Event(0, Stop, 1, 0, 0); // the end of a drain
         Assert.Equal(new SoundState(true, false, format), device.Playback);
-        device.PlaybackEvent(Close, 0, 0, 0);
+        device.Event(0, Close, 0, 0, 0);
         Assert.Equal(SoundState.Closed, device.Playback);
 
         Assert.Equal([SoundEvent.Open, SoundEvent.Prepare, SoundEvent.Start, SoundEvent.Stop, SoundEvent.Start, SoundEvent.Drain, SoundEvent.Close],
@@ -98,66 +93,79 @@ public sealed class SoundDeviceTests : IDisposable
     {
         var sink = new RecordingSink();
         var device = Create(sink);
-        device.PlaybackEvent(Open, 0, 0, 0);
-        device.PlaybackEvent(Prepare, 48000, 2, 3);   // not U8 or S16_LE
-        device.PlaybackEvent(Prepare, 48000, 6, S16); // six channels
-        device.PlaybackEvent(Prepare, 0, 2, S16);     // no rate
-        device.PlaybackEvent(9, 0, 0, 0);
+        device.Event(0, Open, 0, 0, 0);
+        device.Event(0, Prepare, 48000, 2, 3);   // not U8 or S16_LE
+        device.Event(0, Prepare, 48000, 6, S16); // six channels
+        device.Event(0, Prepare, 0, 2, S16);     // no rate
+        device.Event(0, 9, 0, 0, 0);
         Assert.Equal(new SoundState(true, false, null), device.Playback);
         Assert.Single(sink.Changes);
         Assert.Single(_log, l => l.Contains("unexpected format"));
     }
 
     [Fact]
-    public void WriteHandsWholeFramesOfGuestMemoryToTheSink()
+    public void TheDriverFindsTheServicesOnCpu0AloneByTheirTypes()
     {
-        var sink = new RecordingSink(queued: 123);
-        var device = Create(sink);
-        _memory.Write(Buffer, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
-        Assert.Equal(0, device.Write((long)Buffer, 9)); // not prepared yet
-        device.PlaybackEvent(Open, 0, 0, 0);
-        device.PlaybackEvent(Prepare, 8000, 2, S16);
-        device.PlaybackEvent(Start, 0, 0, 0);
-
-        Assert.Equal(123, device.Write((long)Buffer, 9)); // two frames of four bytes, and one byte left over
-        var (pcm, format) = Assert.Single(sink.Chunks);
-        Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8], pcm);
-        Assert.Equal(new SoundFormat(8000, 2, SoundSampleFormat.S16LE), format);
-        Assert.Equal(0, device.Write((long)Buffer, 3)); // less than a frame
-        Assert.Equal((1L, 2L), (device.Statistics.Chunks, device.Statistics.Frames));
+        var sink = new RecordingSink(queued: 9, preferredRate: 48000);
+        var device = Create(sink, new FixedSource(frames: 1));
+        var services = new KernelHostServices();
+        device.RegisterServices(services);
+        Assert.Null(services.For("rulidot_snd", 1));
+        var resolve = services.For("rulidot_snd", 0);
+        Assert.NotNull(resolve);
+        Assert.Equal(SoundDevice.InitCapture | 48000, ((Func<long>)resolve("Init"))());
+        var ev = (Action<int, int, int, int, int>)resolve("Event");
+        foreach (int capture in new[] { 0, 1 })
+        {
+            ev(capture, Open, 0, 0, 0);
+            ev(capture, Prepare, 8000, 1, U8);
+            ev(capture, Start, 0, 0, 0);
+        }
+        Assert.Equal(9, ((Func<ReadOnlySpan<byte>, int>)resolve("Write"))([1, 2, 3]));
+        Assert.Equal([1, 2, 3], Assert.Single(sink.Chunks).Pcm);
+        byte[] recorded = new byte[2];
+        Assert.Equal(1, ((Func<Span<byte>, int>)resolve("Read"))(recorded));
+        Assert.Equal([0x55, 0], recorded);
+        Assert.Throws<MissingMethodException>(() => resolve("Suspend"));
     }
 
     [Fact]
-    public void WriteOutsideTheGuestsMemoryReachesNoSink()
+    public void WriteHandsWholeFramesOfTheGuestsRingToTheSink()
     {
-        var sink = new RecordingSink(queued: 5);
+        var sink = new RecordingSink(queued: 123);
         var device = Create(sink);
-        device.PlaybackEvent(Open, 0, 0, 0);
-        device.PlaybackEvent(Prepare, 8000, 1, U8);
-        Assert.Equal(0, device.Write((long)_memory.Size - 2, 4));
-        Assert.Equal(0, device.Write(-1, 4));
-        Assert.Equal(0, device.Write((long)Buffer, long.MaxValue));
-        Assert.Equal(5, device.Write((long)_memory.Size - 4, 4)); // up to the last byte
-        Assert.Single(sink.Chunks);
+        byte[] ring = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        Assert.Equal(0, device.Write(ring)); // not prepared yet
+        device.Event(0, Open, 0, 0, 0);
+        device.Event(0, Prepare, 8000, 2, S16);
+        device.Event(0, Start, 0, 0, 0);
+
+        Assert.Equal(123, device.Write(ring)); // two frames of four bytes, and one byte left over
+        var (pcm, format) = Assert.Single(sink.Chunks);
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8], pcm);
+        Assert.Equal(new SoundFormat(8000, 2, SoundSampleFormat.S16LE), format);
+        Assert.Equal(0, device.Write(ring.AsSpan(0, 3))); // less than a frame
+        Assert.Equal(0, device.Write([]));
+        Assert.Equal((1L, 2L), (device.Statistics.Chunks, device.Statistics.Frames));
     }
 
     [Fact]
     public void ASinkThatThrowsIsLoggedOnceAndTheKernelGoesOn()
     {
         var device = Create(new ThrowingSink());
-        device.PlaybackEvent(Open, 0, 0, 0);
-        device.PlaybackEvent(Prepare, 8000, 1, U8);
-        Assert.Equal(0, device.Write((long)Buffer, 100));
-        Assert.Equal(0, device.Write((long)Buffer, 100));
+        device.Event(0, Open, 0, 0, 0);
+        device.Event(0, Prepare, 8000, 1, U8);
+        Assert.Equal(0, device.Write(new byte[100]));
+        Assert.Equal(0, device.Write(new byte[100]));
         Assert.Single(_log, l => l.Contains("Write failed"));
         Assert.Single(_log, l => l.Contains("OnStateChanged failed"));
         Assert.Equal(200, device.Statistics.Frames);
 
         // A negative queue is none
         var negative = Create(new RecordingSink(queued: -7));
-        negative.PlaybackEvent(Open, 0, 0, 0);
-        negative.PlaybackEvent(Prepare, 8000, 1, U8);
-        Assert.Equal(0, negative.Write((long)Buffer, 10));
+        negative.Event(0, Open, 0, 0, 0);
+        negative.Event(0, Prepare, 8000, 1, U8);
+        Assert.Equal(0, negative.Write(new byte[10]));
     }
 
     [Fact]
@@ -165,20 +173,20 @@ public sealed class SoundDeviceTests : IDisposable
     {
         var source = new FixedSource(frames: 3);
         var device = Create(SoundSinks.Null, source);
-        device.CaptureEvent(Open, 0, 0, 0);
-        device.CaptureEvent(Prepare, 16000, 2, S16);
-        Assert.Equal(0, device.Read((long)Buffer, 40)); // not running
-        device.CaptureEvent(Start, 0, 0, 0);
+        device.Event(1, Open, 0, 0, 0);
+        device.Event(1, Prepare, 16000, 2, S16);
+        byte[] ring = new byte[40];
+        Assert.Equal(0, device.Read(ring)); // not running
+        device.Event(1, Start, 0, 0, 0);
         Assert.Equal(new SoundState(true, true, new SoundFormat(16000, 2, SoundSampleFormat.S16LE)), device.Capture);
 
-        _memory.GetSpan(Buffer, 40).Clear();
-        Assert.Equal(12, device.Read((long)Buffer, 40)); // 3 of 10 frames
-        Assert.All(_memory.GetSpan(Buffer, 12).ToArray(), b => Assert.Equal(0x55, b));
-        Assert.All(_memory.GetSpan(Buffer + 12, 28).ToArray(), b => Assert.Equal(0, b));
+        Assert.Equal(12, device.Read(ring)); // 3 of 10 frames
+        Assert.All(ring[..12], b => Assert.Equal(0x55, b));
+        Assert.All(ring[12..], b => Assert.Equal(0, b));
         Assert.Equal((10L, 7L), (device.CaptureStatistics.Frames, device.CaptureStatistics.SilentFrames));
 
-        device.CaptureEvent(Stop, 0, 0, 0);
-        Assert.Equal(0, device.Read((long)Buffer, 40));
+        device.Event(1, Stop, 0, 0, 0);
+        Assert.Equal(0, device.Read(ring));
         Assert.Equal([SoundEvent.Open, SoundEvent.Prepare, SoundEvent.Start, SoundEvent.Stop], source.Changes);
         // (playback is another stream)
         Assert.Equal(SoundState.Closed, device.Playback);
@@ -189,10 +197,10 @@ public sealed class SoundDeviceTests : IDisposable
     {
         var device = Create(SoundSinks.Null, SoundSources.Silence);
         device.Init();
-        device.PlaybackEvent(Open, 0, 0, 0);
-        device.PlaybackEvent(Prepare, 44100, 2, S16);
-        device.PlaybackEvent(Start, 0, 0, 0);
-        device.CaptureEvent(Open, 0, 0, 0);
+        device.Event(0, Open, 0, 0, 0);
+        device.Event(0, Prepare, 44100, 2, S16);
+        device.Event(0, Start, 0, 0, 0);
+        device.Event(1, Open, 0, 0, 0);
 
         var saved = new DeviceSnapshots { Sound = device.SaveState(), SoundIn = device.SaveCaptureState() };
         using var stream = new MemoryStream();
