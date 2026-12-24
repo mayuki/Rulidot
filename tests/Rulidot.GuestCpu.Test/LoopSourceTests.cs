@@ -41,6 +41,25 @@ public class LoopSourceTests
         return [.. forms[most..forms.IndexOf('\n', most)].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)];
     }
 
+    /// <summary>
+    /// A form of scalar floating point by the host's arithmetic as a method: its own code (Fp_ and the kind, in
+    /// CpuEngine.Interpreter.FpForms.cs) in the place of the loop's one call for all of them, by what that code
+    /// answers: whether it ran the instruction, the flags of a comparison (0: it did not), or nothing (it always does).
+    /// </summary>
+    private static string FpOwn(string kind)
+    {
+        string source = File.ReadAllText(Path.Combine(Cpu(), "CpuEngine.Interpreter.FpForms.cs"));
+        Match m = Regex.Match(source, $@"private static (bool|uint|void) Fp_{kind}\(Op\* op, ulong\* x(, uint f)?\)");
+        Assert.True(m.Success, $"the form {kind} has no code of its own as this test knows it");
+        string call = $"Fp_{kind}(op, x{(m.Groups[2].Success ? ", f" : "")})", vector = $"return Form_Vector{FormPass};";
+        return m.Groups[1].Value switch
+        {
+            "bool" => $"\n                if (!{call}) {vector}\n                goto next;\n",
+            "uint" => $"\n                uint made = {call};\n                if (made == 0) {vector}\n                f = made;\n                goto next;\n",
+            _ => $"\n                {call};\n                goto next;\n",
+        };
+    }
+
     private const string FormArgs = "(Op* op, Lap* lap, uint f, int left)";
     private const string FormPass = "(op, lap, f, left)";
 
@@ -58,8 +77,17 @@ public class LoopSourceTests
             // (a form without code of its own has the next one's: `case A: case B:`)
             string code = own;
             for (int i = cases.FindIndex(k => k.Kind == kind) + 1; code.Trim().Length == 0; i++) code = cases[i].Code;
+            // (a load or a store that finds no entry of the TLB for its bytes: the form says where, and the way back
+            // looks first among the entries that another page has put out of the TLB, LeftMissR and LeftMissW. Only the
+            // forms as methods: the loops of one method stay what they are.)
+            code = Regex.Replace(code, @"(STlb([RW]) \+ \(long\)\(ea >> 8 & lap->Mask\);\s*if \(\*\(ulong\*\)e != [^;{]+\) )\{ why = Why\.Slow; goto back; \}",
+                m => $"{m.Groups[1].Value}{{ lap->Miss = ea; return LeftMiss{m.Groups[2].Value}{FormPass}; }}");
             string text = Regex.Replace(code, @"why = Why\.(\w+);\s*goto back;", m => $"return Left{m.Groups[1].Value}{FormPass};");
             text = text.Replace("goto ended;", $"return PageEnded{FormPass};");
+            // (a form that leaves its instruction to another form's code: a jump to that form's method)
+            text = Regex.Replace(text, @"goto case Kind\.(\w+);", m => $"return Form_{m.Groups[1].Value}{FormPass};");
+            // (the scalar floating point by the host's arithmetic: each form's own code, where the loop has one call for all)
+            if (text.Contains("FpForm(op, x, f)")) text = FpOwn(kind);
             // (a branch that the loop ends a stretch at: counted, and on where it leads, which GoOn takes in the op's place)
             text = text.Replace("goto taken;", "return Go((Op*)target, lap, f, left - 1);");
             text = text.Replace("break;", "goto next;");
@@ -177,6 +205,7 @@ public class LoopSourceTests
         {
             bool own = hot.Contains(kind), goesOn = code.Contains("break;"), jumps = code.Contains("goto jump;");
             string text = code.Replace("break;", $"goto {kind}_n;");
+            text = Regex.Replace(text, @"goto case Kind\.(\w+);", m => $"goto {m.Groups[1].Value}_;");
             if (jumps && own) text = text.Replace("goto jump;", $"goto {kind}_j;");
             made.Append($"    {kind}_:\n        {{{text.TrimEnd()}\n        }}\n");
             if (jumps && own)

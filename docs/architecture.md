@@ -1051,8 +1051,11 @@ per CPU on one shared memory (upstream `.agents/kernel/smp.md`, `js/core/cpu.ts`
   (`SecondaryCpu`), which checks that the word behind `wasm_init_flag` reads 2 (the start function of an instance
   initialises the data segments unless it does), instantiates the copy on the same memory and enters
   `kw_secondary_entry(idle)`. Once init runs, the kernel asks for the other CPUs when CPU 0 expects to idle for
-  at least 20 ms. Repeated short timers can delay that request by hundreds of milliseconds. On Native AOT with
-  more than one CPU, the host supplies `kw.smp=5000000` (5 ms, in nanoseconds) to bring the CPUs up sooner.
+  at least 20 ms. Repeated short timers can delay that request by hundreds of milliseconds: in the first moments
+  after init has started the kernel's tick mostly keeps running (every 10 ms), and kwtty's own poll for the CPUs
+  is a timer of 25 ms, so an idle of 20 ms takes a tick that stops within 5 ms of kwtty's going to sleep.
+  With more than one CPU, the host therefore supplies `kw.smp=5000000` (5 ms, in nanoseconds) to bring the CPUs
+  up sooner, under the runtime's JIT as in the Native AOT executables.
   An explicit `kw.smp` takes precedence. For example, `kw.smp=20000000` selects the kernel's usual threshold
   and `kw.smp=boot` brings the CPUs up in `smp_init()`. The host skips the default if adding it would exceed
   the kernel's 511-byte command line limit. With deferred startup, `kwtty serve` checks that all CPUs are
