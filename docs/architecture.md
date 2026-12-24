@@ -20,6 +20,7 @@ KernelHost                         … runs _start on a dedicated thread; WASI a
   │                                   every wasm_switch_to wakes a task thread and parks the caller
   │                                   devices: kwblk (BlockHost), rulidot-vsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice),
   │                                   rulidot-shm (ShmDevice), rulidot-virtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
+  │                                   rulidot-usb (UsbController) with devices in C# (UsbDevice)
   │                                   the kernel's CPU for guest code (KernelPart → kernel/cpu): the imports of rulidot_cpu
   ▼
 LinuxMachine / Rulidot.Cli       … lifecycle, console, guest programs (kwtty), port forwarding, mounts, distro images
@@ -538,12 +539,13 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_driver_block_*` | kwblk: `BlockHost` (below) |
 | `wasm_driver_input_*` | [VirtualInput](kernel-modules.md#use-virtual-input) with `EnableInput`. The managed `rulidot_input` driver registers Linux evdev devices. |
 | `rulidot_fb` services | [VirtualFramebuffer](kernel-modules.md#use-the-framebuffer) with `Framebuffer`. The managed `rulidot_fb` driver registers `/dev/fb0`; without a display it registers nothing. |
-| Other `wasm_driver_*_init` | No device (`-ENODEV`): camera, serial, USB, Bluetooth |
+| `rulidot_usb` host services | [UsbController](kernel-modules.md#use-usb) with `UsbPorts`: the ports of the managed `rulidot_usb` driver's root hubs and the transfers of their devices. Without ports the driver registers nothing. |
+| Other `wasm_driver_*_init` | No device (`-ENODEV`): camera, serial, Bluetooth |
 | Everything else | Stubs that trap when called (none is called during boot) |
 
 ### IRQs and console input
 
-The kernel takes pending IRQs from a 32-bit word at `wasm_host_irqs` (bit 1 console, 2 net, 3 block, 4 sync, 5 input, 6 vsock, 7 shm, 8 snapshot, 10 virtio, 11 drop caches).
+The kernel takes pending IRQs from a 32-bit word at `wasm_host_irqs` (bit 1 console, 2 net, 3 block, 4 sync, 5 input, 6 vsock, 7 shm, 8 snapshot, 10 virtio, 11 drop caches, 13 USB).
 The UP kernel reads and writes the word non-atomically, so writing it from a host thread could lose updates.
 The host keeps its own pending bits instead and copies them into the word when a kernel thread enters the host (`clock_time_get`, `sched_yield`, `poll_oneoff`).
 New input wakes a waiting `poll_oneoff` through an `AutoResetEvent`.
@@ -1127,7 +1129,9 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   (`random: crng reseeded due to virtual machine fork`).
 - **Devices.** `DeviceSnapshots` keeps what the kernel told a device's host side once and does not tell a restored
   host again: rulidot-vsock's guest CID and largest packet, rulidot-net's MAC (the network is attached to the restored device),
-  rulidot-shm's exports with their pages (the kernel keeps the pages held), and the mounts (below). A device is in the snapshot when it was
+  rulidot-shm's exports with their pages (the kernel keeps the pages held), rulidot-usb's port count and whether its driver
+  had registered the controller (no device and no transfer: the restored kernel gives its URBs back with `-ESHUTDOWN`,
+  disconnects every port and reads the ports of the new machine), and the mounts (below). A device is in the snapshot when it was
   configured, null inside when its driver had not started (it starts after the restore, as at boot); a restore needs
   the same devices configured. The graphics card is refused.
 - **Placeholders.** A machine's disks are attached when it boots and none can be added afterwards, and a snapshot
@@ -1194,7 +1198,8 @@ Departures from upstream: guest programs, port forwards and the guest's TCP conn
 Network frames, and without a mount vsock packets, queued for the guest do not make a snapshot fail as upstream's
 do: the restored machine starts without them, which is a frame lost on the network and nothing on vsock, whose
 other connections are reset. Upstream's detachable terminal sessions (`tty.ts`) and the devices
-Rulidot has no host side for (display, camera, serial, USB, Bluetooth) are not there either. The sound card's
+Rulidot has no host side for (display, camera, serial, Bluetooth) are not there either. USB devices are C# objects
+of the application, which attaches them to the restored machine again. The sound card's
 streams are, as upstream's ([sound.md](sound.md), Snapshots). Virtual input saves its open mask,
 pending events and held keys and buttons. Restore delivers the queued events and releases the held codes.
 

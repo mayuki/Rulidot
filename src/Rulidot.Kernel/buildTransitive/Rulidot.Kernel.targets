@@ -3,7 +3,7 @@
   <!--
     Rulidot.Kernel: lays the kernel under the application's directory, where LinuxMachine.FindKernel looks for it
     (kernel/unkernel.wasm, with its saved assemblies kernel/unkernel.cil.dll and kernel/unkernel.smp.cil.dll and the
-    GPL's text), and the CPU, input, Ethernet, vsock, virtio, sound, shared memory and framebuffer providers beside the application for startup compilation.
+    GPL's text), and the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer and USB providers beside the application for startup compilation.
     Build and publish place these files beside a single file, outside
     its bundle, since the host reads them as files (RulidotKernelExcludeFromSingleFile=false bundles them, for a
     single file that extracts its content: IncludeAllContentForSelfExtract).

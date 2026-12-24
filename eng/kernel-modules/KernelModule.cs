@@ -7,6 +7,7 @@ using Rulidot.Kernel.Modules.Net;
 using Rulidot.Kernel.Modules.Shm;
 using Rulidot.Kernel.Modules.Sound;
 using Rulidot.Kernel.Modules.Virtio;
+using Rulidot.Kernel.Modules.Usb;
 using Rulidot.Kernel.Modules.Vsock;
 using Rulidot.Runtime.Wasm;
 
@@ -24,7 +25,8 @@ internal sealed record KernelModule(string Name, Type Provider)
     public static readonly KernelModule Sound = new(SoundProvider.ImportModule, typeof(SoundProvider));
     public static readonly KernelModule Shm = new(ShmProvider.ImportModule, typeof(ShmProvider));
     public static readonly KernelModule Fb = new(FbProvider.ImportModule, typeof(FbProvider));
-    public static readonly KernelModule[] Builtins = [Cpu, Input, Net, Vsock, Virtio, Sound, Shm, Fb];
+    public static readonly KernelModule Usb = new(UsbProvider.ImportModule, typeof(UsbProvider));
+    public static readonly KernelModule[] Builtins = [Cpu, Input, Net, Vsock, Virtio, Sound, Shm, Fb, Usb];
 
     public IReadOnlyDictionary<string, FuncType> Signatures { get; } =
         Provider.GetMethod("Open", BindingFlags.Public | BindingFlags.Static, Type.EmptyTypes)!.ReturnType
@@ -73,6 +75,8 @@ internal sealed record KernelModule(string Name, Type Provider)
             ShmProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
         if (Name == FbProvider.ImportModule)
             FbProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
+        if (Name == UsbProvider.ImportModule)
+            UsbProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
         Check("words", new([], [ValType.I64]));
         Check("option", new([], [ValType.I32]));
         Check("text", new([ValType.I32, ValType.I32], [ValType.I32]));

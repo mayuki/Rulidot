@@ -85,6 +85,13 @@ public sealed record LinuxMachineOptions
     /// </summary>
     public bool EnableInput { get; init; }
     /// <summary>
+    /// Offer a USB host controller with this many ports, at most 8 (<see cref="LinuxMachine.Usb"/>): the root hub
+    /// of the guest's <c>usb1</c> and, for SuperSpeed devices, <c>usb2</c>. <see cref="UsbDevice"/>s that the
+    /// application attaches appear to the guest's drivers and usbfs programs as devices on a cable. Zero, the
+    /// default, for none.
+    /// </summary>
+    public int UsbPorts { get; init; }
+    /// <summary>
     /// Offer a display as the guest's <c>/dev/fb0</c> (<see cref="LinuxMachine.Framebuffer"/> on the host): 32-bit
     /// XRGB8888 pixels that the host reads in place while a guest program has the device open. Null, the default,
     /// for none.
@@ -198,7 +205,7 @@ public sealed record LinuxMachineOptions
     /// Resume this snapshot (<see cref="LinuxMachine.SnapshotAsync"/>) instead of booting. It needs the same kernel, the
     /// same disks unchanged (<see cref="DistroImage"/>, <see cref="Disks"/> and <see cref="DataDiskPath"/> as they were;
     /// <see cref="KernelSnapshot.DistroDisk"/> names the distro image) and the same devices (<see cref="EnableVsock"/>,
-    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="EnableInput"/>, <see cref="Framebuffer"/>, <see cref="FreePageReporting"/>, <see cref="Sound"/> with or
+    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="EnableInput"/>, <see cref="Framebuffer"/>, <see cref="UsbPorts"/>, <see cref="FreePageReporting"/>, <see cref="Sound"/> with or
     /// without its <see cref="SoundOptions.Input"/>; no <see cref="Gpu"/>), and runs on the
     /// snapshot's CPUs: <see cref="Cpus"/>, <see cref="MemoryMiB"/>, <see cref="CommandLine"/>,
     /// <see cref="ExtraCommandLine"/> and <see cref="Initrd"/> do not apply. <see cref="LinuxMachine.StartAsync"/> fails
@@ -330,6 +337,7 @@ public sealed class LinuxMachine : IAsyncDisposable
             EnableShm = options.EnableShm,
             EnableInput = options.EnableInput,
             Framebuffer = options.Framebuffer,
+            UsbPorts = options.UsbPorts,
             FreePageReporting = options.FreePageReporting,
             Gpu = options.Gpu,
             ManagedDevices = options.ManagedDevices,
@@ -882,6 +890,12 @@ public sealed class LinuxMachine : IAsyncDisposable
 
     /// <summary>The host's end of <c>/dev/fb0</c>, or null unless <see cref="LinuxMachineOptions.Framebuffer"/> was set.</summary>
     public VirtualFramebuffer? Framebuffer => _host.Framebuffer;
+
+    /// <summary>
+    /// The ports of the USB host controller, to attach and detach devices while the machine runs, or null
+    /// without <see cref="LinuxMachineOptions.UsbPorts"/>.
+    /// </summary>
+    public UsbController? Usb => _host.Usb;
 
     /// <summary>
     /// What free page reporting gave back to the operating system so far, or null without it
