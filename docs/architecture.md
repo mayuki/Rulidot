@@ -540,7 +540,8 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_driver_virtio_*` | kwvirtio: `VirtioHost` (below; its one device is the graphics card of `Gpu`) |
 | `wasm_driver_sound_*` | kwsnd, with `Sound`: `SoundDevice` ([sound.md](sound.md)); without it the probe answers `-ENODEV` |
 | `wasm_driver_input_*` | [VirtualInput](kernel-modules.md#use-virtual-input) with `EnableInput`. The managed `rulidot_input` driver registers Linux evdev devices. |
-| Other `wasm_driver_*_init` | No device (`-ENODEV`): display, camera, serial, USB, Bluetooth |
+| `rulidot_fb` services | [VirtualFramebuffer](kernel-modules.md#use-the-framebuffer) with `Framebuffer`. The managed `rulidot_fb` driver registers `/dev/fb0`; without a display it registers nothing. |
+| Other `wasm_driver_*_init` | No device (`-ENODEV`): camera, serial, USB, Bluetooth |
 | Everything else | Stubs that trap when called (none is called during boot) |
 
 ### IRQs and console input

@@ -824,6 +824,11 @@ public sealed record DeviceSnapshots
     public NetworkSnapshot? Network { get; init; }
     /// <summary>Virtual evdev input, separate from the console byte queue.</summary>
     public InputSnapshot? Input { get; init; }
+    /// <summary>
+    /// Whether the machine offered a framebuffer. The pixels and the mode are in the kernel's memory, and its driver
+    /// tells a restored host where they are.
+    /// </summary>
+    public bool Framebuffer { get; init; }
     /// <summary>kwshm, or null when the machine did not offer it.</summary>
     public ShmSnapshot? Shm { get; init; }
     /// <summary>The virtio balloon of free page reporting, or null when the machine did not offer it.</summary>
@@ -892,6 +897,7 @@ public sealed record DeviceSnapshots
                 json.WriteEndArray();
             }
         }
+        if (Framebuffer) json.WriteBoolean("framebuffer", true);
         if (Shm is { } s)
         {
             json.WritePropertyName("shm");
@@ -1035,6 +1041,7 @@ public sealed record DeviceSnapshots
         return new DeviceSnapshots
         {
             Input = input,
+            Framebuffer = d.TryGetProperty("framebuffer", out var framebuffer) && framebuffer.ValueKind == JsonValueKind.True,
             Vsock = vsock,
             Network = network,
             Shm = shm,
@@ -1053,12 +1060,16 @@ public sealed record DeviceSnapshots
     public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon = false, bool sound = false, bool soundIn = false)
         => Mismatch(vsock, network, mac, shm, balloon, sound, soundIn, input: false);
 
-    /// <summary>Check all devices, including the virtual input devices registered at boot.</summary>
+    /// <summary>Check the devices above and the virtual input devices registered at boot.</summary>
     public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon, bool sound, bool soundIn, bool input)
+        => Mismatch(vsock, network, mac, shm, balloon, sound, soundIn, input, framebuffer: false);
+
+    /// <summary>Check all devices, including the framebuffer registered at boot.</summary>
+    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon, bool sound, bool soundIn, bool input, bool framebuffer)
     {
         foreach (var (kind, had, present) in (ReadOnlySpan<(string, bool, bool)>)[("vsock", Vsock is not null, vsock), ("network", Network is not null, network), ("shm", Shm is not null, shm),
             ("free page reporting (virtio balloon)", Balloon is not null, balloon), ("sound", Sound is not null, sound), ("sound capture", SoundIn is not null, soundIn),
-            ("virtual input", Input is not null, input)])
+            ("virtual input", Input is not null, input), ("framebuffer", Framebuffer, framebuffer)])
         {
             if (had && !present) return $"the snapshot has a {kind} device, which this machine is not given";
             if (!had && present) return $"the snapshot has no {kind} device, but this machine is given one";
