@@ -275,12 +275,19 @@ internal sealed unsafe partial class IlTranslator
     private static readonly MethodInfo s_saturating = typeof(IlTranslator).GetMethod(nameof(Saturating), BindingFlags.NonPublic | BindingFlags.Static)!;
 
     /// <summary>The bits of a's and b's sum's rounding error (TwoSum, exact where nothing overflows), as zero or not.</summary>
+    /// <remarks>
+    /// Inlined always: a scalar FADD or FSUB form calls it only while the guest's inexact flag is clear, and a compiler that
+    /// counted no such call left it a call, which gave the form a frame to keep on every instruction (2.5 ns to 3.5 on
+    /// Native AOT, by what the profile happened to hold).
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool Rounded(double a, double b, double s)
     {
         double bb = s - a;
         return (a - (s - bb)) + (b - bb) != 0;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool Rounded(float a, float b, float s)
     {
         float bb = s - a;
