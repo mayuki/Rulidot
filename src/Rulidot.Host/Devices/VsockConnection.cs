@@ -243,54 +243,92 @@ public sealed class VsockConnection : IAsyncDisposable
     internal ValueTask<int> WaitForDataAsync(CancellationToken cancellationToken)
         => ReadCoreAsync(Memory<byte>.Empty, peek: true, cancellationToken);
 
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<int> ReadCoreAsync(Memory<byte> buffer, bool peek, CancellationToken cancellationToken)
+    private ValueTask<int> ReadCoreAsync(Memory<byte> buffer, bool peek, CancellationToken cancellationToken)
     {
-        ReadWaiter? waiter = null;
+        // A read that has nothing to wait for ends here, and only one that waits goes on in the async method. A call
+        // of that one costs its state machine, which is an object where the compiler makes it a class (a Debug build).
+        ReadWaiter waiter;
+        lock (_host.Gate)
+        {
+            if (TryReadLocked(buffer.Span, peek, out int n, out var error))
+                return error is null ? new(n) : ValueTask.FromException<int>(error);
+            waiter = WaitLocked();
+        }
+        return ReadWaitingAsync(waiter, buffer, peek, cancellationToken);
+    }
+
+    /// <summary>
+    /// A read's answer where it has nothing to wait for (under the host's lock): the bytes taken (those waiting, for a
+    /// peek), 0 at the end and for no buffer, or the reset as <paramref name="error"/>. False: the reader waits.
+    /// </summary>
+    // (inlined into its two callers: as calls, a read that waits was 5 % slower in a Native AOT build)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryReadLocked(Span<byte> span, bool peek, out int n, out VsockException? error)
+    {
+        n = 0;
+        error = null;
+        if (_rx.Count > 0)
+        {
+            if (peek)
+            {
+                n = (int)_rxBytes; // bounded by the host's credit
+                return true;
+            }
+            while (n < span.Length && _rx.TryPeek(out var chunk))
+            {
+                int take = Math.Min(chunk.Count - _rxHeadOffset, span.Length - n);
+                chunk.AsSpan(_rxHeadOffset, take).CopyTo(span[n..]);
+                n += take;
+                _rxHeadOffset += take;
+                if (_rxHeadOffset == chunk.Count)
+                {
+                    ArrayPool<byte>.Shared.Return(_rx.Dequeue().Array!, clearArray: true);
+                    _rxHeadOffset = 0;
+                }
+            }
+            _rxBytes -= n;
+            Consume(n);
+            return true;
+        }
+        if (_readDone || _peerShutSend || State == ConnState.Closed)
+        {
+            bool first = !_readDone;
+            _readDone = true;
+            if (first) MaybeFinish();
+            if (_resetError is not null && !_peerShutSend) error = _resetError;
+            return true;
+        }
+        return span.IsEmpty && !peek;
+    }
+
+    /// <summary>A reader's wait for the next wakeup (under the host's lock).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ReadWaiter WaitLocked()
+    {
+        var waiter = _spareReader ?? new ReadWaiter(this);
+        _spareReader = null;
+        waiter.Reset();
+        _readers.Add(waiter);
+        return waiter;
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<int> ReadWaitingAsync(ReadWaiter waiter, Memory<byte> buffer, bool peek, CancellationToken cancellationToken)
+    {
         while (true)
         {
+            // Dispose outside Gate: a racing cancellation may itself be waiting for Gate.
+            using (cancellationToken.UnsafeRegister(static w => ((ReadWaiter)w!).Cancel(), waiter))
+            {
+                if (!await waiter.WaitAsync().ConfigureAwait(false)) cancellationToken.ThrowIfCancellationRequested();
+            }
             lock (_host.Gate)
             {
-                // The previous wait and its cancellation callback have both finished.
-                if (waiter is not null) _spareReader = waiter;
-                if (_rx.Count > 0)
-                {
-                    if (peek) return (int)_rxBytes; // bounded by the host's credit
-                    int n = 0;
-                    var span = buffer.Span;
-                    while (n < span.Length && _rx.TryPeek(out var chunk))
-                    {
-                        int take = Math.Min(chunk.Count - _rxHeadOffset, span.Length - n);
-                        chunk.AsSpan(_rxHeadOffset, take).CopyTo(span[n..]);
-                        n += take;
-                        _rxHeadOffset += take;
-                        if (_rxHeadOffset == chunk.Count)
-                        {
-                            ArrayPool<byte>.Shared.Return(_rx.Dequeue().Array!, clearArray: true);
-                            _rxHeadOffset = 0;
-                        }
-                    }
-                    _rxBytes -= n;
-                    Consume(n);
-                    return n;
-                }
-                if (_readDone || _peerShutSend || State == ConnState.Closed)
-                {
-                    bool first = !_readDone;
-                    _readDone = true;
-                    if (first) MaybeFinish();
-                    if (_resetError is not null && !_peerShutSend) throw _resetError;
-                    return 0;
-                }
-                if (buffer.IsEmpty && !peek) return 0;
-                waiter = _spareReader ?? new ReadWaiter(this);
-                _spareReader = null;
-                waiter.Reset();
-                _readers.Add(waiter);
+                // The wait and its cancellation callback have both finished.
+                _spareReader = waiter;
+                if (TryReadLocked(buffer.Span, peek, out int n, out var error)) return error is null ? n : throw error;
+                waiter = WaitLocked();
             }
-            // Dispose outside Gate: a racing cancellation may itself be waiting for Gate.
-            using var registration = cancellationToken.UnsafeRegister(static w => ((ReadWaiter)w!).Cancel(), waiter);
-            if (!await waiter.WaitAsync().ConfigureAwait(false)) cancellationToken.ThrowIfCancellationRequested();
         }
     }
 
