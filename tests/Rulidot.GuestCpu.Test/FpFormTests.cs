@@ -14,7 +14,7 @@ public unsafe class FpFormTests
     private const ulong At = 0x50_0000;
     private const int OffFpcr = 268, OffFpsr = 272, RegsSize = 800;
 
-    private static readonly uint[] Singles =
+    internal static readonly uint[] Singles =
     [
         0x00000000, 0x80000000, 0x3F800000, 0xBF800000, 0x3FC00000, 0x40400000, 0x3DCCCCCD, 0x4B800000, 0x4B800001, 0x7F7FFFFF,
         0xFF7FFFFF, 0x00800000, 0x00800001, 0x00000001, 0x007FFFFF, 0x80000001, 0x7F800000, 0xFF800000, 0x7FC00000, 0x7F800001,
@@ -22,7 +22,7 @@ public unsafe class FpFormTests
         0x5F000000, 0xDF000000, 0x40490FDB, 0x3F000000, 0xBF000000, 0xBF7FFFFF, 0x4EFFFFFF, 0x33800000, 0x26901D7D, 0x58DE0B6B,
     ];
 
-    private static readonly ulong[] Doubles =
+    internal static readonly ulong[] Doubles =
     [
         0x0000000000000000, 0x8000000000000000, 0x3FF0000000000000, 0xBFF0000000000000, 0x3FF8000000000000, 0x4008000000000000,
         0x3FB999999999999A, 0x4340000000000000, 0x4340000000000001, 0x7FEFFFFFFFFFFFFF, 0xFFEFFFFFFFFFFFFF, 0x0010000000000000,
@@ -34,7 +34,7 @@ public unsafe class FpFormTests
         0x3CB0000000000000, 0x1FF0000000000000, 0x5FF0000000000000,
     ];
 
-    private static readonly ulong[] Integers =
+    internal static readonly ulong[] Integers =
     [
         0, 1, ulong.MaxValue, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x01000001, 0x01FFFFFF, 0x02000001, 0x7FFFFFFFFFFFFFFF,
         0x8000000000000000, 0x0020000000000001, 0x0020000000000000, 0x0040000000000001, 0xFFFFFFFF00000001, 0x00000001FFFFFFFF,

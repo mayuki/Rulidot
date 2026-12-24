@@ -163,8 +163,8 @@ internal sealed unsafe partial class IlTranslator
     }
 
     private static readonly MethodInfo s_intToFp = typeof(IlTranslator).GetMethod(nameof(IntToFp), BindingFlags.NonPublic | BindingFlags.Static)!;
-    private static readonly MethodInfo s_toInteger = typeof(IlTranslator).GetMethod(nameof(ToInteger), BindingFlags.NonPublic | BindingFlags.Static)!;
-    private static readonly MethodInfo s_compare = typeof(IlTranslator).GetMethod(nameof(Compare), BindingFlags.NonPublic | BindingFlags.Static, [typeof(ulong), typeof(ulong), typeof(int), typeof(byte*)])!;
+    private static readonly MethodInfo s_toInteger = typeof(IlTranslator).GetMethod(nameof(ToIntegerIn), BindingFlags.NonPublic | BindingFlags.Static)!;
+    private static readonly MethodInfo s_compare = typeof(IlTranslator).GetMethod(nameof(CompareIn), BindingFlags.NonPublic | BindingFlags.Static)!;
 
     /// <summary>SCVTF, UCVTF: the integer (how bit 1: unsigned) to a double (bit 0) or a single, IXC where inexact.</summary>
     internal static ulong IntToFp(ulong value, int how, byte* regs)
@@ -178,24 +178,40 @@ internal sealed unsafe partial class IlTranslator
     /// An integer of 64 bits to a double or a single, rounded to nearest once: the host's conversion of a signed one
     /// rounds once, and an unsigned one from 2^63 on is half of it (its last bit kept as a sticky one) doubled.
     /// </summary>
+    /// <remarks>
+    /// Inexact where the result converted back is another integer. The result is an integer of 2^64 at most in
+    /// magnitude, which a double holds exactly (a single's too); 2^63 of a signed one and 2^64 are no value of
+    /// the source, so they are a rounding, and anything else is in the range of the conversion back.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong IntToFpBits(ulong value, bool unsigned, bool dbl, out bool inexact)
     {
-        Int128 exact = unsigned ? value : (long)value;
         bool big = unsigned && value >= 1UL << 63;
         long half = (long)((value >> 1) | (value & 1));
+        double d;
+        ulong bits;
         if (dbl)
         {
-            double d = big ? 2.0 * half : (long)value;
-            inexact = (Int128)d != exact;
-            return BitConverter.DoubleToUInt64Bits(d);
+            d = big ? 2.0 * half : (long)value;
+            bits = BitConverter.DoubleToUInt64Bits(d);
         }
-        float f = big ? 2.0f * half : (long)value;
-        inexact = (Int128)f != exact;
-        return BitConverter.SingleToUInt32Bits(f);
+        else
+        {
+            float f = big ? 2.0f * half : (long)value;
+            d = f;
+            bits = BitConverter.SingleToUInt32Bits(f);
+        }
+        inexact = big ? d == 18446744073709551616.0 || (ulong)d != value : d == 9223372036854775808.0 || (long)d != (long)value;
+        return bits;
     }
 
     /// <summary>FCVT*S and FCVT*U; how: bit 0 the source a double, bit 1 unsigned, bit 2 to 64 bits, bits 3 to 5 the rounding.</summary>
-    internal static ulong ToInteger(ulong bits, int how, byte* regs)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static ulong ToInteger(ulong bits, int how, byte* regs) => ToIntegerIn(bits, how, regs);
+
+    /// <summary><see cref="ToInteger"/> for a block made as CIL, where how is a constant: inlined there, the JIT keeps the one case of it.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ToIntegerIn(ulong bits, int how, byte* regs)
     {
         double d = (how & 1) != 0 ? BitConverter.UInt64BitsToDouble(bits) : BitConverter.UInt32BitsToSingle((uint)bits);
         bool unsigned = (how & 2) != 0, wide = (how & 4) != 0;
@@ -216,7 +232,12 @@ internal sealed unsafe partial class IlTranslator
     }
 
     /// <summary>FCMP and FCMPE: NZCV (four bits); IOC for a signaling NaN, or for any NaN with how's bit 1 (FCMPE). Bit 0 of how: doubles.</summary>
-    internal static int Compare(ulong a, ulong b, int how, byte* regs)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static int Compare(ulong a, ulong b, int how, byte* regs) => CompareIn(a, b, how, regs);
+
+    /// <summary><see cref="Compare"/> for a block made as CIL, where how is a constant: inlined there, the JIT keeps the one case of it.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CompareIn(ulong a, ulong b, int how, byte* regs)
     {
         bool dbl = (how & 1) != 0;
         double x = dbl ? BitConverter.UInt64BitsToDouble(a) : BitConverter.UInt32BitsToSingle((uint)a);
@@ -270,17 +291,24 @@ internal sealed unsafe partial class IlTranslator
     private const double SafeDouble = 1.1830521861667747e-271; // 2^-900
     private const float SafeSingle = 7.888609052210118e-31f;   // 2^-100
 
-    private static readonly MethodInfo s_arith = typeof(IlTranslator).GetMethod(nameof(Arith), BindingFlags.NonPublic | BindingFlags.Static)!;
-    private static readonly MethodInfo s_fused = typeof(IlTranslator).GetMethod(nameof(Fused), BindingFlags.NonPublic | BindingFlags.Static)!;
+    private static readonly MethodInfo s_arith = typeof(IlTranslator).GetMethod(nameof(ArithIn), BindingFlags.NonPublic | BindingFlags.Static)!;
+    private static readonly MethodInfo s_fused = typeof(IlTranslator).GetMethod(nameof(FusedIn), BindingFlags.NonPublic | BindingFlags.Static)!;
     private static readonly MethodInfo s_saturating = typeof(IlTranslator).GetMethod(nameof(Saturating), BindingFlags.NonPublic | BindingFlags.Static)!;
 
     /// <summary>The bits of a's and b's sum's rounding error (TwoSum, exact where nothing overflows), as zero or not.</summary>
+    /// <remarks>
+    /// Inlined always: a scalar FADD or FSUB form calls it only while the guest's inexact flag is clear, and a compiler that
+    /// counted no such call left it a call, which gave the form a frame to keep on every instruction (2.5 ns to 3.5 on
+    /// Native AOT, by what the profile happened to hold).
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool Rounded(double a, double b, double s)
     {
         double bb = s - a;
         return (a - (s - bb)) + (b - bb) != 0;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool Rounded(float a, float b, float s)
     {
         float bb = s - a;
@@ -288,15 +316,24 @@ internal sealed unsafe partial class IlTranslator
     }
 
     /// <summary>FMUL, FDIV, FADD, FSUB (op 0 to 3) of doubles (how bit 2) or singles: the result's bits, IXC raised if inexact; or <see cref="NotMade"/>.</summary>
-    internal static ulong Arith(ulong a, ulong b, int how, byte* regs)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static ulong Arith(ulong a, ulong b, int how, byte* regs) => ArithIn(a, b, how, regs);
+
+    /// <summary><see cref="Arith"/> for a block made as CIL, where how is a constant: inlined there, the JIT keeps the one case of it.</summary>
+    /// <remarks>
+    /// The same of <see cref="FusedIn"/>, <see cref="CompareIn"/>, <see cref="ToIntegerIn"/> and OneIn. What else
+    /// computes an FP value (the interpreter, the helpers of a vector's lanes) calls the method without "In", which
+    /// is not inlined: a caller that inlined that small method would take this whole body with it, at each call.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ArithIn(ulong a, ulong b, int how, byte* regs)
     {
-        int op = how & 3;
         bool inexact;
         if ((how & 4) != 0)
         {
             double x = BitConverter.UInt64BitsToDouble(a), y = BitConverter.UInt64BitsToDouble(b), r;
             if (!double.IsFinite(x) || !double.IsFinite(y)) return NotMade;
-            switch (op)
+            switch (how & 3)
             {
                 case 0:
                     r = x * y;
@@ -319,7 +356,7 @@ internal sealed unsafe partial class IlTranslator
         {
             float x = BitConverter.UInt32BitsToSingle((uint)a), y = BitConverter.UInt32BitsToSingle((uint)b), r;
             if (!float.IsFinite(x) || !float.IsFinite(y)) return NotMade;
-            switch (op)
+            switch (how & 3)
             {
                 case 0:
                     r = x * y;
@@ -348,7 +385,12 @@ internal sealed unsafe partial class IlTranslator
     /// the sum of the result and two more numbers) while no product is near tiny; else, or for what
     /// <see cref="Arith"/> leaves, <see cref="NotMade"/>.
     /// </summary>
-    internal static ulong Fused(ulong n, ulong m, ulong a, int how, byte* regs)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static ulong Fused(ulong n, ulong m, ulong a, int how, byte* regs) => FusedIn(n, m, a, how, regs);
+
+    /// <summary><see cref="Fused"/> for a block made as CIL, where how is a constant: inlined there, the JIT keeps the one case of it.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong FusedIn(ulong n, ulong m, ulong a, int how, byte* regs)
     {
         bool negProduct = ((how & 1) != 0) != ((how & 2) != 0), negAddend = (how & 2) != 0;
         bool inexact;
@@ -385,6 +427,12 @@ internal sealed unsafe partial class IlTranslator
     /// Whether x * y + c differs from r, its fused multiply-add (p the product rounded): ErrFma's two further terms
     /// not both zero. The product's error is exact while p is far from tiny; the sums' errors are exact always.
     /// </summary>
+    /// <remarks>
+    /// Inlined with <see cref="FusedIn"/>, and TwoSum with it: left to the JIT they are calls in a block (not
+    /// worth inlining, by its measure), and a method that only blocks call is the JIT's first, unoptimized code
+    /// for its first seconds.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool FusedError(double x, double y, double c, double p, double r)
     {
         double u2 = Math.FusedMultiplyAdd(x, y, -p);
@@ -394,6 +442,7 @@ internal sealed unsafe partial class IlTranslator
         double r2 = g + a2, r3 = a2 - (r2 - g);
         return r2 != 0 || r3 != 0;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static (double, double) TwoSum(double a, double b)
         {
             double s = a + b, bb = s - a;
@@ -401,6 +450,7 @@ internal sealed unsafe partial class IlTranslator
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool FusedError(float x, float y, float c, float p, float r)
     {
         float u2 = MathF.FusedMultiplyAdd(x, y, -p);
@@ -410,6 +460,7 @@ internal sealed unsafe partial class IlTranslator
         float r2 = g + a2, r3 = a2 - (r2 - g);
         return r2 != 0 || r3 != 0;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static (float, float) TwoSum(float a, float b)
         {
             float s = a + b, bb = s - a;

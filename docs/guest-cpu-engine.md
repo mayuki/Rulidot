@@ -1153,7 +1153,9 @@ engine on Windows, above); `RULIDOT_CPU_SPACES` how many address spaces are reme
 `RULIDOT_CPU_SPACE_FIRST` and `RULIDOT_CPU_SPACE_TURNS` for how many turns a page is brought back without
 being asked for, at first and at most, and `RULIDOT_CPU_SPACE_ENTRIES` how many pages of a kind at most.
 `RULIDOT_CPU_BACKEND=il` has the engine make its blocks as CIL for the runtime's JIT (Blocks made as CIL, below).
-`RULIDOT_CPU_FP_FORMS=0` has the interpreter run scalar floating point from its words again, and
+`RULIDOT_CPU_FP_FORMS=0` has the interpreter run scalar floating point from its words again,
+`RULIDOT_CPU_VEC_FORMS=0` the AdvSIMD instructions that it computes on whole registers where it is
+the engine (`RULIDOT_CPU_VEC_FORMS=1` has the first tier of the other engines compute them so too), and
 `RULIDOT_CPU_TLB_SECOND` says how many pages of a kind are kept once another page has put them out of a TLB
 (256; 0: none, and every such miss walks the page tables) (Subsequent interpreter measurements, below).
 `RULIDOT_CPU_SYSCALLS=1` counts the guest's system calls by their number (`-v` prints the most frequent, and the
@@ -1537,6 +1539,34 @@ checks of code, the run loop and its ways out are the engine's own; what a block
   ErrFma for a fused multiply-add, each while no product is near tiny); NaNs, infinities, overflow, underflow and
   any FPCR but the default are the interpreter's, and so is a vector instruction one of whose lanes is. So are
   the reciprocal estimates and the half-precision instructions.
+- **A scalar's FP arithmetic is in the block's own code.** What computes one FP value takes what the instruction
+  is as a number (which of FADD, FSUB, FMUL and FDIV, doubles or singles, the rounding of a conversion), and a
+  block calls it with that number a constant. Called as it was, a method of that size is not inlined, and each
+  instruction was a call that went through the method's whole `switch`. So the methods a block calls
+  (`IlTranslator.ArithIn`, `FusedIn`, `CompareIn`, `ToIntegerIn`, `IntToFp`; `OneIn` for FMAX, FMIN, FABD, FNMUL,
+  FSQRT, FRINT* and the scalar forms of the vector instructions, `ConvertIn` for FCVT between singles and
+  doubles, which were `LaneFp`'s call with the register's address) are marked `AggressiveInlining`: the JIT
+  inlines them into the block and keeps the one case the constant picks, an FADD of doubles some 35 instructions
+  of the host with no call. What such a method calls is inlined with it (`FusedError` and its `TwoSum`, which the
+  JIT finds not worth inlining there): a method that only blocks call is the JIT's first, unoptimized code until
+  the runtime compiles it again, which is seconds later while other methods are still compiled for the first
+  time. The helpers a block called were that code at first, too: the benchmark below of FMADD alone, which is
+  over in a second, takes 33 to 40 ns an instruction with the helper called (7 with `DOTNET_TieredCompilation=0`)
+  and 5.3 from its second round with it inlined. The interpreter and the helpers of a vector's lanes reach the same code through
+  `Arith`, `Fused`, `Compare`, `ToInteger` and `One`, which are `NoInlining`: a caller that inlined one of those
+  small methods would take the whole body with it at each call (`LaneFp` was eleven times its size so, in a
+  Native AOT executable), and so what the other engines run is as it was. An integer's conversion to FP tells an
+  inexact one by converting the result back, without `Int128`. One instruction at a time, sixteen copies of it in
+  a loop, ns each (.NET 11 on x64, code made already, the least of twenty rounds; `IL_SCALAR_FP=0` has the scalar
+  forms be `LaneFp`'s call again):
+
+  | | FADD d | FMUL d | FDIV d | FMADD d | FCMP d | SCVTF d, x | FCVTZS x, d | FMAX d | FSQRT d | FRINTM d | FCVT d, s |
+  |---|---|---|---|---|---|---|---|---|---|---|---|
+  | a call each | 5.7 | 4.6 | 5.5 | 6.9 | 2.8 | 7.6 | 6.5 | 15.0 | 14.9 | 16.4 | 6.3 |
+  | inlined | 3.2 | 3.6 | 4.6 | 5.1 | 1.0 | 1.5 | 3.1 | 1.3 | 3.3 | 1.1 | 0.8 |
+  | x64 machine code | 0.5 | 0.5 | 1.3 | 0.6 | 0.9 | 0.3 | 0.9 | 0.5 | 1.9 | 0.6 | 0.5 |
+
+  A vector's FP arithmetic is still `LaneFp`'s call, 40 to 60 ns an instruction of four singles.
 - **AdvSIMD's integer arithmetic** is the runtime's portable vectors (`System.Runtime.Intrinsics.Vector128`,
   `IlTranslator.Vector.cs`), which the JIT makes SSE and AVX on x64 and AdvSIMD's own on arm64: add, subtract,
   multiply and multiply-accumulate (by an element too), the compares, max and min, absolute differences and their
@@ -2763,7 +2793,9 @@ scripts on the JIT and Native AOT, reports Redis and PostgreSQL separately, and 
 a compare with its branch. Its baseline already includes the allocation and dispatch changes above.
 It also covers the changes after those: scalar floating point as decoded forms of its own, the
 decoded ops in one range of large pages on Linux, and a second table for the TLB entries that
-another page puts out, with the other engines measured beside the interpreter.
+another page puts out, with the other engines measured beside the interpreter. Its last part is
+the AdvSIMD instructions that one decoded form computes on whole registers with `Vector128`, each
+instruction timed alone before and after, and why that form is the interpreter engine's alone.
 
 ## The guest's clocks without a system call
 

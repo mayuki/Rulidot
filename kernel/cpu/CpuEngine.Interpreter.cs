@@ -486,7 +486,7 @@ public sealed unsafe partial class CpuEngine
                 if (why == Why.Decode)
                 {
                     uint word = *(uint*)instruction;
-                    Decode(lap.Current, word, _threaded);
+                    Decode(lap.Current, word, _threaded, VecForms);
                     Decoded(page, lap.Source, instruction, word);
                     continue;
                 }
@@ -756,6 +756,9 @@ public sealed unsafe partial class CpuEngine
                 }
             case Kind.VecSame: ThreeSameWhole(x, (uint)op->Imm); break;
             case Kind.VecRev: Reversed(x, op->A, op->B, (ulong)op->Imm, op->C != 0); break;
+            case Kind.VecWhole:
+                if (!WholeRun(x, op)) goto case Kind.Vector;
+                break;
             case Kind.Crypto:
                 if (!lap->IsaAll) { why = Why.Slow; goto back; }
                 IlTranslator.CryptoOp((byte*)x, op->A, op->B, op->C, (int)op->Imm);
