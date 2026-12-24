@@ -420,6 +420,12 @@ internal sealed unsafe partial class IlTranslator
     /// Whether x * y + c differs from r, its fused multiply-add (p the product rounded): ErrFma's two further terms
     /// not both zero. The product's error is exact while p is far from tiny; the sums' errors are exact always.
     /// </summary>
+    /// <remarks>
+    /// Inlined with <see cref="FusedIn"/>, and TwoSum with it: left to the JIT they are calls in a block (not
+    /// worth inlining, by its measure), and a method that only blocks call is the JIT's first, unoptimized code
+    /// for its first seconds.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool FusedError(double x, double y, double c, double p, double r)
     {
         double u2 = Math.FusedMultiplyAdd(x, y, -p);
@@ -429,6 +435,7 @@ internal sealed unsafe partial class IlTranslator
         double r2 = g + a2, r3 = a2 - (r2 - g);
         return r2 != 0 || r3 != 0;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static (double, double) TwoSum(double a, double b)
         {
             double s = a + b, bb = s - a;
@@ -436,6 +443,7 @@ internal sealed unsafe partial class IlTranslator
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool FusedError(float x, float y, float c, float p, float r)
     {
         float u2 = MathF.FusedMultiplyAdd(x, y, -p);
@@ -445,6 +453,7 @@ internal sealed unsafe partial class IlTranslator
         float r2 = g + a2, r3 = a2 - (r2 - g);
         return r2 != 0 || r3 != 0;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static (float, float) TwoSum(float a, float b)
         {
             float s = a + b, bb = s - a;
