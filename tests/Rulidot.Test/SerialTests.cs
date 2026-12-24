@@ -53,11 +53,16 @@ public class SerialTests
         }
     }
 
-    // How the restore test's reader ended. When it did not end at the end of the input, what it and the kernel said.
+    // How the restore test's reader ended: "eof" when its read found the end of the input, or failed with EIO, which
+    // Linux answers to a read that the hangup meets on its way into the kernel. Anything else comes back with what
+    // the reader and the kernel said.
     private static async Task<string> EndOfTheReader(LinuxMachine machine)
     {
         string done = await Until(machine, "cat /tmp/done 2> /dev/null || true", s => s.Length > 0);
-        return done == "eof 0\n" ? done : done + await Run(machine, "cat /tmp/err; dmesg | tail -n 20");
+        if (done == "eof 0\n") return "eof";
+        string error = await Run(machine, "cat /tmp/err");
+        if (done == "eof 1\n" && error.Contains("Input/output error", StringComparison.Ordinal)) return "eof";
+        return done + error + await Run(machine, "dmesg | tail -n 20");
     }
 
     private static Task<string> LineInfo(LinuxMachine machine, int line, Func<string, bool> condition)
@@ -215,12 +220,13 @@ public class SerialTests
             Assert.Equal(0, await port.Stream.ReadAsync(new byte[1], Token));
         }
 
-        // The host's end is new: what was open in the snapshot has lost its device and hangs up.
+        // The host's end is new: what was open in the snapshot has lost its device and hangs up. The reader's read
+        // starts again while the tty's work hangs up, so it ends at the end of the input or, rarely, with EIO.
         await using (var restored = LinuxMachine.Create(options with { Restore = snapshot }))
         {
             await restored.StartAsync(Token);
             var port = restored.SerialPorts[1];
-            Assert.Equal("eof 0\n", await EndOfTheReader(restored));
+            Assert.Equal("eof", await EndOfTheReader(restored));
             Assert.Equal("before", await Run(restored, "cat /tmp/got"));
             Assert.False(port.IsOpen);
 
@@ -236,7 +242,7 @@ public class SerialTests
         await using var fewer = LinuxMachine.Create(options with { SerialPorts = 1, Restore = snapshot });
         await fewer.StartAsync(Token);
         Assert.Single(fewer.SerialPorts);
-        Assert.Equal("eof 0\n", await EndOfTheReader(fewer));
+        Assert.Equal("eof", await EndOfTheReader(fewer));
         var refused = await fewer.ExecuteAsync("sh", ["-c", "cat /dev/ttyACM1"], cancellationToken: Token);
         Assert.NotEqual(0, refused.ExitCode);
         Assert.Contains("No such device", refused.StandardError);
