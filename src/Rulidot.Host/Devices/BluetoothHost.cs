@@ -52,8 +52,11 @@ public interface IBluetoothController
 public sealed class BluetoothSink
 {
     private readonly BluetoothHost _host;
+    // Held for every call into the controller, so that it gets one at a time and none after its Detach.
+    internal readonly Lock Calls = new();
+    internal readonly IBluetoothController Controller;
 
-    internal BluetoothSink(BluetoothHost host) => _host = host;
+    internal BluetoothSink(BluetoothHost host, IBluetoothController controller) => (_host, Controller) = (host, controller);
 
     /// <summary>
     /// A packet for the guest: the type byte (4 event, 2 ACL, 3 SCO, 5 ISO), then the packet. It is copied. False
@@ -67,7 +70,8 @@ public sealed class BluetoothSink
 
     /// <summary>
     /// The controller is gone (unplugged, its stream ended, a fatal error). The guest's adapter goes at once, and
-    /// the host calls <see cref="IBluetoothController.Detach"/> from the thread pool.
+    /// the host calls <see cref="IBluetoothController.Detach"/> from the thread pool, or from the next
+    /// <see cref="BluetoothHost.Attach"/> or <see cref="BluetoothHost.Detach"/> when that comes first.
     /// </summary>
     public void Lost(string? reason = null) => _host.Lost(this, reason);
 }
@@ -92,10 +96,13 @@ public sealed class BluetoothHost
     private readonly Action<int> _raiseIrq;
     private readonly Action<string> _log;
     private readonly Lock _lock = new();
-    // Held for every call into a controller, so that it gets one at a time and none after its Detach.
-    private readonly Lock _calls = new();
+    // Held for an attach, a detach and the end of a lost controller: one at a time and in order. The kernel's
+    // thread never takes it. Its calls take the lock of the controller's sink, and only when it is free.
+    private readonly Lock _changes = new();
     private readonly Queue<byte[]> _toGuest = new();
-    private IBluetoothController? _controller;
+    // Lost controllers whose Detach is still to be called.
+    private readonly Queue<BluetoothSink> _lost = new();
+    // The attached controller's sink, also while the controller starts and has no id yet.
     private BluetoothSink? _sink;
     // The kernel's id of the attached controller (1..65535, 0: none). Each attach gets another.
     private int _id, _lastId, _bus, _events;
@@ -129,7 +136,7 @@ public sealed class BluetoothHost
     /// <summary>The attached controller, or null.</summary>
     public IBluetoothController? Controller
     {
-        get { lock (_lock) return _controller; }
+        get { lock (_lock) return _sink?.Controller; }
     }
 
     /// <summary>Whether the guest's kernel has the adapter open (the guest powered it, or the kernel is setting it up).</summary>
@@ -155,25 +162,23 @@ public sealed class BluetoothHost
     public void Attach(IBluetoothController controller)
     {
         ArgumentNullException.ThrowIfNull(controller);
-        lock (_calls)
+        lock (_changes)
         {
-            IBluetoothController? old;
-            var sink = new BluetoothSink(this);
+            BluetoothSink? old;
+            var sink = new BluetoothSink(this, controller);
             lock (_lock)
             {
                 ObjectDisposedException.ThrowIf(_closed, this);
-                if (ReferenceEquals(_controller, controller)) return;
+                if (ReferenceEquals(_sink?.Controller, controller)) return;
                 old = Unlink();
-                (_controller, _sink) = (controller, sink);
+                _sink = sink;
             }
-            if (old is not null)
-            {
-                Notify();
-                End(old);
-            }
+            if (old is not null) Notify();
+            EndLost();
+            if (old is not null) End(old);
             try
             {
-                controller.Attach(sink);
+                lock (sink.Calls) controller.Attach(sink);
             }
             catch
             {
@@ -183,6 +188,8 @@ public sealed class BluetoothHost
                 }
                 throw;
             }
+            // The guest learns of the controller with its sink's lock free: the kernel may open the adapter
+            // before this returns, and a refused open is not tried again.
             lock (_lock)
             {
                 if (!ReferenceEquals(_sink, sink)) return; // Lost while it started.
@@ -197,21 +204,21 @@ public sealed class BluetoothHost
     /// <summary>Detaches the controller: the guest's hci0 goes, with its connections.</summary>
     public void Detach()
     {
-        lock (_calls)
+        lock (_changes)
         {
-            IBluetoothController? old;
+            BluetoothSink? old;
             lock (_lock) old = Unlink();
-            if (old is null) return;
-            Notify();
-            End(old);
+            if (old is not null) Notify();
+            EndLost();
+            if (old is not null) End(old);
         }
     }
 
     // Under _lock: the guest's side of a detach. The controller's own Detach follows outside it.
-    private IBluetoothController? Unlink()
+    private BluetoothSink? Unlink()
     {
-        var old = _controller;
-        (_controller, _sink, _open) = (null, null, false);
+        var old = _sink;
+        (_sink, _open) = (null, false);
         _toGuest.Clear();
         if (_id != 0)
         {
@@ -221,16 +228,35 @@ public sealed class BluetoothHost
         return old;
     }
 
-    // Under _calls.
-    private void End(IBluetoothController controller)
+    // Under _changes, after the unlink: the kernel's thread may still be in a call of the controller's, which
+    // returns first. It makes no other, since the controller's id is stale.
+    private void End(BluetoothSink sink)
     {
-        try
+        lock (sink.Calls)
         {
-            controller.Detach();
+            try
+            {
+                sink.Controller.Detach();
+            }
+            catch (Exception e)
+            {
+                _log($"[bluetooth] detach: {e.Message}");
+            }
         }
-        catch (Exception e)
+    }
+
+    // Under _changes. Attach and Detach call it after their unlink, from when no other sink can be lost: a lost
+    // controller's Detach then comes before their own calls, so that one that is attached again was detached first.
+    private void EndLost()
+    {
+        while (true)
         {
-            _log($"[bluetooth] detach: {e.Message}");
+            BluetoothSink? sink;
+            lock (_lock)
+            {
+                if (!_lost.TryDequeue(out sink)) return;
+            }
+            End(sink);
         }
     }
 
@@ -265,32 +291,32 @@ public sealed class BluetoothHost
 
     internal void Lost(BluetoothSink sink, string? reason)
     {
-        IBluetoothController? old;
         lock (_lock)
         {
             if (!ReferenceEquals(sink, _sink)) return;
-            old = Unlink();
+            _lost.Enqueue(Unlink()!);
         }
         Notify();
         _log($"[bluetooth] {reason ?? "the controller is gone"}");
         // Not on this thread, which may hold a lock of the controller's that one of its calls waits for.
-        ThreadPool.QueueUserWorkItem(static state =>
+        ThreadPool.QueueUserWorkItem(static host =>
         {
-            lock (state.Host._calls) state.Host.End(state.Controller);
-        }, (Host: this, Controller: old!), preferLocal: false);
+            lock (host._changes) host.EndLost();
+        }, this, preferLocal: false);
     }
 
     /// <summary>The kernel exited: detach the controller.</summary>
     internal void Shutdown()
     {
-        lock (_calls)
+        lock (_changes)
         {
-            IBluetoothController? old;
+            BluetoothSink? old;
             lock (_lock)
             {
                 _closed = true;
                 old = Unlink();
             }
+            EndLost();
             if (old is not null) End(old);
         }
     }
@@ -356,15 +382,21 @@ public sealed class BluetoothHost
 
     private int Call(int id, bool? open, ReadOnlySpan<byte> packet)
     {
-        // An attach or a detach on another thread has the controller: this id is stale, or about to be.
-        if (!_calls.TryEnter()) return -ENODEV;
+        BluetoothSink sink;
+        lock (_lock)
+        {
+            if (!Current(id)) return -ENODEV;
+            sink = _sink!;
+        }
+        // Another thread holds this only for the controller's Detach, once the guest was told of the controller:
+        // the id is stale by now, and the kernel's thread does not wait for a controller.
+        if (!sink.Calls.TryEnter()) return -ENODEV;
         try
         {
-            IBluetoothController controller;
+            var controller = sink.Controller;
             lock (_lock)
             {
-                if (!Current(id)) return -ENODEV;
-                controller = _controller!;
+                if (!Current(id) || !ReferenceEquals(_sink, sink)) return -ENODEV;
                 if (open is { } now) _open = now;
             }
             try
@@ -387,7 +419,7 @@ public sealed class BluetoothHost
         }
         finally
         {
-            _calls.Exit();
+            sink.Calls.Exit();
         }
     }
 
