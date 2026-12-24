@@ -1153,6 +1153,9 @@ engine on Windows, above); `RULIDOT_CPU_SPACES` how many address spaces are reme
 `RULIDOT_CPU_SPACE_FIRST` and `RULIDOT_CPU_SPACE_TURNS` for how many turns a page is brought back without
 being asked for, at first and at most, and `RULIDOT_CPU_SPACE_ENTRIES` how many pages of a kind at most.
 `RULIDOT_CPU_BACKEND=il` has the engine make its blocks as CIL for the runtime's JIT (Blocks made as CIL, below).
+`RULIDOT_CPU_FP_FORMS=0` has the interpreter run scalar floating point from its words again, and
+`RULIDOT_CPU_TLB_SECOND` says how many pages of a kind are kept once another page has put them out of a TLB
+(256; 0: none, and every such miss walks the page tables) (Subsequent interpreter measurements, below).
 `RULIDOT_CPU_SYSCALLS=1` counts the guest's system calls by their number (`-v` prints the most frequent, and the
 counters have `systemCalls` and a `systemCall<number>` each); `RULIDOT_CPU_CLOCK=0` leaves the guest's counter a
 count of instructions whatever the host tells, so that the kernel's vDSO makes system calls for the time, and
@@ -2755,6 +2758,9 @@ These small samples leave the effect on Node.js uncertain.
 dispatch, code page lookups, FP and SIMD handling, and slot bookkeeping. It compares five full guest
 scripts on the JIT and Native AOT, reports Redis and PostgreSQL separately, and revisits combining
 a compare with its branch. Its baseline already includes the allocation and dispatch changes above.
+It also covers the changes after those: scalar floating point as decoded forms of its own, the
+decoded ops in one range of large pages on Linux, and a second table for the TLB entries that
+another page puts out, with the other engines measured beside the interpreter.
 
 ## The guest's clocks without a system call
 
