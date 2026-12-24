@@ -566,6 +566,44 @@ public unsafe class VecWholeTests
         }
     }
 
+    /// <summary>
+    /// The form is the decoder's where the interpreter is the engine. As the first tier of the blocks it decodes
+    /// the same words for the Vector form, unless RULIDOT_CPU_VEC_FORMS=1 asks for the form in every engine.
+    /// </summary>
+    [Theory]
+    [InlineData(CpuBackend.None)]
+    [InlineData(CpuBackend.Il)]
+    [InlineData(CpuBackend.Native)]
+    public void OnlyAnEngineThatMakesNoBlocksDecodesTheForm(CpuBackend backend)
+    {
+        SkipUnlessTheFormIsOn();
+        if (backend == CpuBackend.Il) Assert.SkipUnless(CpuEngine.IlSupported, "blocks made as CIL need a 64-bit runtime that compiles dynamic methods");
+        else if (backend == CpuBackend.Native) Assert.SkipUnless(CpuEngine.IsSupported, "the engine makes x64 code (AVX2, BMI) and arm64 code, where the host lets the process run it");
+        using var machine = new TestMachine(backend == CpuBackend.None
+            ? new CpuEngineOptions { Backend = CpuBackend.None, Complete = true }
+            : new CpuEngineOptions { Backend = backend });
+        bool formsHere = backend == CpuBackend.None || Environment.GetEnvironmentVariable("RULIDOT_CPU_VEC_FORMS") == "1";
+
+        // MOVI V0.2D, #0; DUP V0.16B, W1; USHR V0.2S, V1.2S, #10; EXT V0.16B, V1.16B, V2.16B, #8; UQSUB H0, H1, H2; FADD V0.4S, V1.4S, V2.4S
+        foreach (uint word in new uint[] { 0x6F00E400, 0x4E010C20, 0x2F360420, 0x6E024020, 0x7E622C20, 0x4E22D420 })
+        {
+            int kind = CpuEngine.WholeKind(word);
+            Assert.True(kind != 0, $"word {word:x8} has no form");
+            Assert.True(machine.Engine.WholeKindHere(word) == (formsHere ? kind : 0), $"word {word:x8} with {backend}: the decoder makes it {machine.Engine.WholeKindHere(word)}, the form is {kind}");
+        }
+        // (the classes as the tests above sweep them: a word is the form's here only where it is the form's at all, and in a first tier none is)
+        int here = 0;
+        for (uint rest = 0; rest < 1 << 18; rest++)
+        {
+            uint word = (rest & 0x7FFF) << 10 | (rest >> 15) << 28 | 0x0E000003;
+            int kind = machine.Engine.WholeKindHere(word);
+            if (kind == 0) continue;
+            here++;
+            Assert.True(formsHere && kind == CpuEngine.WholeKind(word), $"word {word:x8} with {backend}: the decoder makes it the form's {kind}, the form is {CpuEngine.WholeKind(word)}");
+        }
+        Assert.True(formsHere ? here > 10000 : here == 0, $"{here} words of the form with {backend}");
+    }
+
     [Fact]
     public void EveryInstructionOfTheFormIsMetByTheseTests()
     {

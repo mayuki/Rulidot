@@ -51,8 +51,21 @@ public sealed unsafe partial class CpuEngine
         FpAdd, FpMul, FpDiv, FpMla, FpCmp, FpMinMax, FpAddp, FpCvtIF, FpCvtFI, FpSqrt, FpCmpZero, FpMulEl, FpMlaEl,
     }
 
-    /// <summary>Whether the decoder makes <see cref="Kind.VecWhole"/> (RULIDOT_CPU_VEC_FORMS=0: never, every such word is the Vector form's).</summary>
+    /// <summary>Whether a decoder makes <see cref="Kind.VecWhole"/> at all (RULIDOT_CPU_VEC_FORMS=0: never, every such word is the Vector form's).</summary>
     private static readonly bool s_vecForms = Environment.GetEnvironmentVariable("RULIDOT_CPU_VEC_FORMS") != "0";
+
+    /// <summary>RULIDOT_CPU_VEC_FORMS=1: the decoder of every engine makes the form, a first tier's too (<see cref="VecForms"/>).</summary>
+    private static readonly bool s_vecFormsInEveryEngine = Environment.GetEnvironmentVariable("RULIDOT_CPU_VEC_FORMS") == "1";
+
+    /// <summary>
+    /// Whether this engine's decoder makes <see cref="Kind.VecWhole"/>: where the interpreter is the engine. As the
+    /// first tier of an engine that makes blocks it runs code that is not hot yet, and the few vector
+    /// instructions among it do not pay for the form's code: a runtime with a JIT compiles
+    /// <see cref="WholeRun"/> for the first of them (10 KiB of machine code, 5 to 7 ms at the first tier and 25 to
+    /// 40 ms optimized on the 2.1 GHz host of docs/interpreter-performance.md), which was 0.3% to 0.9% of the
+    /// processor time of a process that ran a guest for six to ten seconds on machine code.
+    /// </summary>
+    private bool VecForms => s_vecForms && (_alone || s_vecFormsInEveryEngine);
 
     // ---- which instruction a word is ----
 
@@ -261,6 +274,13 @@ public sealed unsafe partial class CpuEngine
 
     /// <summary>For the tests: the last of the form's instructions, and which of them a word is (0: none).</summary>
     internal const int WholeLast = (int)Whole.FpMlaEl;
+
+    /// <summary>For the tests: which of the form's instructions this engine's decoder makes a word (0: none, the word is not the form's here).</summary>
+    internal int WholeKindHere(uint w)
+    {
+        Op op = default;
+        return KindOf(&op, w, VecForms) == Kind.VecWhole ? op.A : 0;
+    }
 
     internal static int WholeKind(uint w)
     {

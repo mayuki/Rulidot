@@ -486,7 +486,7 @@ public sealed unsafe partial class CpuEngine
                 if (why == Why.Decode)
                 {
                     uint word = *(uint*)instruction;
-                    Decode(lap.Current, word, _threaded);
+                    Decode(lap.Current, word, _threaded, VecForms);
                     Decoded(page, lap.Source, instruction, word);
                     continue;
                 }

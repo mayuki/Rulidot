@@ -471,8 +471,9 @@ public sealed unsafe partial class CpuEngine
     /// <summary>Makes the op of a word: one of the loop's forms where the word is all of what the form runs, else <see cref="Kind.Slow"/>.</summary>
     /// <param name="op">The op, in a page of ops (<see cref="NewOps"/>), which keeps the word.</param>
     /// <param name="forms">The op is run by the forms as methods: with where its form's code is.</param>
+    /// <param name="vectors">An AdvSIMD instruction that <see cref="Kind.VecWhole"/> computes is that form's (<see cref="VecForms"/>).</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void Decode(Op* op, uint w, bool forms)
+    private static void Decode(Op* op, uint w, bool forms, bool vectors)
     {
         // The op is made where it is, field by field, and its kind last (none till then: not decoded). Made
         // beside its place and copied there, it was read back by one load of sixteen bytes, which the processor
@@ -482,7 +483,7 @@ public sealed unsafe partial class CpuEngine
         op->A = (byte)(w & 31);
         op->B = (byte)((w >> 5) & 31);
         op->C = (byte)((w >> 16) & 31);
-        Kind kind = KindOf(op, w);
+        Kind kind = KindOf(op, w, vectors);
         if (kind == Kind.None) kind = Kind.Slow;
         if (forms) op->Form = FormOf(kind);
         Op* ops = (Op*)((nint)op & ~(nint)0x3FFF);
@@ -523,7 +524,7 @@ public sealed unsafe partial class CpuEngine
     // or leaves to Rare, is not decoded here either; but for some of Rare's that need nothing of the CPU's but
     // AdvSIMD, which it always has: LD1 and ST1 of whole registers, REV of vectors, ThreeSameWhole's. The
     // cryptographic extensions' are forms too, which give way to Rare where the CPU leaves a part out: Lap.IsaAll.)
-    private static Kind KindOf(Op* op, uint w)
+    private static Kind KindOf(Op* op, uint w, bool vectors)
     {
         int rd = (int)w & 31, rn = (int)(w >> 5) & 31, rm = (int)(w >> 16) & 31;
         bool sf = (int)w < 0;
@@ -995,7 +996,7 @@ public sealed unsafe partial class CpuEngine
                         if (fp != Kind.None) return fp;
                         op->C = (byte)rm;
                         op->Imm = w;
-                        Whole whole = WholeOf(op, w);
+                        Whole whole = vectors ? WholeOf(op, w) : Whole.None;
                         if (whole != Whole.None)
                         {
                             op->A = (byte)whole;
