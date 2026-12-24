@@ -196,8 +196,8 @@ public class UsbTests
         await using var machine = BootedMachine.CreateOrSkip(o => o with { UsbPorts = 8, Cpus = 2 });
         await machine.StartAsync(Token);
         var usb = Assert.IsType<UsbController>(machine.Usb);
-        // Long enough for the idle root hubs to be suspended: a new device wakes them.
-        Assert.Equal("8\n8\n", await ShellAsync(machine, "sleep 3; cat /sys/bus/usb/devices/usb1/maxchild /sys/bus/usb/devices/usb2/maxchild"));
+        // The root hubs are there without a device. One that comes later raises the controller's interrupt.
+        Assert.Equal("8\n8\n", await ShellAsync(machine, "cat /sys/bus/usb/devices/usb1/maxchild /sys/bus/usb/devices/usb2/maxchild"));
 
         var super = new SerialAdapter(UsbSpeed.Super);
         var high = new SerialAdapter(UsbSpeed.High);
@@ -236,7 +236,7 @@ public class UsbTests
             await machine.StartAsync(Token);
             await DeviceAsync(machine, "1-1");
             // A program that waits on the serial port: its reads are URBs the host has.
-            await ShellAsync(machine, "stty -F /dev/ttyUSB0 raw -echo; cat /dev/ttyUSB0 >/dev/null 2>&1 & echo $! >/tmp/reader");
+            await ShellAsync(machine, "stty -F /dev/ttyUSB0 raw -echo; setsid cat /dev/ttyUSB0 </dev/null >/dev/null 2>&1 & echo $! >/tmp/reader");
             using var opened = CancellationTokenSource.CreateLinkedTokenSource(Token);
             opened.CancelAfter(BootedMachine.CommandTimeout);
             while (device.Reads == 0) await Task.Delay(5, opened.Token);

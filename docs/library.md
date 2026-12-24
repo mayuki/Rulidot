@@ -126,6 +126,13 @@ absolute coordinates, buttons and wheel steps to guest evdev readers. Wait for t
 `KeyboardOpen`, `MouseOpen` or `TabletOpen` flag. Call `ReleaseAll()` on focus loss. Input is
 disabled by default. See [the evdev example](kernel-modules.md#use-virtual-input).
 
+### USB devices in C#
+
+Set `UsbPorts` (1 to 8) and plug `UsbDevice` objects into `machine.Usb`, before the boot or while the machine
+runs. The guest's own drivers and usbfs programs see each one as a device on a cable. Derive from
+`StandardUsbDevice` to have enumeration answered from descriptors. A snapshot keeps no device: the restored
+machine starts with what is attached to it. See [the USB section](kernel-modules.md#use-usb).
+
 ### Sound Card (`kwsnd`)
 Set `Sound = new SoundOptions { Output = ..., Input = ... }` to give the guest a sound card (ALSA `hw:0,0` and OSS `/dev/dsp`): its playback goes to an `ISoundSink` and, with `Input`, its capture comes from an `ISoundSource`, both called on the kernel's thread with spans over guest memory.
 - `Rulidot.Audio`'s `HostAudio.OpenOutput()` / `OpenInput()` give the host's default speakers and microphone (WASAPI, AudioQueue, PulseAudio or ALSA, with format conversion and drift correction); `null` where the host has no audio system.

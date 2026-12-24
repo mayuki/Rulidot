@@ -2,13 +2,13 @@
 
 | File | What | License |
 |---|---|---|
-| `unkernel.wasm` | Linux with the `rulidot_cpu`, `rulidot_input`, `rulidot_net` and `rulidot_vsock` imports, base initramfs, command line, disk template and SMP patch. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
-| `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input, Ethernet and vsock modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
+| `unkernel.wasm` | Linux with the `rulidot_cpu`, `rulidot_input`, `rulidot_net`, `rulidot_vsock` and `rulidot_usb` imports, base initramfs, command line, disk template and SMP patch. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
+| `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input, Ethernet, vsock and USB modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
 | `unkernel.smp.cil.dll` | The SMP kernel that `unkernel.wasm` carries as a patch (its custom section `unkernel.kernel.smp.kwpatch`, applied by `KernelPatch`), compiled to CIL the same way | GPL-2.0-only |
 | `cpu/` | The AArch64 CPU engine built into both saved kernels and available as `Rulidot.Kernel.Cpu.dll` for startup compilation. | GPL-2.0-or-later |
 | `guest/` | Guest patches and kwbox init helpers for the pinned release's initramfs | GPL-2.0-or-later |
-| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
-| `modules/`, `samples/` | Standard evdev, Ethernet and vsock drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
+| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock, USB) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
+| `modules/`, `samples/` | Standard evdev, Ethernet, vsock and USB host controller drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
 | `COPYING` | The text of the GNU General Public License, version 2 | |
 
 The binaries are covered by the GNU General Public License, version 2 ([COPYING](COPYING)). See
@@ -47,12 +47,20 @@ packet transport. [Linux](modules/Vsock/Linux.cs) provides per-CPU access to skb
 [VsockHostServices](modules/Vsock/VsockHostServices.cs) binds the machine's device on CPU 0.
 All three drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build 221109f944b2
+## USB (`modules/Usb/`)
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from the working tree
-based on Rulidot commit `186eef8b9f9a` with the managed vsock changes. Both include the in-kernel TCP relay.
+[RulidotUsbDriver](modules/Usb/RulidotUsbDriver.cs) is the guest's USB host controller: it models the
+USB 2.0 and the USB 3 root hub over the same ports and hands every URB to the host whole.
+[Linux](modules/Usb/Linux.cs) gives it the HCDs, the URB records and their lists on the current CPU.
+[UsbHostServices](modules/Usb/UsbHostServices.cs) binds the machine's controller on CPU 0.
+It ships in `Rulidot.Kernel.Modules.dll` too.
+
+## Provenance of build 66cb5fb05333
+
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` at commit `810eb75fcdb1` of the branch that
+adds the managed USB host controller (main at `4608f4a` and that change). Both include the in-kernel TCP relay.
 The Linux link used the generated CPU archives for UP and SMP.
-The module linker added CPU, input, Ethernet and vsock control exports to each memory64 kernel before the upstream
+The module linker added CPU, input, Ethernet, vsock and USB control exports to each memory64 kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
 from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and
 rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The guest
@@ -169,6 +177,18 @@ Linux owns the virtio-vsock transport table and socket state. The C# driver hand
 packet ordering, receive validation, retries and the host query for each established socket
 on restore. The relay from `0013` starts after the transport registers.
 
+`0024` replaces the upstream Linux patch for `kwusb.c` by Pooya Parsa.
+The Wasm defconfig selects `CONFIG_USB_RULIDOT_HCD` and builds `drivers/usb/host/rulidot_usb.c`.
+Linux owns the two HCDs of the controller (`rulidot-usb`), a record per URB with its place in the pending, in-flight
+and cancelling lists, the id table, the port table and the lock around them. The C# driver models the root hubs'
+ports, answers the hub requests, orders the URBs of all CPUs for the host on CPU 0, reaps completions on IRQ 13 and
+handles a restore. It tells Linux which root hubs to poll, and Linux gives finished URBs back after it has dropped
+the lock. The bindings check at build time every Linux constant and layout the driver has as a number. The host's
+wire records (a transfer with its segments, a completion, a port's status word) and the IRQ are upstream's. The
+kernel no longer imports `wasm_driver_usb_*`, whose probe Rulidot's host answered with no device: the driver calls
+seven typed services of the controller the host has now. One difference in behaviour: a disconnection keeps the
+power bit of a port on the USB 3 root hub, which upstream's clears with the USB 2.0 speed bits.
+
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next
 block read ahead, shared data-TLB lookups in compiled code). They went with kwemu; the repository's history has
@@ -186,7 +206,7 @@ The complete corresponding source of `unkernel.wasm` is:
   `kernel/tools`) and the scripts that build the kernel (`kernel/build.sh`). (kwemu, in its `src/`, is no part of
   this kernel.)
 - [Rulidot's patches](patches/), [the CPU ABI generator and module linker](../eng/kernel-modules/),
-  [the CPU module](cpu/), [the input, Ethernet and vsock modules](modules/) and [the build script](../eng/build-kernel.sh).
+  [the CPU module](cpu/), [the input, Ethernet, vsock and USB modules](modules/) and [the build script](../eng/build-kernel.sh).
 - **Linux** 7.3.8, the stable release from <https://www.kernel.org/>, to which unkernel's patches apply.
 - For the base initramfs, command line and data disk template from `dist/unkernel.wasm`
   of the pinned npm package `unkernel`, see **unkernel** at
@@ -222,7 +242,7 @@ The Linux source build requires the .NET 10 SDK. `eng/build-kernel.sh` checks ou
 `kernel/build.sh smp`. The script takes the `vmlinux` of each build, the wasm64 module whose memory is a memory64
 and whose table is a table64, and optimizes it with Binaryen's `wasm-opt -g -O2` as upstream's lowering to a 32-bit
 memory and table does (`vmlinux32.wasm`, which upstream's script makes too and which is not used), without the
-lowering: the kernel can have more than 4 GiB of memory. The linker adds the CPU, input, Ethernet and vsock control exports
+lowering: the kernel can have more than 4 GiB of memory. The linker adds the CPU, input, Ethernet, vsock and USB control exports
 to both before upstream's `kernel/tools/bundle.mjs` generates the SMP patch. The script records the
 bundle hash and Linux banner in the manifest.
 
