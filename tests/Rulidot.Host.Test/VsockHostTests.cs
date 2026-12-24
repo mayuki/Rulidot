@@ -197,7 +197,8 @@ public class VsockHostTests
         guest.Send(hostPort, VsockHeader.OpRst);
         Assert.Equal(8, await connection.ReadAsync(buffer, ct));
         Assert.Equal("twothree", Encoding.ASCII.GetString(buffer, 0, 8));
-        var ex = await Assert.ThrowsAsync<VsockException>(() => connection.ReadAsync(buffer, ct).AsTask());
+        var failed = connection.ReadAsync(buffer, ct); // the reset is the read's result: the call itself does not throw
+        var ex = await Assert.ThrowsAsync<VsockException>(() => failed.AsTask());
         Assert.Equal("ECONNRESET", ex.Code);
     }
 
