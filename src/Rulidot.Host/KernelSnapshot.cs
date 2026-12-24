@@ -824,6 +824,8 @@ public sealed record DeviceSnapshots
     public NetworkSnapshot? Network { get; init; }
     /// <summary>Virtual evdev input, separate from the console byte queue.</summary>
     public InputSnapshot? Input { get; init; }
+    /// <summary>The Bluetooth transport (rulidot-bt), or null when the machine did not offer it.</summary>
+    public BluetoothSnapshot? Bluetooth { get; init; }
     /// <summary>kwshm, or null when the machine did not offer it.</summary>
     public ShmSnapshot? Shm { get; init; }
     /// <summary>The virtio balloon of free page reporting, or null when the machine did not offer it.</summary>
@@ -937,6 +939,17 @@ public sealed record DeviceSnapshots
             json.WriteEndArray();
             json.WriteEndObject();
         }
+        if (Bluetooth is { } bluetooth)
+        {
+            json.WritePropertyName("bluetooth");
+            if (!bluetooth.Started) json.WriteNullValue();
+            else
+            {
+                json.WriteStartObject();
+                json.WriteNumber("lastId", bluetooth.LastId);
+                json.WriteEndObject();
+            }
+        }
         // (upstream's shape: null where the kernel had not probed the card, else {"state": {...}})
         if (Sound is { } sound) WriteSound(json, "sound", sound);
         if (SoundIn is { } soundIn) WriteSound(json, "soundIn", soundIn);
@@ -1035,6 +1048,9 @@ public sealed record DeviceSnapshots
         return new DeviceSnapshots
         {
             Input = input,
+            Bluetooth = d.TryGetProperty("bluetooth", out var bt)
+                ? new BluetoothSnapshot(bt.ValueKind == JsonValueKind.Object, bt.ValueKind == JsonValueKind.Object ? bt.GetProperty("lastId").GetInt32() : 0)
+                : null,
             Vsock = vsock,
             Network = network,
             Shm = shm,
@@ -1053,12 +1069,12 @@ public sealed record DeviceSnapshots
     public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon = false, bool sound = false, bool soundIn = false)
         => Mismatch(vsock, network, mac, shm, balloon, sound, soundIn, input: false);
 
-    /// <summary>Check all devices, including the virtual input devices registered at boot.</summary>
-    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon, bool sound, bool soundIn, bool input)
+    /// <summary>Check all devices, including the virtual input devices registered at boot and the Bluetooth transport.</summary>
+    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon, bool sound, bool soundIn, bool input, bool bluetooth = false)
     {
         foreach (var (kind, had, present) in (ReadOnlySpan<(string, bool, bool)>)[("vsock", Vsock is not null, vsock), ("network", Network is not null, network), ("shm", Shm is not null, shm),
             ("free page reporting (virtio balloon)", Balloon is not null, balloon), ("sound", Sound is not null, sound), ("sound capture", SoundIn is not null, soundIn),
-            ("virtual input", Input is not null, input)])
+            ("virtual input", Input is not null, input), ("Bluetooth", Bluetooth is not null, bluetooth)])
         {
             if (had && !present) return $"the snapshot has a {kind} device, which this machine is not given";
             if (!had && present) return $"the snapshot has no {kind} device, but this machine is given one";

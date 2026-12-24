@@ -1,7 +1,7 @@
 # Built-in C# kernel modules
 
-The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet and vsock
-drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
+The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock and
+Bluetooth drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
 replace the input driver, run Linux initialization callbacks or register read-only procfs files.
 Modules share per-CPU setup, memory attachment and shutdown. The guest needs no .NET installation.
 
@@ -19,7 +19,7 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 Expect `2`, `aarch64` and the Linux build number. Use `--cpus 1` for the uniprocessor kernel.
 Add `--cpu-engine interpreter` before `--exec` to disable translation of guest instructions into
-host code. The shipped assemblies already contain all four modules. Setting
+host code. The shipped assemblies already contain all five modules. Setting
 `LinuxMachineOptions.UseKernelAssembly = false` compiles Wasm at startup and uses
 `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll` beside the application.
 
@@ -34,7 +34,7 @@ dotnet run --project src/Rulidot.Cli -c Release -p:RulidotKernelModules=standard
 ```
 
 The old `--cpu-only` option and `RulidotKernelModules=cpu-only` still work with their original
-output directory. They also include the standard input, Ethernet and vsock drivers.
+output directory. They also include the standard input, Ethernet, vsock and Bluetooth drivers.
 
 ## Use Ethernet
 
@@ -44,7 +44,7 @@ The guest IRQ is named `rulidot-net`. The initial MTU can be set with
 `rulidot_net.mtu=` on the Linux command line.
 
 The shared API, including `IInputDriver`, remains in `Rulidot.Kernel.Modules`.
-The built-in drivers live in the `Input`, `Net` and `Vsock` subnamespaces of
+The built-in drivers live in the `Input`, `Net`, `Vsock` and `Bt` subnamespaces of
 that assembly. [RulidotNetDriver](../kernel/modules/Net/RulidotNetDriver.cs) handles
 registration, interface lifecycle, NAPI, packet ordering and delivery.
 [Linux bindings](../kernel/patches/0015-kernel-managed-net.patch) provide
@@ -74,6 +74,33 @@ checks up to 64 packets and retries after 10 ms if Linux cannot allocate an skb.
 only during the call. On restore, Linux resumes with its queues intact and
 the driver asks the new host which established connections belong to
 restored mounts. Linux resets the remaining connections.
+
+## Use Bluetooth
+
+Set `LinuxMachineOptions.EnableBluetooth` and attach an `IBluetoothController`
+to `LinuxMachine.Bluetooth` to give the guest `hci0`. [Bluetooth](bluetooth.md)
+describes the API. Without the option the driver logs
+`rulidot-bt: no host Bluetooth` and registers nothing.
+
+[RulidotBtDriver](../kernel/modules/Bt/RulidotBtDriver.cs) is an HCI transport.
+It handles IRQ 14, which the host raises when a packet waits, the controller has
+room again or a controller came or went. A work item on CPU 0 follows the
+host's controller: it unregisters the `hci_dev` of a controller that left and
+registers one for a new controller, which carries a new id. The driver sends
+the kernel's packets in order and keeps a refused packet first until the host
+reports room. Each receive pass takes up to 64 packets, checks their type and
+length, and retries after 10 ms if Linux cannot allocate an skb.
+
+[Linux bindings](../kernel/patches/0025-kernel-managed-bt.patch) own the
+`hci_dev`, the send queue, the work items and the driver's 32 bytes of state.
+On SMP a send from another CPU queues the skb and raises the interrupt on CPU 0,
+and the kernel's open and close calls run there through `kw_host_call`.
+
+[BluetoothHost](../src/Rulidot.Host/Devices/BluetoothHost.cs) registers eight
+[typed services](../kernel/modules/Bt/BtHostServices.cs) for `rulidot_bt` on
+CPU 0. Send and receive borrow spans of kernel memory only during the call.
+On restore the driver forgets the adapter of the snapshot and attaches again to
+what the new host has.
 
 ## Direct host services
 

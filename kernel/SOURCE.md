@@ -2,13 +2,13 @@
 
 | File | What | License |
 |---|---|---|
-| `unkernel.wasm` | Linux with the `rulidot_cpu`, `rulidot_input`, `rulidot_net` and `rulidot_vsock` imports, base initramfs, command line, disk template and SMP patch. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
-| `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input, Ethernet and vsock modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
+| `unkernel.wasm` | Linux with the `rulidot_cpu`, `rulidot_input`, `rulidot_net`, `rulidot_vsock` and `rulidot_bt` imports, base initramfs, command line, disk template and SMP patch. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
+| `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input, Ethernet, vsock and Bluetooth modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
 | `unkernel.smp.cil.dll` | The SMP kernel that `unkernel.wasm` carries as a patch (its custom section `unkernel.kernel.smp.kwpatch`, applied by `KernelPatch`), compiled to CIL the same way | GPL-2.0-only |
 | `cpu/` | The AArch64 CPU engine built into both saved kernels and available as `Rulidot.Kernel.Cpu.dll` for startup compilation. | GPL-2.0-or-later |
 | `guest/` | Guest patches and kwbox init helpers for the pinned release's initramfs | GPL-2.0-or-later |
 | `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
-| `modules/`, `samples/` | Standard evdev, Ethernet and vsock drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
+| `modules/`, `samples/` | Standard evdev, Ethernet, vsock and Bluetooth drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
 | `COPYING` | The text of the GNU General Public License, version 2 | |
 
 The binaries are covered by the GNU General Public License, version 2 ([COPYING](COPYING)). See
@@ -45,7 +45,14 @@ See [the module API](../docs/kernel-modules.md) for device configuration and rep
 [RulidotVsockDriver](modules/Vsock/RulidotVsockDriver.cs) manages the guest's AF_VSOCK
 packet transport. [Linux](modules/Vsock/Linux.cs) provides per-CPU access to skbs and work queues.
 [VsockHostServices](modules/Vsock/VsockHostServices.cs) binds the machine's device on CPU 0.
-All three drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
+
+## Bluetooth (`modules/Bt/`)
+
+[RulidotBtDriver](modules/Bt/RulidotBtDriver.cs) is the guest's HCI transport: it follows the host's
+controller, orders what the kernel sends and checks what it receives. [Linux](modules/Bt/Linux.cs)
+provides per-CPU access to the `hci_dev`, skbs and work items.
+[BtHostServices](modules/Bt/BtHostServices.cs) binds the machine's controller on CPU 0.
+All four drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
 ## Provenance of build 221109f944b2
 
@@ -169,6 +176,16 @@ Linux owns the virtio-vsock transport table and socket state. The C# driver hand
 packet ordering, receive validation, retries and the host query for each established socket
 on restore. The relay from `0013` starts after the transport registers.
 
+`0025` replaces the upstream Linux patch for `kwbt.c` by Pooya Parsa.
+The Wasm defconfig selects `CONFIG_BT_RULIDOT` and builds `drivers/bluetooth/rulidot_bt.c`.
+Linux owns the `hci_dev`, the send queue, the work items and the driver's state. The C# driver handles
+IRQ 14, the attach and detach of the host's controller, packet ordering, receive validation and retries.
+The host protocol is upstream's (a status word with the controller's id, H4 packets), through eight typed
+services of `rulidot_bt` in place of the `wasm_driver_bt_*` imports. A kernel without a host for it logs
+`rulidot-bt: no host Bluetooth`.
+The patch also renames the driver in the defconfig's comment, and in the copy of that line that the relay's
+Linux patch (`0013`) has as context.
+
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next
 block read ahead, shared data-TLB lookups in compiled code). They went with kwemu; the repository's history has
@@ -186,7 +203,7 @@ The complete corresponding source of `unkernel.wasm` is:
   `kernel/tools`) and the scripts that build the kernel (`kernel/build.sh`). (kwemu, in its `src/`, is no part of
   this kernel.)
 - [Rulidot's patches](patches/), [the CPU ABI generator and module linker](../eng/kernel-modules/),
-  [the CPU module](cpu/), [the input, Ethernet and vsock modules](modules/) and [the build script](../eng/build-kernel.sh).
+  [the CPU module](cpu/), [the input, Ethernet, vsock and Bluetooth modules](modules/) and [the build script](../eng/build-kernel.sh).
 - **Linux** 7.3.8, the stable release from <https://www.kernel.org/>, to which unkernel's patches apply.
 - For the base initramfs, command line and data disk template from `dist/unkernel.wasm`
   of the pinned npm package `unkernel`, see **unkernel** at
@@ -222,7 +239,7 @@ The Linux source build requires the .NET 10 SDK. `eng/build-kernel.sh` checks ou
 `kernel/build.sh smp`. The script takes the `vmlinux` of each build, the wasm64 module whose memory is a memory64
 and whose table is a table64, and optimizes it with Binaryen's `wasm-opt -g -O2` as upstream's lowering to a 32-bit
 memory and table does (`vmlinux32.wasm`, which upstream's script makes too and which is not used), without the
-lowering: the kernel can have more than 4 GiB of memory. The linker adds the CPU, input, Ethernet and vsock control exports
+lowering: the kernel can have more than 4 GiB of memory. The linker adds the CPU, input, Ethernet, vsock and Bluetooth control exports
 to both before upstream's `kernel/tools/bundle.mjs` generates the SMP patch. The script records the
 bundle hash and Linux banner in the manifest.
 
