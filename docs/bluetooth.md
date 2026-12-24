@@ -61,7 +61,7 @@ inside `Send`.
 |---|---|
 | `Packet(packet)` | An event, ACL, SCO or ISO packet for the guest. It is copied. False when the controller is no longer attached or 1024 packets already wait for the guest |
 | `Ready()` | The controller has room again after `Send` returned false |
-| `Lost(reason)` | The controller is gone. The guest's adapter goes at once and the host calls `Detach()` from the thread pool |
+| `Lost(reason)` | The controller is gone. The guest's adapter goes at once and the host calls `Detach()` from the thread pool, or from the next `Attach` or `Detach` when that comes first |
 
 ## Attach and detach
 
