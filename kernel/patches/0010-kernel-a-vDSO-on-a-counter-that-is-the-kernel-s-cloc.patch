@@ -2,7 +2,7 @@ From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 16 Dec 2026 17:40:47 +0000
 Subject: [PATCH] kernel: a vDSO, on a counter that is the kernel's clock
- (contract version 6)
+ (contract version 11)
 
 Rulidot's change to unkernel's contract with the kernel's CPU and to its
 Linux patches, for the kernel Rulidot carries.
@@ -12,7 +12,7 @@ counts kwemu's instructions and is no clock: every clock_gettime() of
 the guest was a system call. Rulidot's CPU can make that counter the
 kernel's own monotonic clock, which it has from the kernel's host.
 
-Version 6 of the contract: kw_counter_is_clock(cpu) says whether the
+Version 11 of the contract: kw_counter_is_clock(cpu) says whether the
 counter is the clock that the kernel's clocksource reads, in nanoseconds
 and the same on every CPU. The Linux patch added to the series
 (wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch) gives user
@@ -30,19 +30,19 @@ kwemu does not answer this version: the kernel is for a CPU that does
  create mode 100644 kernel/patches/linux/wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
 
 diff --git a/include/kw_emu.h b/include/kw_emu.h
-index 273cf65..4171f95 100644
+index e038cba..9b0b4b8 100644
 --- a/include/kw_emu.h
 +++ b/include/kw_emu.h
-@@ -84,7 +84,7 @@
+@@ -86,7 +86,7 @@
  extern "C" {
  #endif
  
--#define KW_ABI_VERSION 5
-+#define KW_ABI_VERSION 6
+-#define KW_ABI_VERSION 10
++#define KW_ABI_VERSION 11
  
  /*
   * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
-@@ -249,6 +249,30 @@ uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa);
+@@ -288,6 +288,30 @@ uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa);
   */
  void kw_host_reset(struct kw_cpu *cpu);
  
@@ -74,17 +74,17 @@ index 273cf65..4171f95 100644
   * Optional JIT tier (-Dkwemu-jit; not part of the ABI version): hot decoded
   * blocks are compiled to wasm (src/a64/jit on the ISA-neutral core in
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
-index ac9a109..698e6ce 100644
+index dbc6dba..ad3d6b9 100644
 --- a/kernel/patches/linux/series
 +++ b/kernel/patches/linux/series
-@@ -44,3 +44,4 @@ wasm-add-kw_defconfig.patch
+@@ -66,3 +66,4 @@ wasm-add-kw_defconfig.patch
  wasm-rlcdev-character-devices-served-by-the-host.patch
  wasm-free-page-reporting-through-virtio_balloon.patch
  wasm-tell-the-CPU-which-pages-hold-other-code.patch
 +wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
 diff --git a/kernel/patches/linux/wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch b/kernel/patches/linux/wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
 new file mode 100644
-index 0000000..3fcde2e
+index 0000000..1094670
 --- /dev/null
 +++ b/kernel/patches/linux/wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
 @@ -0,0 +1,1014 @@
@@ -113,7 +113,7 @@ index 0000000..3fcde2e
 +
 +The time comes from the counter of the guest's CPU, MRS CNTVCT_EL0, as on
 +arm64. That holds only where the counter is the kernel's clocksource,
-+which it was not: kwemu's counts instructions. The contract's version 6
++which it was not: kwemu's counts instructions. The contract's version 11
 +(asm/kw_emu.h) has the CPU say whether its counter is the clock that
 +wasm_clocksource reads, kw_counter_is_clock(), and the clocksource's
 +vdso_clock_mode follows the answer, at boot and in every new instance of a
@@ -162,7 +162,7 @@ index 0000000..3fcde2e
 + create mode 100644 arch/wasm/kernel/vdso/vgettimeofday.c
 +
 +diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
-+index ec1eda88f..92bfc9051 100644
++index e63a2ff6f..8323a76ab 100644
 +--- a/arch/wasm/Kconfig
 ++++ b/arch/wasm/Kconfig
 +@@ -32,6 +32,12 @@ config WASM
@@ -179,7 +179,7 @@ index 0000000..3fcde2e
 + 	select ARCH_HAVE_PANIC_NOTIFY
 + 	select ARCH_USE_BUILTIN_BSWAP
 +diff --git a/arch/wasm/include/asm/barrier.h b/arch/wasm/include/asm/barrier.h
-+index fa1f387a9..f62819da9 100644
++index dca088d51..c5c56757b 100644
 +--- a/arch/wasm/include/asm/barrier.h
 ++++ b/arch/wasm/include/asm/barrier.h
 +@@ -7,11 +7,22 @@
@@ -204,8 +204,8 @@ index 0000000..3fcde2e
 +-#if defined(CONFIG_SMP) && !defined(__ASSEMBLER__)
 ++#if defined(CONFIG_SMP) && !defined(__ASSEMBLER__) && !defined(__aarch64__)
 + /*
-+  * SMP: a spin until another CPU changes memory (try_to_wake_up() waiting
-+  * for a task to leave the other CPU, qrwlock, csd waits) steps through
++  * Wasm atomic loads and stores are seq_cst, so they are acquire and release
++  * by themselves (on x86-64 a plain mov and an xchg, on arm64 ldar and stlr),
 +diff --git a/arch/wasm/include/asm/clocksource.h b/arch/wasm/include/asm/clocksource.h
 +new file mode 100644
 +index 000000000..96628ece2
@@ -221,7 +221,7 @@ index 0000000..3fcde2e
 ++
 ++#endif /* _ASM_WASM_CLOCKSOURCE_H */
 +diff --git a/arch/wasm/include/asm/elf.h b/arch/wasm/include/asm/elf.h
-+index fc3631e5a..1e7ebe0cd 100644
++index 65631f899..46b353c88 100644
 +--- a/arch/wasm/include/asm/elf.h
 ++++ b/arch/wasm/include/asm/elf.h
 +@@ -5,7 +5,7 @@
@@ -263,10 +263,10 @@ index 0000000..3fcde2e
 + 
 + #endif /* _ASM_WASM_MMU_H */
 +diff --git a/arch/wasm/include/asm/time.h b/arch/wasm/include/asm/time.h
-+index 3845ef11a..62daeeea2 100644
++index e6d375a5f..142c77a80 100644
 +--- a/arch/wasm/include/asm/time.h
 ++++ b/arch/wasm/include/asm/time.h
-+@@ -16,4 +16,7 @@ void kw_timer_start_cpu(void);
++@@ -22,4 +22,7 @@ void kw_timer_start_cpu(void);
 + extern long long wasm_timer_expiry;
 + #endif
 + 
@@ -501,10 +501,10 @@ index 0000000..3fcde2e
 + 
 + # The kwemu guest CPU: linked from the unkernel Zig build when KWEMU= is
 +diff --git a/arch/wasm/kernel/kwemu_stub.c b/arch/wasm/kernel/kwemu_stub.c
-+index 13db83121..7f938ac56 100644
++index 0b701702a..25dd11952 100644
 +--- a/arch/wasm/kernel/kwemu_stub.c
 ++++ b/arch/wasm/kernel/kwemu_stub.c
-+@@ -45,6 +45,11 @@ uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa)
++@@ -46,6 +46,11 @@ uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa)
 + 
 + void kw_host_reset(struct kw_cpu *cpu) { }
 + 
@@ -517,10 +517,10 @@ index 0000000..3fcde2e
 + {
 + 	*block = 0;
 +diff --git a/arch/wasm/kernel/park.c b/arch/wasm/kernel/park.c
-+index 93e254a3f..bc620b816 100644
++index f90d8cf07..acdd99d5d 100644
 +--- a/arch/wasm/kernel/park.c
 ++++ b/arch/wasm/kernel/park.c
-+@@ -131,6 +131,7 @@
++@@ -133,6 +133,7 @@
 + #include <asm/kwcpu.h>
 + #include <asm/park.h>
 + #include <asm/smp.h>
@@ -528,7 +528,7 @@ index 0000000..3fcde2e
 + #include <asm/wasi.h>
 + #include <asm/wasm.h>
 + 
-+@@ -1022,6 +1023,7 @@ asmlinkage void __noreturn __kw_resume(void)
++@@ -1096,6 +1097,7 @@ asmlinkage void __noreturn __kw_resume(void)
 + 	int cpu, err;
 + 
 + 	kw_host_reset(wasm_kw_cpu);
@@ -536,7 +536,7 @@ index 0000000..3fcde2e
 + 	kw_irq_words_reset();
 + 	kw_stack_drops_reset();
 + 	memset(kw_park_slots, 0, sizeof(kw_park_slots));
-+@@ -1065,6 +1067,7 @@ static void kw_park_wait_cpus(void)
++@@ -1139,6 +1141,7 @@ static void kw_park_wait_cpus(void)
 + asmlinkage void __noreturn __kw_resume(void)
 + {
 + 	kw_host_reset(wasm_kw_cpu);
@@ -545,7 +545,7 @@ index 0000000..3fcde2e
 + 	WRITE_ONCE(kw_park_restored, 1);
 + 	kw_unpark(kw_parkd);
 +diff --git a/arch/wasm/kernel/time.c b/arch/wasm/kernel/time.c
-+index dc8e6f8c3..d034dd6ca 100644
++index efb9ad60f..a7a21a98a 100644
 +--- a/arch/wasm/kernel/time.c
 ++++ b/arch/wasm/kernel/time.c
 +@@ -7,6 +7,7 @@
@@ -553,10 +553,10 @@ index 0000000..3fcde2e
 + 
 + #include <asm/irq.h>
 ++#include <asm/kwcpu.h>
++ #include <asm/smp.h>
 + #include <asm/time.h>
 + #include <asm/wasm.h>
-+ 
-+@@ -34,6 +35,22 @@ static struct clocksource wasm_clocksource = {
++@@ -35,6 +36,22 @@ static struct clocksource wasm_clocksource = {
 + 	.mask	= CLOCKSOURCE_MASK(64),
 + };
 + 
@@ -1049,7 +1049,7 @@ index 0000000..3fcde2e
 ++	return __cvdso_clock_getres(clock_id, res);
 ++}
 +diff --git a/arch/wasm/mm/sigpage.c b/arch/wasm/mm/sigpage.c
-+index 09c4dc249..700b9b61e 100644
++index ee5e49071..a70b7bec7 100644
 +--- a/arch/wasm/mm/sigpage.c
 ++++ b/arch/wasm/mm/sigpage.c
 +@@ -1,8 +1,9 @@
@@ -1073,8 +1073,8 @@ index 0000000..3fcde2e
 ++
 + static struct page *sigpage;
 + 
-+ static const struct vm_special_mapping sigpage_mapping = {
-+@@ -57,6 +60,7 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
++ static int sigpage_mremap(const struct vm_special_mapping *sm,
++@@ -70,6 +73,7 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 + 		goto out;
 + 	}
 + 	mm->context.sigpage = addr;
@@ -1083,10 +1083,10 @@ index 0000000..3fcde2e
 + 	mmap_write_unlock(mm);
 + 	return ret;
 +diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
-+index 7df51b3fe..7504f79a4 100644
++index d71064579..db1240f47 100644
 +--- a/arch/wasm/mm/tlb.c
 ++++ b/arch/wasm/mm/tlb.c
-+@@ -25,6 +25,7 @@
++@@ -28,6 +28,7 @@
 + #include <asm/irq.h>
 + #include <asm/kwcpu.h>
 + #include <asm/mmu_context.h>
@@ -1094,9 +1094,9 @@ index 0000000..3fcde2e
 + #include <asm/tlbflush.h>
 + #include <asm/wasm.h>
 + 
-+@@ -52,6 +53,7 @@ static int __init kw_cpu_setup(void)
-+ 		      kw_abi_version(), KW_ABI_VERSION);
-+ 	kw_cpu_init(cpu);
++@@ -195,6 +196,7 @@ static int __init kw_cpu_setup(void)
++ 		kw_cache_lend();
++ 	cpu->cache_hold = !!kw_cache_cma[0];
 + 	kw_isa_init(cpu);
 ++	kw_counter_clock_update();
 + 	cpu->phys_base = 0;

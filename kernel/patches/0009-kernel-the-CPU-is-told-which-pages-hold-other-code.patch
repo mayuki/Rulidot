@@ -2,7 +2,7 @@ From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 16 Dec 2026 10:52:34 +0000
 Subject: [PATCH] kernel: the CPU is told which pages hold other code (contract
- version 5)
+ version 10)
 
 Rulidot's change to unkernel's contract with the kernel's CPU and to its
 Linux patches, for the kernel Rulidot carries.
@@ -16,7 +16,7 @@ of code with what it had made of it in every new process, and all of
 them after every fork: a tenth to a third of the time of a shell that
 starts programs (docs/process-start-performance.md).
 
-Version 5 of the contract: kw_flush_icache(cpu, phys, size) says of
+Version 10 of the contract: kw_flush_icache(cpu, phys, size) says of
 pages of memory that the kernel has given them other contents; a flush
 speaks of mappings alone; a PTE that gains access needs no call; and the
 CPU may set the accessed and dirty bits of a PTE that allows the access
@@ -37,10 +37,10 @@ kwemu does not answer this version: the kernel is for a CPU that does
  create mode 100644 kernel/patches/linux/wasm-tell-the-CPU-which-pages-hold-other-code.patch
 
 diff --git a/include/kw_emu.h b/include/kw_emu.h
-index 3788cab..273cf65 100644
+index 5e41308..e038cba 100644
 --- a/include/kw_emu.h
 +++ b/include/kw_emu.h
-@@ -28,8 +28,11 @@
+@@ -30,8 +30,11 @@
   *   bits 10..53 PPN (physical address >> 12).
   * A valid PTE with R=W=X=0 points to the next level. Leaves are only
   * honoured at the last level (no huge pages). User access needs U=1.
@@ -54,7 +54,7 @@ index 3788cab..273cf65 100644
   *
   * Decoded-code cache: kw_run decodes guest code into blocks of up
   * to 64 instructions inside one page (src/a64/tier.zig) and keeps them in
-@@ -42,11 +45,12 @@
+@@ -44,11 +47,12 @@
   *  - Stores by this CPU's guest code into decoded code are tracked exactly
   *    and take effect at the next instruction (self-modifying code needs no
   *    flush), including stores through another virtual alias of the page.
@@ -67,21 +67,21 @@ index 3788cab..273cf65 100644
 + *    it is in (below), and code another CPU's guest writes after IC IVAU
 + *    of the line by any guest on any CPU (+ ISB), as on hardware with
 + *    CTR_EL0.DIC = IDC = 0. A flush of a mapping says nothing of what a
-+ *    page holds (version 5; until then it was the kernel's only word for
++ *    page holds (version 10; until then it was the kernel's only word for
 + *    it, and a CPU had to check the code of every page a flush named).
   *  - Several CPUs: IC IVAU on one CPU is seen by every other CPU at its
   *    next decoded-block boundary (at most 64 instructions later) or kw_run
   *    entry, through a code epoch in kwemu's static data; no kernel action
-@@ -80,7 +84,7 @@
+@@ -82,7 +86,7 @@
  extern "C" {
  #endif
  
--#define KW_ABI_VERSION 4
-+#define KW_ABI_VERSION 5
+-#define KW_ABI_VERSION 9
++#define KW_ABI_VERSION 10
  
  /*
   * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
-@@ -185,6 +189,20 @@ void kw_set_pgd(struct kw_cpu *cpu, uint64_t pgd);
+@@ -218,6 +222,20 @@ void kw_set_pgd(struct kw_cpu *cpu, uint64_t pgd);
  void kw_flush_tlb_all(struct kw_cpu *cpu);
  void kw_flush_tlb_range(struct kw_cpu *cpu, uint64_t start, uint64_t end);
  
@@ -103,17 +103,17 @@ index 3788cab..273cf65 100644
   * Clear the exclusive monitor (LDXR/STXR; call on every context switch /
   * trap return, as exception entry and return clear it on hardware).
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
-index dc176e0..ac9a109 100644
+index 299269c..dbc6dba 100644
 --- a/kernel/patches/linux/series
 +++ b/kernel/patches/linux/series
-@@ -43,3 +43,4 @@ wasm-kwusb-a-USB-host-controller-served-by-the-JavaS.patch
+@@ -65,3 +65,4 @@ wasm-kwusb-a-USB-host-controller-served-by-the-JavaS.patch
  wasm-add-kw_defconfig.patch
  wasm-rlcdev-character-devices-served-by-the-host.patch
  wasm-free-page-reporting-through-virtio_balloon.patch
 +wasm-tell-the-CPU-which-pages-hold-other-code.patch
 diff --git a/kernel/patches/linux/wasm-tell-the-CPU-which-pages-hold-other-code.patch b/kernel/patches/linux/wasm-tell-the-CPU-which-pages-hold-other-code.patch
 new file mode 100644
-index 0000000..46b42a1
+index 0000000..cd0e804
 --- /dev/null
 +++ b/kernel/patches/linux/wasm-tell-the-CPU-which-pages-hold-other-code.patch
 @@ -0,0 +1,243 @@
@@ -139,7 +139,7 @@ index 0000000..46b42a1
 +flush_dcache_folio() clears it where the kernel writes into a folio that
 +users may map. set_ptes() tells the CPU of a folio without the flag that
 +is mapped for a user to execute: kw_flush_icache(), by physical address,
-+which is the contract's version 5 (include/kw_emu.h). ptrace's writes
++which is the contract's version 10 (include/kw_emu.h). ptrace's writes
 +into code (flush_icache_user_page()) tell their page the same way, and
 +flush nothing.
 +

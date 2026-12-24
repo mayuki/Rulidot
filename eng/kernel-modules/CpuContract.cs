@@ -53,9 +53,9 @@ internal static class CpuContract
             bool init = method == nameof(Seat.CpuInit);
             string import = $"{module}_{method}";
             code.AppendLine($"__attribute__((import_module(\"{module}\"), import_name(\"{method}\")))");
-            code.AppendLine($"{result} {import}({parameters}{(init ? ", uint64_t size, uint32_t abi" : "")});");
+            code.AppendLine($"{result} {import}({parameters}{(init ? ", uint32_t abi" : "")});");
             code.AppendLine($"{result} {symbol}({parameters}) {{");
-            code.AppendLine($"    {(result == "void" ? "" : "return ")}{import}({arguments}{(init ? ", KW_CPU_SIZE, KW_ABI_VERSION" : "")});");
+            code.AppendLine($"    {(result == "void" ? "" : "return ")}{import}({arguments}{(init ? ", KW_ABI_VERSION" : "")});");
             code.AppendLine("}");
         }
         File.WriteAllText(output, code.ToString().ReplaceLineEndings("\n"));
