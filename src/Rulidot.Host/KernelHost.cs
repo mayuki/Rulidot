@@ -130,6 +130,12 @@ public sealed record KernelOptions
     /// <summary>Offer a keyboard, relative mouse and absolute pointer through Linux evdev.</summary>
     public bool EnableInput { get; init; }
     /// <summary>
+    /// Offer a USB host controller with this many ports (at most <see cref="UsbController.MaxPorts"/>), for
+    /// <see cref="UsbDevice"/>s that the host attaches. Zero, the default, for none: the kernel then registers
+    /// nothing of USB.
+    /// </summary>
+    public int UsbPorts { get; init; }
+    /// <summary>
     /// Offer a display as the guest's /dev/fb0 (<see cref="VirtualFramebuffer"/>), whose pixels the host reads in
     /// place while a guest program has it open. Null, the default, for none, and the kernel registers no device.
     /// </summary>
@@ -259,6 +265,7 @@ public sealed class KernelHost : IDisposable
     private readonly ShmDevice _shm;
     private readonly VirtioHost _virtio;
     private readonly SoundDevice? _sound;
+    private readonly UsbController _usb;
     private readonly VirtioBalloon? _balloon;
     private readonly int _balloonIndex;
     // The parts of the kernel that its side brings (KernelPart): CPU 0's instance's; every other CPU has its own
@@ -311,6 +318,8 @@ public sealed class KernelHost : IDisposable
         if (options.EnableInput) Input = new VirtualInput(() => Memory, RaiseIrq);
         if (options.Framebuffer is { } framebuffer) Framebuffer = new VirtualFramebuffer(framebuffer, () => Memory, Log);
         VirtualFramebuffer.RegisterServices(_hostServices, Framebuffer);
+        _usb = new UsbController(options.UsbPorts, () => Memory, RaiseIrq, Log);
+        _usb.RegisterServices(_hostServices);
         _bluetooth = new BluetoothHost(options.EnableBluetooth, RaiseIrq, Log);
         _bluetooth.RegisterServices(_hostServices);
         _shm = new ShmDevice(options.EnableShm, () => Memory, RaiseIrq);
@@ -559,6 +568,9 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>The host's end of the sound card, or null when the kernel is offered none (<see cref="KernelOptions.Sound"/>).</summary>
     public SoundDevice? Sound => _sound;
+
+    /// <summary>The USB host controller's ports, or null when the kernel is offered none (<see cref="KernelOptions.UsbPorts"/>).</summary>
+    public UsbController? Usb => _usb.Ports > 0 ? _usb : null;
 
     /// <summary>The nodes of rlcdev, or null when the kernel is offered none (<see cref="KernelOptions.ManagedDevices"/>).</summary>
     public ManagedDeviceCollection? ManagedDevices { get; }
@@ -906,6 +918,7 @@ public sealed class KernelHost : IDisposable
         _bluetooth.Shutdown();
         _shm.Close();
         _sound?.Close();
+        _usb.Close();
         _wake.Set();
         HostProfile.Report();
         _exited.TrySetResult(result);
@@ -1226,6 +1239,7 @@ public sealed class KernelHost : IDisposable
                 Bluetooth = _bluetooth.SaveState(),
                 Shm = _shm.SaveState(),
                 Balloon = _balloon is not null ? new BalloonSnapshot(_virtio.SaveState(_balloonIndex), _balloon.Actual) : null,
+                Usb = _usb.SaveState(),
                 Sound = _sound?.SaveState(),
                 SoundIn = _sound?.SaveCaptureState(),
             },
@@ -1310,6 +1324,7 @@ public sealed class KernelHost : IDisposable
             _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true, input: Input is not null, framebuffer: Framebuffer is not null,
             bluetooth: _options.EnableBluetooth) is { } devices)
             throw new SnapshotException($"snapshot: {devices}");
+        if (UsbSnapshot.Mismatch(snapshot.Devices.Usb, _usb.Ports) is { } usb) throw new SnapshotException($"snapshot: {usb}");
         if (_options.Gpu is not null) throw new SnapshotException("snapshot: the snapshot has no graphics card, but this machine is given one");
         if (_options.ManagedDevices is not null) throw new SnapshotException("snapshot: the snapshot has no managed devices, but this machine is given some");
         if (!SupportsSnapshots) throw new SnapshotException("snapshot: this kernel cannot resume one (no kw_resume)");
@@ -1366,6 +1381,7 @@ public sealed class KernelHost : IDisposable
         }
         if (snapshot.Devices.Network is { } network) _net.RestoreState(network);
         if (snapshot.Devices.Input is { } input) Input!.RestoreState(input);
+        if (snapshot.Devices.Usb is { } usb) _usb.RestoreState(usb);
         if (snapshot.Devices.Bluetooth is { } bluetooth) _bluetooth.RestoreState(bluetooth);
         _sound?.RestoreState(snapshot.Devices.Sound, snapshot.Devices.SoundIn);
         if (snapshot.Devices.Shm is { } shm) _shm.RestoreState(shm);

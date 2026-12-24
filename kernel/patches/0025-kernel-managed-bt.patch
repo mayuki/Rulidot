@@ -10,7 +10,7 @@ diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 @@ -41,2 +41,2 @@
 -wasm-kwbt-a-Bluetooth-HCI-transport-to-the-JavaScrip.patch
 +wasm-managed-bt.patch
- wasm-kwusb-a-USB-host-controller-served-by-the-JavaS.patch
+ wasm-managed-usb.patch
 diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
 --- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
 +++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
