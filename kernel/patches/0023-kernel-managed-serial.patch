@@ -32,7 +32,7 @@ index de3004d..3e8d87b 100644
  +# CONFIG_HW_RANDOM is not set
 diff --git a/kernel/patches/linux/wasm-managed-serial.patch b/kernel/patches/linux/wasm-managed-serial.patch
 new file mode 100644
-index 0000000..c9b0c8f
+index 0000000..cb96498
 --- /dev/null
 +++ b/kernel/patches/linux/wasm-managed-serial.patch
 @@ -0,0 +1,630 @@
@@ -73,7 +73,7 @@ index 0000000..c9b0c8f
 ++obj-$(CONFIG_SERIAL_RULIDOT)	+= rulidot_serial.o
 +diff --git a/drivers/tty/serial/rulidot_serial.c b/drivers/tty/serial/rulidot_serial.c
 +new file mode 100644
-+index 0000000..14dd3b6
++index 0000000..ad65d48
 +--- /dev/null
 ++++ b/drivers/tty/serial/rulidot_serial.c
 +@@ -0,0 +1,589 @@
@@ -150,21 +150,21 @@ index 0000000..c9b0c8f
 ++
 ++#define DRIVER(name) __attribute__((import_module("rulidot_serial"), import_name(#name)))
 ++#define API(ret, name, ...) \
-++	ret rs_##name(__VA_ARGS__) __attribute__((export_name("rulidot_serial_" #name), used)); \
-++	ret rs_##name(__VA_ARGS__)
+++	ret rser_##name(__VA_ARGS__) __attribute__((export_name("rulidot_serial_" #name), used)); \
+++	ret rser_##name(__VA_ARGS__)
 ++
-++int rs_driver_init(void) DRIVER(Init);
-++void rs_driver_irq(void) DRIVER(Interrupt);
-++void rs_driver_restored(void) DRIVER(Restored);
-++int rs_driver_startup(struct state *, u32) DRIVER(Startup);
-++void rs_driver_shutdown(struct state *, u32) DRIVER(Shutdown);
-++void rs_driver_config(struct state *, u32, u32, u32) DRIVER(Configure);
-++void rs_driver_break(struct state *, u32, int) DRIVER(Break);
-++int rs_driver_tx_empty(struct state *, u32) DRIVER(TxEmpty);
-++void rs_driver_signals(struct state *, u32, u32, int) DRIVER(SetSignals);
-++void rs_driver_start_tx(struct state *, u32, int) DRIVER(StartTx);
-++void rs_driver_stop_rx(struct state *) DRIVER(StopRx);
-++void rs_driver_throttle(struct state *, u32, int, int) DRIVER(Throttle);
+++int rser_driver_init(void) DRIVER(Init);
+++void rser_driver_irq(void) DRIVER(Interrupt);
+++void rser_driver_restored(void) DRIVER(Restored);
+++int rser_driver_startup(struct state *, u32) DRIVER(Startup);
+++void rser_driver_shutdown(struct state *, u32) DRIVER(Shutdown);
+++void rser_driver_config(struct state *, u32, u32, u32) DRIVER(Configure);
+++void rser_driver_break(struct state *, u32, int) DRIVER(Break);
+++int rser_driver_tx_empty(struct state *, u32) DRIVER(TxEmpty);
+++void rser_driver_signals(struct state *, u32, u32, int) DRIVER(SetSignals);
+++void rser_driver_start_tx(struct state *, u32, int) DRIVER(StartTx);
+++void rser_driver_stop_rx(struct state *) DRIVER(StopRx);
+++void rser_driver_throttle(struct state *, u32, int, int) DRIVER(Throttle);
 ++
 ++static struct line *lines;
 ++static unsigned int nr;
@@ -184,18 +184,18 @@ index 0000000..c9b0c8f
 ++
 ++static irqreturn_t interrupt(int irq, void *data)
 ++{
-++	rs_driver_irq();
+++	rser_driver_irq();
 ++	return IRQ_HANDLED;
 ++}
 ++
 ++static void retry(struct work_struct *work)
 ++{
-++	rs_driver_irq();
+++	rser_driver_irq();
 ++}
 ++
 ++static int restored(struct notifier_block *nb, unsigned long action, void *data)
 ++{
-++	rs_driver_restored();
+++	rser_driver_restored();
 ++	return NOTIFY_OK;
 ++}
 ++
@@ -218,18 +218,18 @@ index 0000000..c9b0c8f
 ++
 ++	switch (c->op) {
 ++	case OP_STARTUP:
-++		return rs_driver_startup(s, line);
+++		return rser_driver_startup(s, line);
 ++	case OP_SHUTDOWN:
-++		rs_driver_shutdown(s, line);
+++		rser_driver_shutdown(s, line);
 ++		return 0;
 ++	case OP_CONFIG:
-++		rs_driver_config(s, line, c->a, c->b);
+++		rser_driver_config(s, line, c->a, c->b);
 ++		return 0;
 ++	case OP_BREAK:
-++		rs_driver_break(s, line, c->a);
+++		rser_driver_break(s, line, c->a);
 ++		return 0;
 ++	default:
-++		return rs_driver_tx_empty(s, line);
+++		return rser_driver_tx_empty(s, line);
 ++	}
 ++}
 ++
@@ -257,7 +257,7 @@ index 0000000..c9b0c8f
 ++		signals |= SIGNAL_DTR;
 ++	if (mctrl & TIOCM_RTS)
 ++		signals |= SIGNAL_RTS;
-++	rs_driver_signals(&to_line(port)->state, port->line, signals, THIS_CPU);
+++	rser_driver_signals(&to_line(port)->state, port->line, signals, THIS_CPU);
 ++}
 ++
 ++/* The input signals as of the driver's last status read. */
@@ -284,22 +284,22 @@ index 0000000..c9b0c8f
 ++
 ++static void start_tx(struct uart_port *port)
 ++{
-++	rs_driver_start_tx(&to_line(port)->state, port->line, THIS_CPU);
+++	rser_driver_start_tx(&to_line(port)->state, port->line, THIS_CPU);
 ++}
 ++
 ++static void throttle(struct uart_port *port)
 ++{
-++	rs_driver_throttle(&to_line(port)->state, port->line, 1, THIS_CPU);
+++	rser_driver_throttle(&to_line(port)->state, port->line, 1, THIS_CPU);
 ++}
 ++
 ++static void unthrottle(struct uart_port *port)
 ++{
-++	rs_driver_throttle(&to_line(port)->state, port->line, 0, THIS_CPU);
+++	rser_driver_throttle(&to_line(port)->state, port->line, 0, THIS_CPU);
 ++}
 ++
 ++static void stop_rx(struct uart_port *port)
 ++{
-++	rs_driver_stop_rx(&to_line(port)->state);
+++	rser_driver_stop_rx(&to_line(port)->state);
 ++}
 ++
 ++static void break_ctl(struct uart_port *port, int ctl)
@@ -654,7 +654,7 @@ index 0000000..c9b0c8f
 ++
 ++static int __init rulidot_serial_init(void)
 ++{
-++	int ports = rs_driver_init();
+++	int ports = rser_driver_init();
 ++
 ++	if (ports == -ENODEV) {
 ++		pr_info("rulidot-serial: no host serial ports\n");
