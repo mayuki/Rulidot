@@ -9,7 +9,7 @@
     <ProjectReference Include="..\Rulidot.Runtime\Rulidot.Runtime.csproj" />
   </ItemGroup>
 
-  <!-- Saved kernels include the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer and USB providers. Compiling Wasm at startup requires
+  <!-- Saved kernels include the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB and Bluetooth providers. Compiling Wasm at startup requires
        both assemblies beside the application, where KernelPart discovers them by name.
        RulidotKernelCpuBeside=false omits both for applications that use only saved kernels.
        Rulidot.Kernel packages these GPL components separately from the host. -->

@@ -141,6 +141,11 @@ public sealed record KernelOptions
     /// </summary>
     public FramebufferOptions? Framebuffer { get; init; }
     /// <summary>
+    /// Offer the Bluetooth transport (<see cref="BluetoothHost"/>): the guest has hci0 while a controller is
+    /// attached. Without it the kernel registers nothing of Bluetooth.
+    /// </summary>
+    public bool EnableBluetooth { get; init; }
+    /// <summary>
     /// Offer a virtio-gpu device over rulidot-virtio (<see cref="VirtioGpu"/>; /dev/dri/card0 and renderD128 in the guest),
     /// with this display and, when asked for and the host can, 3D; null for none, and the kernel then registers
     /// nothing of virtio.
@@ -255,6 +260,7 @@ public sealed class KernelHost : IDisposable
     private long _idles;
     private readonly BlockHost _block;
     private readonly VsockDevice _vsockDevice;
+    private readonly BluetoothHost _bluetooth;
     private readonly NetDevice _net;
     private readonly ShmDevice _shm;
     private readonly VirtioHost _virtio;
@@ -314,6 +320,8 @@ public sealed class KernelHost : IDisposable
         VirtualFramebuffer.RegisterServices(_hostServices, Framebuffer);
         _usb = new UsbController(options.UsbPorts, () => Memory, RaiseIrq, Log);
         _usb.RegisterServices(_hostServices);
+        _bluetooth = new BluetoothHost(options.EnableBluetooth, RaiseIrq, Log);
+        _bluetooth.RegisterServices(_hostServices);
         _shm = new ShmDevice(options.EnableShm, () => Memory, RaiseIrq);
         _shm.RegisterServices(_hostServices, Cpus);
         if (options.Sound is { } sound)
@@ -552,6 +560,8 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>The host's end of /dev/fb0, or null when the kernel is offered none (<see cref="KernelOptions.Framebuffer"/>).</summary>
     public VirtualFramebuffer? Framebuffer { get; }
+    /// <summary>The Bluetooth transport's host end, or null unless <see cref="KernelOptions.EnableBluetooth"/> was set.</summary>
+    public BluetoothHost? Bluetooth => _options.EnableBluetooth ? _bluetooth : null;
 
     /// <summary>The virtio-gpu device, or null when the kernel is offered none (<see cref="KernelOptions.Gpu"/>).</summary>
     public VirtioGpu? Gpu { get; }
@@ -905,6 +915,7 @@ public sealed class KernelHost : IDisposable
         _net.Close();
         Input?.Close();
         Framebuffer?.Close();
+        _bluetooth.Shutdown();
         _shm.Close();
         _sound?.Close();
         _usb.Close();
@@ -1225,6 +1236,7 @@ public sealed class KernelHost : IDisposable
                 Network = _net.SaveState(),
                 Input = Input?.SaveState(),
                 Framebuffer = Framebuffer is not null,
+                Bluetooth = _bluetooth.SaveState(),
                 Shm = _shm.SaveState(),
                 Balloon = _balloon is not null ? new BalloonSnapshot(_virtio.SaveState(_balloonIndex), _balloon.Actual) : null,
                 Usb = _usb.SaveState(),
@@ -1309,7 +1321,8 @@ public sealed class KernelHost : IDisposable
         if (DiskSnapshots.Mismatch(snapshot.Disks, _options.Disks) is { } disks) throw new SnapshotException($"snapshot: {disks}");
         var network = _options.Network;
         if (snapshot.Devices.Mismatch(_options.EnableVsock, network is not null, network is not null ? network.MacAddress : default, _options.EnableShm,
-            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true, input: Input is not null, framebuffer: Framebuffer is not null) is { } devices)
+            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true, input: Input is not null, framebuffer: Framebuffer is not null,
+            bluetooth: _options.EnableBluetooth) is { } devices)
             throw new SnapshotException($"snapshot: {devices}");
         if (UsbSnapshot.Mismatch(snapshot.Devices.Usb, _usb.Ports) is { } usb) throw new SnapshotException($"snapshot: {usb}");
         if (_options.Gpu is not null) throw new SnapshotException("snapshot: the snapshot has no graphics card, but this machine is given one");
@@ -1369,6 +1382,7 @@ public sealed class KernelHost : IDisposable
         if (snapshot.Devices.Network is { } network) _net.RestoreState(network);
         if (snapshot.Devices.Input is { } input) Input!.RestoreState(input);
         if (snapshot.Devices.Usb is { } usb) _usb.RestoreState(usb);
+        if (snapshot.Devices.Bluetooth is { } bluetooth) _bluetooth.RestoreState(bluetooth);
         _sound?.RestoreState(snapshot.Devices.Sound, snapshot.Devices.SoundIn);
         if (snapshot.Devices.Shm is { } shm) _shm.RestoreState(shm);
         if (snapshot.Devices.Balloon is { } balloon && _balloon is not null)
