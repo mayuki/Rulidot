@@ -1442,6 +1442,9 @@ public sealed class KernelHost : IDisposable
         imports.AddFunction(M, "wasm_cpu_start", new Func<int, long, int>(StartCpu));
         imports.AddFunction(M, "wasm_stack_drop", new Action<long>(task => _tasks!.DropStack(task)));
         imports.AddFunction(M, "wasm_driver_console_size", new Func<int>(() => Volatile.Read(ref _consoleSize)));
+        // The kernel says when a sync that its host asked for (IrqSync) begins and ends. This host asks for none.
+        imports.AddFunction(M, "wasm_sync_begin", new Action(static () => { }));
+        imports.AddFunction(M, "wasm_sync_end", new Action(static () => { }));
 
         // The kernel's CPU for guest code: the kernel calls it by imports of its own (KernelPart)
         foreach (KernelPart part in _parts) part.AddImports(imports);

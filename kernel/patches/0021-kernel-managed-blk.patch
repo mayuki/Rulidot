@@ -7,25 +7,25 @@ Subject: [PATCH] kernel: link the Rulidot C# block driver
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 --- a/kernel/patches/linux/series
 +++ b/kernel/patches/linux/series
-@@ -29,3 +29,3 @@ drm-virtio-wait-up-to-30-s-for-a-capset-and-killably.patch
- wasm-add-the-Wasm-WebAssembly-architecture.patch
+@@ -51,3 +51,3 @@ arch-wasm/sample-guest-pcs-for-the-host.patch
+ arch-wasm/add-the-hvc_wasm-console.patch
 -wasm-kwblk-host-backed-block-devices.patch
 +wasm-managed-blk.patch
  wasm-managed-net.patch
 diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
 --- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
 +++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
-@@ -149,3 +149,3 @@ new file mode 100644
+@@ -162,3 +162,3 @@ new file mode 100644
  +CONFIG_BLK_DEV_LOOP_MIN_COUNT=0
 -+CONFIG_BLK_DEV_KWBLK=y
 ++CONFIG_BLK_DEV_RULIDOT=y
  +CONFIG_NETDEVICES=y
-@@ -258,3 +258,3 @@ new file mode 100644
+@@ -277,3 +277,3 @@ new file mode 100644
  +CONFIG_TMPFS_POSIX_ACL=y
 -+# erofs: a distro's read-only root image on kwblk, compressed with zstd
 ++# erofs: a distro's read-only root image on rulidot-blk, compressed with zstd
  +# (or microLZMA); xattrs with ACLs and security.* (file capabilities). lz4,
-@@ -284,3 +284,3 @@ new file mode 100644
+@@ -303,3 +303,3 @@ new file mode 100644
  +# iso9660 with Joliet and zisofs. With MBR and GPT partition tables (the
 -+# defaults) on kwblk and loop devices. The NLS tables are FAT's default
 ++# defaults) on rulidot-blk and loop devices. The NLS tables are FAT's default

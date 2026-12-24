@@ -7,7 +7,7 @@ Subject: [PATCH] kernel: link the Rulidot C# framebuffer driver
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 --- a/kernel/patches/linux/series
 +++ b/kernel/patches/linux/series
-@@ -31,3 +31,3 @@
+@@ -53,3 +53,3 @@
  wasm-managed-net.patch
 -wasm-kwfb-a-lazy-framebuffer-read-by-the-JavaScript-.patch
 +wasm-managed-fb.patch
@@ -15,7 +15,7 @@ diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
 --- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
 +++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
-@@ -179,5 +179,5 @@
+@@ -192,5 +192,5 @@
  +# CONFIG_HWMON is not set
 -+# kwfb: /dev/fb0 when the host has a display, no fbcon (no VT)
 ++# rulidot-fb: /dev/fb0 when the host has a display, no fbcon (no VT)

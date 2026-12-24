@@ -96,7 +96,7 @@ index 0000000..e8dab79
 +index 0a82876ae..c27767196 100644
 +--- a/arch/wasm/configs/kw_defconfig
 ++++ b/arch/wasm/configs/kw_defconfig
-+@@ -180,6 +180,8 @@ CONFIG_USB_SERIAL_PL2303=y
++@@ -195,6 +195,8 @@ CONFIG_USB_SERIAL_PL2303=y
 + # offers them; no other virtio transport or device driver
 + CONFIG_VIRTIO_MENU=y
 + CONFIG_RULIDOT_VIRTIO=y

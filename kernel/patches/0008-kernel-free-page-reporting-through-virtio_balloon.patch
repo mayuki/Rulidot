@@ -16,30 +16,39 @@ VIRTIO_BALLOON_F_REPORTING, over rulidot-virtio, to Rulidot's balloon
 system. kw_defconfig gets CONFIG_VIRTIO_BALLOON=y (which selects
 CONFIG_PAGE_REPORTING). The patch is the last of the series.
 
+The blocks reported are of the largest order, 4 MiB, which the patch has
+virtio_balloon name: the default is the order of a pageblock, and
+unkernel's kw_defconfig has made pageblocks 256 KiB (they were 4 MiB).
+Blocks that small are taken again soon after they were reported, and
+Rulidot's host must then bring in anew, a page fault at a time, the
+memory that it has just given back: a write of 32 MiB into the page
+cache after a pause took 45 ms in place of 17, for 6 to 9 MiB less in
+the host's process when the guest idles.
+
 A host that offers no balloon (unkernel's JavaScript host, or Rulidot
 with free page reporting off) registers no such device, and the driver
 does nothing: the kernel is the same as before for it.
 ---
  kernel/patches/linux/series                   |  1 +
- ...age-reporting-through-virtio_balloon.patch | 41 +++++++++++++++++++
- 2 files changed, 42 insertions(+)
+ ...age-reporting-through-virtio_balloon.patch | 73 +++++++++++++++++++
+ 2 files changed, 74 insertions(+)
  create mode 100644 kernel/patches/linux/wasm-free-page-reporting-through-virtio_balloon.patch
 
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
-index 7fa5564..dc176e0 100644
+index dde3ab8..299269c 100644
 --- a/kernel/patches/linux/series
 +++ b/kernel/patches/linux/series
-@@ -42,3 +42,4 @@ wasm-kwbt-a-Bluetooth-HCI-transport-to-the-JavaScrip.patch
+@@ -64,3 +64,4 @@ wasm-kwbt-a-Bluetooth-HCI-transport-to-the-JavaScrip.patch
  wasm-kwusb-a-USB-host-controller-served-by-the-JavaS.patch
  wasm-add-kw_defconfig.patch
  wasm-rlcdev-character-devices-served-by-the-host.patch
 +wasm-free-page-reporting-through-virtio_balloon.patch
 diff --git a/kernel/patches/linux/wasm-free-page-reporting-through-virtio_balloon.patch b/kernel/patches/linux/wasm-free-page-reporting-through-virtio_balloon.patch
 new file mode 100644
-index 0000000..278f3fc
+index 0000000..0c17b11
 --- /dev/null
 +++ b/kernel/patches/linux/wasm-free-page-reporting-through-virtio_balloon.patch
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,73 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: Claude <noreply@anthropic.com>
 +Date: Mon, 14 Dec 2026 05:51:58 +0000
@@ -59,18 +68,27 @@ index 0000000..278f3fc
 +answers at once. Turn it on in kw_defconfig (it selects
 +CONFIG_PAGE_REPORTING).
 +
++The blocks reported are of the largest order, 4 MiB: virtio_balloon names
++that order for this architecture, where the default is the order of a
++pageblock, which kw_defconfig makes 256 KiB. Blocks that small are taken
++again soon after they were reported, and the host must then bring in
++anew, a page fault at a time, the memory that it has just given back: a
++write of 32 MiB into the page cache after a pause took 45 ms in place
++of 17, for 6 to 9 MiB less in the host's process when the guest idles.
++
 +A host that offers no balloon (unkernel's JavaScript host, or Rulidot
 +with free page reporting off) registers no such device, and the driver
 +does nothing: the kernel is the same as before for it.
 +---
-+ arch/wasm/configs/kw_defconfig | 4 +++-
-+ 1 file changed, 3 insertions(+), 1 deletion(-)
++ arch/wasm/configs/kw_defconfig  |  4 +++-
++ drivers/virtio/virtio_balloon.c | 12 ++++++++++++
++ 2 files changed, 15 insertions(+), 1 deletion(-)
 +
 +diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
-+index c27767196..5bdb455ab 100644
++index a28dffcda..f4d4e0fe4 100644
 +--- a/arch/wasm/configs/kw_defconfig
 ++++ b/arch/wasm/configs/kw_defconfig
-+@@ -182,7 +182,9 @@ CONFIG_VIRTIO_MENU=y
++@@ -197,7 +197,9 @@ CONFIG_VIRTIO_MENU=y
 + CONFIG_RULIDOT_VIRTIO=y
 + # /dev nodes that the host serves (rlcdev), when it offers them
 + CONFIG_RLCDEV=y
@@ -81,3 +99,26 @@ index 0000000..278f3fc
 + # CONFIG_VIRTIO_INPUT is not set
 + # CONFIG_VIRTIO_MMIO is not set
 + # /dev/dri/card0 (virtio_gpu, KMS and GEM shmem objects) when the host
++diff --git a/drivers/virtio/virtio_balloon.c b/drivers/virtio/virtio_balloon.c
++index eb84ed9d9..14c446b13 100644
++--- a/drivers/virtio/virtio_balloon.c
+++++ b/drivers/virtio/virtio_balloon.c
++@@ -1089,6 +1089,18 @@ static int virtballoon_probe(struct virtio_device *vdev)
++ 		vb->pr_dev_info.order = 5;
++ #endif
++ 
+++#ifdef CONFIG_WASM
+++		/*
+++		 * kw_defconfig's pageblocks are 256 KiB, for the page
+++		 * allocator's sake, and blocks that small are taken again
+++		 * soon after they were reported: the host must then bring in
+++		 * anew, a page fault at a time, the memory that it has just
+++		 * given back. Report blocks of the largest order, 4 MiB, as
+++		 * while a pageblock was that large.
+++		 */
+++		vb->pr_dev_info.order = MAX_PAGE_ORDER;
+++#endif
+++
++ 		vb->pr_dev_info.capacity = capacity;
++ 		err = page_reporting_register(&vb->pr_dev_info);
++ 		if (err)

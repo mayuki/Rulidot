@@ -7,7 +7,7 @@ Subject: [PATCH] kernel: link the Rulidot C# sound driver
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 --- a/kernel/patches/linux/series
 +++ b/kernel/patches/linux/series
-@@ -34,3 +34,3 @@ wasm-managed-input.patch
+@@ -56,3 +56,3 @@ wasm-managed-input.patch
  tty-sysrq-observe-keyboards-passively-on-wasm-instea.patch
 -wasm-kwsnd-ALSA-playback-and-capture-with-the-JavaSc.patch
 +wasm-managed-snd.patch
@@ -15,12 +15,12 @@ diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
 --- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
 +++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
-@@ -186,3 +186,3 @@ new file mode 100644
+@@ -199,3 +199,3 @@ new file mode 100644
  +CONFIG_UDMABUF=y
--+# kwsnd: ALSA playback when the host has audio, plus OSS /dev/dsp for SDL 1.2
-++# rulidot-snd: ALSA playback when the host has audio, plus OSS /dev/dsp for SDL 1.2
- +CONFIG_SOUND=y
-@@ -196,3 +196,3 @@ new file mode 100644
+-+# kwsnd: ALSA playback when the host has audio, plus OSS /dev/dsp for SDL 1.2,
+++# rulidot-snd: ALSA playback when the host has audio, plus OSS /dev/dsp for SDL 1.2,
+ +# and the PCM timer, which alsa-lib's dmix waits on: with it programs share
+@@ -211,3 +211,3 @@ new file mode 100644
  +# CONFIG_SND_CTL_FAST_LOOKUP is not set
 -+CONFIG_SND_KWSND=y
 ++CONFIG_SND_RULIDOT=y

@@ -14,7 +14,7 @@ diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 index 7f4e68d..32fe89a 100644
 --- a/kernel/patches/linux/series
 +++ b/kernel/patches/linux/series
-@@ -39,3 +39,3 @@ wasm-kwvirtio-a-virtio-transport-to-the-JavaScript-h.patch
+@@ -61,3 +61,3 @@ wasm-managed-virtio.patch
  wasm-kwcam-a-V4L2-camera-fed-by-the-JavaScript-host.patch
 -wasm-kwserial-serial-ports-of-the-JavaScript-host.patch
 +wasm-managed-serial.patch
@@ -23,7 +23,7 @@ diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/l
 index de3004d..3e8d87b 100644
 --- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
 +++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
-@@ -175,4 +175,4 @@ new file mode 100644
+@@ -188,4 +188,4 @@ new file mode 100644
  +CONFIG_HVC_WASM=y
 -+# kwserial: /dev/ttyACM* when the host has serial ports (serial_core, no 8250)
 -+CONFIG_SERIAL_KWSERIAL=y
@@ -52,7 +52,7 @@ index 0000000..100a21e
 +index bf680d2..59a27f3 100644
 +--- a/drivers/tty/serial/Kconfig
 ++++ b/drivers/tty/serial/Kconfig
-+@@ -1595,2 +1595,11 @@ config SERIAL_NUVOTON_MA35D1_CONSOLE
++@@ -1605,2 +1605,11 @@ config SERIAL_NUVOTON_MA35D1_CONSOLE
 + 
 ++config SERIAL_RULIDOT
 ++	bool "Rulidot host serial ports"
@@ -68,7 +68,7 @@ index 0000000..100a21e
 +index bba7b21..26ac643 100644
 +--- a/drivers/tty/serial/Makefile
 ++++ b/drivers/tty/serial/Makefile
-+@@ -100 +100,2 @@ obj-$(CONFIG_KGDB_SERIAL_CONSOLE) += kgdboc.o
++@@ -101 +101,2 @@ obj-$(CONFIG_KGDB_SERIAL_CONSOLE) += kgdboc.o
 + obj-$(CONFIG_SERIAL_NUVOTON_MA35D1) += ma35d1_serial.o
 ++obj-$(CONFIG_SERIAL_RULIDOT)	+= rulidot_serial.o
 +diff --git a/drivers/tty/serial/rulidot_serial.c b/drivers/tty/serial/rulidot_serial.c

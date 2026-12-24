@@ -7,7 +7,7 @@ Subject: [PATCH] kernel: link the Rulidot C# virtio transport
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 --- a/kernel/patches/linux/series
 +++ b/kernel/patches/linux/series
-@@ -37,3 +37,3 @@
+@@ -59,3 +59,3 @@
  wasm-kwshm-host-access-to-the-pages-of-shmem-files.patch
 -wasm-kwvirtio-a-virtio-transport-to-the-JavaScript-h.patch
 +wasm-managed-virtio.patch
@@ -15,7 +15,7 @@ diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
 --- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
 +++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
-@@ -225,5 +225,5 @@
+@@ -240,5 +240,5 @@
 -+# kwvirtio: virtio devices of the host (only virtio-gpu so far), when it
 ++# rulidot-virtio: virtio devices of the host (only virtio-gpu so far), when it
  +# offers them; no other virtio transport or device driver
