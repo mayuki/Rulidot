@@ -180,7 +180,7 @@ run of the script on two CPUs both were done, and the look at every entry found 
 and `dotnet --version` runs in the guest on machine code, on two CPUs, with blocks as CIL, by the interpreter
 alone and on the arm64 back end on an emulated CPU.
 
-(Since the contract's version 5 the kernel says of a page that it wrote there itself, `kw_flush_icache`, and its
+(Since version 1 of what Rulidot's CPU adds to the contract the kernel says of a page that it wrote there itself, `kw_flush_icache`, and its
 flushes speak of mappings alone: no flush has a page compared any more. docs/process-start-performance.md, The
 kernel says which pages hold other code.)
 
@@ -2072,8 +2072,11 @@ with the rewritten functions returning after the engine's flush.) To have no kwe
 without it.
 
 **The kernel's end.** [The module linker](kernel-modules.md) generates calls from the Linux
-contract (`include/kw_emu.h`) to `rulidot_cpu`. It supplies the size of the CPU block and the
-contract version to `CpuInit`. The kernel checks `kw_abi_version` before setting up a CPU.
+contract (`include/kw_emu.h`) to `rulidot_cpu`. The kernel passes the size of the CPU block to
+`kw_cpu_init`, and the generated call adds two versions for `CpuInit` to check: that of upstream's
+contract (`KW_ABI_VERSION`) and that of what Rulidot's CPU adds to it (`KW_RULIDOT_ABI_VERSION`,
+counted apart so that a newer upstream changes no number of Rulidot's). The kernel checks
+`kw_abi_version` before setting up a CPU.
 `kw_debug_last_stop`, the profiler hook, reports no tier. The patched CPU block occupies one
 page. The engine keeps its TLBs and code outside kernel memory.
 
@@ -2775,7 +2778,7 @@ on every CPU of the machine (each CPU's engine is told the same two numbers). `C
 did. An engine that is told no clock counts instructions as before (`CpuEngine.Clock`; the engine's own tests and
 `eng/a64x` run so).
 
-**The contract's version 6** has the kernel ask whether that is so, `kw_counter_is_clock(cpu)`, when its CPU is made
+**Version 2 of Rulidot's additions to the contract** has the kernel ask whether that is so, `kw_counter_is_clock(cpu)`, when its CPU is made
 and again in a new instance of a snapshot, and **the kernel has arm64's vDSO** (`kernel/patches`, 0010;
 [../kernel/SOURCE.md](../kernel/SOURCE.md)): Linux's generic one, built as AArch64 code in the Wasm kernel's build,
 mapped into every process with the pages of its data (`[vvar]`, `[vdso]`, `AT_SYSINFO_EHDR`), with the names and the
@@ -2914,7 +2917,7 @@ C. Whether that costs anything was the first thing to measure, on the workloads 
 So the one thing done is CRC-32C, and by the processor's instruction for it, not by SIMD: x64 has had the `CRC32`
 instruction since SSE4.2, arm64 `CRC32CX`, and both compute this polynomial.
 
-**The contract's version 7** has the kernel ask its CPU: `kw_crc32c(crc, p, len)` is the CRC-32C of `len` bytes at
+**Version 3 of Rulidot's additions to the contract** has the kernel ask its CPU: `kw_crc32c(crc, p, len)` is the CRC-32C of `len` bytes at
 `p` in the kernel's memory, continued from `crc`, with no inversion before or after, which is Linux's `crc32c()`.
 The kernel takes it by the hook every architecture with such an instruction uses (`CONFIG_CRC32_ARCH` and
 `lib/crc/wasm/crc32.h`, `kernel/patches` 0011; [../kernel/SOURCE.md](../kernel/SOURCE.md)), as arm64's kernel uses

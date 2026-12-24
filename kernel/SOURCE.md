@@ -109,10 +109,11 @@ requests and ends them. [Linux](modules/Blk/Linux.cs) binds calls to the current
 [BlkHost](modules/Blk/BlkHost.cs) binds the machine's disks on CPU 0.
 All twelve drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build 4d297cb47e84
+## Provenance of build e8041eca7681
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `8c717139c6f8`,
-which is commit `766cca91663e` with the managed serial changes. Both include the in-kernel TCP relay.
+Both kernels were built from Linux 7.4 by `eng/build-kernel.sh` from Rulidot commit `a4a3dd44b31a`,
+which is commit `5ae3f5b264ab` with the kernel's sources on upstream unkernel `5c62e135ccf8` in place of
+`8a09fc177abc` (see the patches below). Both include the in-kernel TCP relay.
 The compiler was clang 22.1.8 as apt.llvm.org packages it for Ubuntu 24.04, and the linker the wasm-ld
 that upstream's `kernel/build.sh` builds from LLVM 22.1.8 with its patches.
 The Linux link used the generated CPU archives for UP and SMP.
@@ -125,10 +126,11 @@ and Native AOT profile were regenerated with this kernel.
 ## What is changed of upstream (`patches/`)
 
 In the contract's header, `0001` makes a CPU's block (`KW_CPU_SIZE`, which the kernel reserves in its
-memory for each CPU) one page where upstream has 9 MiB. kwemu keeps its TLBs, its decoded blocks and its JIT's
-tables there; this kernel's CPU keeps its own outside the kernel's memory and uses 144 bytes of the block (the
-public fields of `struct kw_cpu`, and the optional parts of the instruction set that the kernel left on, for a
-snapshot). The guest has the 9 MiB again, for each CPU.
+memory for each CPU) one page where upstream has 9 MiB, and up to 24 MiB that the kernel may choose
+(`KW_CPU_SIZE_MAX`, which is the page too here: `kw.cache=` has nothing to choose). kwemu keeps its TLBs, its
+decoded blocks and its JIT's tables there; this kernel's CPU keeps its own outside the kernel's memory and uses
+144 bytes of the block (the public fields of `struct kw_cpu`, and the optional parts of the instruction set that
+the kernel left on, for a snapshot). The guest has the 9 to 24 MiB again, for each CPU.
 
 And `0007` adds a driver to Linux: rlcdev, the guest's side of managed devices
 ([../docs/managed-devices.md](../docs/managed-devices.md)): character devices that the host names and whose file
@@ -142,10 +144,19 @@ And `0008` turns on Linux's free page reporting: `CONFIG_VIRTIO_BALLOON=y` in `k
 `CONFIG_PAGE_REPORTING`), by a patch to unkernel's Linux series after rlcdev's. The stock `virtio_balloon` driver
 then tells a host that offers a balloon over the virtio transport which blocks of pages are free, and Rulidot's host gives their
 memory back to the operating system ([../docs/architecture.md](../docs/architecture.md), Free page reporting); a
-host that does not offer it gets the kernel it had.
+host that does not offer it gets the kernel it had. The patch also has `virtio_balloon` report blocks of the
+largest order, 4 MiB. Free page reporting follows the order of a pageblock unless a driver says otherwise, and
+upstream's `kw_defconfig` has pageblocks of 256 KiB since Linux 7.4 (`CONFIG_PAGE_BLOCK_MAX_ORDER=6`): blocks that
+small are taken again soon after the host gave their memory back, which it must then bring in anew, a page fault
+at a time (a write of 32 MiB to a disk took 45 ms where it takes 17 ms). `page_reporting.page_reporting_order=6`
+on the kernel's command line reports the small blocks all the same, for 6 to 9 MiB less of an idle machine's
+memory.
 
-And `0009` is version 5 of the contract with the kernel's CPU (`KW_ABI_VERSION`), in the header and in a patch added
-to unkernel's Linux series (`arch/wasm`). A CPU that translates guest code may run what it made of a page's code only
+And `0009` is the first of what Rulidot's CPU adds to the contract with the kernel's CPU, in the header and in a
+patch added to unkernel's Linux series (`arch/wasm`). These additions have a version of their own,
+`KW_RULIDOT_ABI_VERSION` (1 with `0009`, 2 with `0010`, 3 with `0011`), beside upstream's `KW_ABI_VERSION`, which
+is 9 and which no patch here changes: a later version of upstream's contract then changes no number of
+Rulidot's. A CPU that translates guest code may run what it made of a page's code only
 while the page holds that code, and upstream's kernel has one word for "I wrote code myself": a flush of the mapping,
 which it also makes for every page a fault maps, since a page that it freed and gave other contents arrives so. The
 CPU then compared every page of code with what it had made of it in every new process, and all of them after every
@@ -158,7 +169,7 @@ may set the accessed and dirty bits of an entry that allows the access it makes,
 kernel to set them ([../docs/process-start-performance.md](../docs/process-start-performance.md), The kernel says
 which pages hold other code).
 
-And `0010` is version 6 of the contract, with a vDSO for the guest, again in the header and in a patch added to
+And `0010` is version 2 of Rulidot's additions, with a vDSO for the guest, again in the header and in a patch added to
 unkernel's Linux series. Upstream's user mode has no vDSO: the counter that the guest's code can read
 (`CNTVCT_EL0`) counts kwemu's instructions, which is no clock, so every `clock_gettime()` of a C library is a system
 call. This kernel's CPU can make that counter the kernel's own monotonic clock, which it is told by the kernel's
@@ -172,16 +183,17 @@ its 32-bit vDSO with a second compiler, from the kernel's own headers, and the i
 copied into pages at boot. `kw.vdso=0` on the kernel's command line leaves it out, to compare
 ([../docs/guest-cpu-engine.md](../docs/guest-cpu-engine.md), The guest's clocks without a system call).
 
-And `0011` is version 7 of the contract, with the kernel's CRC-32C computed by its CPU, in the header and in a
+And `0011` is version 3 of Rulidot's additions, with the kernel's CRC-32C computed by its CPU, in the header and in a
 patch added to unkernel's Linux series. The kernel is Wasm without SIMD and without an instruction for a CRC, so
-Linux's `crc32c()` was the generic one there, a table and a byte at a time, and ext4 and its journal compute it over
+Linux's `crc32c()` was the generic one there, a table and a byte at a time (upstream's own is tables and eight
+bytes at a time since its series for Linux 7.4), and ext4 and its journal compute it over
 every block of metadata they read or write: from a fifth to two thirds of the kernel's time where a file system
 is busy with files. Every architecture that has such an instruction gives it to Linux by the same hook (`CONFIG_CRC32_ARCH` and
 `lib/crc/<arch>/crc32.h`; arm64's uses the CRC32C instructions of its CPU), and `arch/wasm` now does too: `crc32c()`
 of 16 bytes or more is `kw_crc32c(crc, p, len)`, which the CPU answers with the CRC32C instructions of the host's
-processor. Shorter ones are the table's, where the way out of the kernel's code would cost more than the bytes, and
-the other two CRC-32s (`crc32_le()`, `crc32_be()`) stay the generic ones, since nothing that was measured computes
-them much ([../docs/guest-cpu-engine.md](../docs/guest-cpu-engine.md), The kernel's CRC-32C).
+processor. Shorter ones are the table's, where the way out of the kernel's code would cost more than the bytes.
+`crc32_le()` stays upstream's, eight bytes at a time, and `crc32_be()` the generic one, since nothing that was
+measured computes them much ([../docs/guest-cpu-engine.md](../docs/guest-cpu-engine.md), The kernel's CRC-32C).
 
 And `0012` gives the kernel its memory barriers again, by a patch added to unkernel's Linux series. They were
 `__atomic_thread_fence()`, which is `atomic.fence` in Wasm, and upstream's build lowers the kernel to a 32-bit
@@ -194,7 +206,12 @@ then. A barrier is now an atomic read-modify-write of a word of the stack, as x8
 the optimizer keeps it, and it is a full barrier on every host (`Interlocked.Or` in the kernel's CIL). The kernel
 for one CPU is built without atomics and has nothing for it, as before.
 
-Rulidot's CPU implements the latest version of this contract.
+Rulidot's CPU answers version 9 of upstream's contract and version 3 of these additions
+(`KernelCpu.AbiVersion`, `KernelCpu.RulidotAbiVersion`): the kernel passes both to `kw_cpu_init`, and a CPU of
+another version of either refuses to start. Two parts of upstream's contract it does not do yet. It offers none
+of the optional instruction sets that the contract names since its versions 5, 6 and 8 (JSCVT, DOTPROD, LRCPC,
+FP16), so the kernel does not tell programs of them. And it does not read the top byte of a tagged `pc` as zero
+(version 7, for a branch to an address with a tag).
 
 `0013` adds a TCP relay to the Linux series (`net/vmw_vsock/kwrelay.c`, `CONFIG_KWRELAY=y`). When
 rulidot-vsock has a host, the relay listens on vsock port 1017. Only the host (CID 2) may request a connection to
@@ -327,7 +344,7 @@ The complete corresponding source of `unkernel.wasm` is:
   this kernel.)
 - [Rulidot's patches](patches/), [the CPU ABI generator and module linker](../eng/kernel-modules/),
   [the CPU module](cpu/), [the input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial modules](modules/) and [the build script](../eng/build-kernel.sh).
-- **Linux** 7.3.8, the stable release from <https://www.kernel.org/>, to which unkernel's patches apply.
+- **Linux** 7.4, the release from <https://www.kernel.org/>, to which unkernel's patches apply.
 - For the base initramfs, command line and data disk template from `dist/unkernel.wasm`
   of the pinned npm package `unkernel`, see **unkernel** at
   that release's commit (`release.commit`; the guest tools and the base initramfs are in `guest/`), and **BusyBox**
@@ -376,7 +393,7 @@ have the AArch64 target as well as the WebAssembly one, and `ld.lld` beside it o
 builds unkernel's patched wasm-ld, about 20 minutes on 4 cores; a run after that takes a few minutes.
 
 This build used Ubuntu clang 22.1.8 (apt.llvm.org), the patched wasm-ld built from the sources of
-LLD 22.1.8 and Binaryen 133. Different compiler or linker version strings change the Linux banner
+LLD 22.1.8 and Binaryen 134. Different compiler or linker version strings change the Linux banner
 and bundle hash even when the kernel sources are the same.
 
 Fresh builds derive a common build number for UP and SMP from the upstream commit,
@@ -384,17 +401,22 @@ Rulidot patches, Linux patch series, wasm-ld patches, compiler version, generate
 module linker sources and the C# sources under `modules/`.
 
 The kernel's release (`uname -r`, and the banner's `Linux version ...`) names the commit of this repository the
-kernel was built from, where upstream's has a `+`: `7.3.8-rulidot-g<12 hex digits of the commit>`, with `-dirty`
+kernel was built from, where upstream's has a `+`: `7.4.0-rulidot-g<12 hex digits of the commit>`, with `-dirty`
 when `patches/`, `modules/`, `eng/kernel-modules` or `eng/build-kernel.sh` differ from that commit. It does not name Rulidot's
 version, which is decided when a release is made, after the kernel was built, and which a kernel outlives. So a
-build of the same sources at another commit of this repository differs from the committed file in that string. `LOCALVERSION` in the environment takes precedence (empty for `7.3.8` alone).
+build of the same sources at another commit of this repository differs from the committed file in that string. `LOCALVERSION` in the environment takes precedence (empty for `7.4.0` alone).
 
 ## Updating
 
 1. For a newer upstream (Linux, its patches, the contract): set `kernel.commit` in `upstream/manifest.json`. A
-   contract of another version (`KW_ABI_VERSION`) is one that `cpu/` must answer first (`KernelCpu.AbiVersion`).
-   When the patch of `patches/` no longer applies, apply it by hand in a checkout of that commit and export it
-   again (`git format-patch`).
+   contract of another version (`KW_ABI_VERSION`) is one that `cpu/` must answer first (`KernelCpu.AbiVersion`);
+   Rulidot's own additions keep their version (`KW_RULIDOT_ABI_VERSION`, `KernelCpu.RulidotAbiVersion`).
+   When a patch of `patches/` no longer applies, apply it by hand in a checkout of that commit and export it
+   again (`git format-patch`). The patches of the drivers (`0014`, `0015`, `0017` to `0026`) are written by hand
+   with one line of context: move their hunks on `series` and on `wasm-add-kw_defconfig.patch` to where those
+   files have the lines, and the hunks of their Linux patches to where the new Linux has them. What upstream
+   changed in a driver that a C# one replaced (`kw*.c`) is carried by hand into `modules/` and the driver's
+   binding.
 2. For a newer upstream release (the base initramfs and the distro images that go with it): set `release` in the
    manifest (npm version, commit, hashes) and `DistroImages.DefaultReleaseUrl`, and update the versions above and in
    [../THIRD-PARTY.md](../THIRD-PARTY.md). Check `guest/kwtty.patch`, `guest/init/` and the tool list and build

@@ -213,7 +213,7 @@ public unsafe class KernelContractTests
 
     /// <summary>
     /// Whether the CPU marks an entry as accessed or written itself, as the engine does, where the virtual machine has
-    /// the kernel do it at a fault (the contract's version 5 allows both). In the efficiency mode with stretches
+    /// the kernel do it at a fault (version 1 of what Rulidot's CPU adds to the contract allows both). In the efficiency mode with stretches
     /// (RULIDOT_CPU_WHP_STRETCH, not 0), what follows a fault or a system call runs on the engine's code: every run of
     /// these tests but the first.
     /// </summary>
@@ -282,7 +282,7 @@ public unsafe class KernelContractTests
         *m.Entry(DataAt) = page >> 12 << 10 | V | R | U;
         // An entry that allows the access and is not marked as accessed, or for a store as written: a CPU may mark
         // it itself, as the engine does, or have the kernel do it at a fault, as the virtual machine does
-        // (the contract's version 5)
+        // (version 1 of what Rulidot's CPU adds to the contract)
         bool marks = Marks(how);
         if (!marks)
         {

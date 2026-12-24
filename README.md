@@ -16,23 +16,23 @@ Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/p
 
 ```text
 $ rulidot
-[    0.000000] Linux version 7.3.8-rulidot-gf23d7e64f8d0 ...
+[    0.000000] Linux version 7.4.0-rulidot-ga4a3dd44b31a ...
 [    0.377477] rulidot-blk: wda: 3 MiB, ro
 [    0.752467] erofs (device wda): mounted with root inode @ nid 128.
 Welcome to Alpine Linux v3.24 on unkernel (aarch64)
 ~ ⇒ uname -a
-Linux unkernel 7.3.8-rulidot-gf23d7e64f8d0 #f4f23b1ef649 Thu Dec 10 17:13:54 UTC 2026 aarch64 Linux
+Linux unkernel 7.4.0-rulidot-ga4a3dd44b31a #e8041eca7681 Thu Dec 24 05:00:00 UTC 2026 aarch64 Linux
 ```
 ```text
 C:\>dnx rulic run -it --rm busybox uname -a
-Linux fb9a1de38536 7.3.8-rulidot-0.1.0-ga3e7a9dc4e16 #7ed72b0b7aa0 Mon Dec 14 05:51:58 UTC 2026 aarch64 GNU/Linux
+Linux bc32f6cb81e1 7.4.0-rulidot-ga4a3dd44b31a #e8041eca7681 Thu Dec 24 05:00:00 UTC 2026 aarch64 GNU/Linux
 ```
 
 ![Chromium (Debian arm64) and foot running as native windows via Rulidot Desktop on Windows](docs/images/desktop-chromium.png)
 
 ## Highlights
 
-- **Pure managed .NET** — Boots Linux 7.3 with no Node.js, Wasmtime, Docker daemon, or hypervisor required (optional host hypervisor supported via `--hypervisor`).
+- **Pure managed .NET** — Boots Linux 7.4 with no Node.js, Wasmtime, Docker daemon, or hypervisor required (optional host hypervisor supported via `--hypervisor`).
 - **Fast execution & instant boot** — Custom AArch64-to-x64/ARM64 JIT runs **3–4× faster** than upstream `kwemu` (**~3×** QEMU user-mode on .NET SDK, **5.7×** on Speedometer); in-process VMs boot in **~105–136 ms** and restore from snapshot in **~25–34 ms**.
 - **Dockerless Aspire & Testcontainers** — Runs `linux/arm64` OCI containers in template-restored micro-VMs with shared `erofs` layers and a built-in Docker Engine API 1.48 server.
 - **Programmable Linux from C#** — Mount Plan 9-style C# file systems, expose C# methods as guest executables, serve custom `/dev/*` devices, forward ports, and snapshot/restore live VMs.
@@ -185,7 +185,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 
 | Category | Feature | Status | Details |
 |---|---|---|---|
-| **Kernel & CPU** | Linux 7.3 Wasm kernel (`memory64`) | ✅ Supported | Bundled `unkernel.wasm` (wasm64: 64-bit linear memory and table), saved CIL assemblies (`unkernel.cil.dll`), and ReadyToRun precompilation (`--precompile`); kernels lowered to a 32-bit memory (`vmlinux32.wasm`) still run, up to 4 GiB |
+| **Kernel & CPU** | Linux 7.4 Wasm kernel (`memory64`) | ✅ Supported | Bundled `unkernel.wasm` (wasm64: 64-bit linear memory and table), saved CIL assemblies (`unkernel.cil.dll`), and ReadyToRun precompilation (`--precompile`); kernels lowered to a 32-bit memory (`vmlinux32.wasm`) still run, up to 4 GiB |
 | | More than 4 GiB of guest memory | ✅ Supported | `--mem` / `MemoryMiB` up to 1 TiB; the host hypervisor modes are limited by the host's physical address width |
 | | Guest AArch64 CPU engine | ✅ Supported | Direct AArch64→x64 (Linux, Windows) and AArch64→ARM64 (Linux, Windows, macOS) JIT, CIL backend, and interpreter |
 | | Optional host hypervisor (`--hypervisor`) | ✅ Supported | Off by default; opt-in Windows x64 WHP, Linux x64 KVM, and, with unchanged AArch64 guest code, Windows Arm64 WHP and macOS Apple silicon Hypervisor.framework, with `latency` / `efficiency` modes |

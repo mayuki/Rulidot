@@ -42,8 +42,8 @@ public class DeviceTests
     }
 
     /// <summary>
-    /// The kernel has its CPU compute the CRC-32C of ext4's and jbd2's metadata (kw_crc32c, the contract's version
-    /// 7): what it then writes to the data disk, whose file system has metadata checksums, is what e2fsprogs
+    /// The kernel has its CPU compute the CRC-32C of ext4's and jbd2's metadata (kw_crc32c, version 3 of what
+    /// Rulidot's CPU adds to the contract): what it then writes to the data disk, whose file system has metadata checksums, is what e2fsprogs
     /// computes for the same blocks, and what e2fsprogs wrote (the template) is what the kernel accepts.
     /// </summary>
     [Fact]
