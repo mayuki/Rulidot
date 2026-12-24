@@ -11,7 +11,7 @@ diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
  wasm-managed-vsock.patch
 -wasm-kwshm-host-access-to-the-pages-of-shmem-files.patch
 +wasm-managed-shm.patch
- wasm-kwvirtio-a-virtio-transport-to-the-JavaScript-h.patch
+ wasm-managed-virtio.patch
 diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
 --- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
 +++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
