@@ -53,6 +53,13 @@ public class SerialTests
         }
     }
 
+    // How the restore test's reader ended. When it did not end at the end of the input, what it and the kernel said.
+    private static async Task<string> EndOfTheReader(LinuxMachine machine)
+    {
+        string done = await Until(machine, "cat /tmp/done 2> /dev/null || true", s => s.Length > 0);
+        return done == "eof 0\n" ? done : done + await Run(machine, "cat /tmp/err; dmesg | tail -n 20");
+    }
+
     private static Task<string> LineInfo(LinuxMachine machine, int line, Func<string, bool> condition)
         => Until(machine, $"grep '^{line}:' /proc/tty/driver/rulidot-serial", condition);
 
@@ -198,7 +205,7 @@ public class SerialTests
             var port = machine.SerialPorts[1];
             // A reader of its own session, which outlives the command that starts it
             await Run(machine, """
-                setsid sh -c 'trap "" HUP; exec 3<>/dev/ttyACM1; stty raw -echo 38400 <&3; cat <&3 > /tmp/got; echo "eof $?" > /tmp/done' < /dev/null > /dev/null 2>&1 &
+                setsid sh -c 'trap "" HUP; exec 3<>/dev/ttyACM1; stty raw -echo 38400 <&3; cat <&3 > /tmp/got 2> /tmp/err; echo "eof $?" > /tmp/done' < /dev/null > /dev/null 2>&1 &
                 """);
             await Until(() => port.IsOpen && port.Settings.BaudRate == 38400, "the guest did not open the port");
             await port.Stream.WriteAsync("before"u8.ToArray(), Token);
@@ -213,7 +220,7 @@ public class SerialTests
         {
             await restored.StartAsync(Token);
             var port = restored.SerialPorts[1];
-            Assert.Equal("eof 0\n", await Until(restored, "cat /tmp/done 2> /dev/null || true", s => s.Length > 0));
+            Assert.Equal("eof 0\n", await EndOfTheReader(restored));
             Assert.Equal("before", await Run(restored, "cat /tmp/got"));
             Assert.False(port.IsOpen);
 
@@ -229,7 +236,7 @@ public class SerialTests
         await using var fewer = LinuxMachine.Create(options with { SerialPorts = 1, Restore = snapshot });
         await fewer.StartAsync(Token);
         Assert.Single(fewer.SerialPorts);
-        Assert.Equal("eof 0\n", await Until(fewer, "cat /tmp/done 2> /dev/null || true", s => s.Length > 0));
+        Assert.Equal("eof 0\n", await EndOfTheReader(fewer));
         var refused = await fewer.ExecuteAsync("sh", ["-c", "cat /dev/ttyACM1"], cancellationToken: Token);
         Assert.NotEqual(0, refused.ExitCode);
         Assert.Contains("No such device", refused.StandardError);

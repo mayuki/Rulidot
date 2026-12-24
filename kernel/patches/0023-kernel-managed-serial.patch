@@ -6,8 +6,8 @@ Subject: [PATCH] kernel: use rulidot-serial in place of kwserial.c
 ---
  kernel/patches/linux/series                   |   2 +-
  .../patches/linux/wasm-add-kw_defconfig.patch |   4 +-
- .../patches/linux/wasm-managed-serial.patch   | 630 ++++++++++++++++++
- 3 files changed, 633 insertions(+), 3 deletions(-)
+ .../patches/linux/wasm-managed-serial.patch   | 637 ++++++++++++++++++
+ 3 files changed, 640 insertions(+), 3 deletions(-)
  create mode 100644 kernel/patches/linux/wasm-managed-serial.patch
 
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
@@ -32,10 +32,10 @@ index de3004d..3e8d87b 100644
  +# CONFIG_HW_RANDOM is not set
 diff --git a/kernel/patches/linux/wasm-managed-serial.patch b/kernel/patches/linux/wasm-managed-serial.patch
 new file mode 100644
-index 0000000..cb96498
+index 0000000..100a21e
 --- /dev/null
 +++ b/kernel/patches/linux/wasm-managed-serial.patch
-@@ -0,0 +1,630 @@
+@@ -0,0 +1,637 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: Claude <noreply@anthropic.com>
 +Date: Thu, 24 Dec 2026 05:00:00 +0000
@@ -44,8 +44,8 @@ index 0000000..cb96498
 +---
 + drivers/tty/serial/Kconfig          |   9 +
 + drivers/tty/serial/Makefile         |   1 +
-+ drivers/tty/serial/rulidot_serial.c | 589 ++++++++++++++++++++++++++++
-+ 3 files changed, 599 insertions(+)
++ drivers/tty/serial/rulidot_serial.c | 596 ++++++++++++++++++++++++++++
++ 3 files changed, 606 insertions(+)
 + create mode 100644 drivers/tty/serial/rulidot_serial.c
 +
 +diff --git a/drivers/tty/serial/Kconfig b/drivers/tty/serial/Kconfig
@@ -73,10 +73,10 @@ index 0000000..cb96498
 ++obj-$(CONFIG_SERIAL_RULIDOT)	+= rulidot_serial.o
 +diff --git a/drivers/tty/serial/rulidot_serial.c b/drivers/tty/serial/rulidot_serial.c
 +new file mode 100644
-+index 0000000..ad65d48
++index 0000000..5812103
 +--- /dev/null
 ++++ b/drivers/tty/serial/rulidot_serial.c
-+@@ -0,0 +1,589 @@
++@@ -0,0 +1,596 @@
 ++// SPDX-License-Identifier: GPL-2.0-only
 ++/*
 ++ * Linux bindings for the linked Rulidot C# serial driver. Based on unkernel
@@ -529,6 +529,13 @@ index 0000000..cb96498
 ++	mod_delayed_work_on(WORK_CPU, system_percpu_wq, &retry_work, msecs_to_jiffies(delay_ms));
 ++}
 ++
+++/*
+++ * The tty's work hangs it up later: this runs under the port's lock. A
+++ * restore asks here too. It cannot hang up before its tasks run again
+++ * (tty_port_tty_vhangup() in the restore notifier): uart_shutdown() ends in
+++ * synchronize_irq(), which waits for an RCU grace period (irq_work_sync()),
+++ * and the kernel threads that end one are parked until the notifier returns.
+++ */
 ++API(void, hangup, u32 line)
 ++{
 ++	struct tty_port *tport = &lines[line].port.state->port;

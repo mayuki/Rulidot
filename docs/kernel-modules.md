@@ -189,8 +189,11 @@ through CPU 0.
 [typed services](../kernel/modules/Serial/SerialHostServices.cs) for
 `rulidot_serial` on CPU 0. A snapshot keeps nothing of the host's end. In a
 restored machine the ports that were open hang up, and programs open them
-again. A machine restored with fewer ports keeps the snapshot's ttys. The
-missing ones fail to open with `ENODEV`.
+again. A hangup is the tty's work, as on any Linux serial port: a program
+that waits in `read` finds the end of the input, and a `read` that enters
+the kernel while the hangup runs can fail with `EIO` instead. Programs
+treat both as the hangup. A machine restored with fewer ports keeps the
+snapshot's ttys. The missing ones fail to open with `ENODEV`.
 
 ## Direct host services
 

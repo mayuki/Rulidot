@@ -179,6 +179,9 @@ public sealed class RulidotSerialDriver
     /// <summary>
     /// A snapshot was restored. The new host has none of the ports open, so every port that was
     /// open hangs up: its users see EOF and EIO and open it again. Every other task is parked.
+    /// The tty's work does the hangup once they run again, as for an unplugged device: Linux
+    /// cannot shut a port down here, because serial_core waits for an RCU grace period then
+    /// (synchronize_irq) and the kernel threads that end one are still parked.
     /// </summary>
     public void Restored()
     {
