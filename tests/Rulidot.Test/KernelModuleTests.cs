@@ -7,7 +7,7 @@ using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Test;
 
-/// <summary>The standard CPU, input, Ethernet and vsock modules and the optional procfs module.</summary>
+/// <summary>The standard CPU, input, Ethernet, vsock and sound modules and the optional procfs module.</summary>
 public class KernelModuleTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -57,6 +57,12 @@ public class KernelModuleTests
         Assert.DoesNotContain(kernel.FunctionImports, f => f.Name.StartsWith("wasm_driver_vsock_", StringComparison.Ordinal));
         Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kwvsock_", StringComparison.Ordinal));
         Assert.Contains(kernel.Exports, e => e.Name == "kw_tcp_relay_v1");
+        foreach (string call in new[] { "Init", "Open", "Prepare", "Release", "Start", "Stop", "Kick", "Tick" })
+            Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_snd" && f.Name == call);
+        Assert.DoesNotContain(kernel.FunctionImports, f => f.Name.StartsWith("wasm_driver_sound_", StringComparison.Ordinal));
+        Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kwsnd_", StringComparison.Ordinal));
+        foreach (string operation in new[] { "card", "limit", "arm", "elapsed", "silence" })
+            Assert.Contains(kernel.Exports, e => e.Name == "rulidot_snd_" + operation);
         var initrd = KernelHost.GetBundledBoot(kernel).Initrd;
         Assert.NotNull(initrd);
         foreach (string name in new[] { "Rulidot keyboard", "Rulidot mouse", "Rulidot tablet" })
@@ -65,7 +71,7 @@ public class KernelModuleTests
             Assert.True(initrd.AsSpan().IndexOf(label) >= 0, $"Missing X.Org identifier for {name}");
         }
         Assert.Equal(proc, kernel.FunctionImports.Any(f => f.Module == "rulidot_modules"));
-        foreach (string module in new[] { "rulidot_cpu", "rulidot_input", "rulidot_net", "rulidot_vsock" })
+        foreach (string module in new[] { "rulidot_cpu", "rulidot_input", "rulidot_net", "rulidot_vsock", "rulidot_snd" })
         foreach (string suffix in new[] { "words", "option", "text", "close" })
             Assert.Contains(kernel.Exports, e => e.Name == $"{module}_{suffix}");
 
@@ -77,6 +83,7 @@ public class KernelModuleTests
         Assert.Contains("InputImports", types);
         Assert.Contains("RulidotNetDriver", types);
         Assert.Contains("RulidotVsockDriver", types);
+        Assert.Contains("RulidotSoundDriver", types);
         Assert.Contains("RulidotInputDriver", types);
         Assert.Equal(proc, types.Contains("Hooks"));
         Assert.Equal(proc, types.Contains("Example"));

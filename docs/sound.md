@@ -7,13 +7,13 @@ host's speakers, and one that records hears the host's microphone. Milestones 1 
 
 ## In short
 
-- **The kernel already has a sound card.** Upstream's kernel, which Rulidot's is built from, carries a driver of its
-  own, kwsnd: ALSA card 0 (`kwsnd`, "unkernel audio") with one PCM, `hw:0,0`, for playback and optionally capture,
-  and OSS's `/dev/dsp` on top of it. It talks to its host through five imports (`wasm_driver_sound_*`), which
-  upstream's JavaScript host answers and Rulidot's does not. The first step is the host's side of those five
-  imports and nothing else: **no kernel change**, no new import, no rebuild of the saved kernel assemblies, and the
-  same contract as upstream's.
-- **The kernel's end is small and never blocks.** `SoundDevice` (`Rulidot.Host`) answers the imports on CPU 0's
+- **The kernel's sound card is a C# driver.** rulidot-snd is ALSA card 0 (`rulidot`, "Rulidot audio") with one PCM,
+  `hw:0,0`, for playback and optionally capture, and OSS's `/dev/dsp` on top of it.
+  [RulidotSoundDriver](../kernel/modules/Sound/RulidotSoundDriver.cs) is linked into the kernel like the input,
+  Ethernet and vsock drivers ([kernel-modules.md](kernel-modules.md#use-sound)) and calls its host through four
+  typed services. It replaces upstream's kwsnd, whose five imports (`wasm_driver_sound_*`) the first milestones
+  answered without a kernel change; the card's limits, its pacing and its events are kwsnd's.
+- **The kernel's end is small and never blocks.** `SoundDevice` (`Rulidot.Host`) answers the driver on CPU 0's
   thread: it reports the stream's state changes, hands the PCM the guest played to an `ISoundSink` straight out of
   guest memory, and fills what the guest records from an `ISoundSource`. The application chooses the sink and the
   source (`LinuxMachineOptions.Sound`); without them the machine has no sound card, as today.
@@ -26,22 +26,25 @@ host's speakers, and one that records hears the host's microphone. Milestones 1 
   names); the desktop apps play by default and record only when asked; the library gets `SoundOptions`, the sinks
   and sources above and `LinuxMachine.Sound` for the state and counters. Snapshots keep the streams' state, as
   upstream's do.
-- **What kwsnd cannot give** (unsigned 8-bit and signed 16-bit only, one or two channels, 8–48 kHz, one stream at a
+- **What the card does not give** (unsigned 8-bit and signed 16-bit only, one or two channels, 8–48 kHz, one stream at a
   time, no mixer controls) is for the guest's user space to work around (dmix, a sound server) or for a later
   virtio-snd device (a kernel change), which would reuse `Rulidot.Audio` unchanged. See [Later](#later-virtio-snd).
 
-## What the kernel has: kwsnd
+## What the kernel has: rulidot-snd
 
-What follows was read from the kernel Rulidot runs (`kernel/unkernel.wasm` and its SMP kernel, at
-`upstream/manifest.json`'s commit: the functions `kwsnd_*`, their data and their calls) and from the host side of
-the release the manifest pins (`SoundHost` in the npm package's `dist/_chunks/core.mjs`, and its typings), which is
-the reference for what each import means.
+The driver has two parts. [rulidot_snd.c](../kernel/patches/0019-kernel-managed-snd.patch) owns the Linux objects:
+the card, its PCM, and each open stream with its timer, its work item and 64 bytes of state.
+[RulidotSoundDriver](../kernel/modules/Sound/RulidotSoundDriver.cs) decides the rest in C#: whether there is a card,
+each stream's pacing, what the host is told and in which order. It keeps all of a stream's state in those 64 bytes
+of Linux's memory, so a snapshot holds it and a restored machine's fresh driver goes on with a stream that runs.
+Both are based on upstream's `sound/drivers/kwsnd.c` by Pooya Parsa, and what follows is as it was there unless it
+says otherwise.
 
 ### The card
 
 | | |
 |---|---|
-| ALSA card | 0, driver `kwsnd`, short name "unkernel audio", long name "unkernel host audio, N Hz preferred" (or without the rate) |
+| ALSA card | 0, id `rulidot`, driver `rulidot-snd`, short name "Rulidot audio", long name "Rulidot host audio, N Hz preferred" (or without the rate) |
 | PCM | `hw:0,0`: `/dev/snd/pcmC0D0p` for playback; `/dev/snd/pcmC0D0c` when the host offers capture |
 | OSS | `/dev/dsp`, `/dev/audio` (`CONFIG_SND_PCM_OSS`); 8 kHz unsigned 8-bit mono by OSS's defaults |
 | Formats | `U8`, `S16_LE`; 1 or 2 channels, interleaved |
@@ -53,18 +56,18 @@ the reference for what each import means.
 
 ### How it plays
 
-kwsnd is a timer-driven card, like ALSA's dummy driver: there is no device that consumes the buffer, so the kernel
-decides by its own clock how much has been played. At `prepare` it computes a tick, the period's duration clamped
+rulidot-snd is a timer-driven card, like ALSA's dummy driver: there is no device that consumes the buffer, so the
+driver decides by the kernel's clock how much has been played. At `prepare` it computes a tick, the period's duration clamped
 to 2–10 ms, and a cap of `min(buffer − 1, rate × max(3 ticks, 15 ms))` frames. At `start` it notes the time
 (`ktime_get`) and starts an hrtimer. At each tick:
 
 1. The frames due are `rate × (now − start) / 1e9`; those not handed over yet are pending.
 2. If more than the cap are pending (the tick came late), the start is moved forward so that only the cap is: the
    stream falls behind real time by the excess rather than catching up in one burst.
-3. Playback: the pending frames are handed to the host from the DMA buffer, one call of `wasm_driver_sound_write`
-   per contiguous run (two where the buffer wraps). The host's answer is the frames it still has queued, which programs
+3. Playback: the pending frames are handed to the host from the DMA buffer, one call of `Write` per contiguous
+   run (two where the buffer wraps). The host's answer is the frames it still has queued, which programs
    see as part of their delay (`snd_pcm_delay`, the A/V sync of players).
-4. Capture: the pending frames are asked of the host with `wasm_driver_sound_read`; what it does not give is
+4. Capture: the pending frames are asked of the host with `Read`; what it does not give is
    silence (`snd_pcm_format_set_silence`), and the stream goes on.
 5. The hardware pointer advances (`snd_pcm_period_elapsed` where a period is complete) and the timer is forwarded.
 
@@ -72,21 +75,30 @@ So the guest's stream runs by the guest's monotonic clock, which is the host's (
 [architecture.md](architecture.md), WASI), and nothing the host answers slows it down or speeds it up. That is
 the one fact the host's design turns on ([Clocks, latency and drift](#clocks-latency-and-drift)).
 
-### The imports
+The frames due are counted in whole seconds and the rest apart. kwsnd multiplied the time since the start by the
+rate, which wraps after 106 hours of one stream at 48 kHz.
 
-| Import | Signature | Meaning |
+### The host services
+
+The driver finds these under `rulidot_snd` on CPU 0 ([direct host services](kernel-modules.md#direct-host-services)).
+A machine without `Sound` registers none. The driver then says that there is no card, without a call into Linux.
+
+| Service | Type | Meaning |
 |---|---|---|
-| `wasm_driver_sound_init` | `() → i64` | The probe, at boot. `-ENODEV`: no card. Otherwise the host's preferred rate (0 if none; shown in the long name only) OR'd with `1 << 30` when the card has a capture substream |
-| `wasm_driver_sound_event` | `(event, rate, channels, format i32)` | The playback stream changed: 0 close, 1 open, 2 prepare (with the format: rate, channels, 1 = `U8` / 2 = `S16_LE`), 3 start, 4 stop (`rate` 1: the stop that ends a drain; otherwise an underrun, a drop or a close while running) |
-| `wasm_driver_sound_capture_event` | the same | The same for the capture stream |
-| `wasm_driver_sound_write` | `(buf, bytes i64) → i64` | PCM played, `bytes` at guest address `buf`, in the prepared format. Returns the frames still queued on the host after it |
-| `wasm_driver_sound_read` | `(buf, bytes i64) → i64` | Up to `bytes` of recorded PCM to write at `buf`. Returns the bytes written, whole frames |
+| `Init` | `Func<long>` | The probe, at boot. Negative: no card. Otherwise the host's preferred rate (0 if none; shown in the long name only) OR'd with `1 << 30` when the card has a capture substream |
+| `Event` | `Action<int, int, int, int, int>` (capture, event, rate, channels, format) | A stream changed, the capture stream with `capture` 1: 0 close, 1 open, 2 prepare (with the format: rate, channels, 1 = `U8` / 2 = `S16_LE`), 3 start, 4 stop (`rate` 1: the stop that ends a drain; otherwise an underrun, a drop or a close while running) |
+| `Write` | `Func<ReadOnlySpan<byte>, int>` | PCM played, a run of the stream's ring in the prepared format. Returns the frames still queued on the host after it |
+| `Read` | `Func<Span<byte>, int>` | A run of the ring to fill with recorded PCM. Returns the bytes written, whole frames |
 
-On the SMP kernel every one of them is made on CPU 0, as the other devices' are: `kwsnd_open`, `kwsnd_prepare` and
-`kwsnd_close` report through `kw_host_call` (work run on CPU 0); `kwsnd_trigger`, called on another CPU, queues a
-work item on CPU 0 (`kwsnd_kick`) that reports the start or the stop and starts the timer there, and on CPU 0 does
-the same itself. The timer is started pinned (`HRTIMER_MODE_REL_PINNED`), so the ticks, and with them the reads and
-writes, are CPU 0's. `SecondaryCpu` needs nothing new.
+The spans are over the kernel's memory and valid during the call only. The driver makes them after checking the
+ring's address and length against that memory.
+
+On the SMP kernel every call is made on CPU 0, where alone the services are bound. Linux runs the driver's `Open`,
+`Prepare` and `Release` there through `kw_host_call` (a work item on CPU 0 while the caller sleeps). `Start` or
+`Stop` on another CPU, in atomic context, leaves its event in the stream's state and queues a work item on CPU 0
+(`Kick`), which tells the host and arms the timer there. Whatever tells the host of a stream first tells what was
+left, so the host sees the events in order. The timer is pinned (`HRTIMER_MODE_REL_PINNED`), so the ticks, and with
+them the reads and writes, are CPU 0's. `SecondaryCpu` needs nothing new.
 
 ## Goals and non-goals
 
@@ -106,27 +118,27 @@ volume, echo cancellation.
 
 | | Kernel change | Formats, streams | Clock master | Host work | Status |
 |---|---|---|---|---|---|
-| **kwsnd's host side** | **none** | **`U8`/`S16_LE`, ≤ 2 ch, ≤ 48 kHz; one stream** | **the guest's (the host's monotonic clock)** | **5 imports, drift control** | **chosen first** |
+| **A timer-driven card (kwsnd, now rulidot-snd)** | **none at first; the C# driver since** | **`U8`/`S16_LE`, ≤ 2 ch, ≤ 48 kHz; one stream** | **the guest's (the host's monotonic clock)** | **4 host services, drift control** | **chosen first** |
 | virtio-snd on kwvirtio | `CONFIG_SND_VIRTIO=y` and a rebuild | anything the spec has; several streams, jacks, channel maps | the host's device (buffers return as they are played) | an `IVirtioDevice` (control, event, tx, rx queues) | [later](#later-virtio-snd) |
 | OSS `/dev/dsp` as a managed device (rlcdev) | none | what the C# side implements | the host's | `read`/`write`/`ioctl` of OSS in C# | no: no `mmap`, no ALSA |
 | A PulseAudio server on the host (as WSLg) | none | Pulse's; mixing and per-stream volume on the host | the host's | the Pulse native protocol in C#, over vsock or the NAT | no for now: large, and only Pulse clients |
-| A sound server in the guest, its output sent out | none | its own | the guest's | as kwsnd | a guest-side option on top of kwsnd, not instead |
+| A sound server in the guest, its output sent out | none | its own | the guest's | as rulidot-snd | a guest-side option on top of rulidot-snd, not instead |
 
-kwsnd comes first because it is there: the driver, its OSS layer and the contract are upstream's and maintained
-there, and the host's side is a few hundred lines. Its limits are real but secondary for the first uses (a terminal
-program that beeps, a player, a browser in the desktop app). What the host builds for it, the audio of the host's
-operating system with its conversion and drift control, is not kwsnd's: a virtio-snd device would sit on the same
-`ISoundSink` and `ISoundSource` and the same `Rulidot.Audio`.
+kwsnd came first because it was there: the driver, its OSS layer and the contract were upstream's, and the host's
+side is a few hundred lines. The driver is Rulidot's own since, with the same card. Its limits are real but
+secondary for the first uses (a terminal program that beeps, a player, a browser in the desktop app). What the host
+builds for it, the audio of the host's operating system with its conversion and drift control, is not the
+driver's: a virtio-snd device would sit on the same `ISoundSink` and `ISoundSource` and the same `Rulidot.Audio`.
 
 ## Architecture
 
 ```text
 guest program        aplay, speaker-test, mpv, Chromium (ALSA); cat > /dev/dsp (OSS)
                                    │ ALSA PCM (mmap or read/write)
-guest kernel   kwsnd: card 0, hw:0,0, hrtimer every 2–10 ms (CPU 0)
-                 wasm_driver_sound_event / _capture_event    wasm_driver_sound_write / _read
+guest kernel   rulidot-snd (C#, in the kernel's assembly): card 0, hw:0,0, hrtimer every 2–10 ms (CPU 0)
+                 Event(capture, event, rate, channels, format)          Write(span) / Read(span)
 ═══════════════════════════════════════════════════════════════════════════════════════ kernel ⇅ host
-Rulidot.Host   SoundDevice (new): the imports, state, counters; never blocks, never throws into the kernel
+Rulidot.Host   SoundDevice: the host services, state, counters; never blocks, never throws into the kernel
                  │ OnStateChanged, Write(span over guest memory)     OnStateChanged, Read(span over guest memory)
                  ▼                                                    ▲
                ISoundSink (new)                                     ISoundSource (new)
@@ -137,30 +149,31 @@ Rulidot.Host   SoundDevice (new): the imports, state, counters; never blocks, ne
 
 ## The kernel's end: SoundDevice
 
-`SoundDevice` is a device of `KernelHost` like `NetDevice` and `ShmDevice`: made in the constructor from
-`KernelOptions.Sound` (null: none), its methods bound in `KernelHost`'s import table next to the others, and the
-`wasm_driver_sound_*` imports taken out of the stubs (the host fills every import it does not implement with the
-generated binding's stubs, `WasmImports.AddConstant` and `AddTrap`: `-ENODEV` for a `wasm_driver_*_init` probe, a
-trap for the four others, which a kernel without a card never calls).
+`SoundDevice` is a device of `KernelHost` like `NetDevice` and `VsockDevice`: made in the constructor from
+`KernelOptions.Sound` (null: none) and registered with the machine's `KernelHostServices` for `rulidot_snd` on
+CPU 0. When the kernel starts, and again on a restore, the driver's `BindHostServices` resolves the four delegates
+and checks their types once. No call looks up a name afterwards.
 
 ```csharp
-imports.AddFunction(M, "wasm_driver_sound_init", new Func<long>(_sound.Init));
-imports.AddFunction(M, "wasm_driver_sound_event", new Action<int, int, int, int>(_sound.PlaybackEvent));
-imports.AddFunction(M, "wasm_driver_sound_capture_event", new Action<int, int, int, int>(_sound.CaptureEvent));
-imports.AddFunction(M, "wasm_driver_sound_write", new Func<long, long, long>(_sound.Write));
-imports.AddFunction(M, "wasm_driver_sound_read", new Func<long, long, long>(_sound.Read));
+private Delegate Resolve(string name) => name switch
+{
+    nameof(Init) => new Func<long>(Init),
+    nameof(Event) => new Action<int, int, int, int, int>(Event),
+    nameof(Write) => new Func<ReadOnlySpan<byte>, int>(Write),
+    nameof(Read) => new Func<Span<byte>, int>(Read),
+    _ => throw new MissingMethodException($"Unknown {Module} host service: {name}"),
+};
 ```
 
-- **Init** answers `-ENODEV` without options, else `PreferredRate` (the option's, or the sink's; kept below 1,000,000)
-  OR'd with `1 << 30` when there is an `Input`. It notes that the kernel asked (`Probed`: false on a kernel without
-  kwsnd, so an application can say so).
+- **Init** answers `PreferredRate` (the option's, or the sink's; kept below 1,000,000) OR'd with `1 << 30` when
+  there is an `Input`. It notes that the kernel asked (`Probed`: false on a kernel without the driver, so an
+  application can say so). Without options there is no `SoundDevice` and nothing to ask.
 - **Events** are parsed as upstream does: an unknown event is ignored; a `prepare` whose format is not `U8` or
   `S16_LE`, whose channels are not 1 or 2 or whose rate is 0 is logged once and ignored; a `stop` with `rate` 1 is a
   drain. The state (`Open`, `Running`, `Format`) is derived from the event alone (open and close clear the format,
   prepare sets it), counted (`Opens`, `Starts`, `Stops`), and given to the sink or the source.
-- **Write** takes whole frames of the prepared format (`bytes / FrameBytes`), checks the range against the guest's
-  memory (`LinearMemory.GetSpan`), and gives the sink a `ReadOnlySpan<byte>` over guest memory: no copy here, the
-  sink copies what it keeps. Without a format, with nothing to write or without a sink it returns 0. It counts
+- **Write** takes whole frames of the prepared format (`pcm.Length / FrameBytes`) and gives the sink the driver's
+  `ReadOnlySpan<byte>` over guest memory: no copy here, the sink copies what it keeps. Without a format, with nothing to write or without a sink it returns 0. It counts
   chunks and frames, and `MaxLag`: the largest shortfall of frames received against frames due by the host's clock
   since the start, which is how much a sink must hold to play without gaps (upstream's `maxLagMs`). The sink's
   answer is clamped to `0..int.MaxValue`.
@@ -168,10 +181,10 @@ imports.AddFunction(M, "wasm_driver_sound_read", new Func<long, long, long>(_sou
   memory of the whole frames asked for and returns the bytes of the frames the source wrote; the kernel fills the
   rest with silence. It counts frames and silent frames.
 - **Nothing reaches the kernel as an exception.** A sink or source that throws is logged (once per kind of failure,
-  not per tick) and treated as having taken or given nothing: an exception out of an import is a trap that ends the
-  machine.
+  not per tick) and treated as having taken or given nothing: an exception out of a host service would unwind
+  through the kernel and end the machine.
 
-The rules for sinks and sources follow from where they are called, and are those of the other devices' imports:
+The rules for sinks and sources follow from where they are called, and are those of the other devices' calls:
 on the kernel's CPU 0 thread, every 2 to 10 ms while a stream runs, with the guest stopped until they return. So a
 sink or source copies, enqueues and returns; it does not wait for a device, open one, write a file or take a lock
 that another thread holds for long. Opening and closing the host's device in `OnStateChanged` is therefore deferred
@@ -299,7 +312,7 @@ MMCSS (`AvSetMmThreadCharacteristicsW(L"Pro Audio")`).
 
 | Stage | Duration |
 |---|---|
-| A tick of kwsnd (the period, clamped) | 2–10 ms |
+| A tick of rulidot-snd (the period, clamped) | 2–10 ms |
 | The host's ring, kept at the target | 40 ms (`TargetLatency`) |
 | The device's own buffer (WASAPI's shared period, AudioQueue's buffers, Pulse's target length) | 10–20 ms |
 | Together | about 55–70 ms, reported to the guest as delay |
@@ -329,7 +342,7 @@ In `Rulidot.Devices` (assembly `Rulidot.Host`), beside `VirtioGpuOptions`:
 ```csharp
 namespace Rulidot.Devices;
 
-/// <summary>The sample formats kwsnd offers (SNDRV_PCM_FORMAT_*).</summary>
+/// <summary>The sample formats rulidot-snd offers (SNDRV_PCM_FORMAT_*).</summary>
 public enum SoundSampleFormat { U8 = 1, S16LE = 2 }
 
 /// <summary>An interleaved PCM format.</summary>
@@ -482,7 +495,7 @@ gets `sound`, which prints the card's state and counters for scripted checks.
 - **The base shell** (BusyBox) has OSS: `cat sound.raw > /dev/dsp` plays 8 kHz unsigned 8-bit mono, `dd if=/dev/dsp
   bs=8000 count=1` records a second. That is what the integration tests use.
 - **Alpine and Debian** need `alsa-utils` (`aplay`, `arecord`, `speaker-test`) and their players' ALSA plugins.
-  alsa-lib's `default` for a card it has no configuration file of (`pcm/default.conf`; kwsnd has none) falls back
+  alsa-lib's `default` for a card it has no configuration file of (`pcm/default.conf`; rulidot-snd has none) falls back
   to `plug:hw:0`, which converts any format to the card's: everything plays, one program at a time (to be confirmed
   on both images).
 - **Who may open the card.** The base initramfs's mdev rule gives `/dev/snd/*` to group `audio`; whether the distro
@@ -514,16 +527,17 @@ snapshots are of machines without one, and a restore keeps it so.
 
 ## Robustness, privacy and security
 
-- **The guest is untrusted.** Every address and length is checked against the guest's memory before a span is made;
-  lengths are taken in whole frames; an unknown event or format is ignored, not trusted. A sink sees one or two
-  channels of `U8` or `S16_LE` at 1 to 384 kHz (kwsnd's are 8 to 48), because `SoundDevice` refuses others.
+- **The guest is untrusted.** The driver checks a stream's state and every run of its ring against the kernel's
+  memory before it makes a span; lengths are taken in whole frames; an unknown event or format is ignored, not
+  trusted. A sink sees one or two channels of `U8` or `S16_LE` at 1 to 384 kHz (the driver's are 8 to 48), because
+  `SoundDevice` refuses others.
 - **The host's microphone** is never opened without `Input` (CLI `--sound-in`), and opened only while a guest stream
   records. On Windows the user's privacy settings can deny desktop apps the microphone; capture then fails to open
   and the guest records silence (logged once). On macOS the process needs the microphone permission: an app bundle
   needs `NSMicrophoneUsageDescription`, a command-line program asks through its terminal.
 - **A host without audio** (a server, a container, a CI machine) gets `null` from `HostAudio.OpenOutput`, and a card
   whose sound is dropped; nothing fails.
-- **A slow or throwing sink** cannot stall or end the guest: the import copies and returns, exceptions are caught.
+- **A slow or throwing sink** cannot stall or end the guest: the call copies and returns, exceptions are caught.
 
 ## Performance
 
@@ -536,11 +550,17 @@ Chromium playing a video, for how much of a CPU each takes and whether `MaxLag` 
 
 ## Testing
 
-- **Unit tests** (`tests/Rulidot.Host.Test/SoundDeviceTests.cs`), calling the imports on a `LinearMemory`: `Init`'s
-  answers (no options, a preferred rate, capture), event parsing (unknown events, bad formats, drain), `Write` of
-  partial frames, of ranges outside the memory and without a format, a throwing sink, the statistics and `MaxLag`;
-  `Read` with and without a running capture, partial answers from the source. The WAV sink and source (headers,
-  conversion), the tone.
+- **Unit tests** of the driver (`tests/Rulidot.Kernel.Modules.Test/RulidotSoundDriverTests.cs`) against simulated
+  Linux bindings and host services, with the stream's state and ring in a byte array: the card made or not and what
+  a failed step frees, the tick and the burst of each period, the frames a tick is worth, the ring's wrap, frames
+  past the program's pointer, a late tick, a stream that runs for weeks, capture with silence for what the host
+  lacks, the events of another CPU told in order on CPU 0, a stop from within the tick's own report, and state or
+  rings outside the kernel's memory.
+- **Unit tests** of the host's end (`tests/Rulidot.Host.Test/SoundDeviceTests.cs`), calling the services as the
+  driver does: the registration for CPU 0 and the delegates' types, `Init`'s answers (no options, a preferred rate,
+  capture), event parsing (unknown events, bad formats, drain), `Write` of partial frames and without a format, a
+  throwing sink, the statistics and `MaxLag`; `Read` with and without a running capture, partial answers from the
+  source. The WAV sink and source (headers, conversion), the tone.
 - **Unit tests** of `Rulidot.Audio` (`tests/Rulidot.Audio.Test`) against a simulated device whose clock is a
   parameter, without any audio hardware: the ring under concurrent use, the conversions, the resampler (sines from
   8, 44.1 and 48 kHz to 48 and 44.1 kHz, the error below −60 dB; a ratio changed every period without a jump), the
@@ -552,7 +572,7 @@ Chromium playing a video, for how much of a CPU each takes and whether `MaxLag` 
   through `/dev/dsp` arrives byte for byte, with open, prepare (8,000 Hz, 1 channel, `U8`), start, drain and close,
   and takes its real time (a second of sound in 0.9–1.5 s); a tone recorded with `dd if=/dev/dsp` is not silence;
   the same on two CPUs; a machine without `Sound` has no card (no `/sys/class/sound/card0`, no
-  `/dev/snd/pcmC0D0p`; the kernel has no `/proc/asound`) and its log says `kwsnd: no host audio`; the card's long
+  `/dev/snd/pcmC0D0p`; the kernel has no `/proc/asound`) and its log says `rulidot-snd: no host audio`; the card's long
   name has the preferred rate; a snapshot taken while playing and restored replays open, prepare and start to the
   new sink and goes on, and a machine without the card cannot resume it.
 - **Through a real audio system** (Linux, Ubuntu 24.04 in the container that runs the tests, PulseAudio 16.1 with a
@@ -599,7 +619,7 @@ Chromium playing a video, for how much of a CPU each takes and whether `MaxLag` 
 
 ## Later: virtio-snd
 
-What kwsnd cannot have, a virtio sound device can, with Linux's own driver (`sound/virtio`, `CONFIG_SND_VIRTIO`):
+What rulidot-snd does not have, a virtio sound device can, with Linux's own driver (`sound/virtio`, `CONFIG_SND_VIRTIO`):
 streams in any format of the specification (`S24`, `S32`, `FLOAT`, ...), rates up to 384 kHz, more than two
 channels with channel maps, several PCM streams (programs play at once without dmix), jacks. It is a device of ID 25
 with four queues (control, event, tx, rx): the driver sends each period's buffer on tx, and the device gives it back
@@ -609,7 +629,7 @@ what the host really played, there is no drift to correct and the kernel's timer
 It needs a kernel patch in the manner of `0008` (`CONFIG_SND_VIRTIO=y` in `kw_defconfig`, the kernel rebuilt and its
 assemblies saved again) and an `IVirtioDevice` on `VirtioHost` (the control requests, the stream state machine, the
 tx buffers returned from the device's thread through the transport's kept answers and IRQ 10), and a decision
-whether kwsnd stays (two cards, `hw:0` and `hw:1`) or the host stops offering it. `ISoundSink`, `ISoundSource` and
+whether rulidot-snd stays (two cards, `hw:0` and `hw:1`) or the host stops offering it. `ISoundSink`, `ISoundSource` and
 `Rulidot.Audio` serve it as they are, except that the sink then gives back buffers rather than reporting a queue.
 
 ## Decisions
@@ -643,4 +663,4 @@ What is open, to be done or decided (the open questions of the design among them
   kernel's idle wait (`CreateWaitableTimerExW` with `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`), for all of the guest's
   timers.
 - **Decide**: whether a Pulse server on the host (as WSLg's) is worth its size, against a sound server in the guest
-  on top of kwsnd or virtio-snd; and whether virtio-snd ([Later](#later-virtio-snd)) is wanted.
+  on top of rulidot-snd or virtio-snd; and whether virtio-snd ([Later](#later-virtio-snd)) is wanted.
