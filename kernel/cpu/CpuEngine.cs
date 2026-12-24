@@ -294,6 +294,11 @@ public sealed class CpuEngineOptions
     internal int Arm64RegionBytes { get; init; } = int.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_ARM64_REGION_KB"), out int kb) && kb > 0 ? kb << 10 : 1 << 26;
     internal int Arm64Reach { get; init; } = int.TryParse(Environment.GetEnvironmentVariable("RULIDOT_CPU_ARM64_REACH_KB"), out int kb) && kb > 0 ? kb << 10 : (1 << 27) - (1 << 21);
     /// <summary>
+    /// x64: whether blocks use the host's SHA extension where it has one. Without it SHA-1 and SHA-256 are made of
+    /// the host's other instructions, as on a CPU that has none; <c>RULIDOT_CPU_SHA=0</c> is that, to test and to time.
+    /// </summary>
+    internal bool HostSha { get; init; } = Environment.GetEnvironmentVariable("RULIDOT_CPU_SHA") != "0";
+    /// <summary>
     /// Entries of each data TLB, a power of two up to 65536. An entry is found by its page's number alone, so two
     /// pages in use can want the same one: with 16384 entries half of a compiler run's fills were for that.
     /// </summary>

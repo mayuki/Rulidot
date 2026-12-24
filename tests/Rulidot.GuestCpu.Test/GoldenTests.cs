@@ -15,6 +15,9 @@ public class GoldenTests
     [InlineData("fuzz-vectors", false)]
     // A CPU among several computes the same when it runs alone: its atomic instructions are other code (locked)
     [InlineData("fuzz", true)]
+    // As on a host without the SHA extension, which has the same instructions as one with it, made of others
+    [InlineData("fuzz", false, false)]
+    [InlineData("fuzz-vectors", false, false)]
     // Blocks made as CIL (CpuBackend.Il), on any 64-bit host: what they translate and compute is the host's own on none
     [InlineData("fuzz-il", false)]
     [InlineData("fuzz-il-vectors", false)]
@@ -24,7 +27,7 @@ public class GoldenTests
     [InlineData("fuzz-own", false)]
     [InlineData("fuzz-own-vectors", false)]
     [InlineData("fuzz-own", true)]
-    public void TranslatedInstructionsComputeWhatUnicornAgreedWith(string name, bool shared)
+    public void TranslatedInstructionsComputeWhatUnicornAgreedWith(string name, bool shared, bool sha = true)
     {
         bool il = name.StartsWith("fuzz-il", StringComparison.Ordinal) || name.StartsWith("fuzz-own", StringComparison.Ordinal);
         if (il) Assert.SkipUnless(CpuEngine.IlSupported, "blocks as CIL need a 64-bit process that compiles dynamic code");
@@ -42,17 +45,18 @@ public class GoldenTests
         }
         else if (!il) Assert.SkipUnless(header["fma"] == (System.Runtime.Intrinsics.X86.Fma.IsSupported ? 1 : 0), "recorded on a host with another instruction set");
 
-        using var tests = cases(header);
+        using var tests = cases(header, sha);
         var digests = tests.Digests(header["tests"], (int)header["chunk"], lazyFlags: false, shared, own: header.GetValueOrDefault("own") != 0);
         Assert.Equal(lines.Length - 1, digests.Count);
         for (int i = 0; i < digests.Count; i++)
             Assert.True(lines[i + 1] == digests[i],
                 $"tests {i * header["chunk"]} to {(i + 1) * header["chunk"] - 1} of seed {header["seed"]} give another result than when Unicorn agreed: run eng/a64x --fuzz {header["tests"]} --seed {header["seed"]}");
 
-        static FuzzCases cases(Dictionary<string, long> header)
+        static FuzzCases cases(Dictionary<string, long> header, bool sha = true)
             => new((int)header["seed"], vectorsOnly: header["vectors"] != 0, backend: header.GetValueOrDefault("il") != 0 ? CpuBackend.Il : CpuBackend.Native)
             {
                 AnyWord = header.GetValueOrDefault("any") != 0, RandomFpcr = header.GetValueOrDefault("fpcr") != 0,
+                HostSha = sha ? null : false,
             };
     }
 

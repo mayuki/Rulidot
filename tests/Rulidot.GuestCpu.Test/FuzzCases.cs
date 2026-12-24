@@ -55,7 +55,7 @@ internal sealed unsafe class FuzzCases : IGuestPages, IDisposable
     {
         NoChain = true, AlwaysSaveFlags = !lazyFlags, Mapped = mapped, HostArchitecture = _host,
         Peers = shared ? new CpuEnginePeers() : null, Backend = _backend, DecodedPages = DecodedPages ?? new CpuEngineOptions().DecodedPages,
-        Hypervisor = Hypervisor, HypervisorEfficiency = !HypervisorSpin,
+        Hypervisor = Hypervisor, HypervisorEfficiency = !HypervisorSpin, HostSha = HostSha ?? new CpuEngineOptions().HostSha,
         // (an engine that makes no blocks runs everything itself)
         Complete = _backend == CpuBackend.None, OwnJumps = OwnJumps ?? new CpuEngineOptions().OwnJumps, Threaded = Threaded ?? new CpuEngineOptions().Threaded,
     }, this);
@@ -63,6 +63,9 @@ internal sealed unsafe class FuzzCases : IGuestPages, IDisposable
     /// <summary>The engines' <see cref="CpuEngineOptions.OwnJumps"/> and <see cref="CpuEngineOptions.Threaded"/> (which loop an engine that makes no blocks interprets by); null: the default.</summary>
     public bool? OwnJumps { get; init; }
     public bool? Threaded { get; init; }
+
+    /// <summary>The engines' <see cref="CpuEngineOptions.HostSha"/> (false: x64 code as on a host without the SHA extension); null: the default.</summary>
+    public bool? HostSha { get; init; }
 
     /// <summary>The engines' <see cref="CpuEngineOptions.DecodedPages"/>; null: the default.</summary>
     public int? DecodedPages { get; init; }
