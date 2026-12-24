@@ -18,7 +18,7 @@ WasmInstance.Instantiate           … host-allocated memory, imports, table, da
   ▼
 KernelHost                         … runs _start on a dedicated thread; WASI and unkernel imports in C#
   │                                   every wasm_switch_to wakes a task thread and parks the caller
-  │                                   devices: kwblk (BlockHost), rulidot-vsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice),
+  │                                   devices: rulidot-blk (BlockHost), rulidot-vsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice),
   │                                   kwshm (ShmDevice), kwvirtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
   │                                   the kernel's CPU for guest code (KernelPart → kernel/cpu): the imports of rulidot_cpu
   ▼
@@ -535,7 +535,6 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_driver_console_size` | The terminal size (rows << 16 \| columns) |
 | `wasm_dump_stacktrace` | The CLR stack trace (generated method names = kernel function names) |
 | `wasm_snapshot_point` | A snapshot's consistent point: the host copies the memory there (see Snapshots) |
-| `wasm_driver_block_*` | kwblk: `BlockHost` (below) |
 | `wasm_driver_shm_*` | kwshm: `ShmDevice` (below; offered with `EnableShm`) |
 | `wasm_driver_virtio_*` | kwvirtio: `VirtioHost` (below; its one device is the graphics card of `Gpu`) |
 | `wasm_driver_sound_*` | kwsnd, with `Sound`: `SoundDevice` ([sound.md](sound.md)); without it the probe answers `-ENODEV` |
@@ -619,14 +618,16 @@ The devices follow upstream's host (js/core/block.ts, vsock.ts, tty.ts, net.ts).
 kernel thread and they never block; host-side work (file I/O, sockets, the API) runs on other threads and reaches the
 kernel only through queues and IRQ bits, as described above.
 
-### Block devices (kwblk)
+### Block devices (rulidot-blk)
 
-The kernel describes a request in guest memory (`struct kwblk_req`: device, operation, sector, length, segments) and calls
-`wasm_driver_block_submit`. `BlockHost` wraps each segment of guest memory in a `Memory<byte>` (a `MemoryManager` over the
-native pointer) and calls the disk's `IBlockDevice` method. A request that completes synchronously returns its status
-(0 or −errno) at once; one that completes later returns 1, and on completion its status is written into the request,
-the request is queued for `wasm_driver_block_reap` and the block IRQ is raised (the request's pages stay pinned until
-the kernel reaps it, like DMA).
+The linked [C# driver](kernel-modules.md#use-block-devices) calls the machine's `BlockHost` directly on CPU 0.
+Linux describes a request in guest memory (`struct rblk_req`: disk, operation, sector, length, parts) and the
+driver passes its address to `Submit`. `BlockHost` wraps each part of guest memory in a `Memory<byte>` (a
+`MemoryManager` over the native pointer) and calls the disk's `IBlockDevice` method. A request that completes
+synchronously returns its status (0 or −errno) at once and the driver ends it. One that completes later returns 1.
+On completion the host queues the request with its status for `Reap` and raises IRQ 3, whose handler ends it
+(the request's pages stay pinned until then, like DMA). On several CPUs a request started elsewhere waits in a
+list in Linux memory for CPU 0, which submits the list in order before its own requests.
 
 `IBlockDevice` (the design document's section 9.2, with `IDisposable`):
 

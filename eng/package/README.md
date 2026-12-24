@@ -17,7 +17,7 @@ Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/p
 | Package | Description |
 |---|---|
 | `Rulidot` | `LinuxMachine`: boot Linux, run guest processes, mount directories or C# file systems, forward ports, add host commands and `/dev/*` devices, snapshot/restore |
-| `Rulidot.Kernel` | Linux kernel (`kernel/unkernel.wasm`, saved CIL assemblies) and C# CPU, input, Ethernet and vsock modules, copied beside your app on build/publish (GPL-2.0) |
+| `Rulidot.Kernel` | Linux kernel (`kernel/unkernel.wasm`, saved CIL assemblies) and C# CPU, input, Ethernet, vsock and block modules, copied beside your app on build/publish (GPL-2.0) |
 | `Rulidot.Host` | Kernel host: WASI, task switcher, devices (block, vsock, 9P, network, virtio-gpu, balloon, rlcdev, sound) |
 | `Rulidot.Runtime` | WebAssembly-to-CIL compiler and linear memory runtime |
 | `Rulidot.Audio` | The host's speakers and microphone for the guest's sound card: WASAPI, AudioQueue, PulseAudio or ALSA |

@@ -17,7 +17,7 @@ Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/p
 ```text
 $ rulidot
 [    0.000000] Linux version 7.3.8-rulidot-gf23d7e64f8d0 ...
-[    0.377477] kwblk: wda: 3 MiB, ro
+[    0.377477] rulidot-blk: wda: 3 MiB, ro
 [    0.752467] erofs (device wda): mounted with root inode @ nid 128.
 Welcome to Alpine Linux v3.24 on unkernel (aarch64)
 ~ ⇒ uname -a
@@ -197,7 +197,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | | Managed file systems (C# / Plan 9) | ✅ Supported | Virtual `ManagedFileSystem`, `ManagedFileTree`, `ManagedFile.FromPipe`, concurrent 9P requests, snapshot-aware ([guide](docs/library.md#host-directories--managed-file-systems-plan-9-style), [design](docs/managed-file-systems.md)) |
 | | Host commands (`kwcmd`) | ⚠️ Partial | Expose C# methods or host binaries by name (`/run/kw/bin`) or path, dynamic add/remove, snapshot-aware; signals other than exit and raw terminal/resize are not supported yet ([design](docs/host-commands.md)) |
 | | Managed character devices (`/dev/*`) | ⚠️ Partial | `open`, `read`, `write`, `ioctl`, `poll`/`select`/`epoll`, `O_NONBLOCK`, `SIGIO`, hot-add/remove via `rlcdev`; `mmap` and snapshots are not supported yet ([design](docs/managed-devices.md)) |
-| | Block devices (`kwblk`) | ✅ Supported | File-backed, in-memory, copy-on-write overlays, distro images (Alpine, Debian), persistent `/data` disk |
+| | Block devices (`rulidot-blk`) | ✅ Supported | File-backed, in-memory, copy-on-write overlays, distro images (Alpine, Debian), persistent `/data` disk |
 | | Networking (`rulidot-net`) & port forwarding | ⚠️ Partial | User-mode TCP/UDP NAT (DHCP, DNS, `host.docker.internal`), TCP & UDP port forwarding; IPv6 is not supported |
 | | Graphics (`virtio-gpu`) & Wayland GUI | ⚠️ Partial | Software 2D KMS + C# Wayland compositor with Avalonia (Windows, Linux, macOS) and WPF (Windows) desktop apps; 3D OpenGL via `virglrenderer` on Windows (verified on x64, built for arm64); clipboard and IME are not supported yet |
 | | Sound (`kwsnd`) | ⚠️ Partial | ALSA `hw:0,0` and OSS `/dev/dsp` (8/16-bit, 1–2 channels, 8–48 kHz, one stream at a time) on the host's speakers and microphone via `Rulidot.Audio` (played on Windows with WASAPI, macOS with AudioQueue, and Linux with PulseAudio and ALSA), WAV files or C# sinks and sources; snapshots keep the streams ([design](docs/sound.md)) |
