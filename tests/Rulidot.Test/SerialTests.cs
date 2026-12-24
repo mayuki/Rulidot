@@ -99,13 +99,15 @@ public class SerialTests
         Assert.True(Volatile.Read(ref changes) >= 3, $"{changes} changes");
         Assert.False(port.IsOpen);
 
-        // A program that holds the port open and copies what arrives to its output.
+        // A program that holds the port open and copies what arrives to its output. (dd, which reads and writes:
+        // busybox's cat uses sendfile, which keeps the output pipe's lock while it waits for the tty, and the
+        // pipe's reader then gets a chunk only when the next one arrives.)
         await using var holder = await machine.SpawnAsync("sh", ["-c", BootedMachine.Script("""
             trap '' HUP
             exec 3<>/dev/ttyACM1
             stty raw -echo 115200 <&3
             echo ready
-            cat <&3
+            dd bs=1024 <&3 2> /dev/null
             echo "eof $?"
             """)], cancellationToken: Token);
         Assert.Equal("ready\n", await Read(holder.StandardOutput, 6));
@@ -158,11 +160,12 @@ public class SerialTests
         await Until(() => port.DataTerminalReady && port.RequestToSend, "a speed did not raise DTR and RTS");
         Assert.Equal(57600, port.Settings.BaudRate);
 
-        // Receive errors count, and a raw tty reads a break as a NUL
+        // Receive errors count. A raw tty reads a break and an overrun as a NUL each, as from a 8250, and
+        // without INPCK nothing of the other two.
         port.SendBreak();
         port.ReportErrors(SerialLineErrors.Framing | SerialLineErrors.Parity | SerialLineErrors.Overrun);
         await port.Stream.WriteAsync("after"u8.ToArray(), Token);
-        Assert.Equal("\0after", await Read(holder.StandardOutput, 6));
+        Assert.Equal("\0\0after", await Read(holder.StandardOutput, 7));
         Assert.Contains(" fe:1 pe:1 brk:1 oe:1 ", await LineInfo(machine, 1, s => s.Contains("oe:", StringComparison.Ordinal)));
 
         // An unplugged device hangs the tty up: the reader gets the end of the input

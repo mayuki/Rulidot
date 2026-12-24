@@ -23,8 +23,11 @@ public enum SerialLineErrors
     None = 0,
     /// <summary>A break condition: SIGINT with BRKINT, or a NUL byte.</summary>
     Break = 1 << 0,
+    /// <summary>A framing error. With INPCK the tty marks or drops a NUL in the bad character's place.</summary>
     Framing = 1 << 1,
+    /// <summary>A parity error, which the tty treats as a framing error.</summary>
     Parity = 1 << 2,
+    /// <summary>Lost input. The tty counts it, and one in raw mode reads a NUL, as after a UART's overrun.</summary>
     Overrun = 1 << 3,
 }
 
