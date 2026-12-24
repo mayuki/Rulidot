@@ -2,13 +2,13 @@
 
 | File | What | License |
 |---|---|---|
-| `unkernel.wasm` | Linux with the `rulidot_cpu`, `rulidot_input`, `rulidot_net`, `rulidot_vsock` and `rulidot_virtio` imports, base initramfs, command line, disk template and SMP patch. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
-| `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input, Ethernet, vsock and virtio modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
+| `unkernel.wasm` | Linux with the `rulidot_cpu`, `rulidot_input`, `rulidot_net`, `rulidot_vsock`, `rulidot_virtio` and `rulidot_snd` imports, base initramfs, command line, disk template and SMP patch. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
+| `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input, Ethernet, vsock, virtio and sound modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
 | `unkernel.smp.cil.dll` | The SMP kernel that `unkernel.wasm` carries as a patch (its custom section `unkernel.kernel.smp.kwpatch`, applied by `KernelPatch`), compiled to CIL the same way | GPL-2.0-only |
 | `cpu/` | The AArch64 CPU engine built into both saved kernels and available as `Rulidot.Kernel.Cpu.dll` for startup compilation. | GPL-2.0-or-later |
 | `guest/` | Guest patches and kwbox init helpers for the pinned release's initramfs | GPL-2.0-or-later |
-| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock, virtio) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
-| `modules/`, `samples/` | Standard evdev, Ethernet, vsock and virtio drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
+| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock, virtio, sound) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
+| `modules/`, `samples/` | Standard evdev, Ethernet, vsock, virtio and sound drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
 | `COPYING` | The text of the GNU General Public License, version 2 | |
 
 The binaries are covered by the GNU General Public License, version 2 ([COPYING](COPYING)). See
@@ -52,19 +52,26 @@ packet transport. [Linux](modules/Vsock/Linux.cs) provides per-CPU access to skb
 devices: it registers them, negotiates features and sets up, notifies and tears down virtqueues.
 [Linux](modules/Virtio/Linux.cs) provides the platform device, the vrings and the interrupt line.
 [VirtioHostServices](modules/Virtio/VirtioHostServices.cs) binds the machine's devices on CPU 0.
-All four drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build 3e01e5368bf1
+## Sound (`modules/Sound/`)
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from the working tree
-based on Rulidot commit `4608f4a62d04` with the managed virtio changes. Both include the in-kernel TCP relay.
+[RulidotSoundDriver](modules/Sound/RulidotSoundDriver.cs) registers the ALSA card and paces its
+playback and capture streams. [Linux](modules/Sound/Linux.cs) provides per-CPU access to the card, the
+streams' timers and the PCM core. [SoundHostServices](modules/Sound/SoundHostServices.cs) binds the
+machine's sound card on CPU 0. All five drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
+
+## Provenance of build 0c39ee5d9484
+
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `e83890085ade`,
+which is commit `6cfbb84ed870` with the managed sound changes. Both include the in-kernel TCP relay.
+The compiler was clang 22.1.8 as apt.llvm.org packages it for Ubuntu 24.04, and the linker the wasm-ld
+that upstream's `kernel/build.sh` builds from LLVM 22.1.8 with its patches.
 The Linux link used the generated CPU archives for UP and SMP.
-The module linker added CPU, input, Ethernet, vsock and virtio control exports to each memory64 kernel before the upstream
+The module linker added CPU, input, Ethernet, vsock, virtio and sound control exports to each memory64 kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
 from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and
-rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The initramfs,
-command line and disk template in the bundle are byte for byte those of build `221109f944b2`.
-The saved kernel assemblies and Native AOT profile were regenerated from this build.
+rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The saved kernel assemblies
+and Native AOT profile were regenerated with this kernel.
 
 ## What is changed of upstream (`patches/`)
 
@@ -186,6 +193,13 @@ A device's parent is the platform device `rulidot-virtio.N` (upstream `kwvirtio.
 64 bits where upstream had 32: this kernel's memory can be larger than 4 GiB (`0016`). `0007` and `0008`
 name the new transport (`depends on RULIDOT_VIRTIO`, and the defconfig line beside theirs).
 
+`0019` replaces the upstream Linux patch for `kwsnd.c` by Pooya Parsa.
+The Wasm defconfig selects `CONFIG_SND_RULIDOT` and builds `sound/drivers/rulidot_snd.c`.
+Linux owns the card, its PCM and each open stream with its timer, work item and state, and runs
+open, prepare and close on CPU 0. The C# driver makes the card when the host has audio, paces the
+streams, hands the frames to the host and tells it of every change in order. The card is `rulidot`
+("Rulidot audio") where upstream's was `kwsnd` ("unkernel audio"). `hw:0,0` and `/dev/dsp` are unchanged.
+
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next
 block read ahead, shared data-TLB lookups in compiled code). They went with kwemu; the repository's history has
@@ -203,7 +217,7 @@ The complete corresponding source of `unkernel.wasm` is:
   `kernel/tools`) and the scripts that build the kernel (`kernel/build.sh`). (kwemu, in its `src/`, is no part of
   this kernel.)
 - [Rulidot's patches](patches/), [the CPU ABI generator and module linker](../eng/kernel-modules/),
-  [the CPU module](cpu/), [the input, Ethernet, vsock and virtio modules](modules/) and [the build script](../eng/build-kernel.sh).
+  [the CPU module](cpu/), [the input, Ethernet, vsock, virtio and sound modules](modules/) and [the build script](../eng/build-kernel.sh).
 - **Linux** 7.3.8, the stable release from <https://www.kernel.org/>, to which unkernel's patches apply.
 - For the base initramfs, command line and data disk template from `dist/unkernel.wasm`
   of the pinned npm package `unkernel`, see **unkernel** at
@@ -239,7 +253,7 @@ The Linux source build requires the .NET 10 SDK. `eng/build-kernel.sh` checks ou
 `kernel/build.sh smp`. The script takes the `vmlinux` of each build, the wasm64 module whose memory is a memory64
 and whose table is a table64, and optimizes it with Binaryen's `wasm-opt -g -O2` as upstream's lowering to a 32-bit
 memory and table does (`vmlinux32.wasm`, which upstream's script makes too and which is not used), without the
-lowering: the kernel can have more than 4 GiB of memory. The linker adds the CPU, input, Ethernet, vsock and virtio control exports
+lowering: the kernel can have more than 4 GiB of memory. The linker adds the CPU, input, Ethernet, vsock, virtio and sound control exports
 to both before upstream's `kernel/tools/bundle.mjs` generates the SMP patch. The script records the
 bundle hash and Linux banner in the manifest.
 

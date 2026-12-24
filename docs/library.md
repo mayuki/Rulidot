@@ -126,7 +126,7 @@ absolute coordinates, buttons and wheel steps to guest evdev readers. Wait for t
 `KeyboardOpen`, `MouseOpen` or `TabletOpen` flag. Call `ReleaseAll()` on focus loss. Input is
 disabled by default. See [the evdev example](kernel-modules.md#use-virtual-input).
 
-### Sound Card (`kwsnd`)
+### Sound Card (`rulidot-snd`)
 Set `Sound = new SoundOptions { Output = ..., Input = ... }` to give the guest a sound card (ALSA `hw:0,0` and OSS `/dev/dsp`): its playback goes to an `ISoundSink` and, with `Input`, its capture comes from an `ISoundSource`, both called on the kernel's thread with spans over guest memory.
 - `Rulidot.Audio`'s `HostAudio.OpenOutput()` / `OpenInput()` give the host's default speakers and microphone (WASAPI, AudioQueue, PulseAudio or ALSA, with format conversion and drift correction); `null` where the host has no audio system.
 - `SoundSinks.Null`, `SoundSinks.Wav(path)`, `SoundSinks.Create(...)`; `SoundSources.Silence`, `Tone(...)`, `Wav(path)`, `FromSamples(...)`, and `MonoSoundSource` for float sources.

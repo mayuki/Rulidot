@@ -828,7 +828,7 @@ public sealed record DeviceSnapshots
     public ShmSnapshot? Shm { get; init; }
     /// <summary>The virtio balloon of free page reporting, or null when the machine did not offer it.</summary>
     public BalloonSnapshot? Balloon { get; init; }
-    /// <summary>The sound card's playback stream (kwsnd), or null when the machine had no sound card.</summary>
+    /// <summary>The sound card's playback stream, or null when the machine had no sound card.</summary>
     public SoundSnapshot? Sound { get; init; }
     /// <summary>The sound card's capture stream, or null when the machine's card had none.</summary>
     public SoundSnapshot? SoundIn { get; init; }
@@ -1071,7 +1071,7 @@ public sealed record DeviceSnapshots
 /// <summary>Open evdev mask, pressed codes and pending events as device/type/code/value tuples.</summary>
 public sealed record InputSnapshot(int Mask, int[] Keys, int[] Buttons, int[] TabletButtons, int[] Queue);
 
-/// <summary>A stream of the sound card in a snapshot (kwsnd): whether the kernel had probed the card, and the stream's state.</summary>
+/// <summary>A stream of the sound card in a snapshot: whether the kernel had probed the card, and the stream's state.</summary>
 public sealed record SoundSnapshot(bool Probed, SoundState State);
 
 /// <summary>The virtio balloon of free page reporting in a snapshot: its transport, and the size its driver said it has.</summary>

@@ -1,7 +1,7 @@
 # Saves kernel/unkernel.cil.dll and kernel/unkernel.smp.cil.dll again: the repository's kernel (kernel/unkernel.wasm,
 # built by eng/build-kernel.sh) and the SMP kernel that file carries as a patch, which several CPUs run, each
 # compiled to CIL by this checkout's Rulidot.Runtime, for a guarded memory, and with the kernel's CPU for guest
-# code (kernel/cpu) and its input, Ethernet, vsock and virtio drivers (kernel/modules) in the same assembly.
+# code (kernel/cpu) and its input, Ethernet, vsock, virtio and sound drivers (kernel/modules) in the same assembly.
 # Run it after eng/build-kernel.sh, or when the runtime or a built-in module has changed and the saved assemblies
 # should be current again (the integration tests TheRepositorysKernelAssemblyIsCurrent,
 # TheRepositorysSmpKernelAssemblyIsCurrent and TheRepositorysKernelAssembliesHoldTheKernelsCpu report stale ones). It refuses

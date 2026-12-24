@@ -151,7 +151,7 @@ public sealed record KernelOptions
     /// <summary>The guest's Ethernet device (rulidot-net), e.g. a <see cref="NetStack"/>; null for no network.</summary>
     public INetworkDevice? Network { get; init; }
     /// <summary>
-    /// Offer a sound card (kwsnd, <see cref="SoundDevice"/>: ALSA card 0 and OSS /dev/dsp in the guest) whose playback
+    /// Offer a sound card (rulidot-snd, <see cref="SoundDevice"/>: ALSA card 0 and OSS /dev/dsp in the guest) whose playback
     /// goes to <see cref="SoundOptions.Output"/> and, with <see cref="SoundOptions.Input"/>, whose capture comes from
     /// it; null, the default, for none.
     /// </summary>
@@ -299,7 +299,11 @@ public sealed class KernelHost : IDisposable
         _net.RegisterServices(_hostServices);
         if (options.EnableInput) Input = new VirtualInput(() => Memory, RaiseIrq);
         _shm = new ShmDevice(options.EnableShm, () => Memory, RaiseIrq);
-        if (options.Sound is { } sound) _sound = new SoundDevice(sound, () => Memory, Log);
+        if (options.Sound is { } sound)
+        {
+            _sound = new SoundDevice(sound, Log);
+            _sound.RegisterServices(_hostServices);
+        }
         _virtio = new VirtioHost(() => Memory, RaiseIrq, Log);
         _virtio.RegisterServices(_hostServices);
         if (options.Gpu is { } gpu)
@@ -1389,16 +1393,6 @@ public sealed class KernelHost : IDisposable
         imports.AddFunction(M, "wasm_driver_shm_attach", new Action<int, int, int, long, long, int>(_shm.Attach));
         imports.AddFunction(M, "wasm_driver_shm_detach", new Action<int>(_shm.Detach));
         imports.AddFunction(M, "wasm_driver_shm_reply", new Action<int, int>(_shm.Reply));
-
-        // kwsnd: without a sound card the probe answers -ENODEV (a stub) and the kernel calls none of the others
-        if (_sound is { } sound)
-        {
-            imports.AddFunction(M, "wasm_driver_sound_init", new Func<long>(sound.Init));
-            imports.AddFunction(M, "wasm_driver_sound_event", new Action<int, int, int, int>(sound.PlaybackEvent));
-            imports.AddFunction(M, "wasm_driver_sound_capture_event", new Action<int, int, int, int>(sound.CaptureEvent));
-            imports.AddFunction(M, "wasm_driver_sound_write", new Func<long, long, long>(sound.Write));
-            imports.AddFunction(M, "wasm_driver_sound_read", new Func<long, long, long>(sound.Read));
-        }
     }
 
     internal void DumpStackTrace(long buf, long max)

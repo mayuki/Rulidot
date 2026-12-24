@@ -1,6 +1,6 @@
 # Built-in C# kernel modules
 
-The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock and virtio
+The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock, virtio and sound
 drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
 replace the input driver, run Linux initialization callbacks or register read-only procfs files.
 Modules share per-CPU setup, memory attachment and shutdown. The guest needs no .NET installation.
@@ -19,7 +19,7 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 Expect `2`, `aarch64` and the Linux build number. Use `--cpus 1` for the uniprocessor kernel.
 Add `--cpu-engine interpreter` before `--exec` to disable translation of guest instructions into
-host code. The shipped assemblies already contain all five modules. Setting
+host code. The shipped assemblies already contain all six modules. Setting
 `LinuxMachineOptions.UseKernelAssembly = false` compiles Wasm at startup and uses
 `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll` beside the application.
 
@@ -34,7 +34,7 @@ dotnet run --project src/Rulidot.Cli -c Release -p:RulidotKernelModules=standard
 ```
 
 The old `--cpu-only` option and `RulidotKernelModules=cpu-only` still work with their original
-output directory. They also include the standard input, Ethernet, vsock and virtio drivers.
+output directory. They also include the standard input, Ethernet, vsock, virtio and sound drivers.
 
 ## Use Ethernet
 
@@ -98,6 +98,28 @@ for the call. The transport's state (devices, queues, pending notifications) is
 in Linux memory, so a restored kernel resumes with a fresh driver and the
 host's restored devices. See [the device side](architecture.md#virtio-devices-rulidot-virtio).
 
+## Use sound
+
+Set `LinuxMachineOptions.Sound` to give the guest a sound card: ALSA card 0 (`rulidot`, `hw:0,0`) and
+OSS `/dev/dsp`. Without it the driver registers no card and logs `rulidot-snd: no host audio`.
+[Sound](sound.md) describes the sinks and sources, the host's audio and the CLI options.
+
+[RulidotSoundDriver](../kernel/modules/Sound/RulidotSoundDriver.cs) decides whether there is a card,
+paces each stream by the kernel's monotonic clock and tells the host of every change in order.
+[Linux bindings](../kernel/patches/0019-kernel-managed-snd.patch) own the card, the PCM and each open
+stream with its timer, work item and state. The driver keeps a stream's state in 64 bytes at the start
+of Linux's stream, so a snapshot holds it and the fresh driver of a restored machine goes on with a
+stream that runs. Linux sets the ring's address, rate, sizes and direction there. The rest is the driver's.
+
+A timer on CPU 0 ticks every 2 to 10 ms. Each tick hands the host the frames that the elapsed time is
+worth as spans over the stream's ring, or asks it for them and fills what it lacks with silence. A late
+tick hands over at most three ticks' worth, or 15 ms' worth with short ticks, and skips the rest.
+
+[SoundDevice](../src/Rulidot.Host/Devices/Sound/SoundDevice.cs) registers four
+[typed services](../kernel/modules/Sound/SoundHostServices.cs) for `rulidot_snd` on CPU 0. Linux runs
+open, prepare and close there. A start or stop on another CPU leaves its event in the stream's state
+and queues a work item on CPU 0, which tells the host before anything else is said of that stream.
+
 ## Direct host services
 
 Linux calls `rulidot_net.Poll`, `Transmit` and `Drain` as before. The driver has
@@ -137,7 +159,7 @@ The drivers check it at startup. Registration is internal to the host.
 The CPU engine keeps its dedicated path.
 
 Use the host, driver and kernel from the same build. The host provides
-Ethernet, vsock and virtio services through the per-machine registry.
+Ethernet, vsock, virtio and sound services through the per-machine registry.
 
 See [the comparison with the Wasm relay](../eng/network/host-services.md).
 
@@ -416,7 +438,9 @@ read real evdev records and exercise snapshot restore. Build the example above t
 optional procfs tests. [Ethernet tests](../tests/Rulidot.Test/ManagedNetTests.cs)
 exercise interface restart and snapshot restore. [Vsock tests](../tests/Rulidot.Kernel.Modules.Test/RulidotVsockDriverTests.cs)
 cover packet ordering, retries and malformed input. [Virtio tests](../tests/Rulidot.Kernel.Modules.Test/RulidotVirtioDriverTests.cs)
-cover device discovery, queue setup and teardown, and notifications from other CPUs. [Relay tests](../tests/Rulidot.Test/KernelTcpRelayTests.cs)
+cover device discovery, queue setup and teardown, and notifications from other CPUs. [Sound driver tests](../tests/Rulidot.Kernel.Modules.Test/RulidotSoundDriverTests.cs)
+cover pacing, late ticks, capture and the order of events from two CPUs. [Sound tests](../tests/Rulidot.Test/SoundTests.cs)
+play and record through `/dev/dsp` on one and two CPUs and across a snapshot. [Relay tests](../tests/Rulidot.Test/KernelTcpRelayTests.cs)
 exercise TCP half-close under backpressure on one and two CPUs. To compare startup
 and relay throughput with the current commit, run the benchmark once per CPU count.
 
