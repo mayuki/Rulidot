@@ -1537,6 +1537,29 @@ checks of code, the run loop and its ways out are the engine's own; what a block
   ErrFma for a fused multiply-add, each while no product is near tiny); NaNs, infinities, overflow, underflow and
   any FPCR but the default are the interpreter's, and so is a vector instruction one of whose lanes is. So are
   the reciprocal estimates and the half-precision instructions.
+- **A scalar's FP arithmetic is in the block's own code.** What computes one FP value takes what the instruction
+  is as a number (which of FADD, FSUB, FMUL and FDIV, doubles or singles, the rounding of a conversion), and a
+  block calls it with that number a constant. Called as it was, a method of that size is not inlined, and each
+  instruction was a call that went through the method's whole `switch`. So the methods a block calls
+  (`IlTranslator.ArithIn`, `FusedIn`, `CompareIn`, `ToIntegerIn`, `IntToFp`; `OneIn` for FMAX, FMIN, FABD, FNMUL,
+  FSQRT, FRINT* and the scalar forms of the vector instructions, `ConvertIn` for FCVT between singles and
+  doubles, which were `LaneFp`'s call with the register's address) are marked `AggressiveInlining`: the JIT
+  inlines them into the block and keeps the one case the constant picks, an FADD of doubles some 35 instructions
+  of the host with no call. The interpreter and the helpers of a vector's lanes reach the same code through
+  `Arith`, `Fused`, `Compare`, `ToInteger` and `One`, which are `NoInlining`: a caller that inlined one of those
+  small methods would take the whole body with it at each call (`LaneFp` was eleven times its size so, in a
+  Native AOT executable), and so what the other engines run is as it was. An integer's conversion to FP tells an
+  inexact one by converting the result back, without `Int128`. One instruction at a time, sixteen copies of it in
+  a loop, ns each (.NET 11 on x64, code made already, the least of twenty rounds; `IL_SCALAR_FP=0` has the scalar
+  forms be `LaneFp`'s call again):
+
+  | | FADD d | FMUL d | FDIV d | FMADD d | FCMP d | SCVTF d, x | FCVTZS x, d | FMAX d | FSQRT d | FRINTM d | FCVT d, s |
+  |---|---|---|---|---|---|---|---|---|---|---|---|
+  | a call each | 6.0 | 4.6 | 5.5 | 6.8 | 2.8 | 7.2 | 6.0 | 15.0 | 14.0 | 16.9 | 6.2 |
+  | inlined | 3.0 | 3.6 | 4.7 | 5.7 | 0.9 | 1.4 | 3.0 | 1.3 | 3.3 | 1.1 | 0.8 |
+  | x64 machine code | 0.5 | 0.5 | 1.3 | 0.6 | 0.9 | 0.3 | 0.9 | 0.5 | 1.9 | 0.6 | 0.5 |
+
+  A vector's FP arithmetic is still `LaneFp`'s call, 40 to 60 ns an instruction of four singles.
 - **AdvSIMD's integer arithmetic** is the runtime's portable vectors (`System.Runtime.Intrinsics.Vector128`,
   `IlTranslator.Vector.cs`), which the JIT makes SSE and AVX on x64 and AdvSIMD's own on arm64: add, subtract,
   multiply and multiply-accumulate (by an element too), the compares, max and min, absolute differences and their
