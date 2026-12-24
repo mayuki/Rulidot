@@ -61,7 +61,7 @@ public class SerialTests
         string done = await Until(machine, "cat /tmp/done 2> /dev/null || true", s => s.Length > 0);
         if (done == "eof 0\n") return "eof";
         string error = await Run(machine, "cat /tmp/err");
-        if (done == "eof 1\n" && error.Contains("Input/output error", StringComparison.Ordinal)) return "eof";
+        if (done == "eof 1\n" && (error.Contains("I/O error", StringComparison.Ordinal) || error.Contains("Input/output error", StringComparison.Ordinal))) return "eof";
         return done + error + await Run(machine, "dmesg | tail -n 20");
     }
 
