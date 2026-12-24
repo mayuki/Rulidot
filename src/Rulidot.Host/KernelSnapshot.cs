@@ -832,6 +832,8 @@ public sealed record DeviceSnapshots
     public SoundSnapshot? Sound { get; init; }
     /// <summary>The sound card's capture stream, or null when the machine's card had none.</summary>
     public SoundSnapshot? SoundIn { get; init; }
+    /// <summary>The camera (rulidot-cam), or null when the machine had none.</summary>
+    public CameraSnapshot? Camera { get; init; }
 
     internal void Write(Utf8JsonWriter json)
     {
@@ -940,6 +942,12 @@ public sealed record DeviceSnapshots
         // (upstream's shape: null where the kernel had not probed the card, else {"state": {...}})
         if (Sound is { } sound) WriteSound(json, "sound", sound);
         if (SoundIn is { } soundIn) WriteSound(json, "soundIn", soundIn);
+        if (Camera is { } camera)
+        {
+            json.WriteStartObject("camera");
+            json.WriteBoolean("h264", camera.H264);
+            json.WriteEndObject();
+        }
         json.WriteEndObject();
     }
 
@@ -1041,6 +1049,9 @@ public sealed record DeviceSnapshots
             Balloon = balloon,
             Sound = d.TryGetProperty("sound", out var sound) ? ReadSound(sound) : null,
             SoundIn = d.TryGetProperty("soundIn", out var soundIn) ? ReadSound(soundIn) : null,
+            Camera = d.TryGetProperty("camera", out var camera) && camera.ValueKind == JsonValueKind.Object
+                ? new CameraSnapshot(camera.TryGetProperty("h264", out var h264) && h264.GetBoolean())
+                : null,
         };
     }
 
@@ -1053,23 +1064,34 @@ public sealed record DeviceSnapshots
     public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon = false, bool sound = false, bool soundIn = false)
         => Mismatch(vsock, network, mac, shm, balloon, sound, soundIn, input: false);
 
-    /// <summary>Check all devices, including the virtual input devices registered at boot.</summary>
-    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon, bool sound, bool soundIn, bool input)
+    /// <summary>
+    /// Check all devices, including the virtual input devices registered at boot and the camera
+    /// (<paramref name="camera"/>, whose source encodes H.264 with <paramref name="cameraEncodes"/>).
+    /// </summary>
+    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon, bool sound, bool soundIn, bool input,
+        bool camera = false, bool cameraEncodes = false)
     {
         foreach (var (kind, had, present) in (ReadOnlySpan<(string, bool, bool)>)[("vsock", Vsock is not null, vsock), ("network", Network is not null, network), ("shm", Shm is not null, shm),
             ("free page reporting (virtio balloon)", Balloon is not null, balloon), ("sound", Sound is not null, sound), ("sound capture", SoundIn is not null, soundIn),
-            ("virtual input", Input is not null, input)])
+            ("virtual input", Input is not null, input), ("camera", Camera is not null, camera)])
         {
             if (had && !present) return $"the snapshot has a {kind} device, which this machine is not given";
             if (!had && present) return $"the snapshot has no {kind} device, but this machine is given one";
         }
         if (Network?.Mac is { } saved && network && !mac.SequenceEqual(saved)) return "the network device has another MAC than in the snapshot";
+        if (Camera is { H264: true } && camera && !cameraEncodes) return "the snapshot's camera offers H.264, which this machine's camera source does not encode";
         return null;
     }
 }
 
 /// <summary>Open evdev mask, pressed codes and pending events as device/type/code/value tuples.</summary>
 public sealed record InputSnapshot(int Mask, int[] Keys, int[] Buttons, int[] TabletButtons, int[] Queue);
+
+/// <summary>
+/// The camera in a snapshot (rulidot-cam): whether its kernel offers H.264, which the source of a machine that resumes
+/// it must encode. A running stream is in the kernel's memory, and the driver tells the restored host of it.
+/// </summary>
+public sealed record CameraSnapshot(bool H264);
 
 /// <summary>A stream of the sound card in a snapshot (kwsnd): whether the kernel had probed the card, and the stream's state.</summary>
 public sealed record SoundSnapshot(bool Probed, SoundState State);

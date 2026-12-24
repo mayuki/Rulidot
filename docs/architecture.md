@@ -540,7 +540,7 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_driver_virtio_*` | kwvirtio: `VirtioHost` (below; its one device is the graphics card of `Gpu`) |
 | `wasm_driver_sound_*` | kwsnd, with `Sound`: `SoundDevice` ([sound.md](sound.md)); without it the probe answers `-ENODEV` |
 | `wasm_driver_input_*` | [VirtualInput](kernel-modules.md#use-virtual-input) with `EnableInput`. The managed `rulidot_input` driver registers Linux evdev devices. |
-| Other `wasm_driver_*_init` | No device (`-ENODEV`): display, camera, serial, USB, Bluetooth |
+| Other `wasm_driver_*_init` | No device (`-ENODEV`): display, serial, USB, Bluetooth |
 | Everything else | Stubs that trap when called (none is called during boot) |
 
 ### IRQs and console input
@@ -1191,7 +1191,8 @@ Departures from upstream: guest programs, port forwards and the guest's TCP conn
 Network frames, and without a mount vsock packets, queued for the guest do not make a snapshot fail as upstream's
 do: the restored machine starts without them, which is a frame lost on the network and nothing on vsock, whose
 other connections are reset. Upstream's detachable terminal sessions (`tty.ts`) and the devices
-Rulidot has no host side for (display, camera, serial, USB, Bluetooth) are not there either. The sound card's
+Rulidot has no host side for (display, serial, USB, Bluetooth) are not there either. The camera's stream is in
+the kernel's memory, and the rulidot-cam driver tells the restored host of it ([kernel-modules.md](kernel-modules.md#use-the-camera)). The sound card's
 streams are, as upstream's ([sound.md](sound.md), Snapshots). Virtual input saves its open mask,
 pending events and held keys and buttons. Restore delivers the queued events and releases the held codes.
 

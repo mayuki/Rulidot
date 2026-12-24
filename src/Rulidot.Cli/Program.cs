@@ -282,6 +282,7 @@ await using var machine = LinuxMachine.Create(new LinuxMachineOptions
     GuardedMemory = !opts.CheckedMemory,
     Network = network,
     Sound = sound,
+    Camera = opts.Camera ? CameraSources.TestPattern() : null,
     Restore = restore,
     RestoreMounts = [.. restoreMounts.Select(m => m.Mount)],
     Commands = commands,
@@ -528,6 +529,7 @@ internal sealed record CliOptions
     public string? SoundWav { get; init; }
     public string? SoundIn { get; init; }
     public string? SoundInWav { get; init; }
+    public bool Camera { get; init; }
     public bool NoNet { get; init; }
     public bool NoFreePageReporting { get; init; }
     public GuestCpuEngine CpuEngine { get; init; }
@@ -584,6 +586,8 @@ internal sealed record CliOptions
           --sound-in-wav FILE
                              capture on the card that records FILE (8 or 16 bit PCM WAV, mixed to mono, resampled to
                              the program's rate), once from the first recording on, then silence
+          --camera           offer a camera (V4L2 capture on /dev/video0: YUV420, NV12 or YUYV, 320x240 to 1280x720, up
+                             to 30 frames a second) that shows a test pattern: color bars with a moving marker
           --cpu-engine NAME  how the kernel's CPU engine runs guest code: interpreter (its interpreter alone), il
                              (the interpreter, and hot code as CIL for the runtime's JIT) or jit (machine code that
                              the engine writes itself, x64 or arm64, and the interpreter for the rest). Default: the
@@ -636,7 +640,7 @@ internal sealed record CliOptions
                              it and stop)
           --restore FILE     resume a snapshot instead of booting: the same kernel, --disk and --data images (unchanged
                              since), devices (--no-net, --no-vsock, --shm, --no-free-page-reporting, a sound card
-                             with or without capture) and CPUs,
+                             with or without capture, --camera) and CPUs,
                              and a --mount for each of its mounts (the same guest path, :ro as it was); the distro
                              image is the one the snapshot names unless --distro is given; --mem, --initrd and
                              --append do not apply
@@ -691,6 +695,7 @@ internal sealed record CliOptions
                     "--sound-in" or "--sound-in=host" => o with { SoundIn = "host" },
                     "--sound-in=tone" => o with { SoundIn = "tone" },
                     "--sound-in-wav" => o with { SoundInWav = Next() },
+                    "--camera" => o with { Camera = true },
                     "--no-net" => o with { NoNet = true },
                     "--no-free-page-reporting" => o with { NoFreePageReporting = true },
                     "--cpu-engine" => o with
