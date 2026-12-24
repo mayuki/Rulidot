@@ -159,6 +159,12 @@ await using var machine = LinuxMachine.Create(new LinuxMachineOptions
 });
 ```
 
+### Camera (`rulidot-cam`)
+Set `Camera = CameraSources.TestPattern()`, or an `ICameraSource` of the application, to give the guest a V4L2 capture device (`/dev/video0`: YUV420, NV12 or YUYV at 320x240, 640x480 or 1280x720, up to 30 frames a second). The source fills the guest's buffer once per frame interval on the kernel's thread and must not block.
+- An `ICameraEncoder` also offers its H.264 stream, with the guest's bitrate, GOP size and key frame controls.
+- `machine.Camera` gives the running stream's format and counters; a snapshot keeps a running stream, and the restored machine needs a camera too.
+- Guide: [Use the camera](kernel-modules.md#use-the-camera)
+
 ### Snapshots & Restore
 `machine.SnapshotAsync(options)` captures a running machine (excluding free pages reported by the kernel):
 - **No options:** saves the snapshot and lets the machine continue running (the next disk write invalidates restoring against that disk).

@@ -19,7 +19,7 @@
 | `src/Rulidot` | Public API: `LinuxMachine`, guest processes, port forwarding, mounts, host commands, distro images, kernel precompiler |
 | `src/Rulidot.Kernel` | NuGet packaging project for `kernel/` (`unkernel.wasm`, saved CIL assemblies) and both standalone kernel providers (`buildTransitive`) |
 | `kernel/cpu` | Guest AArch64 CPU engine (`Rulidot.Kernel.Cpu.dll`, GPL-2.0-or-later) as the standard CPU module |
-| `kernel/modules` | Input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB and Bluetooth drivers and public C# module API (`Rulidot.Kernel.Modules.dll`, GPL-2.0-only) |
+| `kernel/modules` | Input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth and camera drivers and public C# module API (`Rulidot.Kernel.Modules.dll`, GPL-2.0-only) |
 | `src/Rulidot.Cli` | The `rulidot` console CLI |
 | `src/Rulidot.Containers` | OCI container engine: image references, registry client, erofs layer store, per-container sandboxes, guest agent, volumes, networks |
 | `src/Rulidot.Containers.Cli` | The `rulic` Docker-like CLI and daemon command |
@@ -98,7 +98,7 @@ as a C cross-compiler. See [kernel/SOURCE.md](../kernel/SOURCE.md) for the build
 
 ### Built-in C# kernel modules
 
-[Built-in C# kernel modules](kernel-modules.md) describes the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB and Bluetooth modules,
+[Built-in C# kernel modules](kernel-modules.md) describes the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth and camera modules,
 how to link C# libraries with evdev, Linux initialization and procfs callbacks, and how to build UP and SMP kernels
 for CoreCLR and Native AOT.
 

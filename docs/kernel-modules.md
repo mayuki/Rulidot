@@ -1,7 +1,7 @@
 # Built-in C# kernel modules
 
-The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB and
-Bluetooth drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
+The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB,
+Bluetooth and camera drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
 replace the input driver, run Linux initialization callbacks or register read-only procfs files.
 Modules share per-CPU setup, memory attachment and shutdown. The guest needs no .NET installation.
 
@@ -19,7 +19,7 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 Expect `2`, `aarch64` and the Linux build number. Use `--cpus 1` for the uniprocessor kernel.
 Add `--cpu-engine interpreter` before `--exec` to disable translation of guest instructions into
-host code. The shipped assemblies already contain all ten modules. Setting
+host code. The shipped assemblies already contain all eleven modules. Setting
 `LinuxMachineOptions.UseKernelAssembly = false` compiles Wasm at startup and uses
 `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll` beside the application.
 
@@ -34,7 +34,7 @@ dotnet run --project src/Rulidot.Cli -c Release -p:RulidotKernelModules=standard
 ```
 
 The old `--cpu-only` option and `RulidotKernelModules=cpu-only` still work with their original
-output directory. They also include the standard input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB and Bluetooth drivers.
+output directory. They also include the standard input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth and camera drivers.
 
 ## Use Ethernet
 
@@ -44,7 +44,7 @@ The guest IRQ is named `rulidot-net`. The initial MTU can be set with
 `rulidot_net.mtu=` on the Linux command line.
 
 The shared API, including `IInputDriver`, remains in `Rulidot.Kernel.Modules`.
-The built-in drivers live in the `Input`, `Net`, `Vsock`, `Virtio`, `Sound`, `Shm`, `Fb`, `Usb` and `Bt` subnamespaces of
+The built-in drivers live in the `Input`, `Net`, `Vsock`, `Virtio`, `Sound`, `Shm`, `Fb`, `Usb`, `Bt` and `Cam` subnamespaces of
 that assembly. [RulidotNetDriver](../kernel/modules/Net/RulidotNetDriver.cs) handles
 registration, interface lifecycle, NAPI, packet ordering and delivery.
 [Linux bindings](../kernel/patches/0015-kernel-managed-net.patch) provide
@@ -234,6 +234,53 @@ and the kernel's open and close calls run there through `kw_host_call`.
 CPU 0. Send and receive borrow spans of kernel memory only during the call.
 On restore the driver forgets the adapter of the snapshot and attaches again to
 what the new host has.
+
+## Use the camera
+
+Set `LinuxMachineOptions.Camera` to an `ICameraSource` to give the guest a V4L2 capture
+device, `/dev/video0`. Without a source, Linux registers none. The CLI option `--camera`
+offers `CameraSources.TestPattern()`, color bars with a moving marker.
+
+| Format | Offered | Sizes | Frames a second |
+|---|---|---|---|
+| `YU12` (planar 4:2:0, the default), `NV12`, `YUYV` | Always | 320x240, 640x480 (default), 1280x720 | 30 (default), 25, 20, 15, 10, 5 |
+| `H264` | When the source is an `ICameraEncoder` | Same | Same |
+
+Raw frames are BT.601 limited range. The stream's timer asks the source for one frame per
+interval on CPU 0's kernel thread and passes the guest's buffer as a span. `ReadFrame` must
+not block. Capture on a thread of the source and hand over the latest frame. When the source
+has none, the guest gets a black frame and never waits for the host. An `ICameraEncoder` hands
+over H.264 access units, which the guest copies. The V4L2 bitrate, GOP size and key frame
+controls reach it through `CameraFormat` and `ReadChunk`.
+
+```csharp
+using Rulidot;
+using Rulidot.Devices;
+
+await using var machine = LinuxMachine.Create(new LinuxMachineOptions { Camera = CameraSources.TestPattern() });
+await machine.StartAsync();
+// One frame of the default format through read(): 640x480 YU12 is 460,800 bytes
+var read = await machine.ExecuteAsync("dd", ["if=/dev/video0", "bs=460800", "count=1"]);
+byte[] frame = read.StandardOutputBytes;
+Console.WriteLine(machine.Camera!.Statistics);
+```
+
+[RulidotCamDriver](../kernel/modules/Cam/RulidotCamDriver.cs) names the device, negotiates
+formats, frame rates and buffer counts, runs the stream and fills the frames.
+[Linux bindings](../kernel/patches/0026-kernel-managed-cam.patch) own the V4L2 device, the
+videobuf2 queue (MMAP, DMABUF and `read`), the controls and the stream's timer. The driver's
+record lives in Linux memory, so a snapshot keeps a running stream. The driver tells the
+restored host of the stream with the first frame it asks for. Offer a camera on both
+machines. A kernel that was offered H.264 needs an `ICameraEncoder` again.
+[CameraDevice](../src/Rulidot.Host/Devices/Camera/CameraDevice.cs) registers four
+[typed services](../kernel/modules/Cam/CamHost.cs) for `rulidot_cam` on CPU 0.
+`machine.Camera` gives the running stream's format and counters.
+
+The V4L2 driver, its platform device and the video device are named `rulidot-cam`, and the
+card `Rulidot host camera`. The initramfs writes the camera's udev entry under these names,
+with the link `/dev/v4l/by-path/platform-rulidot-cam-video-index0`. Guest scripts matching
+upstream `kwcam` names must use the new values. `KWCAM_IOC_FRAME` of `<linux/kwcam.h>` is
+unchanged. The host keeps no frames, so the frame ids it returns are zero.
 
 ## Direct host services
 
@@ -625,7 +672,9 @@ sides, across a snapshot and past 4 GiB.
 [USB driver tests](../tests/Rulidot.Kernel.Modules.Test/RulidotUsbDriverTests.cs)
 cover the root hubs, URB ordering across CPUs and restore, [controller tests](../tests/Rulidot.Host.Test/UsbControllerTests.cs)
 the host's end, and [USB tests](../tests/Rulidot.Test/UsbTests.cs) let the kernel's `ftdi_sio` driver bind a serial
-adapter written in C# and carry bytes both ways. To compare startup
+adapter written in C# and carry bytes both ways. [Camera driver tests](../tests/Rulidot.Kernel.Modules.Test/RulidotCamDriverTests.cs)
+cover format negotiation, the stream's timing and the controls, and [camera tests](../tests/Rulidot.Test/CameraTests.cs)
+read frames in a guest on one and two CPUs and across a snapshot. To compare startup
 and relay throughput with the current commit, run the benchmark once per CPU count.
 
 ```sh
