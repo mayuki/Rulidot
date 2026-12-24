@@ -118,7 +118,7 @@ public sealed record KernelOptions
     /// was saved. On by default.
     /// </summary>
     public bool SplitKernelFunctions { get; init; } = true;
-    /// <summary>kwblk disks: /dev/wda, /dev/wdb, ... in this order (at most 16).</summary>
+    /// <summary>The disks of rulidot-blk: /dev/wda, /dev/wdb, ... in this order (at most 16).</summary>
     public IReadOnlyList<IBlockDevice> Disks { get; init; } = [];
     /// <summary>Offer the vsock device (host CID 2, guest CID 3) to run guest programs from the host.</summary>
     public bool EnableVsock { get; init; } = true;
@@ -324,6 +324,7 @@ public sealed class KernelHost : IDisposable
         if (options.Restore is { } restore) PrepareRestore(restore, options.Hypervisor, options.TaskStackSize);
         if (options.ConsoleSize is { } cs) _consoleSize = (cs.Rows << 16) | (cs.Columns & 0xFFFF);
         _block = new BlockHost(options.Disks, () => Memory, RaiseIrq, Log);
+        _block.RegisterServices(_hostServices);
         _vsockDevice = new VsockDevice(options.EnableVsock, RaiseIrq);
         _vsockDevice.RegisterServices(_hostServices);
         _net = new NetDevice(options.Network, () => Memory, RaiseIrq);
@@ -1443,11 +1444,6 @@ public sealed class KernelHost : IDisposable
 
         // The kernel's CPU for guest code: the kernel calls it by imports of its own (KernelPart)
         foreach (KernelPart part in _parts) part.AddImports(imports);
-
-        // kwblk
-        imports.AddFunction(M, "wasm_driver_block_info", new Func<int, long, int>(_block.Info));
-        imports.AddFunction(M, "wasm_driver_block_submit", new Func<long, int>(_block.Submit));
-        imports.AddFunction(M, "wasm_driver_block_reap", new Func<long>(_block.Reap));
 
         // Only CPU 0 serves device imports. With no input, StubMissingImports supplies -ENODEV.
         if (Input is { } input)

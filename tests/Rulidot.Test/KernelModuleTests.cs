@@ -7,7 +7,7 @@ using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Test;
 
-/// <summary>The standard CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera and serial modules and the optional procfs module.</summary>
+/// <summary>The standard CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial modules and the optional procfs module.</summary>
 public class KernelModuleTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -78,6 +78,12 @@ public class KernelModuleTests
             Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_bt" && f.Name == call);
         Assert.DoesNotContain(kernel.FunctionImports, f => f.Name.StartsWith("wasm_driver_bt_", StringComparison.Ordinal));
         Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kwbt_", StringComparison.Ordinal));
+        foreach (string call in new[] { "Init", "Queue", "Interrupt" })
+            Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_blk" && f.Name == call);
+        Assert.DoesNotContain(kernel.FunctionImports, f => f.Name.StartsWith("wasm_driver_block_", StringComparison.Ordinal));
+        Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kwblk_", StringComparison.Ordinal));
+        foreach (string operation in new[] { "add_disk", "end", "enqueue", "dequeue" })
+            Assert.Contains(kernel.Exports, e => e.Name == "rulidot_blk_" + operation);
         Assert.Contains(kernel.Exports, e => e.Name == "kw_tcp_relay_v1");
         foreach (string call in new[] { "Init", "Open", "Prepare", "Release", "Start", "Stop", "Kick", "Tick" })
             Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_snd" && f.Name == call);
@@ -102,7 +108,7 @@ public class KernelModuleTests
         Assert.True(initrd.AsSpan().IndexOf("platform-rulidot-cam-video-index"u8) >= 0, "Missing the camera's udev entry");
         Assert.True(initrd.AsSpan().IndexOf("platform-kwcam"u8) < 0, "The rc script names upstream's camera");
         Assert.Equal(proc, kernel.FunctionImports.Any(f => f.Module == "rulidot_modules"));
-        foreach (string module in new[] { "rulidot_cpu", "rulidot_input", "rulidot_net", "rulidot_vsock", "rulidot_virtio", "rulidot_snd", "rulidot_shm", "rulidot_bt", "rulidot_cam", "rulidot_serial" })
+        foreach (string module in new[] { "rulidot_cpu", "rulidot_input", "rulidot_net", "rulidot_vsock", "rulidot_virtio", "rulidot_snd", "rulidot_shm", "rulidot_bt", "rulidot_cam", "rulidot_blk", "rulidot_serial" })
         foreach (string suffix in new[] { "words", "option", "text", "close" })
             Assert.Contains(kernel.Exports, e => e.Name == $"{module}_{suffix}");
 
@@ -126,6 +132,7 @@ public class KernelModuleTests
         Assert.Contains("RulidotShmDriver", types);
         Assert.Contains("RulidotBtDriver", types);
         Assert.Contains("RulidotCamDriver", types);
+        Assert.Contains("RulidotBlkDriver", types);
         Assert.Contains("RulidotSerialDriver", types);
         Assert.Contains("RulidotInputDriver", types);
         Assert.Contains("RulidotFbDriver", types);

@@ -13,12 +13,18 @@ public class BluetoothHostTests
         public readonly List<byte[]> Packets = [];
         public BluetoothSink? Sink;
         public bool Full, Fails;
+        public Action? OnOpen, OnDetach;
         public BluetoothBus Bus { get; init; } = BluetoothBus.Usb;
 
         public void Attach(BluetoothSink sink)
         {
             if (Fails) throw new IOException("no adapter");
             (Sink, _) = (sink, Log("attach"));
+        }
+
+        public string[] Seen()
+        {
+            lock (Calls) return [.. Calls];
         }
 
         public bool Send(ReadOnlySpan<byte> packet)
@@ -28,9 +34,19 @@ public class BluetoothHostTests
             return true;
         }
 
-        public void Open() => Log("open");
+        public void Open()
+        {
+            Log("open");
+            OnOpen?.Invoke();
+        }
+
         public void Close() => Log("close");
-        public void Detach() => Log("detach");
+
+        public void Detach()
+        {
+            OnDetach?.Invoke();
+            Log("detach");
+        }
 
         private int Log(string call)
         {
@@ -45,6 +61,8 @@ public class BluetoothHostTests
         public readonly BluetoothHost Host;
         public readonly List<string> Log = [];
         public int Interrupts;
+        /// <summary>What the kernel does with an interrupt. It runs on the thread that raised it.</summary>
+        public Action? OnInterrupt;
         private readonly Func<string, Delegate> _resolve;
 
         public Driver(bool enabled = true)
@@ -53,6 +71,7 @@ public class BluetoothHostTests
             {
                 Assert.Equal(BluetoothHost.Irq, irq);
                 Interlocked.Increment(ref Interrupts);
+                OnInterrupt?.Invoke();
             }, Log.Add);
             var services = new KernelHostServices();
             Host.RegisterServices(services);
@@ -235,6 +254,102 @@ public class BluetoothHostTests
         var next = new Controller();
         driver.Host.Attach(next);
         Assert.Equal((2, Change), driver.Status());
+    }
+
+    // The kernel runs on its own thread and can be through the attach work and at the adapter's open before the
+    // attaching thread is back from raising the interrupt. Linux does not try a refused open again.
+    [Fact]
+    public void TheKernelOpensAControllerBeforeItsAttachReturns()
+    {
+        var driver = new Driver();
+        Controller first = new(), second = new();
+        Assert.Equal(1, driver.Init());
+        List<(int Id, int Events, int Bus, int Open, int Sent)> kernel = [];
+        driver.OnInterrupt = () => Task.Run(() =>
+        {
+            var (id, events) = driver.Status();
+            kernel.Add((id, events, driver.Info(id), driver.Open(id), driver.Send(id, [1, 3, 12, 0])));
+        }, TestContext.Current.CancellationToken).Wait(TestContext.Current.CancellationToken);
+
+        driver.Host.Attach(first);
+        Assert.Equal([(1, Change, (int)BluetoothBus.Usb, 0, 0)], kernel);
+        Assert.Equal(["attach", "open"], first.Seen());
+        Assert.Single(first.Packets);
+        Assert.True(driver.Host.IsOpen);
+
+        // A replacement interrupts twice: for the controller that goes, whose id is refused from then on, and
+        // for the one that comes.
+        driver.Host.Attach(second);
+        Assert.Equal([(0, Change, -19, -19, -19), (2, Change, (int)BluetoothBus.Usb, 0, 0)], kernel[1..]);
+        Assert.Equal(["attach", "open", "detach"], first.Seen());
+        Assert.Equal(["attach", "open"], second.Seen());
+        Assert.Single(second.Packets);
+        Assert.Empty(driver.Log);
+    }
+
+    // A call of the kernel's is never made to wait for a controller that another thread detaches, and the
+    // detach waits for a call that is under way.
+    [Fact]
+    public async Task ADetachWaitsForTheKernelsCallAndTheKernelNeverWaitsForADetach()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var driver = new Driver();
+        using var entered = new ManualResetEventSlim();
+        using var leave = new ManualResetEventSlim();
+        var slow = new Controller { OnOpen = () => { entered.Set(); leave.Wait(ct); } };
+        Assert.Equal(1, driver.Init());
+        driver.Host.Attach(slow);
+        var open = Task.Run(() => driver.Open(1), ct);
+        entered.Wait(ct);
+        var detach = Task.Run(driver.Host.Detach, ct);
+        while (driver.Status().Id != 0) await Task.Delay(1, ct); // Unlinked: the guest is told at once.
+        Assert.Equal(["attach", "open"], slow.Seen());
+        Assert.False(detach.IsCompleted);
+        leave.Set();
+        Assert.Equal(0, await open);
+        await detach;
+        Assert.Equal(["attach", "open", "detach"], slow.Seen());
+
+        // The other way around: the id is stale while the controller's Detach runs, and the kernel is refused.
+        entered.Reset();
+        leave.Reset();
+        var ending = new Controller { OnDetach = () => { entered.Set(); leave.Wait(ct); } };
+        driver.Host.Attach(ending);
+        detach = Task.Run(driver.Host.Detach, ct);
+        entered.Wait(ct);
+        Assert.Equal(-19, driver.Open(2));
+        Assert.Equal(-19, driver.Send(2, [1, 3, 12, 0]));
+        leave.Set();
+        await detach;
+        Assert.Equal(["attach", "detach"], ending.Seen());
+        Assert.Empty(ending.Packets);
+    }
+
+    // A controller that reports its loss is detached before the next attach, of it or of another: the thread
+    // pool's call may come late, and the controller then gets it from the attach.
+    [Fact]
+    public async Task ALostControllerIsDetachedBeforeItIsAttachedAgain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var driver = new Driver();
+        var controller = new Controller();
+        Assert.Equal(1, driver.Init());
+        for (int round = 1; round <= 50; round++)
+        {
+            driver.Host.Attach(controller);
+            Assert.Equal(0, driver.Open(round));
+            controller.Sink!.Lost();
+            Assert.Equal(-19, driver.Open(round));
+        }
+        driver.Host.Attach(controller);
+        string[] expected = [.. Enumerable.Repeat<string[]>(["attach", "open", "detach"], 50).SelectMany(calls => calls), "attach"];
+        Assert.Equal(expected, controller.Seen());
+
+        // Lost and not attached again: the thread pool ends it.
+        controller.Sink!.Lost();
+        while (controller.Seen()[^1] != "detach") await Task.Delay(5, ct);
+        driver.Host.Detach();
+        Assert.Equal(51, controller.Seen().Count(call => call == "detach"));
     }
 
     [Fact]
