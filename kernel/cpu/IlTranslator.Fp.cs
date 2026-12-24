@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Mayuki Sawatari
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
 namespace Rulidot.GuestCpu;
@@ -27,6 +28,12 @@ internal sealed unsafe partial class IlTranslator
     private const int FpDbl = 1 << 6, FpQ = 1 << 7, FpScalar = 1 << 8, FpPairwise = 1 << 9, FpByElement = 1 << 10, FpUpper = 1 << 16, FpAcross = 1 << 17;
     private const int RoundN = 0, RoundP = 1, RoundM = 2, RoundZ = 3, RoundA = 4, RoundX = 5, RoundI = 6;
 
+    private static readonly MethodInfo s_convertIn = typeof(IlTranslator).GetMethod(nameof(ConvertIn), BindingFlags.NonPublic | BindingFlags.Static)!;
+    private static readonly MethodInfo s_oneIn = typeof(IlTranslator).GetMethod(nameof(OneIn), BindingFlags.NonPublic | BindingFlags.Static)!;
+    // (for comparison: IL_SCALAR_FP=0 has a scalar's lane be LaneFp's call, as a vector's are)
+    private static readonly bool s_noScalarInline = Environment.GetEnvironmentVariable("IL_SCALAR_FP") == "0";
+    private LocalBuilder Made => _made ??= U8();
+    private LocalBuilder? _made;
     private static readonly MethodInfo s_laneFp = typeof(IlTranslator).GetMethod(nameof(LaneFp), BindingFlags.NonPublic | BindingFlags.Static)!;
 
     /// <summary>The lane-wise operation of how on Vn and Vm (and Vd, for FMLA and FMLS) into Vd; false: not made, nothing written.</summary>
@@ -99,8 +106,39 @@ internal sealed unsafe partial class IlTranslator
         ulong Lane(byte* v, int i) => dbl ? ((ulong*)v)[i] : ((uint*)v)[i];
     }
 
+    /// <summary>
+    /// FCVT of a scalar for a block made as CIL, as <see cref="LaneFp"/> has a lane of FCVTL and FCVTN: a single's
+    /// bits to a double's, or (narrow, a constant there) a double's to a single's, IXC where that is another value;
+    /// false: not made (a NaN, or a single that overflows or is tiny).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool ConvertIn(bool narrow, ulong a, byte* regs, out ulong r)
+    {
+        r = 0;
+        if (!narrow)
+        {
+            float single = BitConverter.UInt32BitsToSingle((uint)a);
+            if (float.IsNaN(single)) return false;
+            r = BitConverter.DoubleToUInt64Bits(single);
+            return true;
+        }
+        double x = BitConverter.UInt64BitsToDouble(a);
+        if (double.IsNaN(x)) return false;
+        float f = (float)x;
+        if (float.IsInfinity(f) && !double.IsInfinity(x)) return false;
+        if (f == 0 ? x != 0 : !double.IsInfinity(x) && MathF.Abs(f) < SingleMinNormal) return false;
+        if (f != x) *(uint*)(regs + RFpsr) |= FpsrIxc;
+        r = BitConverter.SingleToUInt32Bits(f);
+        return true;
+    }
+
     /// <summary>One lane of <see cref="LaneFp"/>: a and b the operands, c the accumulator; false: not made.</summary>
-    private static bool One(int op, int mode, bool dbl, ulong a, ulong b, ulong c, byte* regs, out ulong r)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool One(int op, int mode, bool dbl, ulong a, ulong b, ulong c, byte* regs, out ulong r) => OneIn(op, mode, dbl, a, b, c, regs, out r);
+
+    /// <summary><see cref="One"/> for a block made as CIL, of a scalar: op, mode and dbl are constants there, and inlined the JIT keeps the one case.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool OneIn(int op, int mode, bool dbl, ulong a, ulong b, ulong c, byte* regs, out ulong r)
     {
         r = 0;
         ulong sign = dbl ? 1UL << 63 : 1UL << 31, ones = dbl ? ulong.MaxValue : 0xFFFFFFFFUL;
@@ -108,15 +146,15 @@ internal sealed unsafe partial class IlTranslator
         switch (op)
         {
             case FoMul or FoDiv or FoAdd or FoSub:
-                r = Arith(a, b, op | how, regs);
+                r = ArithIn(a, b, op | how, regs);
                 return r != NotMade;
             case FoAbd or FoNmul:
-                r = Arith(a, b, (op == FoAbd ? FoSub : FoMul) | how, regs);
+                r = ArithIn(a, b, (op == FoAbd ? FoSub : FoMul) | how, regs);
                 if (r == NotMade) return false;
                 r = op == FoAbd ? r & ~sign : r ^ sign;
                 return true;
             case FoMla or FoMls:
-                r = Fused(a, b, c, (op == FoMls ? 1 : 0) | how, regs);
+                r = FusedIn(a, b, c, (op == FoMls ? 1 : 0) | how, regs);
                 return r != NotMade;
             case FoScvtf or FoUcvtf:
                 {
@@ -187,6 +225,7 @@ internal sealed unsafe partial class IlTranslator
     }
 
     /// <summary>x to an integral value by the rounding (RoundN and RoundX, RoundI with FPCR's default: to nearest, ties to even).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static double RoundBy(double x, int mode)
     {
         switch (mode)
@@ -209,6 +248,34 @@ internal sealed unsafe partial class IlTranslator
     {
         Label back = HandBack();
         RAddr(RFpcr); E(OpCodes.Ldind_U4); I4(CpuEngine.FpcrMask); E(OpCodes.And); E(OpCodes.Brtrue, back);
+        if (!s_noScalarInline && (how & (FpScalar | FpUpper | FpAcross)) == FpScalar && (how & 63) is FoWiden or FoNarrow)
+        {
+            // FCVT of a scalar, a single to a double or a double to a single: ConvertIn, inlined as OneIn is below
+            bool narrow = (how & 63) == FoNarrow;
+            I4(narrow ? 1 : 0); LdElem(n, narrow ? 3 : 2, 0);
+            E(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldloca, Made);
+            Call(s_convertIn);
+            E(OpCodes.Brfalse, back);
+            Ld(Made); St(T1);
+            StVec(d, T1, null);
+            return;
+        }
+        if (!s_noScalarInline && (how & (FpScalar | FpUpper | FpAcross)) == FpScalar)
+        {
+            // A scalar: its one lane as LaneFp has it, by OneIn, which the JIT inlines with the constants of how
+            int op = how & 63, size = (how & FpDbl) != 0 ? 3 : 2;
+            bool pairwise = (how & FpPairwise) != 0;
+            I4(op); I4((how >> 13) & 7); I4(size == 3 ? 1 : 0);
+            LdElem(n, size, 0);
+            if (pairwise) LdElem(n, size, 1); else LdElem(m, size, (how & FpByElement) != 0 ? (how >> 11) & 3 : 0);
+            if (op is FoMla or FoMls) LdElem(d, size, 0); else I8(0);
+            E(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldloca, Made);
+            Call(s_oneIn);
+            E(OpCodes.Brfalse, back);
+            Ld(Made); if (size == 2) { E(OpCodes.Conv_U4); E(OpCodes.Conv_U8); } St(T1);
+            StVec(d, T1, null);
+            return;
+        }
         E(OpCodes.Ldarg_0); I4(d); I4(n); I4(m); I4(how);
         Call(s_laneFp);
         E(OpCodes.Brfalse, back);
