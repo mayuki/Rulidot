@@ -1,0 +1,717 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 05:00:00 +0000
+Subject: [PATCH] kernel: link the Rulidot C# USB host controller driver
+
+---
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -42,2 +42,2 @@
+-wasm-kwusb-a-USB-host-controller-served-by-the-JavaS.patch
++wasm-managed-usb.patch
+ wasm-add-kw_defconfig.patch
+diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+--- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
++++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+@@ -215,3 +215,3 @@
+ +CONFIG_USB=y
+-+CONFIG_USB_KWUSB_HCD=y
+++CONFIG_USB_RULIDOT_HCD=y
+ +CONFIG_USB_SERIAL=y
+diff --git a/kernel/patches/linux/wasm-managed-usb.patch b/kernel/patches/linux/wasm-managed-usb.patch
+new file mode 100644
+--- /dev/null
++++ b/kernel/patches/linux/wasm-managed-usb.patch
+@@ -0,0 +1,691 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Thu, 24 Dec 2026 05:00:00 +0000
++Subject: [PATCH] wasm: bind a USB host controller to the Rulidot driver
++
++---
++diff --git a/drivers/usb/Makefile b/drivers/usb/Makefile
++--- a/drivers/usb/Makefile
+++++ b/drivers/usb/Makefile
++@@ -33,6 +33,7 @@ obj-$(CONFIG_USB_FSL_USB2)	+= host/
++ obj-$(CONFIG_USB_FOTG210_HCD)	+= host/
++ obj-$(CONFIG_USB_MAX3421_HCD)	+= host/
++ obj-$(CONFIG_USB_XEN_HCD)	+= host/
+++obj-$(CONFIG_USB_RULIDOT_HCD)	+= host/
++ 
++ obj-$(CONFIG_USB_C67X00_HCD)	+= c67x00/
++ 
++diff --git a/drivers/usb/host/Kconfig b/drivers/usb/host/Kconfig
++--- a/drivers/usb/host/Kconfig
+++++ b/drivers/usb/host/Kconfig
++@@ -733,3 +733,13 @@ config USB_XEN_HCD
++ 	  by the Xen host (usually Dom0).
++ 	  Only needed if the kernel is running in a Xen guest and generic
++ 	  access to a USB device is needed.
+++
+++config USB_RULIDOT_HCD
+++	bool "Rulidot host USB devices"
+++	depends on USB && WASM
+++	help
+++	  Provide the Linux bindings for the linked Rulidot USB host
+++	  controller driver: an emulated root hub with up to eight ports
+++	  (USB 2.0, and USB 3 for SuperSpeed devices). The host performs
+++	  every transfer as a whole. Without host ports nothing is
+++	  registered.
++diff --git a/drivers/usb/host/Makefile b/drivers/usb/host/Makefile
++--- a/drivers/usb/host/Makefile
+++++ b/drivers/usb/host/Makefile
++@@ -89,3 +89,4 @@ obj-$(CONFIG_USB_HCD_BCMA)	+= bcma-hcd.o
++ obj-$(CONFIG_USB_HCD_SSB)	+= ssb-hcd.o
++ obj-$(CONFIG_USB_MAX3421_HCD)	+= max3421-hcd.o
++ obj-$(CONFIG_USB_XEN_HCD)	+= xen-hcd.o
+++obj-$(CONFIG_USB_RULIDOT_HCD)	+= rulidot_usb.o
++diff --git a/drivers/usb/host/rulidot_usb.c b/drivers/usb/host/rulidot_usb.c
++new file mode 100644
++--- /dev/null
+++++ b/drivers/usb/host/rulidot_usb.c
++@@ -0,0 +1,644 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * Linux bindings for the Rulidot C# USB host controller driver. Based on
+++ * unkernel drivers/usb/host/kwusb.c, Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>.
+++ *
+++ * Linux owns the two root hubs, the record of every URB with its place in
+++ * the lists, the port table and the lock around them. A snapshot keeps all
+++ * of it. The linked driver models the ports and decides where a URB goes.
+++ * It is called with ru_lock held and interrupts off, except for Init, and
+++ * reaches the host on CPU 0 only.
+++ */
+++
+++#include <linux/idr.h>
+++#include <linux/init.h>
+++#include <linux/interrupt.h>
+++#include <linux/kw_park.h>
+++#include <linux/ktime.h>
+++#include <linux/list.h>
+++#include <linux/notifier.h>
+++#include <linux/platform_device.h>
+++#include <linux/scatterlist.h>
+++#include <linux/slab.h>
+++#include <linux/spinlock.h>
+++#include <linux/usb.h>
+++#include <linux/usb/ch11.h>
+++#include <linux/usb/hcd.h>
+++#include <linux/workqueue.h>
+++#include <asm/irq.h>
+++#include <asm/wasm.h>
+++
+++#define RU_MAX_PORTS	8
+++/* Completion records taken from the host per reap call. */
+++#define RU_REAP_BATCH	64
+++
+++/* struct ru_xfer @flags. */
+++#define RU_X_ZERO_PACKET	BIT(0)		/* URB_ZERO_PACKET */
+++#define RU_X_SHORT_NOT_OK	BIT(1)		/* URB_SHORT_NOT_OK (usbcore applies it) */
+++
+++/* Host ABI: little endian, in kernel memory, read by the host during submit. */
+++struct ru_seg {
+++	u64 addr;
+++	u32 len;
+++	u32 pad;
+++};
+++
+++struct ru_xfer {
+++	u32 id;
+++	u8 slot;		/* the port, 0-based */
+++	u8 ep;			/* endpoint address: number | USB_DIR_IN */
+++	u8 type;		/* USB_ENDPOINT_XFER_* */
+++	u8 flags;		/* RU_X_* */
+++	u32 length;		/* bytes to send, or room to receive */
+++	u32 nseg;		/* entries in seg[] */
+++	u32 maxpacket;		/* the endpoint's wMaxPacketSize, bits 0..10 */
+++	u32 interval;		/* urb->interval */
+++	u32 npackets;		/* isochronous: urb->number_of_packets */
+++	u32 pad;
+++	u64 setup;		/* control: the 8-byte setup packet */
+++	u64 iso;		/* isochronous: struct usb_iso_packet_descriptor[npackets] */
+++	struct ru_seg seg[];
+++};
+++
+++/* Host ABI: a completion, written by the host during reap. */
+++struct ru_done {
+++	u32 id;
+++	s32 status;		/* 0 or a negative errno */
+++	u32 actual;		/* bytes transferred */
+++	u32 errors;		/* isochronous: packets that failed */
+++};
+++
+++/* A port as the driver models it. */
+++struct ru_port {
+++	u32 hs, ss;		/* wPortStatus | wPortChange << 16 on each root hub */
+++	u8 speed;		/* the device's, as the host last said */
+++	u8 present;		/* the host has a device in the slot */
+++	u8 on_ss;		/* it is on the USB 3 root hub */
+++	u8 live;		/* enabled by a finished reset: URBs go to the host */
+++	u8 resetting;		/* waiting for the host's reset */
+++	u8 reset_req;		/* a reset asked on another CPU, for CPU 0 to send */
+++	u8 pad[2];
+++};
+++
+++/* What the driver reads and writes in place, under ru_lock. */
+++struct ru_state {
+++	u32 nports;
+++	u32 poll;		/* root hubs to poll after the lock: bit 0 USB 2.0, bit 1 USB 3 */
+++	struct ru_port ports[RU_MAX_PORTS];
+++	struct ru_done reaped[RU_REAP_BATCH];
+++};
+++
+++enum {
+++	RU_PENDING,		/* queued on another CPU, not yet given to the host */
+++	RU_INFLIGHT,		/* the host has it */
+++	RU_CANCELLING,		/* unlinked on another CPU, the cancel not yet sent */
+++	RU_LISTS,
+++};
+++
+++struct ru_urb {
+++	struct list_head node;
+++	struct urb *urb;
+++	struct usb_hcd *hcd;
+++	u32 list;
+++	int status;		/* for the giveback */
+++	struct ru_xfer x;	/* last: its segments follow */
+++};
+++
+++#define DRIVER(name) __attribute__((import_module("rulidot_usb"), import_name(#name)))
+++#define API(ret, name, ...) \
+++	ret ru_##name(__VA_ARGS__) __attribute__((export_name("rulidot_usb_" #name), used)); \
+++	ret ru_##name(__VA_ARGS__)
+++
+++int ru_driver_init(struct ru_state *) DRIVER(Init);
+++void ru_driver_irq(struct ru_state *, struct list_head *) DRIVER(Interrupt);
+++void ru_driver_resync(struct ru_state *) DRIVER(Resync);
+++void ru_driver_restored(struct ru_state *, struct list_head *) DRIVER(Restored);
+++int ru_driver_enqueue(struct ru_state *, struct ru_urb *, u32, int, int, struct list_head *) DRIVER(Enqueue);
+++void ru_driver_dequeue(struct ru_state *, struct ru_urb *, int, int, struct list_head *) DRIVER(Dequeue);
+++int ru_driver_hub_status(struct ru_state *, int, char *) DRIVER(HubStatus);
+++int ru_driver_hub_control(struct ru_state *, int, u32, u32, u32, char *, u32, int) DRIVER(HubControl);
+++
+++static DEFINE_SPINLOCK(ru_lock);
+++static struct ru_state ru;
+++static struct usb_hcd *ru_hcd[2];	/* the USB 2.0 root hub's, then the USB 3 one's */
+++static struct platform_device *ru_pdev;
+++static DEFINE_IDR(ru_ids);
+++static struct list_head ru_lists[RU_LISTS] = {
+++	LIST_HEAD_INIT(ru_lists[RU_PENDING]),
+++	LIST_HEAD_INIT(ru_lists[RU_INFLIGHT]),
+++	LIST_HEAD_INIT(ru_lists[RU_CANCELLING]),
+++};
+++/* Reads every port again (after boot and after a restore), on CPU 0. */
+++static struct work_struct ru_resync_item;
+++
+++#ifdef CONFIG_SMP
+++#define RU_CPU		0
+++#else
+++#define RU_CPU		WORK_CPU_UNBOUND
+++#endif
+++
+++/* The driver has the host on CPU 0, which is every CPU of a UP kernel. */
+++static int ru_cpu(void)
+++{
+++	return IS_ENABLED(CONFIG_SMP) ? raw_smp_processor_id() : 0;
+++}
+++
+++static int ru_is_ss(struct usb_hcd *hcd)
+++{
+++	return hcd->speed >= HCD_USB3;
+++}
+++
+++/* Under ru_lock: the root hubs the driver wants polled. */
+++static u32 ru_take_poll(void)
+++{
+++	u32 poll = ru.poll;
+++
+++	ru.poll = 0;
+++	return poll;
+++}
+++
+++/* Give back what the driver finished; ru_lock is not held, interrupts are off. */
+++static void ru_giveback(struct list_head *done)
+++{
+++	struct ru_urb *k, *t;
+++
+++	list_for_each_entry_safe(k, t, done, node) {
+++		struct urb *urb = k->urb;
+++		struct usb_hcd *hcd = k->hcd;
+++		int status = k->status;
+++
+++		list_del(&k->node);
+++		kfree(k);
+++		usb_hcd_giveback_urb(hcd, urb, status);
+++	}
+++}
+++
+++static void ru_poll(u32 poll)
+++{
+++	if ((poll & 1) && ru_hcd[0])
+++		usb_hcd_poll_rh_status(ru_hcd[0]);
+++	if ((poll & 2) && ru_hcd[1])
+++		usb_hcd_poll_rh_status(ru_hcd[1]);
+++}
+++
+++static irqreturn_t ru_interrupt(int irq, void *dev_id)
+++{
+++	LIST_HEAD(done);
+++	u32 poll;
+++
+++	spin_lock(&ru_lock);
+++	ru_driver_irq(&ru, &done);
+++	poll = ru_take_poll();
+++	spin_unlock(&ru_lock);
+++	ru_giveback(&done);
+++	ru_poll(poll);
+++	return IRQ_HANDLED;
+++}
+++
+++static void ru_resync_work(struct work_struct *work)
+++{
+++	unsigned long flags;
+++	u32 poll;
+++
+++	spin_lock_irqsave(&ru_lock, flags);
+++	ru_driver_resync(&ru);
+++	poll = ru_take_poll();
+++	spin_unlock_irqrestore(&ru_lock, flags);
+++	ru_poll(poll);
+++}
+++
+++/* hc_driver */
+++
+++static int ru_urb_enqueue(struct usb_hcd *hcd, struct urb *urb, gfp_t mem_flags)
+++{
+++	struct usb_device *udev = urb->dev;
+++	unsigned int slot = udev->portnum - 1;
+++	unsigned int nseg, len = urb->transfer_buffer_length;
+++	struct usb_endpoint_descriptor *desc = &urb->ep->desc;
+++	struct ru_urb *k;
+++	unsigned long flags;
+++	LIST_HEAD(done);
+++	u32 poll;
+++	int ret;
+++
+++	/* Only devices on the root hub's ports: no hub is passed through. */
+++	if (!udev->parent || udev->parent->parent || slot >= ru.nports)
+++		return -ENODEV;
+++	if (!urb->transfer_buffer && !urb->num_sgs && len)
+++		return -EINVAL;
+++	nseg = urb->num_sgs ? urb->num_sgs : !!len;
+++	k = kzalloc(sizeof(*k) + nseg * sizeof(struct ru_seg), mem_flags);
+++	if (!k)
+++		return -ENOMEM;
+++	INIT_LIST_HEAD(&k->node);
+++	k->urb = urb;
+++	k->hcd = hcd;
+++	k->x.slot = slot;
+++	k->x.ep = usb_endpoint_num(desc) | (usb_urb_dir_in(urb) ? USB_DIR_IN : 0);
+++	k->x.type = usb_endpoint_type(desc);
+++	if (urb->transfer_flags & URB_ZERO_PACKET)
+++		k->x.flags |= RU_X_ZERO_PACKET;
+++	if (urb->transfer_flags & URB_SHORT_NOT_OK)
+++		k->x.flags |= RU_X_SHORT_NOT_OK;
+++	k->x.length = len;
+++	k->x.maxpacket = usb_endpoint_maxp(desc);
+++	k->x.interval = urb->interval;
+++	k->x.setup = (uintptr_t)urb->setup_packet;
+++	if (usb_pipeisoc(urb->pipe)) {
+++		k->x.npackets = urb->number_of_packets;
+++		k->x.iso = (uintptr_t)urb->iso_frame_desc;
+++		urb->error_count = 0;
+++		if (urb->transfer_flags & URB_ISO_ASAP)
+++			urb->start_frame = hcd->driver->get_frame_number(hcd);
+++	}
+++	if (urb->num_sgs) {
+++		struct scatterlist *sg;
+++		unsigned int i, left = len;
+++
+++		nseg = 0;
+++		for_each_sg(urb->sg, sg, urb->num_sgs, i) {
+++			unsigned int n = min(sg->length, left);
+++
+++			if (!n)
+++				break;
+++			k->x.seg[nseg].addr = (uintptr_t)sg_virt(sg);
+++			k->x.seg[nseg].len = n;
+++			nseg++;
+++			left -= n;
+++		}
+++	} else if (len) {
+++		k->x.seg[0].addr = (uintptr_t)urb->transfer_buffer;
+++		k->x.seg[0].len = len;
+++	}
+++	k->x.nseg = nseg;
+++
+++	spin_lock_irqsave(&ru_lock, flags);
+++	ret = ru_driver_enqueue(&ru, k, slot, ru_is_ss(hcd), ru_cpu(), &done);
+++	poll = ru_take_poll();
+++	spin_unlock(&ru_lock);
+++	ru_giveback(&done);
+++	local_irq_restore(flags);
+++	ru_poll(poll);
+++	/* A URB the driver refused is in no list and has no id. */
+++	if (ret)
+++		kfree(k);
+++	return ret;
+++}
+++
+++static int ru_urb_dequeue(struct usb_hcd *hcd, struct urb *urb, int status)
+++{
+++	unsigned long flags;
+++	LIST_HEAD(done);
+++	u32 poll = 0;
+++	int ret;
+++
+++	spin_lock_irqsave(&ru_lock, flags);
+++	ret = usb_hcd_check_unlink_urb(hcd, urb, status);
+++	if (!ret && urb->hcpriv) {
+++		ru_driver_dequeue(&ru, urb->hcpriv, status, ru_cpu(), &done);
+++		poll = ru_take_poll();
+++	}
+++	spin_unlock(&ru_lock);
+++	ru_giveback(&done);
+++	local_irq_restore(flags);
+++	ru_poll(poll);
+++	return ret;
+++}
+++
+++static int ru_get_frame_number(struct usb_hcd *hcd)
+++{
+++	return (ktime_get_ns() / NSEC_PER_MSEC) & 0x7ff;
+++}
+++
+++static int ru_hub_status(struct usb_hcd *hcd, char *buf)
+++{
+++	unsigned long flags;
+++	int len;
+++
+++	spin_lock_irqsave(&ru_lock, flags);
+++	len = ru_driver_hub_status(&ru, ru_is_ss(hcd), buf);
+++	if (len && hcd->state == HC_STATE_SUSPENDED)
+++		usb_hcd_resume_root_hub(hcd);
+++	spin_unlock_irqrestore(&ru_lock, flags);
+++	return len;
+++}
+++
+++/* @buf has room for a hub descriptor or @wLength bytes, whichever is more. */
+++static int ru_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
+++			  u16 wIndex, char *buf, u16 wLength)
+++{
+++	unsigned long flags;
+++	u32 poll;
+++	int ret;
+++
+++	if (!HCD_HW_ACCESSIBLE(hcd))
+++		return -ETIMEDOUT;
+++	spin_lock_irqsave(&ru_lock, flags);
+++	ret = ru_driver_hub_control(&ru, ru_is_ss(hcd), typeReq, wValue, wIndex,
+++				    buf, wLength, ru_cpu());
+++	poll = ru_take_poll();
+++	spin_unlock_irqrestore(&ru_lock, flags);
+++	ru_poll(poll);
+++	return ret;
+++}
+++
+++static int ru_reset(struct usb_hcd *hcd)
+++{
+++	if (usb_hcd_is_primary_hcd(hcd)) {
+++		hcd->speed = HCD_USB2;
+++		hcd->self.root_hub->speed = USB_SPEED_HIGH;
+++	} else {
+++		hcd->speed = HCD_USB3;
+++		hcd->self.root_hub->speed = USB_SPEED_SUPER;
+++	}
+++	/* Any list of segments: the host gathers and scatters them. */
+++	hcd->self.sg_tablesize = ~0;
+++	hcd->self.no_sg_constraint = 1;
+++	return 0;
+++}
+++
+++static int ru_start(struct usb_hcd *hcd)
+++{
+++	hcd->power_budget = 0;
+++	hcd->uses_new_polling = 1;
+++	hcd->state = HC_STATE_RUNNING;
+++	return 0;
+++}
+++
+++static void ru_stop(struct usb_hcd *hcd)
+++{
+++}
+++
+++#ifdef CONFIG_PM
+++static int ru_bus_suspend(struct usb_hcd *hcd)
+++{
+++	unsigned long flags;
+++
+++	spin_lock_irqsave(&ru_lock, flags);
+++	hcd->state = HC_STATE_SUSPENDED;
+++	spin_unlock_irqrestore(&ru_lock, flags);
+++	return 0;
+++}
+++
+++static int ru_bus_resume(struct usb_hcd *hcd)
+++{
+++	unsigned long flags;
+++
+++	spin_lock_irqsave(&ru_lock, flags);
+++	hcd->state = HC_STATE_RUNNING;
+++	spin_unlock_irqrestore(&ru_lock, flags);
+++	return 0;
+++}
+++#else
+++#define ru_bus_suspend	NULL
+++#define ru_bus_resume	NULL
+++#endif
+++
+++static const struct hc_driver ru_hc_driver = {
+++	.description		= "rulidot-usb",
+++	.product_desc		= "Rulidot host USB",
+++	.flags			= HCD_USB3 | HCD_SHARED,
+++	.reset			= ru_reset,
+++	.start			= ru_start,
+++	.stop			= ru_stop,
+++	.urb_enqueue		= ru_urb_enqueue,
+++	.urb_dequeue		= ru_urb_dequeue,
+++	.get_frame_number	= ru_get_frame_number,
+++	.hub_status_data	= ru_hub_status,
+++	.hub_control		= ru_hub_control,
+++	.bus_suspend		= ru_bus_suspend,
+++	.bus_resume		= ru_bus_resume,
+++};
+++
+++/* A snapshot was restored. Runs while every other task is parked. */
+++static int ru_restored(struct notifier_block *nb, unsigned long action, void *data)
+++{
+++	unsigned long flags;
+++	LIST_HEAD(done);
+++
+++	spin_lock_irqsave(&ru_lock, flags);
+++	ru_driver_restored(&ru, &done);
+++	spin_unlock(&ru_lock);
+++	ru_giveback(&done);
+++	local_irq_restore(flags);
+++	return NOTIFY_OK;
+++}
+++
+++static struct notifier_block ru_restore_nb = {
+++	.notifier_call = ru_restored,
+++};
+++
+++/* The root hubs hang off this device. The driver creates them once it is bound. */
+++static int ru_probe(struct platform_device *pdev)
+++{
+++	return 0;
+++}
+++
+++static struct platform_driver ru_platform_driver = {
+++	.probe	= ru_probe,
+++	.driver	= {
+++		.name			= "rulidot-usb",
+++		.suppress_bind_attrs	= true,
+++	},
+++};
+++
+++/* Operations for the driver. */
+++
+++API(int, prepare, u32 ports)
+++{
+++	int err;
+++
+++	ru.nports = min_t(u32, ports, RU_MAX_PORTS);
+++	INIT_WORK(&ru_resync_item, ru_resync_work);
+++	err = platform_driver_register(&ru_platform_driver);
+++	if (err)
+++		goto err_ports;
+++	ru_pdev = platform_device_register_simple("rulidot-usb", -1, NULL, 0);
+++	if (!IS_ERR(ru_pdev))
+++		return 0;
+++	err = PTR_ERR(ru_pdev);
+++	platform_driver_unregister(&ru_platform_driver);
+++err_ports:
+++	ru.nports = 0;
+++	return err;
+++}
+++
+++API(void, release, void)
+++{
+++	platform_device_unregister(ru_pdev);
+++	platform_driver_unregister(&ru_platform_driver);
+++	ru.nports = 0;
+++}
+++
+++API(int, create, int ss)
+++{
+++	struct device *dev = &ru_pdev->dev;
+++	struct usb_hcd *hcd;
+++
+++	if (ss)
+++		hcd = usb_create_shared_hcd(&ru_hc_driver, dev, dev_name(dev), ru_hcd[0]);
+++	else
+++		hcd = usb_create_hcd(&ru_hc_driver, dev, dev_name(dev));
+++	if (!hcd)
+++		return -ENOMEM;
+++	if (!ss)
+++		hcd->has_tt = 1;
+++	ru_hcd[!!ss] = hcd;
+++	return 0;
+++}
+++
+++API(int, add, int ss) { return usb_add_hcd(ru_hcd[!!ss], 0, 0); }
+++API(void, remove, int ss) { usb_remove_hcd(ru_hcd[!!ss]); }
+++API(void, put, int ss)
+++{
+++	usb_put_hcd(ru_hcd[!!ss]);
+++	ru_hcd[!!ss] = NULL;
+++}
+++
+++API(int, request, void) { return request_irq(WASM_IRQ_USB, ru_interrupt, 0, "rulidot-usb", &ru); }
+++API(void, unrequest, void) { free_irq(WASM_IRQ_USB, &ru); }
+++API(void, watch, void) { kw_park_register_restore_notifier(&ru_restore_nb); }
+++API(void, resync, void) { queue_work_on(RU_CPU, system_percpu_wq, &ru_resync_item); }
+++
+++/* Leave the work to the interrupt handler on CPU 0 (another CPU, SMP). */
+++API(void, kick, void)
+++{
+++#ifdef CONFIG_SMP
+++	kw_irq_raise(0, BIT(WASM_IRQ_USB));
+++#endif
+++}
+++
+++/* On its endpoint and in the id table: the host can name it. */
+++API(int, link, struct ru_urb *k)
+++{
+++	int id, err = usb_hcd_link_urb_to_ep(k->hcd, k->urb);
+++
+++	if (err)
+++		return err;
+++	id = idr_alloc_cyclic(&ru_ids, k, 1, INT_MAX, GFP_ATOMIC);
+++	if (id < 0) {
+++		usb_hcd_unlink_urb_from_ep(k->hcd, k->urb);
+++		return id;
+++	}
+++	k->x.id = id;
+++	k->urb->hcpriv = k;
+++	return 0;
+++}
+++
+++API(void, unlink, struct ru_urb *k)
+++{
+++	idr_remove(&ru_ids, k->x.id);
+++	usb_hcd_unlink_urb_from_ep(k->hcd, k->urb);
+++	k->urb->hcpriv = NULL;
+++}
+++
+++API(void, queue, struct ru_urb *k, u32 list)
+++{
+++	k->list = list;
+++	list_move_tail(&k->node, &ru_lists[list]);
+++}
+++
+++API(struct ru_urb *, first, u32 list)
+++{
+++	return list_first_entry_or_null(&ru_lists[list], struct ru_urb, node);
+++}
+++
+++API(struct ru_urb *, find, u32 id) { return idr_find(&ru_ids, id); }
+++API(u32, where, struct ru_urb *k) { return k->list; }
+++API(u32, id, struct ru_urb *k) { return k->x.id; }
+++API(const struct ru_xfer *, transfer, struct ru_urb *k) { return &k->x; }
+++
+++API(void, complete, struct ru_urb *k, u32 actual, u32 errors)
+++{
+++	struct urb *urb = k->urb;
+++
+++	urb->actual_length = min(actual, urb->transfer_buffer_length);
+++	if (usb_pipeisoc(urb->pipe))
+++		urb->error_count = errors;
+++}
+++
+++/* Out of the lists and the id table, off its endpoint: ready for the giveback. */
+++API(void, finish, struct ru_urb *k, int status, struct list_head *done)
+++{
+++	ru_unlink(k);
+++	k->status = status;
+++	list_move_tail(&k->node, done);
+++}
+++
+++API(void, unknown, u32 id)
+++{
+++	pr_warn_once("rulidot-usb: the host completed unknown transfer %u\n", id);
+++}
+++
+++/* The values and layouts that the driver and the host have as numbers. */
+++static void __init ru_check_abi(void)
+++{
+++	BUILD_BUG_ON(sizeof(struct ru_seg) != 16);
+++	BUILD_BUG_ON(sizeof(struct ru_xfer) != 48);
+++	BUILD_BUG_ON(offsetof(struct ru_xfer, setup) != 32);
+++	BUILD_BUG_ON(sizeof(struct ru_done) != 16);
+++	BUILD_BUG_ON(sizeof(struct ru_port) != 16);
+++	BUILD_BUG_ON(offsetof(struct ru_state, poll) != 4);
+++	BUILD_BUG_ON(offsetof(struct ru_state, ports) != 8);
+++	BUILD_BUG_ON(offsetof(struct ru_state, reaped) != 8 + 16 * RU_MAX_PORTS);
+++	BUILD_BUG_ON(sizeof(struct usb_iso_packet_descriptor) != 16);
+++	BUILD_BUG_ON(offsetof(struct usb_iso_packet_descriptor, actual_length) != 8);
+++	BUILD_BUG_ON(sizeof(struct usb_hub_descriptor) != 15);
+++	BUILD_BUG_ON(USB_DT_HUB_NONVAR_SIZE != 7 || USB_DT_SS_HUB_SIZE != 12);
+++	BUILD_BUG_ON(USB_DT_HUB != 0x29 || USB_DT_SS_HUB != 0x2a);
+++	BUILD_BUG_ON(USB_DT_BOS != 0x0f || USB_DT_BOS_SIZE != 5);
+++	BUILD_BUG_ON(USB_DT_DEVICE_CAPABILITY != 0x10 || USB_DT_USB_SS_CAP_SIZE != 10);
+++	BUILD_BUG_ON(USB_SS_CAP_TYPE != 3 || USB_5GBPS_OPERATION != 8);
+++	BUILD_BUG_ON((HUB_CHAR_INDV_PORT_LPSM | HUB_CHAR_COMMON_OCPM) != 1);
+++	BUILD_BUG_ON(USB_SPEED_LOW != 1 || USB_SPEED_HIGH != 3 || USB_SPEED_SUPER != 5);
+++	BUILD_BUG_ON(USB_ENDPOINT_XFER_CONTROL != 0 || USB_ENDPOINT_XFER_ISOC != 1);
+++	BUILD_BUG_ON(USB_ENDPOINT_XFER_BULK != 2 || USB_ENDPOINT_XFER_INT != 3);
+++	BUILD_BUG_ON(ENOMEM != 12 || ENODEV != 19 || EPIPE != 32);
+++	BUILD_BUG_ON(ECONNRESET != 104 || ESHUTDOWN != 108);
+++
+++	BUILD_BUG_ON(USB_PORT_STAT_CONNECTION != 0x0001 || USB_PORT_STAT_ENABLE != 0x0002);
+++	BUILD_BUG_ON(USB_PORT_STAT_SUSPEND != 0x0004 || USB_PORT_STAT_RESET != 0x0010);
+++	BUILD_BUG_ON(USB_PORT_STAT_POWER != 0x0100 || USB_SS_PORT_STAT_POWER != 0x0200);
+++	BUILD_BUG_ON(USB_PORT_STAT_LOW_SPEED != 0x0200 || USB_PORT_STAT_HIGH_SPEED != 0x0400);
+++	BUILD_BUG_ON(USB_PORT_STAT_C_CONNECTION != 0x0001 || USB_PORT_STAT_C_SUSPEND != 0x0004);
+++	BUILD_BUG_ON(USB_PORT_STAT_C_RESET != 0x0010 || USB_PORT_STAT_C_BH_RESET != 0x0020);
+++	BUILD_BUG_ON(USB_PORT_STAT_C_LINK_STATE != 0x0040 || USB_PORT_STAT_C_CONFIG_ERROR != 0x0080);
+++	BUILD_BUG_ON((USB_PORT_STAT_C_CONNECTION | USB_PORT_STAT_C_ENABLE | USB_PORT_STAT_C_SUSPEND |
+++		      USB_PORT_STAT_C_OVERCURRENT | USB_PORT_STAT_C_RESET | USB_PORT_STAT_C_BH_RESET |
+++		      USB_PORT_STAT_C_LINK_STATE | USB_PORT_STAT_C_CONFIG_ERROR) != 0xff);
+++
+++	BUILD_BUG_ON(ClearHubFeature != 0x2001 || ClearPortFeature != 0x2301);
+++	BUILD_BUG_ON(GetHubDescriptor != 0xa006 || GetHubStatus != 0xa000);
+++	BUILD_BUG_ON(GetPortStatus != 0xa300 || SetHubFeature != 0x2003);
+++	BUILD_BUG_ON(SetPortFeature != 0x2303 || SetHubDepth != 0x200c);
+++	BUILD_BUG_ON(GetPortErrorCount != 0xa30d);
+++	BUILD_BUG_ON((DeviceRequest | USB_REQ_GET_DESCRIPTOR) != 0x8006);
+++
+++	BUILD_BUG_ON(USB_PORT_FEAT_ENABLE != 1 || USB_PORT_FEAT_SUSPEND != 2);
+++	BUILD_BUG_ON(USB_PORT_FEAT_RESET != 4 || USB_PORT_FEAT_LINK_STATE != 5);
+++	BUILD_BUG_ON(USB_PORT_FEAT_POWER != 8 || USB_PORT_FEAT_C_CONNECTION != 16);
+++	BUILD_BUG_ON(USB_PORT_FEAT_C_ENABLE != 17 || USB_PORT_FEAT_C_SUSPEND != 18);
+++	BUILD_BUG_ON(USB_PORT_FEAT_C_OVER_CURRENT != 19 || USB_PORT_FEAT_C_RESET != 20);
+++	BUILD_BUG_ON(USB_PORT_FEAT_TEST != 21 || USB_PORT_FEAT_INDICATOR != 22);
+++	BUILD_BUG_ON(USB_PORT_FEAT_U1_TIMEOUT != 23 || USB_PORT_FEAT_U2_TIMEOUT != 24);
+++	BUILD_BUG_ON(USB_PORT_FEAT_C_PORT_LINK_STATE != 25 || USB_PORT_FEAT_C_PORT_CONFIG_ERROR != 26);
+++	BUILD_BUG_ON(USB_PORT_FEAT_REMOTE_WAKE_MASK != 27 || USB_PORT_FEAT_BH_PORT_RESET != 28);
+++	BUILD_BUG_ON(USB_PORT_FEAT_C_BH_PORT_RESET != 29 || USB_PORT_FEAT_FORCE_LINKPM_ACCEPT != 30);
+++}
+++
+++static int __init rulidot_usb_init(void)
+++{
+++	int err;
+++
+++	ru_check_abi();
+++	if (usb_disabled())
+++		return 0;
+++	err = ru_driver_init(&ru);
+++	if (err == -ENODEV)
+++		return 0;
+++	if (err)
+++		return err;
+++	pr_info("rulidot-usb: %u host USB port(s)\n", ru.nports);
+++	return 0;
+++}
+++device_initcall(rulidot_usb_init);

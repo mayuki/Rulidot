@@ -5,14 +5,14 @@ using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Devices;
 
-/// <summary>Why a kwshm operation failed: <see cref="Code"/> is the errno name (ENOENT, EINVAL, ...).</summary>
+/// <summary>Why an operation of the shm device failed: <see cref="Code"/> is the errno name (ENOENT, EINVAL, ...).</summary>
 public sealed class ShmException(string code, string message) : Exception(message)
 {
     public string Code { get; } = code;
 }
 
 /// <summary>
-/// One kwshm export: a guest shmem file (a memfd, a file in /dev/shm), or a page-aligned range of one, whose pages
+/// One export of the shm device: a guest shmem file (a memfd, a file in /dev/shm), or a page-aligned range of one, whose pages
 /// the kernel holds while the host may look at them. The page list is the one the kernel announced; a refresh of the
 /// export or its release makes this object stale (<see cref="IsReleased"/>), and reads then fail rather than resolve
 /// the id again (ids are reused).
@@ -22,11 +22,11 @@ public sealed class ShmExport
     private readonly Func<LinearMemory> _memory;
     // Runs of consecutive pages: start offset in the export, linear address, length (bytes)
     private readonly ulong[] _runOffset;
-    private readonly uint[] _runAddress;
-    private readonly uint[] _runLength;
+    private readonly ulong[] _runAddress;
+    private readonly ulong[] _runLength;
     private volatile bool _released;
 
-    internal ShmExport(uint id, uint flags, uint generation, ulong size, ReadOnlySpan<uint> pages, Func<LinearMemory> memory)
+    internal ShmExport(uint id, uint flags, uint generation, ulong size, ReadOnlySpan<ulong> pages, Func<LinearMemory> memory)
     {
         Id = id;
         Flags = flags;
@@ -41,8 +41,8 @@ public sealed class ShmExport
         for (int i = 0; i < pages.Length; i++)
             if (i == 0 || pages[i] != pages[i - 1] + ShmDevice.PageSize) runs++;
         _runOffset = new ulong[runs];
-        _runAddress = new uint[runs];
-        _runLength = new uint[runs];
+        _runAddress = new ulong[runs];
+        _runLength = new ulong[runs];
         int r = -1;
         for (int i = 0; i < pages.Length; i++)
         {
@@ -74,8 +74,8 @@ public sealed class ShmExport
     /// <summary>The flags the kernel announced (<see cref="ShmDevice.FlagWritable"/>, <see cref="ShmDevice.FlagGuest"/>).</summary>
     internal uint Flags { get; }
 
-    /// <summary>The linear address of each page, as the kernel announced them.</summary>
-    internal uint[] PageList { get; }
+    /// <summary>The linear address of each page, as the kernel announced them (past 4 GiB in a larger machine).</summary>
+    internal ulong[] PageList { get; }
 
     /// <summary>
     /// The guest released the export, or a refresh replaced its page list: the pages may be another file's now.
@@ -103,7 +103,7 @@ public sealed class ShmExport
             ulong inRun = offset + (ulong)pos - _runOffset[run];
             int n = (int)Math.Min(_runLength[run] - inRun, (ulong)(destination.Length - pos));
             ulong address = _runAddress[run] + inRun;
-            if (address + (ulong)n > memSize) throw new ShmException("EFAULT", $"read: export {Id} has a page outside the guest memory");
+            if (address > memSize || memSize - address < (ulong)n) throw new ShmException("EFAULT", $"read: export {Id} has a page outside the guest memory");
             new ReadOnlySpan<byte>(basePtr + address, n).CopyTo(destination[pos..]);
             pos += n;
             run++;
@@ -125,7 +125,7 @@ public sealed class ShmExport
             ulong inRun = offset + (ulong)pos - _runOffset[run];
             int n = (int)Math.Min(_runLength[run] - inRun, (ulong)(data.Length - pos));
             ulong address = _runAddress[run] + inRun;
-            if (address + (ulong)n > memSize) throw new ShmException("EFAULT", $"write: export {Id} has a page outside the guest memory");
+            if (address > memSize || memSize - address < (ulong)n) throw new ShmException("EFAULT", $"write: export {Id} has a page outside the guest memory");
             data.Slice(pos, n).CopyTo(new Span<byte>(basePtr + address, n));
             pos += n;
             run++;
@@ -160,27 +160,26 @@ public sealed class ShmExport
     }
 }
 
-/// <summary>Counters of kwshm.</summary>
+/// <summary>Counters of the shm device.</summary>
 public sealed record ShmStatistics(long Requests, long Failed, long Attaches, long Detaches, int Exports);
 
 /// <summary>
-/// The host side of kwshm (the kernel's drivers/misc/kwshm.c; upstream js/core/shm.ts): guest shmem files read and
+/// The host side of the rulidot-shm driver (kernel/modules/Shm; upstream js/core/shm.ts): guest shmem files read and
 /// written in place. The kernel runs in the direct map, so a shmem file's pages already lie in the kernel's memory;
-/// kwshm tells the host which pages an export occupies (<c>wasm_driver_shm_attach</c>, during which the list is
-/// copied) and holds them until it withdraws the export (<c>wasm_driver_shm_detach</c>). Exports come from the guest
-/// (ioctl KWSHM_IOC_EXPORT on /dev/kwshm returns an id that a guest program sends to the host, e.g. the Wayland relay)
-/// or from the host, which asks the kernel to open or create a file in /dev/shm: such requests are queued here,
-/// announced with IRQ 7, taken by a kernel work item (<c>wasm_driver_shm_request</c>) and answered
-/// (<c>wasm_driver_shm_reply</c>). No import blocks.
+/// the driver tells the host which pages an export occupies (<c>Attach</c>, during which the list is copied) and the
+/// kernel holds them until the driver withdraws the export (<c>Detach</c>). Exports come from the guest (ioctl
+/// KWSHM_IOC_EXPORT on /dev/kwshm returns an id that a guest program sends to the host, e.g. the Wayland relay) or
+/// from the host, which asks the kernel to open or create a file in /dev/shm: such requests are queued here,
+/// announced with IRQ 7, taken by a kernel work item (<c>Request</c>) and answered (<c>Reply</c>). No service blocks.
 /// </summary>
 public sealed class ShmDevice
 {
     public const int Irq = 7;
-    /// <summary>kwshm's page size.</summary>
+    /// <summary>The kernel's page size.</summary>
     public const uint PageSize = 4096;
     internal const uint FlagWritable = 1, FlagGuest = 2;
 
-    // struct kwshm_req: op, tag, id, flags (u32), size (u64), name[256]
+    // A request as the driver reads it: op, tag, id, flags (u32), size (u64), name[256]
     private const int RequestSize = 280;
     private const int NameMax = 255;
     private const int OpOpen = 1, OpCreate = 2, OpRefresh = 3, OpCheck = 4, OpClose = 5;
@@ -212,6 +211,25 @@ public sealed class ShmDevice
         _raiseIrq = raiseIrq;
     }
 
+    private const string Module = "rulidot_shm";
+
+    // The work item that takes requests runs on CPU 0. A guest program's export or release tells the host on the
+    // CPU the program runs on, so every CPU has the services.
+    internal void RegisterServices(KernelHostServices services, int cpus)
+    {
+        for (int cpu = 0; cpu < cpus; cpu++) services.Register(Module, cpu, Resolve);
+    }
+
+    private Delegate Resolve(string name) => name switch
+    {
+        nameof(Init) => new Func<int, int>(Init),
+        nameof(Request) => new Func<Span<byte>, int>(Request),
+        nameof(Attach) => new Action<int, int, int, long, ReadOnlySpan<ulong>>(Attach),
+        nameof(Detach) => new Action<int>(Detach),
+        nameof(Reply) => new Action<int, int>(Reply),
+        _ => throw new MissingMethodException($"Unknown {Module} host service: {name}"),
+    };
+
     /// <summary>Whether the device is offered to the kernel.</summary>
     public bool Enabled => _enabled;
 
@@ -233,7 +251,7 @@ public sealed class ShmDevice
     /// </summary>
     public ShmExport? Find(uint id) => _exports.TryGetValue(id, out var e) ? e : null;
 
-    // ---- Imports (kernel threads) ----
+    // ---- Services for the driver (kernel threads) ----
 
     internal int Init(int requestSize)
     {
@@ -243,24 +261,23 @@ public sealed class ShmDevice
         return 0;
     }
 
-    internal int Request(long buffer, int max)
+    /// <summary>The next queued request into the driver's buffer, which is kernel memory borrowed for the call; 0: none.</summary>
+    internal int Request(Span<byte> buffer)
     {
         byte[]? request;
         lock (_lock)
         {
             if (!_queue.TryDequeue(out request)) return 0;
         }
-        int n = Math.Min(request.Length, max);
-        _memory().Write((ulong)buffer, request.AsSpan(0, n));
+        int n = Math.Min(request.Length, buffer.Length);
+        request.AsSpan(0, n).CopyTo(buffer);
         return n;
     }
 
-    internal void Attach(int id, int flags, int generation, long size, long pages, int pageCount)
+    /// <summary>An export's pages, as the linear address of each: the list is kernel memory borrowed for the call, and copied.</summary>
+    internal void Attach(int id, int flags, int generation, long size, ReadOnlySpan<ulong> pages)
     {
-        var memory = _memory();
-        var list = new uint[(uint)pageCount];
-        for (int i = 0; i < list.Length; i++) list[i] = memory.ReadU32((ulong)pages + (ulong)i * 4);
-        var export = new ShmExport((uint)id, (uint)flags, (uint)generation, (ulong)size, list, _memory);
+        var export = new ShmExport((uint)id, (uint)flags, (uint)generation, (ulong)size, pages, _memory);
         _exports.AddOrUpdate((uint)id, export, (_, old) =>
         {
             old.Release();
@@ -371,7 +388,7 @@ public sealed class ShmDevice
 
     private async Task<int> RequestAsync(int op, string what, uint id, uint flags, ulong size, string? name, TimeSpan? timeout, CancellationToken cancellationToken)
     {
-        if (!_enabled) throw new ShmException("ENODEV", $"{what}: the kernel has no kwshm");
+        if (!_enabled) throw new ShmException("ENODEV", $"{what}: the machine has no shm device");
         var request = new byte[RequestSize];
         if (name is not null)
         {

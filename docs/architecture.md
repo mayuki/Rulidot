@@ -19,7 +19,8 @@ WasmInstance.Instantiate           … host-allocated memory, imports, table, da
 KernelHost                         … runs _start on a dedicated thread; WASI and unkernel imports in C#
   │                                   every wasm_switch_to wakes a task thread and parks the caller
   │                                   devices: kwblk (BlockHost), rulidot-vsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice),
-  │                                   kwshm (ShmDevice), kwvirtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
+  │                                   rulidot-shm (ShmDevice), rulidot-virtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
+  │                                   rulidot-usb (UsbController) with devices in C# (UsbDevice)
   │                                   the kernel's CPU for guest code (KernelPart → kernel/cpu): the imports of rulidot_cpu
   ▼
 LinuxMachine / Rulidot.Cli       … lifecycle, console, guest programs (kwtty), port forwarding, mounts, distro images
@@ -536,16 +537,17 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_dump_stacktrace` | The CLR stack trace (generated method names = kernel function names) |
 | `wasm_snapshot_point` | A snapshot's consistent point: the host copies the memory there (see Snapshots) |
 | `wasm_driver_block_*` | kwblk: `BlockHost` (below) |
-| `wasm_driver_shm_*` | kwshm: `ShmDevice` (below; offered with `EnableShm`) |
-| `wasm_driver_virtio_*` | kwvirtio: `VirtioHost` (below; its one device is the graphics card of `Gpu`) |
-| `wasm_driver_sound_*` | kwsnd, with `Sound`: `SoundDevice` ([sound.md](sound.md)); without it the probe answers `-ENODEV` |
 | `wasm_driver_input_*` | [VirtualInput](kernel-modules.md#use-virtual-input) with `EnableInput`. The managed `rulidot_input` driver registers Linux evdev devices. |
-| Other `wasm_driver_*_init` | No device (`-ENODEV`): display, serial, USB, Bluetooth |
+| `rulidot_fb` services | [VirtualFramebuffer](kernel-modules.md#use-the-framebuffer) with `Framebuffer`. The managed `rulidot_fb` driver registers `/dev/fb0`; without a display it registers nothing. |
+| `rulidot_usb` host services | [UsbController](kernel-modules.md#use-usb) with `UsbPorts`: the ports of the managed `rulidot_usb` driver's root hubs and the transfers of their devices. Without ports the driver registers nothing. |
+| `rulidot_bt` | The managed Bluetooth transport ([bluetooth.md](bluetooth.md)): its host services are `BluetoothHost`'s, offered with `EnableBluetooth`. Without it the probe answers `-ENODEV` |
+| `rulidot_cam` host services | [CameraDevice](kernel-modules.md#use-the-camera) with `Camera`: the frames and H.264 chunks of the managed `rulidot_cam` driver's stream. Without a source the driver registers nothing. |
+| Other `wasm_driver_*_init` | No device (`-ENODEV`): serial |
 | Everything else | Stubs that trap when called (none is called during boot) |
 
 ### IRQs and console input
 
-The kernel takes pending IRQs from a 32-bit word at `wasm_host_irqs` (bit 1 console, 2 net, 3 block, 4 sync, 5 input, 6 vsock, 7 shm, 8 snapshot, 10 virtio, 11 drop caches).
+The kernel takes pending IRQs from a 32-bit word at `wasm_host_irqs` (bit 1 console, 2 net, 3 block, 4 sync, 5 input, 6 vsock, 7 shm, 8 snapshot, 10 virtio, 11 drop caches, 13 USB, 14 Bluetooth).
 The UP kernel reads and writes the word non-atomically, so writing it from a host thread could lose updates.
 The host keeps its own pending bits instead and copies them into the word when a kernel thread enters the host (`clock_time_get`, `sched_yield`, `poll_oneoff`).
 New input wakes a waiting `poll_oneoff` through an `AutoResetEvent`.
@@ -600,7 +602,7 @@ machine apart once nothing can touch it any more:
   (`WasmCompiler.Load`, which checks that it is of this kernel; instantiation sets every static field again) instead
   of loading another copy; disposes the guest CPU engine's code; and frees the guest's memory. A kernel compiled at
   start-up is released but not reused (its assembly is not one `WasmCompiler.Load` takes).
-- **What stays.** The memory, when the machine has a graphics card or kwshm (their host sides read it from the
+- **What stays.** The memory, when the machine has a graphics card or rulidot-shm (their host sides read it from the
   host's threads, through objects the application holds), or when a thread has not unwound within the timeout (10 s;
   reported in the trace). The machine then keeps it, as every machine did before.
 
@@ -811,23 +813,38 @@ an address outside the subnet), and the guest's answers to that source come back
 each client a flow of its own, from 10.0.2.2 and a port of its own (20000–59999); the flows expire as the guest's own
 do, after 60 s idle, and share their limit (256, the oldest dropped).
 
-### Shared memory (kwshm)
+### Shared memory (rulidot-shm)
 
 The kernel runs in the direct map, so the pages of a guest shmem file (a memfd, a file in `/dev/shm`) already lie in
-the linear memory. kwshm (`drivers/misc/kwshm.c`) exports such a file, or a range of it, by id: a guest program asks
-with an ioctl on `/dev/kwshm` (the Wayland relay does for its apps' buffers), the kernel pins the pages and calls
-`wasm_driver_shm_attach` with their list, and `ShmDevice` keeps it as an `ShmExport` until `wasm_driver_shm_detach`.
+the linear memory. The linked [C# driver](kernel-modules.md#use-shared-memory) (in place of unkernel's kwshm, whose
+device node and ioctls it keeps) exports such a file, or a range of it, by id: a guest program asks
+with an ioctl on `/dev/kwshm` (the Wayland relay does for its apps' buffers), Linux pins the pages and the driver calls
+the machine's `ShmDevice` directly with their list (`Attach`, on the CPU the program runs on), which keeps it as an
+`ShmExport` until `Detach`. The list is of 64-bit linear addresses, so the pages may lie past 4 GiB.
 The host then reads and writes the file in place (`Read`, `Write`: runs of consecutive pages are copied as one).
 Ids are reused, so an export the kernel withdrew or refreshed is marked released and reads from it fail instead of
 reaching another file. The host can also open or create files in `/dev/shm` itself (`OpenAsync`, `CreateAsync`,
 `RefreshAsync`, `CloseAsync`): those requests are queued, announced with IRQ 7, taken by a kernel work item
-(`wasm_driver_shm_request`) and answered (`wasm_driver_shm_reply`). No import blocks. The device is off by default
+(`Request`, into a buffer of kernel memory) and answered (`Reply`). No call blocks. The device is off by default
 (`EnableShm`, CLI `--shm`).
 
-### virtio devices (kwvirtio)
+### Bluetooth (rulidot-bt)
 
-kwvirtio (`drivers/virtio/kwvirtio.c`) is a virtio transport whose registers are host imports. The kernel asks for
-the host's devices by number (`wasm_driver_virtio_init`: a device's virtio ID, 0 past the last, so a kernel that is
+The guest's HCI transport is the C# driver `rulidot-bt` ([kernel-modules.md](kernel-modules.md#use-bluetooth)), which
+replaces upstream's kwbt and keeps its protocol with the host. `BluetoothHost` (`LinuxMachine.Bluetooth`, with
+`EnableBluetooth`) holds at most one `IBluetoothController` of the application and gives each attach an id. The
+driver reads a status word (the id in its upper half; events for a packet waiting, room after a refused send and a
+change of controller, cleared by the read), opens and closes the controller with the adapter, sends one H4 packet a
+call (`-EAGAIN` when the controller refuses it, `-ENODEV` for an id that is no longer attached) and receives one a
+call. The host raises IRQ 14 for each event. Up to 1024 packets wait for the guest. No call blocks: the controller's
+members run on the kernel's thread and return at once, and its packets come in from any thread through a
+`BluetoothSink`. Rulidot has the transport and no controller of its own ([bluetooth.md](bluetooth.md)).
+
+### virtio devices (rulidot-virtio)
+
+The linked [C# transport](kernel-modules.md#use-virtio) is a virtio transport whose registers are
+[host services](kernel-modules.md#direct-host-services) of the machine's `VirtioHost`. The driver asks for
+the host's devices by number (`Init`: a device's virtio ID, 0 past the last, so a kernel that is
 offered none registers nothing), then for a device's features, config space, status and queues, and from then on
 notifies a queue and asks for the interrupt status. `VirtioHost` (upstream js/core/virtio.ts) is the host's side:
 split virtqueues that it reads and writes in kernel memory (the kernel runs in the direct map and the transport
@@ -836,12 +853,14 @@ VIRTIO_F_VERSION_1 and the device's own features, no indirect descriptors, no ev
 model (`IVirtioDevice`) answers the config space and serves its queues: it takes the chains the driver made available
 (`Virtqueue.Pop`) and gives each back with its answer (`Complete`).
 
-The kernel makes every import on CPU 0, and the rings and the commands are touched only inside the imports. An answer
-given during the notification is in the used ring when the import returns. A model that answers from another thread
-has its answer kept by the transport, which raises IRQ 10 (one for all devices): the kernel's handler asks for the
-interrupt status (`wasm_driver_virtio_interrupt`), and that call writes the kept answers and their used-ring entries
-first. So the UP kernel, which has no barriers of its own, never sees a ring change under it. A malformed chain (a
-loop, a descriptor outside the table, memory the kernel does not have) stops the device until the driver resets it.
+The driver calls every service on CPU 0, and the rings and the commands are touched only inside the services. Linux
+sends a call from process context on another CPU there, and the driver leaves another CPU's notification for CPU 0's
+interrupt handler. An answer given during the notification is in the used ring when the call returns. A model that
+answers from another thread has its answer kept by the transport, which raises IRQ 10 (one for all devices): the
+driver's handler asks for the interrupt status (`Interrupt`), and that call writes the kept answers and their
+used-ring entries first. So the UP kernel, which has no barriers of its own, never sees a ring change under it. A
+malformed chain (a loop, a descriptor outside the table, memory the kernel does not have) stops the device until the
+driver resets it.
 
 ### Graphics card (virtio-gpu)
 
@@ -906,7 +925,7 @@ and the `ManagedDeviceFile`s it opens. The nodes are given at boot (`ManagedDevi
 exist before init runs) or added and removed while the machine runs (`LinuxMachine.ManagedDevices`).
 
 The guest's side is a driver of the kernel Rulidot carries (`kernel/patches/0007-*`): rlcdev
-(`drivers/char/rlcdev.c`), bound to a virtio device of a private ID (`0x524c0001`) on kwvirtio. Each node is a device
+(`drivers/char/rlcdev.c`), bound to a virtio device of a private ID (`0x524c0001`) on rulidot-virtio. Each node is a device
 of the class `rlcdev` whose node devtmpfs makes with the host's mode and owner; each operation is a request on the
 device's request queue that the caller sleeps on, cancelled through a queue of its own when a signal comes; each open
 file has a readiness mask that the host sends with its answers and in events, and which `poll`, `select`, `epoll`
@@ -925,7 +944,7 @@ of the guest's memory, for as long as it ran).
 Linux has what a host needs for that, free page reporting (`mm/page_reporting.c`): the page allocator hands blocks
 of free pages to a driver that tells its host about them, and keeps them off its free lists until the host is done.
 The driver is the stock `virtio_balloon` with VIRTIO_BALLOON_F_REPORTING (`CONFIG_VIRTIO_BALLOON=y` in kw_defconfig,
-which selects `CONFIG_PAGE_REPORTING`: `kernel/patches/0008-*`), over kwvirtio. `VirtioBalloon` is the host's model
+which selects `CONFIG_PAGE_REPORTING`: `kernel/patches/0008-*`), over rulidot-virtio. `VirtioBalloon` is the host's model
 (`KernelOptions.FreePageReporting`, `LinuxMachineOptions.FreePageReporting`, on by default; CLI
 `--no-free-page-reporting`): it offers that feature alone and a balloon that never inflates (`num_pages` 0), and
 for each report, a chain of device-writable buffers that each name a range of free pages, it gives the physical
@@ -1096,7 +1115,7 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   threads at their park points, on SMP the other CPUs held) and calls `wasm_snapshot_point(result, blocker,
   free_map, free_bits)` on its own thread: result 0 at the consistent point, with a bitmap of the free pages (a bit
   per 4 KiB page), or an error and the name of the task that did not park. At the consistent point the host refuses
-  when requests are in flight (block requests not completed or completions not taken, a kwshm request) and answers
+  when requests are in flight (block requests not completed or completions not taken, a shared memory request) and answers
   `-EBUSY`, which unparks the kernel, and the snapshot fails with a `SnapshotException` (so do a mount that is being
   mounted, a 9p request not answered yet, and, with a mount, vsock packets queued for the guest: below). Otherwise it
   seals the disks
@@ -1124,7 +1143,9 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   (`random: crng reseeded due to virtual machine fork`).
 - **Devices.** `DeviceSnapshots` keeps what the kernel told a device's host side once and does not tell a restored
   host again: rulidot-vsock's guest CID and largest packet, rulidot-net's MAC (the network is attached to the restored device),
-  kwshm's exports with their pages (the kernel keeps the pages held), and the mounts (below). A device is in the snapshot when it was
+  rulidot-shm's exports with their pages (the kernel keeps the pages held), rulidot-usb's port count and whether its driver
+  had registered the controller (no device and no transfer: the restored kernel gives its URBs back with `-ESHUTDOWN`,
+  disconnects every port and reads the ports of the new machine), and the mounts (below). A device is in the snapshot when it was
   configured, null inside when its driver had not started (it starts after the restore, as at boot); a restore needs
   the same devices configured. The graphics card is refused.
 - **Placeholders.** A machine's disks are attached when it boots and none can be added afterwards, and a snapshot
@@ -1191,8 +1212,11 @@ Departures from upstream: guest programs, port forwards and the guest's TCP conn
 Network frames, and without a mount vsock packets, queued for the guest do not make a snapshot fail as upstream's
 do: the restored machine starts without them, which is a frame lost on the network and nothing on vsock, whose
 other connections are reset. Upstream's detachable terminal sessions (`tty.ts`) and the devices
-Rulidot has no host side for (display, serial, USB, Bluetooth) are not there either. The camera's stream is in
-the kernel's memory, and the rulidot-cam driver tells the restored host of it ([kernel-modules.md](kernel-modules.md#use-the-camera)). The sound card's
+Rulidot has no host side for (display, serial) are not there either. USB devices are C# objects
+of the application, which attaches them to the restored machine again. A Bluetooth controller is not in
+a snapshot: the restored kernel replaces its adapter by one for what the new machine has attached
+([bluetooth.md](bluetooth.md), Snapshots). The camera's stream is in the kernel's memory, and the rulidot-cam
+driver tells the restored host of it ([kernel-modules.md](kernel-modules.md#use-the-camera)). The sound card's
 streams are, as upstream's ([sound.md](sound.md), Snapshots). Virtual input saves its open mask,
 pending events and held keys and buttons. Restore delivers the queued events and releases the held codes.
 
@@ -1426,6 +1450,7 @@ app), and closing the launcher stopping the guest. Not run yet on Windows or mac
 - `PlaceTasks` (default true): see Task switching. `Statistics`: task switches, tasks started and the threads they ran on, idles.
 - Console: `SendConsoleInput`, `ConsoleText`, `WaitForConsoleOutputAsync(text, timeout)`, `SkipConsoleOutput`, `ResizeConsole`.
 - Devices: `DistroImage`, `Disks`, `DataDiskPath`, `EnableVsock`, `Network` options; `EnableShm` and `Shm` (kwshm);
+  `EnableBluetooth` and `Bluetooth` (`BluetoothHost`: `Attach` an `IBluetoothController`, `Detach`; see [bluetooth.md](bluetooth.md));
   `Gpu` (`VirtioGpuOptions`: the display, `Virgl` for 3D) and the `Gpu` property (`VirtioGpu`: `Is3D` and `Renderer`,
   `ScanoutChanged`, `Flushed` and `CopyScanout` for the display's picture, `ReadResource` for a 3D resource's,
   `SetDisplaySize`, `Statistics`; `VirtioGpu.FindRenderer` for the native library).

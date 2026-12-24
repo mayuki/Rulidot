@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 using System.Reflection;
 using Rulidot.GuestCpu;
+using Rulidot.Kernel.Modules.Bt;
 using Rulidot.Kernel.Modules.Cam;
+using Rulidot.Kernel.Modules.Fb;
 using Rulidot.Kernel.Modules.Input;
 using Rulidot.Kernel.Modules.Net;
+using Rulidot.Kernel.Modules.Shm;
+using Rulidot.Kernel.Modules.Sound;
+using Rulidot.Kernel.Modules.Virtio;
+using Rulidot.Kernel.Modules.Usb;
 using Rulidot.Kernel.Modules.Vsock;
 using Rulidot.Runtime.Wasm;
 
@@ -17,8 +23,14 @@ internal sealed record KernelModule(string Name, Type Provider)
     public static readonly KernelModule Input = new(InputProvider.ImportModule, typeof(InputProvider));
     public static readonly KernelModule Net = new(NetProvider.ImportModule, typeof(NetProvider));
     public static readonly KernelModule Vsock = new(VsockProvider.ImportModule, typeof(VsockProvider));
+    public static readonly KernelModule Virtio = new(VirtioProvider.ImportModule, typeof(VirtioProvider));
+    public static readonly KernelModule Sound = new(SoundProvider.ImportModule, typeof(SoundProvider));
+    public static readonly KernelModule Shm = new(ShmProvider.ImportModule, typeof(ShmProvider));
+    public static readonly KernelModule Fb = new(FbProvider.ImportModule, typeof(FbProvider));
+    public static readonly KernelModule Usb = new(UsbProvider.ImportModule, typeof(UsbProvider));
+    public static readonly KernelModule Bt = new(BtProvider.ImportModule, typeof(BtProvider));
     public static readonly KernelModule Cam = new(CamProvider.ImportModule, typeof(CamProvider));
-    public static readonly KernelModule[] Builtins = [Cpu, Input, Net, Vsock, Cam];
+    public static readonly KernelModule[] Builtins = [Cpu, Input, Net, Vsock, Virtio, Sound, Shm, Fb, Usb, Bt, Cam];
 
     public IReadOnlyDictionary<string, FuncType> Signatures { get; } =
         Provider.GetMethod("Open", BindingFlags.Public | BindingFlags.Static, Type.EmptyTypes)!.ReturnType
@@ -59,6 +71,18 @@ internal sealed record KernelModule(string Name, Type Provider)
             NetProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
         if (Name == VsockProvider.ImportModule)
             VsockProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
+        if (Name == VirtioProvider.ImportModule)
+            VirtioProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
+        if (Name == SoundProvider.ImportModule)
+            SoundProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
+        if (Name == ShmProvider.ImportModule)
+            ShmProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
+        if (Name == FbProvider.ImportModule)
+            FbProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
+        if (Name == UsbProvider.ImportModule)
+            UsbProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
+        if (Name == BtProvider.ImportModule)
+            BtProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
         if (Name == CamProvider.ImportModule)
             CamProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
         Check("words", new([], [ValType.I64]));

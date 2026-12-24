@@ -168,7 +168,7 @@ using var network = opts.NoNet ? null : new NetStack(new NetStackOptions
     Log = opts.Verbose ? msg => Console.Error.WriteLine(msg) : null,
 });
 
-// The sound card (kwsnd, docs/sound.md): its playback to the host's default output (--sound), nowhere (--sound=null)
+// The sound card (rulidot-snd, docs/sound.md): its playback to the host's default output (--sound), nowhere (--sound=null)
 // or a WAV file (--sound-wav); its capture, if asked for, from the host's default input, a tone or a WAV file
 var audioOptions = new HostAudioOptions
 {

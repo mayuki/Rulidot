@@ -126,7 +126,24 @@ absolute coordinates, buttons and wheel steps to guest evdev readers. Wait for t
 `KeyboardOpen`, `MouseOpen` or `TabletOpen` flag. Call `ReleaseAll()` on focus loss. Input is
 disabled by default. See [the evdev example](kernel-modules.md#use-virtual-input).
 
-### Sound Card (`kwsnd`)
+### Framebuffer (`/dev/fb0`)
+
+Set `Framebuffer = new FramebufferOptions { Width = 1024, Height = 768 }` to give the guest an fbdev display
+(`rulidot-fb`, 32-bit XRGB8888). Read the picture of the program that has it open through `machine.Framebuffer`
+(`Mode`, `ModeChanged`, `TryCopyPixels`, `TryCopyRgba`), and offer another size with `SetSize`. The framebuffer is
+off by default. See [the framebuffer example](kernel-modules.md#use-the-framebuffer).
+
+### USB devices in C#
+
+Set `UsbPorts` (1 to 8) and plug `UsbDevice` objects into `machine.Usb`, before the boot or while the machine
+runs. The guest's own drivers and usbfs programs see each one as a device on a cable. Derive from
+`StandardUsbDevice` to have enumeration answered from descriptors. A snapshot keeps no device: the restored
+machine starts with what is attached to it. See [the USB section](kernel-modules.md#use-usb).
+
+### Bluetooth (`rulidot-bt`)
+Set `EnableBluetooth = true` and call `machine.Bluetooth.Attach(controller)` to give the guest a Bluetooth adapter (`hci0`) on your `IBluetoothController`: it takes the guest's HCI packets in `Send` and gives its own to a `BluetoothSink`. Rulidot has the transport and no controller of its own. Attaching works before the start and while the machine runs; `Detach()` removes the adapter. See [Bluetooth](bluetooth.md).
+
+### Sound Card (`rulidot-snd`)
 Set `Sound = new SoundOptions { Output = ..., Input = ... }` to give the guest a sound card (ALSA `hw:0,0` and OSS `/dev/dsp`): its playback goes to an `ISoundSink` and, with `Input`, its capture comes from an `ISoundSource`, both called on the kernel's thread with spans over guest memory.
 - `Rulidot.Audio`'s `HostAudio.OpenOutput()` / `OpenInput()` give the host's default speakers and microphone (WASAPI, AudioQueue, PulseAudio or ALSA, with format conversion and drift correction); `null` where the host has no audio system.
 - `SoundSinks.Null`, `SoundSinks.Wav(path)`, `SoundSinks.Create(...)`; `SoundSources.Silence`, `Tone(...)`, `Wav(path)`, `FromSamples(...)`, and `MonoSoundSource` for float sources.

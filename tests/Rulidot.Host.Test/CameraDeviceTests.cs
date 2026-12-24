@@ -82,14 +82,14 @@ public sealed class CameraDeviceTests
         var read = DeviceSnapshots.Read(document.RootElement);
         Assert.Equal(new CameraSnapshot(true), read.Camera);
 
-        Assert.Null(read.Mismatch(false, false, default, false, false, false, false, false, camera: true, cameraEncodes: true));
+        Assert.Null(read.Mismatch(false, false, default, false, false, false, false, false, framebuffer: false, camera: true, cameraEncodes: true));
         Assert.Contains("has a camera device", read.Mismatch(false, false, default, false));
-        Assert.Contains("does not encode", read.Mismatch(false, false, default, false, false, false, false, false, camera: true));
+        Assert.Contains("does not encode", read.Mismatch(false, false, default, false, false, false, false, false, framebuffer: false, camera: true));
         var without = new DeviceSnapshots();
         Assert.Null(without.Mismatch(false, false, default, false));
-        Assert.Contains("no camera device", without.Mismatch(false, false, default, false, false, false, false, false, camera: true));
+        Assert.Contains("no camera device", without.Mismatch(false, false, default, false, false, false, false, false, framebuffer: false, camera: true));
         // A kernel that was not offered H.264 runs on with a source that encodes, and still does not offer it
-        Assert.Null(new DeviceSnapshots { Camera = raw.SaveState() }.Mismatch(false, false, default, false, false, false, false, false, camera: true, cameraEncodes: true));
+        Assert.Null(new DeviceSnapshots { Camera = raw.SaveState() }.Mismatch(false, false, default, false, false, false, false, false, framebuffer: false, camera: true, cameraEncodes: true));
         var restored = Create(new QueueEncoder());
         restored.RestoreState(raw.SaveState());
         Assert.False(restored.OffersH264);
