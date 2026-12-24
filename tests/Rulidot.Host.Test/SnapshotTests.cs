@@ -405,7 +405,7 @@ public class SnapshotTests
                     ],
                 },
                 Network = new NetworkSnapshot([0x52, 0x54, 0, 0x12, 0x34, 0x56]),
-                Shm = new ShmSnapshot(true, [new ShmExportSnapshot(7, 3, 2, 8192, [0x10000, 0x11000])]),
+                Shm = new ShmSnapshot(true, [new ShmExportSnapshot(7, 3, 2, 8192, [0x10000, 0x1_2345_6000])]),
             },
         };
         var stream = new MemoryStream();
@@ -448,7 +448,7 @@ public class SnapshotTests
         Assert.Equal(snapshot.Devices.Network!.Mac, read.Devices.Network!.Mac);
         var export = Assert.Single(read.Devices.Shm!.Exports);
         Assert.Equal((7u, 3u, 2u, 8192UL), (export.Id, export.Flags, export.Generation, export.Size));
-        Assert.Equal([0x10000u, 0x11000u], export.Pages);
+        Assert.Equal([0x10000UL, 0x1_2345_6000], export.Pages); // a page past 4 GiB keeps its address
     }
 
     [Fact]

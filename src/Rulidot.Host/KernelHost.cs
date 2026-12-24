@@ -299,6 +299,7 @@ public sealed class KernelHost : IDisposable
         _net.RegisterServices(_hostServices);
         if (options.EnableInput) Input = new VirtualInput(() => Memory, RaiseIrq);
         _shm = new ShmDevice(options.EnableShm, () => Memory, RaiseIrq);
+        _shm.RegisterServices(_hostServices, Cpus);
         if (options.Sound is { } sound) _sound = new SoundDevice(sound, () => Memory, Log);
         _virtio = new VirtioHost(() => Memory, RaiseIrq, Log);
         if (options.Gpu is { } gpu)
@@ -1381,13 +1382,6 @@ public sealed class KernelHost : IDisposable
             imports.AddFunction(M, "wasm_driver_input_read", new Func<long, long, long>(input.Read));
             imports.AddFunction(M, "wasm_driver_input_state", new Action<int>(input.State));
         }
-
-        // kwshm
-        imports.AddFunction(M, "wasm_driver_shm_init", new Func<int, int>(_shm.Init));
-        imports.AddFunction(M, "wasm_driver_shm_request", new Func<long, int, int>(_shm.Request));
-        imports.AddFunction(M, "wasm_driver_shm_attach", new Action<int, int, int, long, long, int>(_shm.Attach));
-        imports.AddFunction(M, "wasm_driver_shm_detach", new Action<int>(_shm.Detach));
-        imports.AddFunction(M, "wasm_driver_shm_reply", new Action<int, int>(_shm.Reply));
 
         // kwsnd: without a sound card the probe answers -ENODEV (a stub) and the kernel calls none of the others
         if (_sound is { } sound)

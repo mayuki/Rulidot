@@ -19,7 +19,7 @@ WasmInstance.Instantiate           … host-allocated memory, imports, table, da
 KernelHost                         … runs _start on a dedicated thread; WASI and unkernel imports in C#
   │                                   every wasm_switch_to wakes a task thread and parks the caller
   │                                   devices: kwblk (BlockHost), rulidot-vsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice),
-  │                                   kwshm (ShmDevice), kwvirtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
+  │                                   rulidot-shm (ShmDevice), kwvirtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
   │                                   the kernel's CPU for guest code (KernelPart → kernel/cpu): the imports of rulidot_cpu
   ▼
 LinuxMachine / Rulidot.Cli       … lifecycle, console, guest programs (kwtty), port forwarding, mounts, distro images
@@ -536,7 +536,6 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_dump_stacktrace` | The CLR stack trace (generated method names = kernel function names) |
 | `wasm_snapshot_point` | A snapshot's consistent point: the host copies the memory there (see Snapshots) |
 | `wasm_driver_block_*` | kwblk: `BlockHost` (below) |
-| `wasm_driver_shm_*` | kwshm: `ShmDevice` (below; offered with `EnableShm`) |
 | `wasm_driver_virtio_*` | kwvirtio: `VirtioHost` (below; its one device is the graphics card of `Gpu`) |
 | `wasm_driver_sound_*` | kwsnd, with `Sound`: `SoundDevice` ([sound.md](sound.md)); without it the probe answers `-ENODEV` |
 | `wasm_driver_input_*` | [VirtualInput](kernel-modules.md#use-virtual-input) with `EnableInput`. The managed `rulidot_input` driver registers Linux evdev devices. |
@@ -600,7 +599,7 @@ machine apart once nothing can touch it any more:
   (`WasmCompiler.Load`, which checks that it is of this kernel; instantiation sets every static field again) instead
   of loading another copy; disposes the guest CPU engine's code; and frees the guest's memory. A kernel compiled at
   start-up is released but not reused (its assembly is not one `WasmCompiler.Load` takes).
-- **What stays.** The memory, when the machine has a graphics card or kwshm (their host sides read it from the
+- **What stays.** The memory, when the machine has a graphics card or rulidot-shm (their host sides read it from the
   host's threads, through objects the application holds), or when a thread has not unwound within the timeout (10 s;
   reported in the trace). The machine then keeps it, as every machine did before.
 
@@ -811,17 +810,19 @@ an address outside the subnet), and the guest's answers to that source come back
 each client a flow of its own, from 10.0.2.2 and a port of its own (20000–59999); the flows expire as the guest's own
 do, after 60 s idle, and share their limit (256, the oldest dropped).
 
-### Shared memory (kwshm)
+### Shared memory (rulidot-shm)
 
 The kernel runs in the direct map, so the pages of a guest shmem file (a memfd, a file in `/dev/shm`) already lie in
-the linear memory. kwshm (`drivers/misc/kwshm.c`) exports such a file, or a range of it, by id: a guest program asks
-with an ioctl on `/dev/kwshm` (the Wayland relay does for its apps' buffers), the kernel pins the pages and calls
-`wasm_driver_shm_attach` with their list, and `ShmDevice` keeps it as an `ShmExport` until `wasm_driver_shm_detach`.
+the linear memory. The linked [C# driver](kernel-modules.md#use-shared-memory) (in place of unkernel's kwshm, whose
+device node and ioctls it keeps) exports such a file, or a range of it, by id: a guest program asks
+with an ioctl on `/dev/kwshm` (the Wayland relay does for its apps' buffers), Linux pins the pages and the driver calls
+the machine's `ShmDevice` directly with their list (`Attach`, on the CPU the program runs on), which keeps it as an
+`ShmExport` until `Detach`. The list is of 64-bit linear addresses, so the pages may lie past 4 GiB.
 The host then reads and writes the file in place (`Read`, `Write`: runs of consecutive pages are copied as one).
 Ids are reused, so an export the kernel withdrew or refreshed is marked released and reads from it fail instead of
 reaching another file. The host can also open or create files in `/dev/shm` itself (`OpenAsync`, `CreateAsync`,
 `RefreshAsync`, `CloseAsync`): those requests are queued, announced with IRQ 7, taken by a kernel work item
-(`wasm_driver_shm_request`) and answered (`wasm_driver_shm_reply`). No import blocks. The device is off by default
+(`Request`, into a buffer of kernel memory) and answered (`Reply`). No call blocks. The device is off by default
 (`EnableShm`, CLI `--shm`).
 
 ### virtio devices (kwvirtio)
@@ -1096,7 +1097,7 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   threads at their park points, on SMP the other CPUs held) and calls `wasm_snapshot_point(result, blocker,
   free_map, free_bits)` on its own thread: result 0 at the consistent point, with a bitmap of the free pages (a bit
   per 4 KiB page), or an error and the name of the task that did not park. At the consistent point the host refuses
-  when requests are in flight (block requests not completed or completions not taken, a kwshm request) and answers
+  when requests are in flight (block requests not completed or completions not taken, a shared memory request) and answers
   `-EBUSY`, which unparks the kernel, and the snapshot fails with a `SnapshotException` (so do a mount that is being
   mounted, a 9p request not answered yet, and, with a mount, vsock packets queued for the guest: below). Otherwise it
   seals the disks
@@ -1124,7 +1125,7 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   (`random: crng reseeded due to virtual machine fork`).
 - **Devices.** `DeviceSnapshots` keeps what the kernel told a device's host side once and does not tell a restored
   host again: rulidot-vsock's guest CID and largest packet, rulidot-net's MAC (the network is attached to the restored device),
-  kwshm's exports with their pages (the kernel keeps the pages held), and the mounts (below). A device is in the snapshot when it was
+  rulidot-shm's exports with their pages (the kernel keeps the pages held), and the mounts (below). A device is in the snapshot when it was
   configured, null inside when its driver had not started (it starts after the restore, as at boot); a restore needs
   the same devices configured. The graphics card is refused.
 - **Placeholders.** A machine's disks are attached when it boots and none can be added afterwards, and a snapshot

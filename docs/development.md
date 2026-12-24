@@ -98,7 +98,7 @@ as a C cross-compiler. See [kernel/SOURCE.md](../kernel/SOURCE.md) for the build
 
 ### Built-in C# kernel modules
 
-[Built-in C# kernel modules](kernel-modules.md) describes the CPU, input, Ethernet and vsock modules,
+[Built-in C# kernel modules](kernel-modules.md) describes the CPU, input, Ethernet, vsock and shared memory modules,
 how to link C# libraries with evdev, Linux initialization and procfs callbacks, and how to build UP and SMP kernels
 for CoreCLR and Native AOT.
 

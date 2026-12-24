@@ -1,0 +1,475 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 05:00:00 +0000
+Subject: [PATCH] kernel: link the Rulidot C# shm driver
+
+---
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -36,3 +36,3 @@
+ wasm-managed-vsock.patch
+-wasm-kwshm-host-access-to-the-pages-of-shmem-files.patch
++wasm-managed-shm.patch
+ wasm-kwvirtio-a-virtio-transport-to-the-JavaScript-h.patch
+diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+--- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
++++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+@@ -183,3 +183,3 @@
+ +# kwshm: the host reads and writes shmem files in place, /dev/kwshm
+-+CONFIG_KWSHM=y
+++CONFIG_RULIDOT_SHM=y
+ +# /dev/udmabuf: dma-bufs from memfds (lavapipe exports its images so)
+diff --git a/kernel/patches/linux/wasm-managed-shm.patch b/kernel/patches/linux/wasm-managed-shm.patch
+new file mode 100644
+--- /dev/null
++++ b/kernel/patches/linux/wasm-managed-shm.patch
+@@ -0,0 +1,448 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Thu, 24 Dec 2026 05:00:00 +0000
++Subject: [PATCH] wasm: bind shmem exports to the Rulidot shm driver
++
++---
++diff --git a/Documentation/userspace-api/ioctl/ioctl-number.rst b/Documentation/userspace-api/ioctl/ioctl-number.rst
++--- a/Documentation/userspace-api/ioctl/ioctl-number.rst
+++++ b/Documentation/userspace-api/ioctl/ioctl-number.rst
++@@ -386,6 +386,7 @@ Code  Seq#    Include File                                             Comments
++                                                                        <mailto:linux-hyperv@vger.kernel.org>
++ 0xBA  00-0F  uapi/linux/liveupdate.h                                   Pasha Tatashin
++                                                                        <mailto:pasha.tatashin@soleen.com>
+++0xBB  00-0F  uapi/linux/kwshm.h                                        unkernel host shmem access
++ 0xC0  00-0F  linux/usb/iowarrior.h
++ 0xCA  00-0F  uapi/misc/cxl.h                                           Dead since 6.15
++ 0xCA  10-2F  uapi/misc/ocxl.h
++diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
++--- a/drivers/misc/Kconfig
+++++ b/drivers/misc/Kconfig
++@@ -581,6 +581,18 @@ source "drivers/misc/bcm-vk/Kconfig"
++ source "drivers/misc/cardreader/Kconfig"
++ source "drivers/misc/uacce/Kconfig"
++ source "drivers/misc/pvpanic/Kconfig"
+++config RULIDOT_SHM
+++	bool "Rulidot host access to shmem files"
+++	depends on WASM && SHMEM && MEMFD_CREATE
+++	help
+++	  Provide the Linux bindings for the linked Rulidot shm driver, which
+++	  lets the host of a Rulidot machine read and write the pages of shmem
+++	  files (memfds and files in /dev/shm) in place. The host opens files
+++	  in /dev/shm by name, and guest programs export a shmem file
+++	  descriptor through /dev/kwshm (include/uapi/linux/kwshm.h). Exported
+++	  pages are pinned until the export is released. Without a host device
+++	  nothing is registered.
+++
++ source "drivers/misc/mchp_pci1xxxx/Kconfig"
++ source "drivers/misc/keba/Kconfig"
++ source "drivers/misc/amd-sbi/Kconfig"
++diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
++--- a/drivers/misc/Makefile
+++++ b/drivers/misc/Makefile
++@@ -71,3 +71,4 @@ obj-y				+= keba/
++ obj-y				+= amd-sbi/
++ obj-$(CONFIG_MISC_RP1)		+= rp1/
++ obj-$(CONFIG_INTEL_SSEI)	+= issei/
+++obj-$(CONFIG_RULIDOT_SHM)	+= rulidot_shm.o
++diff --git a/drivers/misc/rulidot_shm.c b/drivers/misc/rulidot_shm.c
++new file mode 100644
++--- /dev/null
+++++ b/drivers/misc/rulidot_shm.c
++@@ -0,0 +1,347 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * Linux bindings for the Rulidot C# shm driver: the host reads and writes
+++ * the pages of guest shmem files in place. Based on unkernel
+++ * drivers/misc/kwshm.c, Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>.
+++ *
+++ * The linked driver keeps the exports, answers the host's requests and the
+++ * ioctls of /dev/kwshm (include/uapi/linux/kwshm.h, as upstream's) and tells
+++ * the host where an export's pages are. Linux owns the files and their
+++ * pinned folios, the id table, the lock, the irq, the work item and the
+++ * device. The driver's state and records are memory of this kernel, so a
+++ * snapshot keeps them, and every CPU's driver works on them under the lock.
+++ */
+++#include <linux/fcntl.h>
+++#include <linux/file.h>
+++#include <linux/fs.h>
+++#include <linux/fs_struct.h>
+++#include <linux/idr.h>
+++#include <linux/init.h>
+++#include <linux/interrupt.h>
+++#include <linux/kwshm.h>
+++#include <linux/magic.h>
+++#include <linux/memfd.h>
+++#include <linux/miscdevice.h>
+++#include <linux/mm.h>
+++#include <linux/mutex.h>
+++#include <linux/namei.h>
+++#include <linux/shmem_fs.h>
+++#include <linux/slab.h>
+++#include <linux/uaccess.h>
+++#include <linux/workqueue.h>
+++#include <asm/irq.h>
+++
+++#define SHM_DIR "/dev/shm"
+++#define WORK_CPU (IS_ENABLED(CONFIG_SMP) ? 0 : WORK_CPU_UNBOUND)
+++
+++/* What rs_mode() says of an open file. */
+++#define MODE_READ	1
+++#define MODE_WRITE	2
+++#define MODE_SEALED	4	/* against writes */
+++
+++#define DRIVER(name) __attribute__((import_module("rulidot_shm"), import_name(#name)))
+++#define API(ret, name, ...) \
+++	ret rs_##name(__VA_ARGS__) __attribute__((export_name("rulidot_shm_" #name), used)); \
+++	ret rs_##name(__VA_ARGS__)
+++
+++int rs_driver_init(u32 page_size) DRIVER(Init);
+++void rs_driver_irq(void) DRIVER(Interrupt);
+++void rs_driver_work(void) DRIVER(Work);
+++int rs_driver_export(struct file *client, struct kwshm_export *arg) DRIVER(Export);
+++int rs_driver_release(struct file *client, u32 id) DRIVER(Release);
+++void rs_driver_closed(struct file *client) DRIVER(Closed);
+++
+++/* Pinned folios, in the driver's record. The driver keeps more after it. */
+++struct rulidot_shm_pins {
+++	u64 folios;	/* struct folio ** */
+++	u64 first;	/* byte offset of the range in folios[0] */
+++	u32 nr;		/* folios */
+++	u32 reserved;
+++};
+++
+++static DEFINE_MUTEX(shm_lock);	/* the driver's state and records, the ids */
+++static DEFINE_IDR(shm_ids);
+++static u64 shm_state[8];		/* the driver's own */
+++
+++static void shm_worker(struct work_struct *work) { rs_driver_work(); }
+++static DECLARE_WORK(shm_work, shm_worker);
+++
+++static irqreturn_t shm_interrupt(int irq, void *data)
+++{
+++	rs_driver_irq();
+++	return IRQ_HANDLED;
+++}
+++
+++/* The /dev/kwshm file is the client: its exports die with it. */
+++static int shm_release(struct inode *inode, struct file *file)
+++{
+++	rs_driver_closed(file);
+++	return 0;
+++}
+++
+++static long shm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+++{
+++	struct kwshm_export a;
+++	u32 id;
+++	int ret;
+++
+++	switch (cmd) {
+++	case KWSHM_IOC_EXPORT:
+++		if (copy_from_user(&a, (void __user *)arg, sizeof(a)))
+++			return -EFAULT;
+++		ret = rs_driver_export(file, &a);
+++		if (!ret && copy_to_user((void __user *)arg, &a, sizeof(a))) {
+++			rs_driver_release(file, a.id);
+++			ret = -EFAULT;
+++		}
+++		return ret;
+++	case KWSHM_IOC_RELEASE:
+++		if (get_user(id, (u32 __user *)arg))
+++			return -EFAULT;
+++		return rs_driver_release(file, id);
+++	}
+++	return -ENOTTY;
+++}
+++
+++static const struct file_operations shm_fops = {
+++	.owner		= THIS_MODULE,
+++	.release	= shm_release,
+++	.unlocked_ioctl	= shm_ioctl,
+++	.llseek		= noop_llseek,
+++};
+++
+++static struct miscdevice shm_device = {
+++	.minor	= MISC_DYNAMIC_MINOR,
+++	.name	= "kwshm",
+++	.fops	= &shm_fops,
+++	.mode	= 0666,
+++};
+++
+++API(void *, state, void) { return shm_state; }
+++API(u64, ram_pages, void) { return totalram_pages(); }
+++API(int, request, void) { return request_irq(WASM_IRQ_SHM, shm_interrupt, 0, "rulidot-shm", &shm_work); }
+++API(void, unrequest, void) { free_irq(WASM_IRQ_SHM, &shm_work); }
+++API(int, register_device, void) { return misc_register(&shm_device); }
+++API(void, queue, void) { queue_work_on(WORK_CPU, system_percpu_wq, &shm_work); }
+++API(void, lock, void) { mutex_lock(&shm_lock); }
+++API(void, unlock, void) { mutex_unlock(&shm_lock); }
+++
+++API(void *, alloc, u32 size) { return kzalloc(size, GFP_KERNEL); }
+++API(void, free, void *memory) { kfree(memory); }
+++API(u64 *, table, u64 pages) { return kvmalloc_array(pages, sizeof(u64), GFP_KERNEL); }
+++API(void, table_free, u64 *table) { kvfree(table); }
+++
+++API(int, id_alloc, void *record) { return idr_alloc_cyclic(&shm_ids, record, 1, INT_MAX, GFP_KERNEL); }
+++API(void *, id_find, u32 id) { return idr_find(&shm_ids, id); }
+++API(void, id_remove, u32 id) { idr_remove(&shm_ids, id); }
+++/* The first id from @id on, or 0. */
+++API(u32, id_next, int id) { return idr_get_next(&shm_ids, &id) ? id : 0; }
+++
+++static struct file *open_name(const char *name, bool create, umode_t mode, u64 size)
+++{
+++	struct file *f;
+++	struct path path;
+++	char *full;
+++	int err;
+++
+++	full = kasprintf(GFP_KERNEL, SHM_DIR "/%s", name);
+++	if (!full)
+++		return ERR_PTR(-ENOMEM);
+++	if (create) {
+++		err = kern_path(SHM_DIR, LOOKUP_FOLLOW | LOOKUP_DIRECTORY, &path);
+++		if (!err) {
+++			if (path.dentry->d_sb->s_magic != TMPFS_MAGIC)
+++				err = -EOPNOTSUPP;
+++			path_put(&path);
+++		}
+++		if (err) {
+++			f = ERR_PTR(err);
+++			goto out;
+++		}
+++		f = filp_open(full, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_LARGEFILE,
+++			      mode & 0777);
+++		if (IS_ERR(f))
+++			goto out;
+++		err = vfs_truncate(&f->f_path, size);
+++		if (err) {
+++			fput(f);
+++			f = ERR_PTR(err);
+++		}
+++		goto check;
+++	}
+++	/* No LOOKUP_FOLLOW: a symlink is looked at, not through. */
+++	err = kern_path(full, 0, &path);
+++	if (err) {
+++		f = ERR_PTR(err);
+++		goto out;
+++	}
+++	if (d_is_dir(path.dentry))
+++		err = -EISDIR;
+++	else if (!d_is_reg(path.dentry))
+++		err = -EINVAL;
+++	else if (!shmem_mapping(d_inode(path.dentry)->i_mapping))
+++		err = -EOPNOTSUPP;
+++	if (err) {
+++		path_put(&path);
+++		f = ERR_PTR(err);
+++		goto out;
+++	}
+++	f = dentry_open(&path, O_RDWR | O_LARGEFILE, current_cred());
+++	if (IS_ERR(f) && (PTR_ERR(f) == -EROFS || PTR_ERR(f) == -EACCES ||
+++			  PTR_ERR(f) == -EPERM || PTR_ERR(f) == -ETXTBSY))
+++		f = dentry_open(&path, O_RDONLY | O_LARGEFILE, current_cred());
+++	path_put(&path);
+++check:
+++	if (!IS_ERR(f) && !shmem_file(f)) {
+++		fput(f);
+++		f = ERR_PTR(-EOPNOTSUPP);
+++	}
+++out:
+++	kfree(full);
+++	return f;
+++}
+++
+++/*
+++ * A regular shmem file in /dev/shm, opened (or created) for the host, for
+++ * writing where it can be. @name is one path component. Called from the
+++ * work item, whose fs is rooted at nullfs: resolve in init's.
+++ */
+++API(struct file *, open, const char *name, int create, u32 mode, u64 size)
+++{
+++	struct file *f = ERR_PTR(-ENOENT);
+++
+++	scoped_with_init_fs()
+++		f = open_name(name, create, mode, size);
+++	return f;
+++}
+++
+++/* A regular shmem file of the calling task, with a reference. */
+++API(struct file *, file, int fd)
+++{
+++	struct file *f = fget(fd);
+++
+++	if (!f)
+++		return ERR_PTR(-EBADF);
+++	if (!shmem_file(f) || !S_ISREG(file_inode(f)->i_mode)) {
+++		fput(f);
+++		return ERR_PTR(-EINVAL);
+++	}
+++	return f;
+++}
+++
+++API(void, put, struct file *file) { fput(file); }
+++API(s64, size, struct file *file) { return i_size_read(file_inode(file)); }
+++
+++API(int, mode, struct file *file)
+++{
+++	/* -EINVAL: no seals (a /dev/shm file) */
+++	long seals = memfd_fcntl(file, F_GET_SEALS, 0);
+++
+++	return (file->f_mode & FMODE_READ ? MODE_READ : 0) |
+++	       (file->f_mode & FMODE_WRITE ? MODE_WRITE : 0) |
+++	       (seals > 0 && (seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE)) ? MODE_SEALED : 0);
+++}
+++
+++/*
+++ * Pin the folios of @size bytes of @file from @start with
+++ * memfd_pin_folios(), the udmabuf interface: FOLL_PIN with long-term
+++ * semantics, which also allocates the holes. A pinned folio is not migrated
+++ * and not freed, even after a truncation takes it out of the file.
+++ */
+++API(int, pin, struct file *file, u64 start, u64 size, struct rulidot_shm_pins *p)
+++{
+++	unsigned long npages = DIV_ROUND_UP(size, PAGE_SIZE), have = 0;
+++	struct folio **folios;
+++	pgoff_t first;
+++	long n, i;
+++
+++	folios = kvmalloc_array(npages, sizeof(*folios), GFP_KERNEL);
+++	if (!folios)
+++		return -ENOMEM;
+++	/* Fails if the file is now shorter. */
+++	n = memfd_pin_folios(file, start, start + size - 1, folios, npages, &first);
+++	if (n < 0) {
+++		kvfree(folios);
+++		return n;
+++	}
+++	for (i = 0; i < n; i++)
+++		have += folio_nr_pages(folios[i]) - (i ? 0 : first >> PAGE_SHIFT);
+++	if (have < npages) {
+++		/* Truncated under us. */
+++		unpin_folios(folios, n);
+++		kvfree(folios);
+++		return -EAGAIN;
+++	}
+++	p->folios = (unsigned long)folios;
+++	p->first = first;
+++	p->nr = n;
+++	return 0;
+++}
+++
+++API(void, unpin, struct rulidot_shm_pins *p, int dirty)
+++{
+++	struct folio **folios = (struct folio **)(unsigned long)p->folios;
+++	unsigned int i;
+++
+++	/* The host may have written them (as unpin_user_pages_dirty_lock()). */
+++	for (i = 0; dirty && i < p->nr; i++)
+++		folio_mark_dirty_lock(folios[i]);
+++	unpin_folios(folios, p->nr);
+++	kvfree(folios);
+++}
+++
+++/*
+++ * Is a held folio no longer in the file at its place? A truncation or a
+++ * hole punch removes it from the page cache, which clears folio->mapping.
+++ */
+++API(int, moved, struct rulidot_shm_pins *p, struct file *file, u64 start)
+++{
+++	struct folio **folios = (struct folio **)(unsigned long)p->folios;
+++	pgoff_t idx = start >> PAGE_SHIFT;
+++	unsigned int i;
+++
+++	for (i = 0; i < p->nr; i++) {
+++		struct folio *f = folios[i];
+++		pgoff_t off = i ? 0 : p->first >> PAGE_SHIFT;
+++
+++		if (READ_ONCE(f->mapping) != file->f_mapping || f->index + off != idx)
+++			return 1;
+++		idx += folio_nr_pages(f) - off;
+++	}
+++	return 0;
+++}
+++
+++/* The linear address of each of the first @npages pages; how many. */
+++API(u64, pages, struct rulidot_shm_pins *p, u64 *table, u64 npages)
+++{
+++	struct folio **folios = (struct folio **)(unsigned long)p->folios;
+++	unsigned long k = 0, j;
+++	unsigned int i;
+++
+++	for (i = 0; i < p->nr && k < npages; i++) {
+++		struct folio *f = folios[i];
+++
+++		for (j = i ? 0 : p->first >> PAGE_SHIFT;
+++		     j < folio_nr_pages(f) && k < npages; j++)
+++			table[k++] = (unsigned long)folio_address(f) + (j << PAGE_SHIFT);
+++	}
+++	return k;
+++}
+++
+++static int __init rulidot_shm_init(void)
+++{
+++	int err;
+++
+++	BUILD_BUG_ON(sizeof(struct rulidot_shm_pins) != 24);
+++	BUILD_BUG_ON(sizeof(struct kwshm_export) != 40);
+++	err = rs_driver_init(PAGE_SIZE);
+++	if (err == -ENODEV) {
+++		pr_info("rulidot-shm: no host shm\n");
+++		return 0;
+++	}
+++	if (err)
+++		return err;
+++	pr_info("rulidot-shm: host shm, /dev/kwshm\n");
+++	return 0;
+++}
+++device_initcall(rulidot_shm_init);
++diff --git a/include/uapi/linux/kwshm.h b/include/uapi/linux/kwshm.h
++new file mode 100644
++--- /dev/null
+++++ b/include/uapi/linux/kwshm.h
++@@ -0,0 +1,44 @@
+++/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
+++/*
+++ * kwshm: let the JavaScript host of a unkernel instance read and write the
+++ * pages of a shmem file (a memfd or a file in /dev/shm) in place.
+++ *
+++ * Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+++ *
+++ * /dev/kwshm, ioctl KWSHM_IOC_EXPORT: hand a shmem file descriptor (or a
+++ * page-aligned range of it) to the host. The kernel holds its pages and
+++ * tells the host where they are; the returned id is what a guest program
+++ * sends to the host over any channel (vsock, the console, ...). An export
+++ * lives until KWSHM_IOC_RELEASE or until the /dev/kwshm file that made it
+++ * is closed. Holes are allocated on export, so every exported page is the
+++ * file's. Pages that a later truncation removes from the file stay held
+++ * (and the host sees them, stale) until the export is refreshed or
+++ * released.
+++ */
+++#ifndef _UAPI_LINUX_KWSHM_H
+++#define _UAPI_LINUX_KWSHM_H
+++
+++#include <linux/ioctl.h>
+++#include <linux/types.h>
+++
+++/* struct kwshm_export flags. */
+++#define KWSHM_EXPORT_RDONLY	(1U << 0)	/* the host may only read */
+++
+++struct kwshm_export {
+++	__s32 fd;	/* in: a shmem file (memfd, /dev/shm), open for reading */
+++	__u32 flags;	/* in: KWSHM_EXPORT_* */
+++	__u64 offset;	/* in: start in the file, page aligned */
+++	__u64 length;	/* in: bytes, within the file; 0: to the end of the file,
+++			 * following its size when the host refreshes */
+++	__u64 size;	/* out: bytes exported */
+++	__u32 id;	/* out: the export's id, > 0 */
+++	__u32 pages;	/* out: pages held */
+++};
+++
+++#define KWSHM_IOC_MAGIC		0xBB
+++/* Export a shmem fd; fills size, id and pages. */
+++#define KWSHM_IOC_EXPORT	_IOWR(KWSHM_IOC_MAGIC, 0x00, struct kwshm_export)
+++/* Release an export this file made (the argument is its id). */
+++#define KWSHM_IOC_RELEASE	_IOW(KWSHM_IOC_MAGIC, 0x01, __u32)
+++
+++#endif /* _UAPI_LINUX_KWSHM_H */
