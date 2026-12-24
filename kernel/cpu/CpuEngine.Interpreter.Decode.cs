@@ -28,7 +28,9 @@ namespace Rulidot.GuestCpu;
 // instruction, and the word it was made from: five times the code), of CpuEngineOptions.DecodedPages pages at most: one page more takes the ops
 // of the next page in turn that the interpreter has not started in since its turn came last, which is then no
 // page the loop goes on into until the interpreter starts in it again and decodes what it runs. 40 MiB at most
-// where the interpreter is all of the engine and 10 MiB where it stands behind blocks: Node.js's script (4,000
+// where the interpreter is all of the engine and 10 MiB where it stands behind blocks (on Linux, where the ops are
+// one range in large pages, MapOps: 64 MiB and 16 MiB, which is what the blocks took with their alignment before,
+// by the working set of a program that fills them: 702 to 711 MiB after, 706 to 712 before): Node.js's script (4,000
 // pages of code and more) took a page's ops away 670,000 times with 512 pages and 34,000 times with 2,048.
 public sealed unsafe partial class CpuEngine
 {
@@ -141,6 +143,9 @@ public sealed unsafe partial class CpuEngine
         Vector,
         // Store Q at X[B] and advance its base by Imm.
         StPostV128,
+        // Scalar floating point by the host's arithmetic where its result is A64's and FPSR stays what it is, and the
+        // Vector form's helper otherwise (CpuEngine.Interpreter.FpForms.cs: what each has in Imm and C)
+        FaddS, FsubS, FmulS, FaddD, FsubD, FmulD, Fdiv, FcmpS, FcmpD, FcmpZ, FmovImm, FpBits, Fcsel, FmovHiX, Fsqrt, Fmadd, UcvtfSS, CvtIF, Fcvtz,
         /// <summary>No instruction: the op after a page's last, where the loop finds that the page has ended.</summary>
         End,
     }
@@ -181,6 +186,7 @@ public sealed unsafe partial class CpuEngine
             _opsMost = pages;
             _ops = new nint[pages];
             _opsOf = new SourcePage?[pages];
+            _opsArena = MapOps(pages, out _opsArenaBytes);
             if (_fromWords)
             {
                 _slowOps = NewOps(_threaded);
@@ -209,7 +215,7 @@ public sealed unsafe partial class CpuEngine
             }
             if (_ops[at] == 0)
             {
-                _ops[at] = (nint)NewOps(_threaded);
+                _ops[at] = (nint)(_opsArena != 0 ? NewOpsAt((Op*)(_opsArena + (nint)at * OpsStride), _threaded) : NewOps(_threaded));
                 _decodedPages++;
             }
             else
@@ -242,6 +248,43 @@ public sealed unsafe partial class CpuEngine
         nuint bytes = 1025 * (nuint)sizeof(Op) + 1024 * sizeof(uint);
         Op* ops = (Op*)NativeMemory.AlignedAlloc(bytes, 1024 * (nuint)sizeof(Op));
         new Span<byte>(ops, (int)bytes).Clear();
+        ops[1024].Kind = (byte)Kind.End;
+        if (forms) ops[1024].Form = FormOf(Kind.End);
+        return ops;
+    }
+
+    // On Linux the pages of ops are one range of the engine's own, a page of code's every 32 KiB of it (its ops at
+    // a multiple of 16 KiB, the end, the words, and 12 KiB that nothing touches), in large pages where the host
+    // has them (MapMemory; RULIDOT_CPU_HUGEPAGES=0: in pages of 4 KiB). The loop reads an op of another page of
+    // code at every transfer between pages, and the 2,048 pages of ops of a large program are five times the
+    // pages of 4 KiB that the host's TLB holds: in pages of 2 MiB they are 32. Address space for all of the pages
+    // at once, of which only what is decoded is memory. Elsewhere, and where Linux does not give the range, each
+    // page's ops are a block of their own (NewOps).
+    private const int OpsStride = 32 << 10;
+    private nint _opsArena;
+    private nuint _opsArenaBytes;
+    private int _opsBytesAPage = 20 << 10;
+
+    /// <summary>The host's memory that the decoded form of a page of code takes.</summary>
+    public int DecodedPageBytes => _opsBytesAPage;
+
+    /// <summary>The range for the ops of so many pages of code, or 0: then each page's are a block of their own.</summary>
+    private nint MapOps(int pages, out nuint bytes)
+    {
+        bytes = (nuint)pages * OpsStride;
+        if (!OperatingSystem.IsLinux() || pages == 0) return 0;
+        try
+        {
+            nint arena = MapMemory(bytes, exec: false, commit: true);
+            _opsBytesAPage = OpsStride;
+            return arena;
+        }
+        catch (OutOfMemoryException) { return 0; }
+    }
+
+    /// <summary>A page's ops in the engine's own range (<see cref="MapOps"/>), which reads as zero: as <see cref="NewOps"/> makes them.</summary>
+    private static Op* NewOpsAt(Op* ops, bool forms)
+    {
         ops[1024].Kind = (byte)Kind.End;
         if (forms) ops[1024].Form = FormOf(Kind.End);
         return ops;
@@ -323,7 +366,12 @@ public sealed unsafe partial class CpuEngine
 
     private void FreeDecoded()
     {
-        foreach (nint ops in _ops) NativeMemory.AlignedFree((void*)ops);
+        if (_opsArena != 0)
+        {
+            UnmapMemory(_opsArena, _opsArenaBytes);
+            _opsArena = 0;
+        }
+        else foreach (nint ops in _ops) NativeMemory.AlignedFree((void*)ops);
         _ops = [];
         _opsOf = [];
         NativeMemory.AlignedFree(_slowOps);
@@ -940,6 +988,9 @@ public sealed unsafe partial class CpuEngine
                     if (form == 0x1E270000 && rn != 31) return Kind.FmovSW;
                     if (((w >> 25) & 7) == 7)
                     {
+                        Kind fp = FpKind(op, w);
+                        if (fp != Kind.None) return fp;
+                        op->C = (byte)rm;
                         op->Imm = w;
                         return Kind.Vector;
                     }
