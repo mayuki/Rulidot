@@ -126,6 +126,13 @@ absolute coordinates, buttons and wheel steps to guest evdev readers. Wait for t
 `KeyboardOpen`, `MouseOpen` or `TabletOpen` flag. Call `ReleaseAll()` on focus loss. Input is
 disabled by default. See [the evdev example](kernel-modules.md#use-virtual-input).
 
+### Framebuffer (`/dev/fb0`)
+
+Set `Framebuffer = new FramebufferOptions { Width = 1024, Height = 768 }` to give the guest an fbdev display
+(`rulidot-fb`, 32-bit XRGB8888). Read the picture of the program that has it open through `machine.Framebuffer`
+(`Mode`, `ModeChanged`, `TryCopyPixels`, `TryCopyRgba`), and offer another size with `SetSize`. The framebuffer is
+off by default. See [the framebuffer example](kernel-modules.md#use-the-framebuffer).
+
 ### Serial ports
 
 Set `SerialPorts` to a number from 1 to 4 to give the guest `/dev/ttyACM0` to `/dev/ttyACM3`.

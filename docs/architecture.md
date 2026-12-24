@@ -537,7 +537,9 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_snapshot_point` | A snapshot's consistent point: the host copies the memory there (see Snapshots) |
 | `wasm_driver_block_*` | kwblk: `BlockHost` (below) |
 | `wasm_driver_input_*` | [VirtualInput](kernel-modules.md#use-virtual-input) with `EnableInput`. The managed `rulidot_input` driver registers Linux evdev devices. |
-| Other `wasm_driver_*_init` | No device (`-ENODEV`): display, camera, USB, Bluetooth |
+| `rulidot_fb` services | [VirtualFramebuffer](kernel-modules.md#use-the-framebuffer) with `Framebuffer`. The managed `rulidot_fb` driver registers `/dev/fb0`; without a display it registers nothing. |
+| `rulidot_serial` services | [VirtualSerialPort](kernel-modules.md#use-serial-ports) with `SerialPorts`. The managed `rulidot_serial` driver registers `/dev/ttyACM0` to `ttyACM3`; without ports it registers nothing. |
+| Other `wasm_driver_*_init` | No device (`-ENODEV`): camera, USB, Bluetooth |
 | Everything else | Stubs that trap when called (none is called during boot) |
 
 ### IRQs and console input

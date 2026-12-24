@@ -130,6 +130,11 @@ public sealed record KernelOptions
     /// <summary>Offer a keyboard, relative mouse and absolute pointer through Linux evdev.</summary>
     public bool EnableInput { get; init; }
     /// <summary>
+    /// Offer a display as the guest's /dev/fb0 (<see cref="VirtualFramebuffer"/>), whose pixels the host reads in
+    /// place while a guest program has it open. Null, the default, for none, and the kernel registers no device.
+    /// </summary>
+    public FramebufferOptions? Framebuffer { get; init; }
+    /// <summary>
     /// The serial ports to offer, 0 to 4: <c>/dev/ttyACM0</c> and up in the guest, each a <see cref="VirtualSerialPort"/>
     /// of <see cref="KernelHost.SerialPorts"/>. None by default.
     /// </summary>
@@ -304,6 +309,8 @@ public sealed class KernelHost : IDisposable
         _net = new NetDevice(options.Network, () => Memory, RaiseIrq);
         _net.RegisterServices(_hostServices);
         if (options.EnableInput) Input = new VirtualInput(() => Memory, RaiseIrq);
+        if (options.Framebuffer is { } framebuffer) Framebuffer = new VirtualFramebuffer(framebuffer, () => Memory, Log);
+        VirtualFramebuffer.RegisterServices(_hostServices, Framebuffer);
         _serial = new SerialDevice(options.SerialPorts, RaiseIrq);
         _serial.RegisterServices(_hostServices);
         _shm = new ShmDevice(options.EnableShm, () => Memory, RaiseIrq);
@@ -542,6 +549,8 @@ public sealed class KernelHost : IDisposable
     /// <summary>Virtual evdev input, or null when disabled.</summary>
     public VirtualInput? Input { get; }
 
+    /// <summary>The host's end of /dev/fb0, or null when the kernel is offered none (<see cref="KernelOptions.Framebuffer"/>).</summary>
+    public VirtualFramebuffer? Framebuffer { get; }
     /// <summary>The host's ends of the guest's serial ports (<see cref="KernelOptions.SerialPorts"/>), by their numbers.</summary>
     public IReadOnlyList<VirtualSerialPort> SerialPorts => _serial.Ports;
 
@@ -893,6 +902,7 @@ public sealed class KernelHost : IDisposable
         ManagedDevices?.Stop(result.Reason);
         _net.Close();
         Input?.Close();
+        Framebuffer?.Close();
         _serial.Close();
         _shm.Close();
         _sound?.Close();
@@ -1212,6 +1222,7 @@ public sealed class KernelHost : IDisposable
                     : null,
                 Network = _net.SaveState(),
                 Input = Input?.SaveState(),
+                Framebuffer = Framebuffer is not null,
                 Shm = _shm.SaveState(),
                 Balloon = _balloon is not null ? new BalloonSnapshot(_virtio.SaveState(_balloonIndex), _balloon.Actual) : null,
                 Sound = _sound?.SaveState(),
@@ -1295,7 +1306,7 @@ public sealed class KernelHost : IDisposable
         if (DiskSnapshots.Mismatch(snapshot.Disks, _options.Disks) is { } disks) throw new SnapshotException($"snapshot: {disks}");
         var network = _options.Network;
         if (snapshot.Devices.Mismatch(_options.EnableVsock, network is not null, network is not null ? network.MacAddress : default, _options.EnableShm,
-            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true, input: Input is not null) is { } devices)
+            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true, input: Input is not null, framebuffer: Framebuffer is not null) is { } devices)
             throw new SnapshotException($"snapshot: {devices}");
         if (_options.Gpu is not null) throw new SnapshotException("snapshot: the snapshot has no graphics card, but this machine is given one");
         if (_options.ManagedDevices is not null) throw new SnapshotException("snapshot: the snapshot has no managed devices, but this machine is given some");

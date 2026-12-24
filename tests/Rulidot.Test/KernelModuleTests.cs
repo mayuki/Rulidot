@@ -7,7 +7,7 @@ using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Test;
 
-/// <summary>The standard CPU, input, Ethernet, vsock, virtio, sound, shared memory and serial modules and the optional procfs module.</summary>
+/// <summary>The standard CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer and serial modules and the optional procfs module.</summary>
 public class KernelModuleTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -64,6 +64,12 @@ public class KernelModuleTests
             Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_shm" && f.Name == call);
         Assert.DoesNotContain(kernel.FunctionImports, f => f.Name.StartsWith("wasm_driver_shm_", StringComparison.Ordinal));
         Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kwshm_", StringComparison.Ordinal));
+        foreach (string call in new[] { "Init", "Open", "Release", "CheckVar", "SetPar", "Mmap", "Restored" })
+            Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_fb" && f.Name == call);
+        Assert.DoesNotContain(kernel.FunctionImports, f => f.Name.StartsWith("wasm_driver_fb_", StringComparison.Ordinal));
+        Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kwfb_", StringComparison.Ordinal));
+        foreach (string suffix in new[] { "words", "option", "text", "close" })
+            Assert.Contains(kernel.Exports, e => e.Name == $"rulidot_fb_{suffix}");
         foreach (string call in new[] { "Init", "Interrupt", "Restored", "Startup", "Shutdown", "Configure", "Break", "TxEmpty", "SetSignals", "StartTx", "StopRx", "Throttle" })
             Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_serial" && f.Name == call);
         Assert.DoesNotContain(kernel.FunctionImports, f => f.Name.StartsWith("wasm_driver_serial_", StringComparison.Ordinal));
@@ -100,6 +106,7 @@ public class KernelModuleTests
         Assert.Contains("RulidotShmDriver", types);
         Assert.Contains("RulidotSerialDriver", types);
         Assert.Contains("RulidotInputDriver", types);
+        Assert.Contains("RulidotFbDriver", types);
         Assert.Equal(proc, types.Contains("Hooks"));
         Assert.Equal(proc, types.Contains("Example"));
         Assert.DoesNotContain(md.AssemblyReferences, h => md.GetString(md.GetAssemblyReference(h).Name)

@@ -1,6 +1,6 @@
 # Built-in C# kernel modules
 
-The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock, virtio, sound, shared memory and serial
+The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock, virtio, sound, shared memory, framebuffer and serial
 drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
 replace the input driver, run Linux initialization callbacks or register read-only procfs files.
 Modules share per-CPU setup, memory attachment and shutdown. The guest needs no .NET installation.
@@ -19,7 +19,7 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 Expect `2`, `aarch64` and the Linux build number. Use `--cpus 1` for the uniprocessor kernel.
 Add `--cpu-engine interpreter` before `--exec` to disable translation of guest instructions into
-host code. The shipped assemblies already contain all eight modules. Setting
+host code. The shipped assemblies already contain all nine modules. Setting
 `LinuxMachineOptions.UseKernelAssembly = false` compiles Wasm at startup and uses
 `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll` beside the application.
 
@@ -34,7 +34,7 @@ dotnet run --project src/Rulidot.Cli -c Release -p:RulidotKernelModules=standard
 ```
 
 The old `--cpu-only` option and `RulidotKernelModules=cpu-only` still work with their original
-output directory. They also include the standard input, Ethernet, vsock, virtio, sound, shared memory and serial drivers.
+output directory. They also include the standard input, Ethernet, vsock, virtio, sound, shared memory, framebuffer and serial drivers.
 
 ## Use Ethernet
 
@@ -44,7 +44,7 @@ The guest IRQ is named `rulidot-net`. The initial MTU can be set with
 `rulidot_net.mtu=` on the Linux command line.
 
 The shared API, including `IInputDriver`, remains in `Rulidot.Kernel.Modules`.
-The built-in drivers live in the `Input`, `Net`, `Vsock`, `Virtio`, `Shm` and `Serial` subnamespaces of
+The built-in drivers live in the `Input`, `Net`, `Vsock`, `Virtio`, `Shm`, `Fb` and `Serial` subnamespaces of
 that assembly. [RulidotNetDriver](../kernel/modules/Net/RulidotNetDriver.cs) handles
 registration, interface lifecycle, NAPI, packet ordering and delivery.
 [Linux bindings](../kernel/patches/0015-kernel-managed-net.patch) provide
@@ -277,6 +277,64 @@ scroll up. Calls return false when the device is closed or a queue limit prevent
 Use `ReleaseAll()` when a window loses focus. The queue reserves room for releases. Snapshots
 preserve the open mask and queued reports, then release held keys and buttons on restore.
 Set the same `EnableInput` value on both machines.
+
+## Use the framebuffer
+
+Set `LinuxMachineOptions.Framebuffer` to offer a display. Linux then registers `/dev/fb0`
+(`rulidot-fb`, 32-bit XRGB8888) for programs that draw with fbdev through `write` or `mmap`.
+By default `LinuxMachine.Framebuffer` is null, the driver logs `rulidot-fb: no host display`
+and Linux registers no framebuffer. There is no framebuffer console.
+
+The pixels exist only while a guest program has the device open. The first open asks the host for
+the size wanted then, and the last close or unmap frees the buffer. One program has the display at
+a time. A second open fails with `EBUSY`. The host reads the pixels in place in kernel memory.
+The guest draws without a flush or a vertical sync, so poll at the rate you display.
+
+```csharp
+using Rulidot;
+using Rulidot.Devices;
+
+using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+var token = timeout.Token;
+await using var machine = LinuxMachine.Create(new LinuxMachineOptions
+{
+    Framebuffer = new FramebufferOptions { Width = 320, Height = 200, Dpi = 96 },
+});
+await machine.StartAsync(token);
+var framebuffer = machine.Framebuffer!;
+// One blue pixel, kept on the display for a second
+var draw = machine.ExecuteAsync("sh", ["-c", @"exec 3<>/dev/fb0 && printf '\377\000\000\000' >&3 && sleep 1"],
+    cancellationToken: token);
+byte[] rgba = new byte[320 * 200 * 4];
+FramebufferMode mode = default;
+while (!draw.IsCompleted && !(framebuffer.TryCopyRgba(rgba, out mode) && rgba[2] == 255)) await Task.Delay(5, token);
+Console.WriteLine($"{mode.Width}x{mode.Height}: {rgba[0]} {rgba[1]} {rgba[2]} {rgba[3]}"); // 320x200: 0 0 255 255
+await draw;
+```
+
+`Mode` is null while the device is closed. `ModeChanged` reports each open, size change and last
+close on a kernel thread. `TryCopyPixels` copies the rows as the guest has them (B, G, R, X) and
+`TryCopyRgba` converts them. `SetSize` changes the size offered to the next first open. A program
+that already has the device keeps its mode, so scale its picture.
+
+The driver fits a size to 64–4096 pixels per side and one buffer of at most 4 MiB. It divides a
+larger size by the smallest integer that fits and halves it again when Linux has no contiguous
+memory. A program can set another size with `FBIOPUT_VSCREENINFO` (`fbset -g`) while it is the
+only user, has no mapping and no `read` or `write` of the pixels is under way. The depth is always
+32 bits. With `Dpi`, the guest learns the physical size of its picture in millimetres.
+
+[RulidotFbDriver](../kernel/modules/Fb/RulidotFbDriver.cs) chooses and fits the mode, allocates and
+frees the buffer, applies the one-program and mode change rules and checks `mmap` requests.
+[Linux bindings](../kernel/patches/0022-kernel-managed-fb.patch) own the `fb_info`, the platform
+device and the pages, and count the mappings, reads and writes that use them. Open, release and
+mode changes run on CPU 0 in process context.
+[VirtualFramebuffer](../src/Rulidot.Host/Devices/VirtualFramebuffer.cs) registers three
+[typed services](../kernel/modules/Fb/FbHost.cs) for `rulidot_fb` on CPU 0: `Init`, `Mode` and `Attach`.
+It checks every address the driver passes before it reads memory.
+
+A snapshot keeps an open device and its pixels. The restored driver tells the new host where the
+pixels are before guest programs resume, so set `Framebuffer` on both machines. The driver
+replaces unkernel's `kwfb.c` by Pooya Parsa, whose host calls Rulidot never served.
 
 ## Include the example module
 
@@ -512,7 +570,10 @@ exercise interface restart and snapshot restore. [Vsock tests](../tests/Rulidot.
 cover packet ordering, retries and malformed input. [Virtio tests](../tests/Rulidot.Kernel.Modules.Test/RulidotVirtioDriverTests.cs)
 cover device discovery, queue setup and teardown, and notifications from other CPUs. [Sound driver tests](../tests/Rulidot.Kernel.Modules.Test/RulidotSoundDriverTests.cs)
 cover pacing, late ticks, capture and the order of events from two CPUs. [Sound tests](../tests/Rulidot.Test/SoundTests.cs)
-play and record through `/dev/dsp` on one and two CPUs and across a snapshot. [Relay tests](../tests/Rulidot.Test/KernelTcpRelayTests.cs)
+play and record through `/dev/dsp` on one and two CPUs and across a snapshot.
+[Framebuffer tests](../tests/Rulidot.Test/FramebufferTests.cs)
+draw through `write` and `mmap`, change the mode and restore a snapshot with the device open. The mapping test
+runs a small guest program. Build it with `eng/build-guest-fbmap.sh`, or the test is skipped. [Relay tests](../tests/Rulidot.Test/KernelTcpRelayTests.cs)
 exercise TCP half-close under backpressure on one and two CPUs.
 [Shared memory tests](../tests/Rulidot.Kernel.Modules.Test/RulidotShmDriverTests.cs) cover the
 requests, the ioctls, the limits and what a failure leaves held, and the
@@ -523,7 +584,7 @@ To compare startup
 and relay throughput with the current commit, run the benchmark once per CPU count.
 
 ```sh
-dotnet test --project tests/Rulidot.Test -c Release -- --filter-class Rulidot.Test.KernelModuleTests --filter-class Rulidot.Test.InputTests --filter-class Rulidot.Test.ManagedNetTests --filter-class Rulidot.Test.SerialTests --filter-class Rulidot.Test.KernelTcpRelayTests
+dotnet test --project tests/Rulidot.Test -c Release -- --filter-class Rulidot.Test.KernelModuleTests --filter-class Rulidot.Test.InputTests --filter-class Rulidot.Test.FramebufferTests --filter-class Rulidot.Test.ManagedNetTests --filter-class Rulidot.Test.SerialTests --filter-class Rulidot.Test.KernelTcpRelayTests
 dotnet run --project eng/bench -c Release -- check --base HEAD --workloads net.boot,net.relay --cpus 1
 dotnet run --project eng/bench -c Release -- check --base HEAD --workloads net.boot,net.relay --cpus 2
 ```
