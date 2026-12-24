@@ -83,14 +83,14 @@ USB 2.0 and the USB 3 root hub over the same ports and hands every URB to the ho
 [UsbHostServices](modules/Usb/UsbHostServices.cs) binds the machine's controller on CPU 0.
 All eight drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build 6909519bdd09
+## Provenance of build 09a610880317
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `3b9a5f258b67`,
-which is commit `17aef6237b2c` with the managed framebuffer changes. Both include the in-kernel TCP relay.
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `e5a7758a5537`,
+which is commit `6e6ce15b8c3b` with the managed USB host controller changes. Both include the in-kernel TCP relay.
 The compiler was clang 22.1.8 as apt.llvm.org packages it for Ubuntu 24.04, and the linker the wasm-ld
 that upstream's `kernel/build.sh` builds from LLVM 22.1.8 with its patches.
 The Linux link used the generated CPU archives for UP and SMP.
-The module linker added CPU, input, Ethernet, vsock, virtio, sound, shared memory and framebuffer control exports to each memory64 kernel before the upstream
+The module linker added CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer and USB control exports to each memory64 kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
 from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and
 rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The saved kernel assemblies
