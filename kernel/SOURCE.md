@@ -104,10 +104,10 @@ the video device, its buffers and the stream's timer. [CamHost](modules/Cam/CamH
 machine's camera on CPU 0. [CamState](modules/Cam/CamState.cs) is the driver's record in Linux memory.
 All eleven drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build d0cb269b4e2c
+## Provenance of build 7e1ca7441c2e
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `2c48a0cb8ec2`,
-which is commit `f06f48aac0ba` with the managed camera changes. Both include the in-kernel TCP relay.
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `dde2f94962c9`,
+which is commit `eef04875c8ac` with the managed serial changes. Both include the in-kernel TCP relay.
 The compiler was clang 22.1.8 as apt.llvm.org packages it for Ubuntu 24.04, and the linker the wasm-ld
 that upstream's `kernel/build.sh` builds from LLVM 22.1.8 with its patches.
 The Linux link used the generated CPU archives for UP and SMP.
