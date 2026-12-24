@@ -980,16 +980,17 @@ gives them (Guarded memory, above), and since the memory starts at a multiple of
 of them exactly: `madvise` gives each back whole, and the first touch of either brings a whole one again. Before
 the memory started so (64 KiB short of a multiple, on the host at hand), every block ended inside two large
 pages: to give a part of one back the system splits it into 4 KiB pages, and what the guest touches there again
-stays on 4 KiB pages. sysr's `fault` (`eng/a64x/bench/os`: 78 MiB written and unmapped in each round of 30 ms,
-600 rounds, `--mem 256`; three runs of each, one x64 host, Linux 6.18) on a memory from either start:
+stays on 4 KiB pages. sysr's `fault` (`eng/a64x/bench/os`: 78 MiB written and unmapped in each round of 24 to
+30 ms, 600 rounds, `--mem 256`; the guest's Linux 7.4, one x64 host, Linux 6.18; six runs from a start as before,
+three from a multiple, one without reporting):
 
 | | 1,984 KiB past a multiple of 2 MiB | At a multiple (as it is) | No reporting |
 |---|---|---|---|
-| Blocks given back | 166 to 190 | 167 to 205 | |
-| The host's time in `madvise` | 8.0 to 10.1 ms (48 to 53 µs a block) | 3.3 to 3.7 ms (18 to 20 µs a block) | |
-| Large pages split | 59 | 0 | 0 |
-| Page faults of the process | 13,100 to 16,200 | 1,340 to 1,370 | 938 |
-| Of the guest's 97 MiB at the end, on large pages | 56 MiB | 96 MiB | 96 MiB |
+| Blocks given back | 147 to 180 | 172 to 202 | |
+| The host's time in `madvise` | 7.5 to 9.9 ms (44 to 64 µs a block) | 2.9 to 3.4 ms (16 to 19 µs a block) | |
+| Large pages split | 60 to 64 | 0 | 0 |
+| Page faults of the process | 9,760 to 14,600 | 1,700 to 1,900 | 1,240 |
+| Of the guest's memory at the end, on large pages | 56 of 98 MiB | 96 of 96 MiB | 96 of 96 MiB |
 
 By itself (`refault.c`: 192 MiB, every second block of 4 MiB given back and written again), the host writes
 96 MiB again in 14 ms with 48 faults from a multiple of 2 MiB (290 µs for a large page, which it zeroes), and
@@ -1001,18 +1002,19 @@ given back in 290 to 330 µs.
 before and is taken again in the next: the kernel keeps no age of a free block. A program that frees and takes
 memory by the block therefore meets a cycle every two seconds, in which the host gives back and then zeroes again
 what the program is about to use: some 0.15 ms for each MiB on the host above, beside what the guest's kernel
-spends on a page it hands out. In the loop of the table, a round with a cycle is some 3 ms longer than the 30 ms
-of the others (from none to 8 ms, by the mean of a run's), with the memory at either start: a thousandth or two
-of the loop's time. A program that frees no whole block has no cycle but the first, two seconds after the boot,
-which reports all free memory at once (59 blocks with `--mem 256`: half a millisecond in `madvise`, since none
-of it was ever touched; a loop that runs then is 14 to 20 ms late). Free page reporting was once taken for what
-moves the time of a system call from round to round; it is not
-([process-start-performance.md](process-start-performance.md), Free page reporting is not what moves a system
-call's time). `eng/bench`'s `memory.reclaim` (400 MB taken and freed in a container of 1 GiB) gives back what it
-did before the memory started at a multiple: 584 MiB of the process tree at the peak, 332 MiB after the cycle
-that follows the program's end and 216 to 225 MiB from the next, two seconds later, to the container's end, in
-both builds. (Its "memory at the end" is 220 MiB or, where the last sample falls into the machine's end, 104 to
-167 MiB, in both builds as well.)
+spends on a page it hands out. In the loop of the table, a round with a cycle is 4.1 to 6.5 ms longer than the
+others by the mean of a run's where the memory starts as before and 2.2 to 5.3 ms where it starts at a multiple:
+one to five thousandths of the loop's time, and too few rounds on a busy host to tell the two apart. A program
+that frees no whole block has no cycle but the first, two seconds after the boot, which reports all free memory at
+once (59 blocks with `--mem 256`: 0.3 to 0.5 ms in `madvise`, since none of it was ever touched; a loop that runs
+then is 14 to 20 ms late). Free page reporting was once taken for what moves the time of a system call from round
+to round; it is not ([process-start-performance.md](process-start-performance.md), Free page reporting is not what
+moves a system call's time). `eng/bench`'s `memory.reclaim` (400 MB taken and freed in a container of 1 GiB) gives
+back what it did before the memory started at a multiple: 584 MiB of the process tree at the peak, 332 MiB after
+the cycle that follows the program's end and 216 to 225 MiB from the next, two seconds later, to the container's
+end, in both builds. (Its "memory at the end" is 220 MiB or, where the last sample falls into the machine's end,
+104 to 167 MiB, in both builds as well.) With the guest's Linux 7.4, four rounds: 584 MiB at the peak for 591 MiB
+before, and 219 MiB at the end for 221 MiB.
 
 ## The guest's CPU
 

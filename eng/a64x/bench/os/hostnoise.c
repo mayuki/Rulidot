@@ -1,13 +1,15 @@
 // hostnoise: what the host does to a loop by itself, with no Rulidot at all (docs/process-start-performance.md, Free
 // page reporting is not what moves a system call's time). Built for the x64 host (build.sh).
-//   hostnoise CPU SECONDS      prints "seconds mul l2 code": ns for an iteration of each loop, run one after another
+//   hostnoise CPU SECONDS      prints "seconds mul adds l2 code": ns for an iteration of each loop, run one after another
 // Pinned to one CPU, without a pause:
 //   mul   a chain of multiplications: the CPU's clock and nothing else
+//   adds  twenty additions that do not wait for each other: all that the core gives in a cycle, and no memory. Twice the
+//         time is half of the core: its other hardware thread has the other half
 //   l2    loads from 1 MiB that wait for each other, with a branch that depends on the data: the core's caches
 //   code  calls of 4,096 small functions on pages of their own (16 MiB), in an order mixed once: the instruction
 //         caches and the TLB for code, as a kernel's code is to them
-// On a virtual machine whose host has other tenants, l2 and code take two to three times as long for half a second
-// to seconds now and then while mul stays where it is: what a loop of system calls shows as rounds twice as long.
+// On a virtual machine whose host has other tenants, adds takes twice as long, and l2 and code up to two to three times,
+// for milliseconds to seconds while mul stays where it is: what a loop of system calls shows as rounds twice as long.
 #define _GNU_SOURCE
 #include <sched.h>
 #include <stdint.h>
@@ -22,6 +24,13 @@ static uint64_t now_ns(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void adds(long n)
+{
+    __asm__ volatile("1:\n.rept 2\nadd $1, %%rax\nadd $1, %%rbx\nadd $1, %%rcx\nadd $1, %%rdx\nadd $1, %%rsi\nadd $1, %%rdi\n"
+                     "add $1, %%r8\nadd $1, %%r9\nadd $1, %%r10\nadd $1, %%r11\n.endr\ndec %0\njnz 1b\n"
+                     : "+r"(n) : : "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "cc");
 }
 
 static volatile uint64_t sink;
@@ -63,6 +72,8 @@ int main(int argc, char **argv)
     while (now_ns() - start < (uint64_t)seconds * 1000000000ull) {
         uint64_t a = 3, t0 = now_ns();
         for (int i = 0; i < loops; i++) a = a * 0x9e3779b97f4a7c15ull + i;
+        uint64_t tm = now_ns();
+        adds(loops);
         uint64_t t1 = now_ns(), b = a, c = 1;
         for (int i = 0; i < loops; i++) {
             b = table[(b ^ i) & (entries - 1)] + (b >> 7);
@@ -73,7 +84,7 @@ int main(int argc, char **argv)
             for (int i = 0; i < functions; i++) d = order[i](d);
         uint64_t t3 = now_ns();
         sink = a + b + c + d;
-        printf("%.2f %.3f %.3f %.3f\n", (t0 - start) / 1e9, (double)(t1 - t0) / loops, (double)(t2 - t1) / loops, (t3 - t2) / (20.0 * functions));
+        printf("%.2f %.3f %.3f %.3f %.3f\n", (t0 - start) / 1e9, (double)(tm - t0) / loops, (double)(t1 - tm) / loops, (double)(t2 - t1) / loops, (t3 - t2) / (20.0 * functions));
     }
     return 0;
 }
