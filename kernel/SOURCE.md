@@ -54,10 +54,10 @@ provides per-CPU access to the `hci_dev`, skbs and work items.
 [BtHostServices](modules/Bt/BtHostServices.cs) binds the machine's controller on CPU 0.
 All four drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build 9be844dd515f
+## Provenance of build 03cd5f6bbbd9
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from the working tree
-based on Rulidot commit `4608f4a62d04` with the managed Bluetooth changes. Both include the in-kernel TCP relay.
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit
+`329c5e2ef8e1`, which has the managed Bluetooth changes. Both include the in-kernel TCP relay.
 The Linux link used the generated CPU archives for UP and SMP.
 The module linker added CPU, input, Ethernet, vsock and Bluetooth control exports to each memory64 kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
