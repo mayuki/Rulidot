@@ -54,17 +54,17 @@ provides per-CPU access to the `hci_dev`, skbs and work items.
 [BtHostServices](modules/Bt/BtHostServices.cs) binds the machine's controller on CPU 0.
 All four drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build 221109f944b2
+## Provenance of build 9be844dd515f
 
 Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from the working tree
-based on Rulidot commit `186eef8b9f9a` with the managed vsock changes. Both include the in-kernel TCP relay.
+based on Rulidot commit `4608f4a62d04` with the managed Bluetooth changes. Both include the in-kernel TCP relay.
 The Linux link used the generated CPU archives for UP and SMP.
-The module linker added CPU, input, Ethernet and vsock control exports to each memory64 kernel before the upstream
+The module linker added CPU, input, Ethernet, vsock and Bluetooth control exports to each memory64 kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
 from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and
-rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The guest
-update reused the UP and SMP Linux binaries from this build. The saved kernel assemblies
-and Native AOT profile were regenerated with the updated runtime and guest.
+rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The three
+sections are byte for byte those of build 221109f944b2. The saved kernel assemblies
+and Native AOT profile were regenerated from this build.
 
 ## What is changed of upstream (`patches/`)
 
