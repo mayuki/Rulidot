@@ -2,13 +2,13 @@
 
 | File | What | License |
 |---|---|---|
-| `unkernel.wasm` | Linux with the `rulidot_cpu`, `rulidot_input`, `rulidot_net`, `rulidot_vsock` and `rulidot_shm` imports, base initramfs, command line, disk template and SMP patch. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
-| `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input, Ethernet, vsock and shared memory modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
+| `unkernel.wasm` | Linux with the `rulidot_cpu`, `rulidot_input`, `rulidot_net`, `rulidot_vsock`, `rulidot_virtio` and `rulidot_shm` imports, base initramfs, command line, disk template and SMP patch. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
+| `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input, Ethernet, vsock, virtio and shared memory modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
 | `unkernel.smp.cil.dll` | The SMP kernel that `unkernel.wasm` carries as a patch (its custom section `unkernel.kernel.smp.kwpatch`, applied by `KernelPatch`), compiled to CIL the same way | GPL-2.0-only |
 | `cpu/` | The AArch64 CPU engine built into both saved kernels and available as `Rulidot.Kernel.Cpu.dll` for startup compilation. | GPL-2.0-or-later |
 | `guest/` | Guest patches and kwbox init helpers for the pinned release's initramfs | GPL-2.0-or-later |
-| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock, shared memory) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
-| `modules/`, `samples/` | Standard evdev, Ethernet, vsock and shared memory drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
+| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock, virtio, shared memory) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
+| `modules/`, `samples/` | Standard evdev, Ethernet, vsock, virtio and shared memory drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
 | `COPYING` | The text of the GNU General Public License, version 2 | |
 
 The binaries are covered by the GNU General Public License, version 2 ([COPYING](COPYING)). See
@@ -46,24 +46,32 @@ See [the module API](../docs/kernel-modules.md) for device configuration and rep
 packet transport. [Linux](modules/Vsock/Linux.cs) provides per-CPU access to skbs and work queues.
 [VsockHostServices](modules/Vsock/VsockHostServices.cs) binds the machine's device on CPU 0.
 
+## Virtio transport (`modules/Virtio/`)
+
+[RulidotVirtioDriver](modules/Virtio/RulidotVirtioDriver.cs) is the transport of the host's virtio
+devices: it registers them, negotiates features and sets up, notifies and tears down virtqueues.
+[Linux](modules/Virtio/Linux.cs) provides the platform device, the vrings and the interrupt line.
+[VirtioHostServices](modules/Virtio/VirtioHostServices.cs) binds the machine's devices on CPU 0.
+
 ## Shared memory (`modules/Shm/`)
 
 [RulidotShmDriver](modules/Shm/RulidotShmDriver.cs) keeps the exports of guest shmem files that
 the host reads and writes in place, and answers the host's requests and the ioctls of `/dev/kwshm`.
 [Linux](modules/Shm/Linux.cs) provides per-CPU access to the files, the pinned folios, the id table and the lock.
 [ShmHostServices](modules/Shm/ShmHostServices.cs) binds the machine's device on every CPU.
-All four drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
+All five drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build f74cb3b7be8f
+## Provenance of build 3e01e5368bf1
 
 Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from the working tree
-based on Rulidot commit `4608f4a62d04` with the managed shared memory changes. Both include the in-kernel TCP relay.
+based on Rulidot commit `4608f4a62d04` with the managed virtio changes. Both include the in-kernel TCP relay.
 The Linux link used the generated CPU archives for UP and SMP.
-The module linker added CPU, input, Ethernet, vsock and shared memory control exports to each memory64 kernel before the upstream
+The module linker added CPU, input, Ethernet, vsock and virtio control exports to each memory64 kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
 from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and
-rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The saved kernel
-assemblies and Native AOT profile were regenerated from this kernel.
+rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The initramfs,
+command line and disk template in the bundle are byte for byte those of build `221109f944b2`.
+The saved kernel assemblies and Native AOT profile were regenerated from this build.
 
 ## What is changed of upstream (`patches/`)
 
@@ -77,12 +85,13 @@ And `0007` adds a driver to Linux: rlcdev, the guest's side of managed devices
 ([../docs/managed-devices.md](../docs/managed-devices.md)): character devices that the host names and whose file
 operations its C# code answers. It adds a patch to unkernel's Linux series (`kernel/patches/linux/`, after
 `kw_defconfig`) with the driver (`drivers/char/rlcdev.c`), its wire format (`include/uapi/linux/virtio_rlcdev.h`)
-and `CONFIG_RLCDEV=y`. The device is a virtio device of a private ID on kwvirtio; a host that does not offer it
+and `CONFIG_RLCDEV=y`. The device is a virtio device of a private ID on the virtio transport (rulidot-virtio since
+`0018`); a host that does not offer it
 gets the kernel it had.
 
 And `0008` turns on Linux's free page reporting: `CONFIG_VIRTIO_BALLOON=y` in `kw_defconfig` (which selects
 `CONFIG_PAGE_REPORTING`), by a patch to unkernel's Linux series after rlcdev's. The stock `virtio_balloon` driver
-then tells a host that offers a balloon over kwvirtio which blocks of pages are free, and Rulidot's host gives their
+then tells a host that offers a balloon over the virtio transport which blocks of pages are free, and Rulidot's host gives their
 memory back to the operating system ([../docs/architecture.md](../docs/architecture.md), Free page reporting); a
 host that does not offer it gets the kernel it had.
 
@@ -175,6 +184,15 @@ Linux owns the virtio-vsock transport table and socket state. The C# driver hand
 packet ordering, receive validation, retries and the host query for each established socket
 on restore. The relay from `0013` starts after the transport registers.
 
+`0018` replaces the upstream Linux patch for `kwvirtio.c` by Pooya Parsa.
+The Wasm defconfig selects `CONFIG_RULIDOT_VIRTIO` and builds `drivers/virtio/rulidot_virtio.c`.
+Linux keeps the virtio devices, the vrings and the shared IRQ 10. The C# driver finds the host's devices,
+negotiates features, gives the host the rings Linux made and answers the interrupt. A call from process
+context runs on CPU 0, and another CPU's notification waits for CPU 0's interrupt handler, as upstream.
+A device's parent is the platform device `rulidot-virtio.N` (upstream `kwvirtio.N`), and its DMA mask is
+64 bits where upstream had 32: this kernel's memory can be larger than 4 GiB (`0016`). `0007` and `0008`
+name the new transport (`depends on RULIDOT_VIRTIO`, and the defconfig line beside theirs).
+
 `0020` replaces the upstream Linux patch for `kwshm.c` by Pooya Parsa.
 The Wasm defconfig selects `CONFIG_RULIDOT_SHM` and builds `drivers/misc/rulidot_shm.c`.
 Linux owns the shmem files and their pinned folios, the id table, the lock, the work item and
@@ -202,7 +220,7 @@ The complete corresponding source of `unkernel.wasm` is:
   `kernel/tools`) and the scripts that build the kernel (`kernel/build.sh`). (kwemu, in its `src/`, is no part of
   this kernel.)
 - [Rulidot's patches](patches/), [the CPU ABI generator and module linker](../eng/kernel-modules/),
-  [the CPU module](cpu/), [the input, Ethernet, vsock and shared memory modules](modules/) and [the build script](../eng/build-kernel.sh).
+  [the CPU module](cpu/), [the input, Ethernet, vsock, virtio and shared memory modules](modules/) and [the build script](../eng/build-kernel.sh).
 - **Linux** 7.3.8, the stable release from <https://www.kernel.org/>, to which unkernel's patches apply.
 - For the base initramfs, command line and data disk template from `dist/unkernel.wasm`
   of the pinned npm package `unkernel`, see **unkernel** at
@@ -238,7 +256,7 @@ The Linux source build requires the .NET 10 SDK. `eng/build-kernel.sh` checks ou
 `kernel/build.sh smp`. The script takes the `vmlinux` of each build, the wasm64 module whose memory is a memory64
 and whose table is a table64, and optimizes it with Binaryen's `wasm-opt -g -O2` as upstream's lowering to a 32-bit
 memory and table does (`vmlinux32.wasm`, which upstream's script makes too and which is not used), without the
-lowering: the kernel can have more than 4 GiB of memory. The linker adds the CPU, input, Ethernet, vsock and shared memory control exports
+lowering: the kernel can have more than 4 GiB of memory. The linker adds the CPU, input, Ethernet, vsock, virtio and shared memory control exports
 to both before upstream's `kernel/tools/bundle.mjs` generates the SMP patch. The script records the
 bundle hash and Linux banner in the manifest.
 
@@ -251,8 +269,8 @@ have the AArch64 target as well as the WebAssembly one, and `ld.lld` beside it o
 (LLVM's release binaries and the distributions' packages do). The first run
 builds unkernel's patched wasm-ld, about 20 minutes on 4 cores; a run after that takes a few minutes.
 
-This build used Ubuntu Clang 22.1.8 (apt.llvm.org), the patched wasm-ld built from LLVM 22.1.8
-with it and Binaryen 133. Different compiler or linker version strings change the Linux banner
+This build used Ubuntu clang 22.1.8 (apt.llvm.org), the patched wasm-ld built from the sources of
+LLD 22.1.8 and Binaryen 133. Different compiler or linker version strings change the Linux banner
 and bundle hash even when the kernel sources are the same.
 
 Fresh builds derive a common build number for UP and SMP from the upstream commit,

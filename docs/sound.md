@@ -107,7 +107,7 @@ volume, echo cancellation.
 | | Kernel change | Formats, streams | Clock master | Host work | Status |
 |---|---|---|---|---|---|
 | **kwsnd's host side** | **none** | **`U8`/`S16_LE`, ≤ 2 ch, ≤ 48 kHz; one stream** | **the guest's (the host's monotonic clock)** | **5 imports, drift control** | **chosen first** |
-| virtio-snd on kwvirtio | `CONFIG_SND_VIRTIO=y` and a rebuild | anything the spec has; several streams, jacks, channel maps | the host's device (buffers return as they are played) | an `IVirtioDevice` (control, event, tx, rx queues) | [later](#later-virtio-snd) |
+| virtio-snd on rulidot-virtio | `CONFIG_SND_VIRTIO=y` and a rebuild | anything the spec has; several streams, jacks, channel maps | the host's device (buffers return as they are played) | an `IVirtioDevice` (control, event, tx, rx queues) | [later](#later-virtio-snd) |
 | OSS `/dev/dsp` as a managed device (rlcdev) | none | what the C# side implements | the host's | `read`/`write`/`ioctl` of OSS in C# | no: no `mmap`, no ALSA |
 | A PulseAudio server on the host (as WSLg) | none | Pulse's; mixing and per-stream volume on the host | the host's | the Pulse native protocol in C#, over vsock or the NAT | no for now: large, and only Pulse clients |
 | A sound server in the guest, its output sent out | none | its own | the guest's | as kwsnd | a guest-side option on top of kwsnd, not instead |

@@ -19,7 +19,7 @@ WasmInstance.Instantiate           … host-allocated memory, imports, table, da
 KernelHost                         … runs _start on a dedicated thread; WASI and unkernel imports in C#
   │                                   every wasm_switch_to wakes a task thread and parks the caller
   │                                   devices: kwblk (BlockHost), rulidot-vsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice),
-  │                                   rulidot-shm (ShmDevice), kwvirtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
+  │                                   rulidot-shm (ShmDevice), rulidot-virtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
   │                                   the kernel's CPU for guest code (KernelPart → kernel/cpu): the imports of rulidot_cpu
   ▼
 LinuxMachine / Rulidot.Cli       … lifecycle, console, guest programs (kwtty), port forwarding, mounts, distro images
@@ -536,7 +536,6 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_dump_stacktrace` | The CLR stack trace (generated method names = kernel function names) |
 | `wasm_snapshot_point` | A snapshot's consistent point: the host copies the memory there (see Snapshots) |
 | `wasm_driver_block_*` | kwblk: `BlockHost` (below) |
-| `wasm_driver_virtio_*` | kwvirtio: `VirtioHost` (below; its one device is the graphics card of `Gpu`) |
 | `wasm_driver_sound_*` | kwsnd, with `Sound`: `SoundDevice` ([sound.md](sound.md)); without it the probe answers `-ENODEV` |
 | `wasm_driver_input_*` | [VirtualInput](kernel-modules.md#use-virtual-input) with `EnableInput`. The managed `rulidot_input` driver registers Linux evdev devices. |
 | Other `wasm_driver_*_init` | No device (`-ENODEV`): display, camera, serial, USB, Bluetooth |
@@ -825,10 +824,11 @@ reaching another file. The host can also open or create files in `/dev/shm` itse
 (`Request`, into a buffer of kernel memory) and answered (`Reply`). No call blocks. The device is off by default
 (`EnableShm`, CLI `--shm`).
 
-### virtio devices (kwvirtio)
+### virtio devices (rulidot-virtio)
 
-kwvirtio (`drivers/virtio/kwvirtio.c`) is a virtio transport whose registers are host imports. The kernel asks for
-the host's devices by number (`wasm_driver_virtio_init`: a device's virtio ID, 0 past the last, so a kernel that is
+The linked [C# transport](kernel-modules.md#use-virtio) is a virtio transport whose registers are
+[host services](kernel-modules.md#direct-host-services) of the machine's `VirtioHost`. The driver asks for
+the host's devices by number (`Init`: a device's virtio ID, 0 past the last, so a kernel that is
 offered none registers nothing), then for a device's features, config space, status and queues, and from then on
 notifies a queue and asks for the interrupt status. `VirtioHost` (upstream js/core/virtio.ts) is the host's side:
 split virtqueues that it reads and writes in kernel memory (the kernel runs in the direct map and the transport
@@ -837,12 +837,14 @@ VIRTIO_F_VERSION_1 and the device's own features, no indirect descriptors, no ev
 model (`IVirtioDevice`) answers the config space and serves its queues: it takes the chains the driver made available
 (`Virtqueue.Pop`) and gives each back with its answer (`Complete`).
 
-The kernel makes every import on CPU 0, and the rings and the commands are touched only inside the imports. An answer
-given during the notification is in the used ring when the import returns. A model that answers from another thread
-has its answer kept by the transport, which raises IRQ 10 (one for all devices): the kernel's handler asks for the
-interrupt status (`wasm_driver_virtio_interrupt`), and that call writes the kept answers and their used-ring entries
-first. So the UP kernel, which has no barriers of its own, never sees a ring change under it. A malformed chain (a
-loop, a descriptor outside the table, memory the kernel does not have) stops the device until the driver resets it.
+The driver calls every service on CPU 0, and the rings and the commands are touched only inside the services. Linux
+sends a call from process context on another CPU there, and the driver leaves another CPU's notification for CPU 0's
+interrupt handler. An answer given during the notification is in the used ring when the call returns. A model that
+answers from another thread has its answer kept by the transport, which raises IRQ 10 (one for all devices): the
+driver's handler asks for the interrupt status (`Interrupt`), and that call writes the kept answers and their
+used-ring entries first. So the UP kernel, which has no barriers of its own, never sees a ring change under it. A
+malformed chain (a loop, a descriptor outside the table, memory the kernel does not have) stops the device until the
+driver resets it.
 
 ### Graphics card (virtio-gpu)
 
@@ -907,7 +909,7 @@ and the `ManagedDeviceFile`s it opens. The nodes are given at boot (`ManagedDevi
 exist before init runs) or added and removed while the machine runs (`LinuxMachine.ManagedDevices`).
 
 The guest's side is a driver of the kernel Rulidot carries (`kernel/patches/0007-*`): rlcdev
-(`drivers/char/rlcdev.c`), bound to a virtio device of a private ID (`0x524c0001`) on kwvirtio. Each node is a device
+(`drivers/char/rlcdev.c`), bound to a virtio device of a private ID (`0x524c0001`) on rulidot-virtio. Each node is a device
 of the class `rlcdev` whose node devtmpfs makes with the host's mode and owner; each operation is a request on the
 device's request queue that the caller sleeps on, cancelled through a queue of its own when a signal comes; each open
 file has a readiness mask that the host sends with its answers and in events, and which `poll`, `select`, `epoll`
@@ -926,7 +928,7 @@ of the guest's memory, for as long as it ran).
 Linux has what a host needs for that, free page reporting (`mm/page_reporting.c`): the page allocator hands blocks
 of free pages to a driver that tells its host about them, and keeps them off its free lists until the host is done.
 The driver is the stock `virtio_balloon` with VIRTIO_BALLOON_F_REPORTING (`CONFIG_VIRTIO_BALLOON=y` in kw_defconfig,
-which selects `CONFIG_PAGE_REPORTING`: `kernel/patches/0008-*`), over kwvirtio. `VirtioBalloon` is the host's model
+which selects `CONFIG_PAGE_REPORTING`: `kernel/patches/0008-*`), over rulidot-virtio. `VirtioBalloon` is the host's model
 (`KernelOptions.FreePageReporting`, `LinuxMachineOptions.FreePageReporting`, on by default; CLI
 `--no-free-page-reporting`): it offers that feature alone and a balloon that never inflates (`num_pages` 0), and
 for each report, a chain of device-writable buffers that each name a range of free pages, it gives the physical

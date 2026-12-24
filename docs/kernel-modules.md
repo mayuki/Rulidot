@@ -1,7 +1,7 @@
 # Built-in C# kernel modules
 
-The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock and
-shared memory drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
+The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock, virtio and shared memory
+drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
 replace the input driver, run Linux initialization callbacks or register read-only procfs files.
 Modules share per-CPU setup, memory attachment and shutdown. The guest needs no .NET installation.
 
@@ -19,7 +19,7 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 Expect `2`, `aarch64` and the Linux build number. Use `--cpus 1` for the uniprocessor kernel.
 Add `--cpu-engine interpreter` before `--exec` to disable translation of guest instructions into
-host code. The shipped assemblies already contain all five modules. Setting
+host code. The shipped assemblies already contain all six modules. Setting
 `LinuxMachineOptions.UseKernelAssembly = false` compiles Wasm at startup and uses
 `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll` beside the application.
 
@@ -34,7 +34,7 @@ dotnet run --project src/Rulidot.Cli -c Release -p:RulidotKernelModules=standard
 ```
 
 The old `--cpu-only` option and `RulidotKernelModules=cpu-only` still work with their original
-output directory. They also include the standard input, Ethernet, vsock and shared memory drivers.
+output directory. They also include the standard input, Ethernet, vsock, virtio and shared memory drivers.
 
 ## Use Ethernet
 
@@ -44,7 +44,7 @@ The guest IRQ is named `rulidot-net`. The initial MTU can be set with
 `rulidot_net.mtu=` on the Linux command line.
 
 The shared API, including `IInputDriver`, remains in `Rulidot.Kernel.Modules`.
-The built-in drivers live in the `Input`, `Net`, `Vsock` and `Shm` subnamespaces of
+The built-in drivers live in the `Input`, `Net`, `Vsock`, `Virtio` and `Shm` subnamespaces of
 that assembly. [RulidotNetDriver](../kernel/modules/Net/RulidotNetDriver.cs) handles
 registration, interface lifecycle, NAPI, packet ordering and delivery.
 [Linux bindings](../kernel/patches/0015-kernel-managed-net.patch) provide
@@ -74,6 +74,29 @@ checks up to 64 packets and retries after 10 ms if Linux cannot allocate an skb.
 only during the call. On restore, Linux resumes with its queues intact and
 the driver asks the new host which established connections belong to
 restored mounts. Linux resets the remaining connections.
+
+## Use virtio
+
+[RulidotVirtioDriver](../kernel/modules/Virtio/RulidotVirtioDriver.cs) is the
+transport of the host's virtio devices: the graphics card, the balloon that
+reports free pages and [managed devices](managed-devices.md). At boot it asks the
+host for its devices in order and registers each under a platform device,
+`rulidot-virtio.N`. A host without devices gets no Linux call and no kernel message.
+
+[Linux bindings](../kernel/patches/0018-kernel-managed-virtio.patch) own the
+virtio devices, the vrings and the shared IRQ 10. The C# driver negotiates
+features (only `VIRTIO_F_VERSION_1` devices are accepted), copies the config
+space, creates the queues Linux names and gives the host their rings. Linux
+sends a call from process context to CPU 0. A notification on another CPU is
+left as a bit for CPU 0's interrupt handler, which delivers it before it asks
+the host for the interrupt status.
+
+[VirtioHost](../src/Rulidot.Host/Devices/VirtioHost.cs) registers ten
+[typed services](../kernel/modules/Virtio/VirtioHostServices.cs) for
+`rulidot_virtio` on CPU 0. The config space is a span of kernel memory borrowed
+for the call. The transport's state (devices, queues, pending notifications) is
+in Linux memory, so a restored kernel resumes with a fresh driver and the
+host's restored devices. See [the device side](architecture.md#virtio-devices-rulidot-virtio).
 
 ## Use shared memory
 
@@ -141,7 +164,7 @@ The drivers check it at startup. Registration is internal to the host.
 The CPU engine keeps its dedicated path.
 
 Use the host, driver and kernel from the same build. The host provides
-Ethernet, vsock and shared memory services through the per-machine registry.
+Ethernet, vsock, virtio and shared memory services through the per-machine registry.
 
 See [the comparison with the Wasm relay](../eng/network/host-services.md).
 
@@ -419,7 +442,8 @@ built-in modules from both the saved assemblies and Wasm. [Input tests](../tests
 read real evdev records and exercise snapshot restore. Build the example above to enable the
 optional procfs tests. [Ethernet tests](../tests/Rulidot.Test/ManagedNetTests.cs)
 exercise interface restart and snapshot restore. [Vsock tests](../tests/Rulidot.Kernel.Modules.Test/RulidotVsockDriverTests.cs)
-cover packet ordering, retries and malformed input. [Relay tests](../tests/Rulidot.Test/KernelTcpRelayTests.cs)
+cover packet ordering, retries and malformed input. [Virtio tests](../tests/Rulidot.Kernel.Modules.Test/RulidotVirtioDriverTests.cs)
+cover device discovery, queue setup and teardown, and notifications from other CPUs. [Relay tests](../tests/Rulidot.Test/KernelTcpRelayTests.cs)
 exercise TCP half-close under backpressure on one and two CPUs.
 [Shared memory tests](../tests/Rulidot.Kernel.Modules.Test/RulidotShmDriverTests.cs) cover the
 requests, the ioctls, the limits and what a failure leaves held, and the
