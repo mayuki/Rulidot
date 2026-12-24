@@ -85,6 +85,11 @@ public sealed record LinuxMachineOptions
     /// </summary>
     public bool EnableInput { get; init; }
     /// <summary>
+    /// The serial ports to offer, 0 to 4: <c>/dev/ttyACM0</c> and up in the guest. A guest program's bytes and modem
+    /// signals reach the host's code through <see cref="LinuxMachine.SerialPorts"/>. None by default.
+    /// </summary>
+    public int SerialPorts { get; init; }
+    /// <summary>
     /// Offer a virtio-gpu device with this display (/dev/dri/card0 and renderD128 in the guest,
     /// <see cref="LinuxMachine.Gpu"/> on the host): KMS for the guest's programs on one scanout. The guest renders in
     /// software, or with <see cref="VirtioGpuOptions.Virgl"/>, where the host can, on the host's OpenGL. Null, the
@@ -323,6 +328,7 @@ public sealed class LinuxMachine : IAsyncDisposable
             EnableVsock = options.EnableVsock,
             EnableShm = options.EnableShm,
             EnableInput = options.EnableInput,
+            SerialPorts = options.SerialPorts,
             FreePageReporting = options.FreePageReporting,
             Gpu = options.Gpu,
             ManagedDevices = options.ManagedDevices,
@@ -872,6 +878,12 @@ public sealed class LinuxMachine : IAsyncDisposable
 
     /// <summary>Virtual evdev devices, or null unless <see cref="LinuxMachineOptions.EnableInput"/> was set.</summary>
     public VirtualInput? Input => _host.Input;
+
+    /// <summary>
+    /// The host's ends of the guest's serial ports (<see cref="LinuxMachineOptions.SerialPorts"/>): the port of
+    /// index 0 is the guest's <c>/dev/ttyACM0</c>. Empty when the guest is offered none.
+    /// </summary>
+    public IReadOnlyList<VirtualSerialPort> SerialPorts => _host.SerialPorts;
 
     /// <summary>
     /// What free page reporting gave back to the operating system so far, or null without it

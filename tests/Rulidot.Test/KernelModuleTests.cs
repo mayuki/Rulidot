@@ -7,7 +7,7 @@ using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Test;
 
-/// <summary>The standard CPU, input, Ethernet and vsock modules and the optional procfs module.</summary>
+/// <summary>The standard CPU, input, Ethernet, vsock and serial modules and the optional procfs module.</summary>
 public class KernelModuleTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -56,6 +56,10 @@ public class KernelModuleTests
             Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_vsock" && f.Name == call);
         Assert.DoesNotContain(kernel.FunctionImports, f => f.Name.StartsWith("wasm_driver_vsock_", StringComparison.Ordinal));
         Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kwvsock_", StringComparison.Ordinal));
+        foreach (string call in new[] { "Init", "Interrupt", "Restored", "Startup", "Shutdown", "Configure", "Break", "TxEmpty", "SetSignals", "StartTx", "StopRx", "Throttle" })
+            Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_serial" && f.Name == call);
+        Assert.DoesNotContain(kernel.FunctionImports, f => f.Name.StartsWith("wasm_driver_serial_", StringComparison.Ordinal));
+        Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kwserial_", StringComparison.Ordinal));
         Assert.Contains(kernel.Exports, e => e.Name == "kw_tcp_relay_v1");
         var initrd = KernelHost.GetBundledBoot(kernel).Initrd;
         Assert.NotNull(initrd);
@@ -65,7 +69,7 @@ public class KernelModuleTests
             Assert.True(initrd.AsSpan().IndexOf(label) >= 0, $"Missing X.Org identifier for {name}");
         }
         Assert.Equal(proc, kernel.FunctionImports.Any(f => f.Module == "rulidot_modules"));
-        foreach (string module in new[] { "rulidot_cpu", "rulidot_input", "rulidot_net", "rulidot_vsock" })
+        foreach (string module in new[] { "rulidot_cpu", "rulidot_input", "rulidot_net", "rulidot_vsock", "rulidot_serial" })
         foreach (string suffix in new[] { "words", "option", "text", "close" })
             Assert.Contains(kernel.Exports, e => e.Name == $"{module}_{suffix}");
 
@@ -77,6 +81,7 @@ public class KernelModuleTests
         Assert.Contains("InputImports", types);
         Assert.Contains("RulidotNetDriver", types);
         Assert.Contains("RulidotVsockDriver", types);
+        Assert.Contains("RulidotSerialDriver", types);
         Assert.Contains("RulidotInputDriver", types);
         Assert.Equal(proc, types.Contains("Hooks"));
         Assert.Equal(proc, types.Contains("Example"));
@@ -124,13 +129,19 @@ public class KernelModuleTests
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions
         {
             KernelPath = stock, UseKernelAssembly = saved, MemoryMiB = 128, Cpus = cpus, CpuEngine = GuestCpuEngine.Interpreter,
-            Hypervisor = GuestCpuHypervisor.Off, Network = network,
+            Hypervisor = GuestCpuHypervisor.Off, Network = network, SerialPorts = 1,
         });
         await machine.StartAsync(Token);
         Assert.Equal("aarch64\n500500\n", await ReadAsync(machine,
             "test ! -e /proc/rulidot_clock && uname -m && seq 1 1000 | awk '{ s += $1 } END { print s }'"));
         Assert.Equal(cpus, machine.CpusStarted);
-        Assert.Contains("rulidot-vsock", await ReadAsync(machine, "cat /proc/interrupts"));
+        string interrupts = await ReadAsync(machine, "cat /proc/interrupts");
+        Assert.Contains("rulidot-vsock", interrupts);
+        Assert.Contains("rulidot-serial", interrupts);
+        await ReadAsync(machine, "test -c /dev/ttyACM0 && test ! -e /dev/ttyACM1 && stty -F /dev/ttyACM0 raw && printf serial > /dev/ttyACM0");
+        byte[] line = new byte[6];
+        await machine.SerialPorts[0].Stream.ReadExactlyAsync(line, Token);
+        Assert.Equal("serial"u8, line);
         Assert.Equal(saved, machine.GuestCpuIsOfTheKernelsAssembly);
         await ReadAsync(machine, "ping -c 1 -W 3 10.0.2.2");
         Assert.True(network.Statistics.FramesToGuest > 0);

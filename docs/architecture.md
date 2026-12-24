@@ -18,7 +18,7 @@ WasmInstance.Instantiate           … host-allocated memory, imports, table, da
   ▼
 KernelHost                         … runs _start on a dedicated thread; WASI and unkernel imports in C#
   │                                   every wasm_switch_to wakes a task thread and parks the caller
-  │                                   devices: kwblk (BlockHost), rulidot-vsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice),
+  │                                   devices: kwblk (BlockHost), rulidot-vsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice), rulidot-serial (SerialDevice),
   │                                   kwshm (ShmDevice), kwvirtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
   │                                   the kernel's CPU for guest code (KernelPart → kernel/cpu): the imports of rulidot_cpu
   ▼
@@ -540,12 +540,12 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_driver_virtio_*` | kwvirtio: `VirtioHost` (below; its one device is the graphics card of `Gpu`) |
 | `wasm_driver_sound_*` | kwsnd, with `Sound`: `SoundDevice` ([sound.md](sound.md)); without it the probe answers `-ENODEV` |
 | `wasm_driver_input_*` | [VirtualInput](kernel-modules.md#use-virtual-input) with `EnableInput`. The managed `rulidot_input` driver registers Linux evdev devices. |
-| Other `wasm_driver_*_init` | No device (`-ENODEV`): display, camera, serial, USB, Bluetooth |
+| Other `wasm_driver_*_init` | No device (`-ENODEV`): display, camera, USB, Bluetooth |
 | Everything else | Stubs that trap when called (none is called during boot) |
 
 ### IRQs and console input
 
-The kernel takes pending IRQs from a 32-bit word at `wasm_host_irqs` (bit 1 console, 2 net, 3 block, 4 sync, 5 input, 6 vsock, 7 shm, 8 snapshot, 10 virtio, 11 drop caches).
+The kernel takes pending IRQs from a 32-bit word at `wasm_host_irqs` (bit 1 console, 2 net, 3 block, 4 sync, 5 input, 6 vsock, 7 shm, 8 snapshot, 10 virtio, 11 drop caches, 12 serial).
 The UP kernel reads and writes the word non-atomically, so writing it from a host thread could lose updates.
 The host keeps its own pending bits instead and copies them into the word when a kernel thread enters the host (`clock_time_get`, `sched_yield`, `poll_oneoff`).
 New input wakes a waiting `poll_oneoff` through an `AutoResetEvent`.
@@ -1120,7 +1120,7 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   CPUs with `wasm_cpu_start` as at boot, and they enter `kw_secondary_resume`. The monotonic clock goes on from the
   snapshot's (an offset in `WasiHost`, which the kernel's CPU is told again for the guest's counter), the unread console input is queued again, the console size is the
   snapshot's when the new machine has none. The kernel does the rest: its CPU for guest code starts anew (`kw_host_reset`:
-  the restored machine's engine may make other code than the saved one's did); rulidot-vsock resets its connections; kwparkd steps the realtime clock and reseeds the random generator
+  the restored machine's engine may make other code than the saved one's did); rulidot-vsock resets its connections; rulidot-serial hangs up the ports that were open; kwparkd steps the realtime clock and reseeds the random generator
   (`random: crng reseeded due to virtual machine fork`).
 - **Devices.** `DeviceSnapshots` keeps what the kernel told a device's host side once and does not tell a restored
   host again: rulidot-vsock's guest CID and largest packet, rulidot-net's MAC (the network is attached to the restored device),
@@ -1425,6 +1425,7 @@ app), and closing the launcher stopping the guest. Not run yet on Windows or mac
 - `PlaceTasks` (default true): see Task switching. `Statistics`: task switches, tasks started and the threads they ran on, idles.
 - Console: `SendConsoleInput`, `ConsoleText`, `WaitForConsoleOutputAsync(text, timeout)`, `SkipConsoleOutput`, `ResizeConsole`.
 - Devices: `DistroImage`, `Disks`, `DataDiskPath`, `EnableVsock`, `Network` options; `EnableShm` and `Shm` (kwshm);
+  `SerialPorts` (rulidot-serial: `/dev/ttyACM*`, each a `VirtualSerialPort`);
   `Gpu` (`VirtioGpuOptions`: the display, `Virgl` for 3D) and the `Gpu` property (`VirtioGpu`: `Is3D` and `Renderer`,
   `ScanoutChanged`, `Flushed` and `CopyScanout` for the display's picture, `ReadResource` for a 3D resource's,
   `SetDisplaySize`, `Statistics`; `VirtioGpu.FindRenderer` for the native library).

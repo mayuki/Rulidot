@@ -1,6 +1,6 @@
 # Built-in C# kernel modules
 
-The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet and vsock
+The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock and serial
 drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
 replace the input driver, run Linux initialization callbacks or register read-only procfs files.
 Modules share per-CPU setup, memory attachment and shutdown. The guest needs no .NET installation.
@@ -19,7 +19,7 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 Expect `2`, `aarch64` and the Linux build number. Use `--cpus 1` for the uniprocessor kernel.
 Add `--cpu-engine interpreter` before `--exec` to disable translation of guest instructions into
-host code. The shipped assemblies already contain all four modules. Setting
+host code. The shipped assemblies already contain all five modules. Setting
 `LinuxMachineOptions.UseKernelAssembly = false` compiles Wasm at startup and uses
 `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll` beside the application.
 
@@ -34,7 +34,7 @@ dotnet run --project src/Rulidot.Cli -c Release -p:RulidotKernelModules=standard
 ```
 
 The old `--cpu-only` option and `RulidotKernelModules=cpu-only` still work with their original
-output directory. They also include the standard input, Ethernet and vsock drivers.
+output directory. They also include the standard input, Ethernet, vsock and serial drivers.
 
 ## Use Ethernet
 
@@ -44,7 +44,7 @@ The guest IRQ is named `rulidot-net`. The initial MTU can be set with
 `rulidot_net.mtu=` on the Linux command line.
 
 The shared API, including `IInputDriver`, remains in `Rulidot.Kernel.Modules`.
-The built-in drivers live in the `Input`, `Net` and `Vsock` subnamespaces of
+The built-in drivers live in the `Input`, `Net`, `Vsock` and `Serial` subnamespaces of
 that assembly. [RulidotNetDriver](../kernel/modules/Net/RulidotNetDriver.cs) handles
 registration, interface lifecycle, NAPI, packet ordering and delivery.
 [Linux bindings](../kernel/patches/0015-kernel-managed-net.patch) provide
@@ -74,6 +74,51 @@ checks up to 64 packets and retries after 10 ms if Linux cannot allocate an skb.
 only during the call. On restore, Linux resumes with its queues intact and
 the driver asks the new host which established connections belong to
 restored mounts. Linux resets the remaining connections.
+
+## Use serial ports
+
+Set `LinuxMachineOptions.SerialPorts` to a number from 1 to 4 to create
+`/dev/ttyACM0` to `/dev/ttyACM3`. `LinuxMachine.SerialPorts` then has the
+host's end of each port as a [VirtualSerialPort](../src/Rulidot.Host/Devices/VirtualSerialPort.cs).
+With the default of 0, Linux registers no tty and no interrupt.
+
+```csharp
+await using var machine = LinuxMachine.Create(new LinuxMachineOptions { SerialPorts = 1 });
+await machine.StartAsync();
+var port = machine.SerialPorts[0];
+await machine.ExecuteAsync("sh", ["-c", "stty -F /dev/ttyACM0 raw -echo 115200; echo hello > /dev/ttyACM0"]);
+byte[] line = new byte[6];
+await port.Stream.ReadExactlyAsync(line); // "hello\n"
+Console.WriteLine(port.Settings.BaudRate); // 115200
+```
+
+`Stream` carries the bytes in both directions. Each direction holds up to
+64 KiB. The writer then waits for the reader. Bytes the host writes while no
+guest program has the tty open are lost, as on a line with nobody listening.
+`Settings` has the guest's termios rate, character size, parity, stop bits
+and `CRTSCTS`. The port reports the guest's DTR, RTS and break state, and the
+host sets CTS, DSR, DCD and RI. `SendBreak` and `ReportErrors` deliver break,
+framing, parity and overrun conditions. The tty applies `IGNBRK`, `BRKINT`,
+`INPCK`, `IGNPAR` and `PARMRK` to them and counts them in
+`/proc/tty/driver/rulidot-serial`. `HangUp` and `IsAttached = false` act as an
+unplugged device. Readers get the end of input, and opening a detached port
+fails with `ENODEV`. To connect a port to a device of the host, copy between
+`Stream` and the device's stream and apply `Settings` on `Changed`.
+
+[RulidotSerialDriver](../kernel/modules/Serial/RulidotSerialDriver.cs) is a
+`serial_core` driver on IRQ 12. [Linux bindings](../kernel/patches/0023-kernel-managed-serial.patch)
+own the `uart_port` structures, the tty and its transmit FIFO. The C# driver
+opens and closes the host's port, moves bytes between Linux memory and the
+host, and turns the host's status word into tty events. Its state for each
+port lives in Linux memory. A request from another CPU reaches the host
+through CPU 0.
+
+[SerialDevice](../src/Rulidot.Host/Devices/SerialDevice.cs) registers eight
+[typed services](../kernel/modules/Serial/SerialHostServices.cs) for
+`rulidot_serial` on CPU 0. A snapshot keeps nothing of the host's end. In a
+restored machine the ports that were open hang up, and programs open them
+again. A machine restored with fewer ports keeps the snapshot's ttys. The
+missing ones fail to open with `ENODEV`.
 
 ## Direct host services
 
@@ -114,7 +159,7 @@ The drivers check it at startup. Registration is internal to the host.
 The CPU engine keeps its dedicated path.
 
 Use the host, driver and kernel from the same build. The host provides
-Ethernet and vsock services through the per-machine registry.
+Ethernet, vsock and serial services through the per-machine registry.
 
 See [the comparison with the Wasm relay](../eng/network/host-services.md).
 
@@ -392,12 +437,13 @@ built-in modules from both the saved assemblies and Wasm. [Input tests](../tests
 read real evdev records and exercise snapshot restore. Build the example above to enable the
 optional procfs tests. [Ethernet tests](../tests/Rulidot.Test/ManagedNetTests.cs)
 exercise interface restart and snapshot restore. [Vsock tests](../tests/Rulidot.Kernel.Modules.Test/RulidotVsockDriverTests.cs)
-cover packet ordering, retries and malformed input. [Relay tests](../tests/Rulidot.Test/KernelTcpRelayTests.cs)
+cover packet ordering, retries and malformed input. [Serial tests](../tests/Rulidot.Test/SerialTests.cs)
+exchange bytes, modem signals and receive errors on one and two CPUs and restore a machine with an open port. [Relay tests](../tests/Rulidot.Test/KernelTcpRelayTests.cs)
 exercise TCP half-close under backpressure on one and two CPUs. To compare startup
 and relay throughput with the current commit, run the benchmark once per CPU count.
 
 ```sh
-dotnet test --project tests/Rulidot.Test -c Release -- --filter-class Rulidot.Test.KernelModuleTests --filter-class Rulidot.Test.InputTests --filter-class Rulidot.Test.ManagedNetTests --filter-class Rulidot.Test.KernelTcpRelayTests
+dotnet test --project tests/Rulidot.Test -c Release -- --filter-class Rulidot.Test.KernelModuleTests --filter-class Rulidot.Test.InputTests --filter-class Rulidot.Test.ManagedNetTests --filter-class Rulidot.Test.SerialTests --filter-class Rulidot.Test.KernelTcpRelayTests
 dotnet run --project eng/bench -c Release -- check --base HEAD --workloads net.boot,net.relay --cpus 1
 dotnet run --project eng/bench -c Release -- check --base HEAD --workloads net.boot,net.relay --cpus 2
 ```

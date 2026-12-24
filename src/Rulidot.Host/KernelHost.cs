@@ -130,6 +130,11 @@ public sealed record KernelOptions
     /// <summary>Offer a keyboard, relative mouse and absolute pointer through Linux evdev.</summary>
     public bool EnableInput { get; init; }
     /// <summary>
+    /// The serial ports to offer, 0 to 4: <c>/dev/ttyACM0</c> and up in the guest, each a <see cref="VirtualSerialPort"/>
+    /// of <see cref="KernelHost.SerialPorts"/>. None by default.
+    /// </summary>
+    public int SerialPorts { get; init; }
+    /// <summary>
     /// Offer a virtio-gpu device over kwvirtio (<see cref="VirtioGpu"/>; /dev/dri/card0 and renderD128 in the guest),
     /// with this display and, when asked for and the host can, 3D; null for none, and the kernel then registers
     /// nothing of virtio.
@@ -245,6 +250,7 @@ public sealed class KernelHost : IDisposable
     private readonly BlockHost _block;
     private readonly VsockDevice _vsockDevice;
     private readonly NetDevice _net;
+    private readonly SerialDevice _serial;
     private readonly ShmDevice _shm;
     private readonly VirtioHost _virtio;
     private readonly SoundDevice? _sound;
@@ -298,6 +304,8 @@ public sealed class KernelHost : IDisposable
         _net = new NetDevice(options.Network, () => Memory, RaiseIrq);
         _net.RegisterServices(_hostServices);
         if (options.EnableInput) Input = new VirtualInput(() => Memory, RaiseIrq);
+        _serial = new SerialDevice(options.SerialPorts, RaiseIrq);
+        _serial.RegisterServices(_hostServices);
         _shm = new ShmDevice(options.EnableShm, () => Memory, RaiseIrq);
         if (options.Sound is { } sound) _sound = new SoundDevice(sound, () => Memory, Log);
         _virtio = new VirtioHost(() => Memory, RaiseIrq, Log);
@@ -527,6 +535,9 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>Virtual evdev input, or null when disabled.</summary>
     public VirtualInput? Input { get; }
+
+    /// <summary>The host's ends of the guest's serial ports (<see cref="KernelOptions.SerialPorts"/>), by their numbers.</summary>
+    public IReadOnlyList<VirtualSerialPort> SerialPorts => _serial.Ports;
 
     /// <summary>The virtio-gpu device, or null when the kernel is offered none (<see cref="KernelOptions.Gpu"/>).</summary>
     public VirtioGpu? Gpu { get; }
@@ -876,6 +887,7 @@ public sealed class KernelHost : IDisposable
         ManagedDevices?.Stop(result.Reason);
         _net.Close();
         Input?.Close();
+        _serial.Close();
         _shm.Close();
         _sound?.Close();
         _wake.Set();

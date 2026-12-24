@@ -3,6 +3,7 @@ using System.Reflection;
 using Rulidot.GuestCpu;
 using Rulidot.Kernel.Modules.Input;
 using Rulidot.Kernel.Modules.Net;
+using Rulidot.Kernel.Modules.Serial;
 using Rulidot.Kernel.Modules.Vsock;
 using Rulidot.Runtime.Wasm;
 
@@ -16,7 +17,8 @@ internal sealed record KernelModule(string Name, Type Provider)
     public static readonly KernelModule Input = new(InputProvider.ImportModule, typeof(InputProvider));
     public static readonly KernelModule Net = new(NetProvider.ImportModule, typeof(NetProvider));
     public static readonly KernelModule Vsock = new(VsockProvider.ImportModule, typeof(VsockProvider));
-    public static readonly KernelModule[] Builtins = [Cpu, Input, Net, Vsock];
+    public static readonly KernelModule Serial = new(SerialProvider.ImportModule, typeof(SerialProvider));
+    public static readonly KernelModule[] Builtins = [Cpu, Input, Net, Vsock, Serial];
 
     public IReadOnlyDictionary<string, FuncType> Signatures { get; } =
         Provider.GetMethod("Open", BindingFlags.Public | BindingFlags.Static, Type.EmptyTypes)!.ReturnType
@@ -57,6 +59,8 @@ internal sealed record KernelModule(string Name, Type Provider)
             NetProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
         if (Name == VsockProvider.ImportModule)
             VsockProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
+        if (Name == SerialProvider.ImportModule)
+            SerialProvider.CheckExports((name, type) => Export(name, Signature(type.GetMethod("Invoke")!)));
         Check("words", new([], [ValType.I64]));
         Check("option", new([], [ValType.I32]));
         Check("text", new([ValType.I32, ValType.I32], [ValType.I32]));
