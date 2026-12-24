@@ -8,8 +8,8 @@ downloads, and under which license each is.
 |---|---|---|
 | `src/`, `tests/`, `eng/`, `docs/`, the build files | Rulidot's own code, except as below: the host, the runtime the kernel's CIL runs on, the tools | MIT ([LICENSE](LICENSE)) |
 | `src/Rulidot.Host`, `src/Rulidot` (the parts listed [below](#ports-of-unkernels-javascript-sdk)) | Ports of upstream unkernel's JavaScript SDK to C# | MIT: Rulidot's and unkernel's notices ([below](#ports-of-unkernels-javascript-sdk)) |
-| `kernel/unkernel.wasm` | The upstream unkernel kernel, built from source without its emulator of the guest's CPU (kwemu), with imports of the `rulidot_cpu`, `rulidot_input`, `rulidot_net`, `rulidot_vsock`, `rulidot_virtio`, `rulidot_snd`, `rulidot_shm`, `rulidot_fb` and `rulidot_serial` modules | GPL-2.0-only as a whole ([kernel/COPYING](kernel/COPYING)) |
-| `kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll` | `kernel/unkernel.wasm`, and the SMP kernel it carries as a patch, compiled to CIL by Rulidot's compiler, each with the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer and serial modules in the same assembly | GPL-2.0-only, as the kernels they are translated from (the CPU's part GPL-2.0-or-later) |
+| `kernel/unkernel.wasm` | The upstream unkernel kernel, built from source without its emulator of the guest's CPU (kwemu), with imports of the `rulidot_cpu`, `rulidot_input`, `rulidot_net`, `rulidot_vsock`, `rulidot_virtio`, `rulidot_snd`, `rulidot_shm`, `rulidot_fb`, `rulidot_usb`, `rulidot_bt`, `rulidot_cam` and `rulidot_serial` modules | GPL-2.0-only as a whole ([kernel/COPYING](kernel/COPYING)) |
+| `kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll` | `kernel/unkernel.wasm`, and the SMP kernel it carries as a patch, compiled to CIL by Rulidot's compiler, each with the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera and serial modules in the same assembly | GPL-2.0-only, as the kernels they are translated from (the CPU's part GPL-2.0-or-later) |
 | `eng/kernel-modules/`, `kernel/modules/`, `kernel/samples/` | Kernel module linker, C# callback API, evdev and Ethernet drivers and example module | GPL-2.0-only |
 | `kernel/patches/` | Rulidot's changes to unkernel's sources, as patches: the contract's header (`include/kw_emu.h`), and patches added to unkernel's Linux series ([kernel/SOURCE.md](kernel/SOURCE.md)) | GPL-2.0-or-later, as the file of unkernel it changes; the patches for Linux GPL-2.0-only, as Linux |
 | `kernel/cpu/` | The kernel's CPU for guest code: Rulidot's engine in kwemu's place (docs/guest-cpu-engine.md), built as `Rulidot.Kernel.Cpu.dll` and linked into the saved kernels | GPL-2.0-or-later ([kernel/COPYING](kernel/COPYING)): a part of the kernel, © Mayuki Sawatari |
@@ -27,11 +27,12 @@ their documentation comments:
   `js/core/kremap.ts`)
 - `src/Rulidot.Host/Devices/`: `BlockHost.cs` (`js/core/block.ts`), `VsockHost.cs`, `VsockDevice.cs`
   (`js/core/vsock.ts`), `P9Server.cs` (`js/core/9p.ts`), `P9FileSystem.cs` (the SDK's `node/nodefs.ts`),
-  `VirtualInput.cs` (`js/core/input.ts`), `VirtualFramebuffer.cs` (`js/core/display.ts`), `VirtualSerialPort.cs` (`js/core/serial.ts`), `KwsparseImage.cs` (upstream's kwsparse format), `ShmDevice.cs` (`js/core/shm.ts`), `VirtioHost.cs`
+  `VirtualInput.cs` (`js/core/input.ts`), `VirtualFramebuffer.cs` (`js/core/display.ts`), `VirtualSerialPort.cs` (`js/core/serial.ts`), `BluetoothHost.cs` (the transport of `js/core/bluetooth.ts`), `KwsparseImage.cs` (upstream's kwsparse format), `ShmDevice.cs` (`js/core/shm.ts`), `VirtioHost.cs`
   (`js/core/virtio.ts`), `VirtioGpu.cs` (`js/core/virtio-gpu.ts`; its 3D commands map to virglrenderer's calls as
   QEMU's `hw/display/virtio-gpu-virgl.c` maps them, with none of QEMU's code)
 - `src/Rulidot.Host/Networking/`: `NetStack.cs`, `INetworkBackend.cs`, `TcpConnection.cs`, `NetDevice.cs`
   (`js/core/net.ts`, `js/core/kernel.ts`), `SocketNetworkBackend.cs` (the SDK's `node/net.ts`)
+- `src/Rulidot.Host/Devices/Usb/UsbController.cs` (`js/core/usb.ts`: the driver's end of the controller; the devices are C# objects in place of upstream's WebUSB backends)
 - `src/Rulidot/GuestProcess.cs` (`js/core/tty.ts`), `DistroImages.cs` (upstream's distro release layout)
 - The CLI's options and exit codes follow upstream's CLI.
 
@@ -87,11 +88,11 @@ Pooya Parsa) and the Wayland protocols, and copies no code of wland's compositor
 `kernel/unkernel.wasm` is upstream unkernel's kernel, built by `eng/build-kernel.sh` from unkernel's source at the
 commit pinned in [upstream/manifest.json](upstream/manifest.json) with the patches in `kernel/patches/` applied, without kwemu (unkernel's emulator of the
 guest's CPU). The kernel imports the CPU through `rulidot_cpu`, input through `rulidot_input`,
-Ethernet through `rulidot_net`, vsock through `rulidot_vsock`, virtio devices through `rulidot_virtio`, sound through `rulidot_snd`, shared memory through `rulidot_shm`, the framebuffer through `rulidot_fb` and serial ports through `rulidot_serial` ([kernel/SOURCE.md](kernel/SOURCE.md)). It is bundled with
+Ethernet through `rulidot_net`, vsock through `rulidot_vsock`, virtio devices through `rulidot_virtio`, sound through `rulidot_snd`, shared memory through `rulidot_shm`, the framebuffer through `rulidot_fb`, USB through `rulidot_usb`, Bluetooth through `rulidot_bt`, the camera through `rulidot_cam` and serial ports through `rulidot_serial` ([kernel/SOURCE.md](kernel/SOURCE.md)). It is bundled with
 the base initramfs, command line and data disk template from `dist/unkernel.wasm` of the pinned
 npm package [`unkernel`](https://www.npmjs.com/package/unkernel) and, as a patch to the kernel, the SMP
 build of the same source. Rulidot updates the three input identifiers in the initramfs X.Org configuration
-(`20-kw-input.conf`, © 2026 Pooya Parsa, GPL-2.0-or-later). It holds, of what upstream's own THIRD-PARTY.md lists for
+(`20-kw-input.conf`, © 2026 Pooya Parsa, GPL-2.0-or-later) and the camera's names in its `rc` script. It holds, of what upstream's own THIRD-PARTY.md lists for
 its kernel:
 
 - **Linux** 7.3.8, GPL-2.0-only, with unkernel's patches (`kernel/patches/linux`, GPL-2.0-only; `arch/wasm` grew
@@ -114,6 +115,13 @@ its kernel:
   GPL-2.0-only, based on unkernel's `drivers/video/fbdev/kwfb.c` (© 2026 Pooya Parsa)
 - **Linux serial bindings and driver** in `kernel/patches/0023-kernel-managed-serial.patch` and `kernel/modules/Serial/`,
   GPL-2.0-only, based on unkernel's `drivers/tty/serial/kwserial.c` (© 2026 Pooya Parsa)
+- **Linux USB host controller bindings and driver** in `kernel/patches/0024-kernel-managed-usb.patch` and `kernel/modules/Usb/`,
+  GPL-2.0-only, based on unkernel's `drivers/usb/host/kwusb.c` (© 2026 Pooya Parsa)
+- **Linux Bluetooth bindings and driver** in `kernel/patches/0025-kernel-managed-bt.patch` and `kernel/modules/Bt/`,
+  GPL-2.0-only, based on unkernel's `drivers/bluetooth/kwbt.c` (© 2026 Pooya Parsa)
+- **Linux camera bindings and driver** in `kernel/patches/0026-kernel-managed-cam.patch` and `kernel/modules/Cam/`,
+  GPL-2.0-only, based on unkernel's `drivers/media/platform/kwcam.c` and `include/uapi/linux/kwcam.h`
+  (© 2026 Pooya Parsa)
 - **Linux CPU bindings** generated by `eng/kernel-modules/CpuContract.cs`, GPL-2.0-or-later: the functions of unkernel's contract between the
   kernel and its CPU (`include/kw_emu.h`, GPL-2.0-or-later, whose declarations and constants it is compiled with)
   as calls of imports. (kwemu, unkernel's aarch64 user-mode emulator and its JIT, GPL-2.0-or-later, is in

@@ -130,6 +130,12 @@ public sealed record KernelOptions
     /// <summary>Offer a keyboard, relative mouse and absolute pointer through Linux evdev.</summary>
     public bool EnableInput { get; init; }
     /// <summary>
+    /// Offer a USB host controller with this many ports (at most <see cref="UsbController.MaxPorts"/>), for
+    /// <see cref="UsbDevice"/>s that the host attaches. Zero, the default, for none: the kernel then registers
+    /// nothing of USB.
+    /// </summary>
+    public int UsbPorts { get; init; }
+    /// <summary>
     /// Offer a display as the guest's /dev/fb0 (<see cref="VirtualFramebuffer"/>), whose pixels the host reads in
     /// place while a guest program has it open. Null, the default, for none, and the kernel registers no device.
     /// </summary>
@@ -139,6 +145,12 @@ public sealed record KernelOptions
     /// of <see cref="KernelHost.SerialPorts"/>. None by default.
     /// </summary>
     public int SerialPorts { get; init; }
+
+    /// <summary>
+    /// Offer the Bluetooth transport (<see cref="BluetoothHost"/>): the guest has hci0 while a controller is
+    /// attached. Without it the kernel registers nothing of Bluetooth.
+    /// </summary>
+    public bool EnableBluetooth { get; init; }
     /// <summary>
     /// Offer a virtio-gpu device over rulidot-virtio (<see cref="VirtioGpu"/>; /dev/dri/card0 and renderD128 in the guest),
     /// with this display and, when asked for and the host can, 3D; null for none, and the kernel then registers
@@ -166,6 +178,11 @@ public sealed record KernelOptions
     /// it; null, the default, for none.
     /// </summary>
     public SoundOptions? Sound { get; init; }
+    /// <summary>
+    /// Offer a camera (rulidot-cam, <see cref="CameraDevice"/>: /dev/video0 in the guest) whose frames come from this
+    /// source; null, the default, for none.
+    /// </summary>
+    public ICameraSource? Camera { get; init; }
     /// <summary>
     /// What the kernel's CPU engine makes of the guest's code (docs/guest-cpu-engine.md; the kernel's side brings
     /// the engine: <see cref="KernelPart"/>). With an SMP kernel every CPU has an engine of its own.
@@ -254,11 +271,14 @@ public sealed class KernelHost : IDisposable
     private long _idles;
     private readonly BlockHost _block;
     private readonly VsockDevice _vsockDevice;
+    private readonly BluetoothHost _bluetooth;
     private readonly NetDevice _net;
     private readonly SerialDevice _serial;
     private readonly ShmDevice _shm;
     private readonly VirtioHost _virtio;
     private readonly SoundDevice? _sound;
+    private readonly UsbController _usb;
+    private readonly CameraDevice _camera;
     private readonly VirtioBalloon? _balloon;
     private readonly int _balloonIndex;
     // The parts of the kernel that its side brings (KernelPart): CPU 0's instance's; every other CPU has its own
@@ -311,6 +331,10 @@ public sealed class KernelHost : IDisposable
         if (options.EnableInput) Input = new VirtualInput(() => Memory, RaiseIrq);
         if (options.Framebuffer is { } framebuffer) Framebuffer = new VirtualFramebuffer(framebuffer, () => Memory, Log);
         VirtualFramebuffer.RegisterServices(_hostServices, Framebuffer);
+        _usb = new UsbController(options.UsbPorts, () => Memory, RaiseIrq, Log);
+        _usb.RegisterServices(_hostServices);
+        _bluetooth = new BluetoothHost(options.EnableBluetooth, RaiseIrq, Log);
+        _bluetooth.RegisterServices(_hostServices);
         _serial = new SerialDevice(options.SerialPorts, RaiseIrq);
         _serial.RegisterServices(_hostServices);
         _shm = new ShmDevice(options.EnableShm, () => Memory, RaiseIrq);
@@ -320,6 +344,8 @@ public sealed class KernelHost : IDisposable
             _sound = new SoundDevice(sound, Log);
             _sound.RegisterServices(_hostServices);
         }
+        _camera = new CameraDevice(options.Camera, Log);
+        _camera.RegisterServices(_hostServices);
         _virtio = new VirtioHost(() => Memory, RaiseIrq, Log);
         _virtio.RegisterServices(_hostServices);
         if (options.Gpu is { } gpu)
@@ -554,11 +580,20 @@ public sealed class KernelHost : IDisposable
     /// <summary>The host's ends of the guest's serial ports (<see cref="KernelOptions.SerialPorts"/>), by their numbers.</summary>
     public IReadOnlyList<VirtualSerialPort> SerialPorts => _serial.Ports;
 
+    /// <summary>The Bluetooth transport's host end, or null unless <see cref="KernelOptions.EnableBluetooth"/> was set.</summary>
+    public BluetoothHost? Bluetooth => _options.EnableBluetooth ? _bluetooth : null;
+
     /// <summary>The virtio-gpu device, or null when the kernel is offered none (<see cref="KernelOptions.Gpu"/>).</summary>
     public VirtioGpu? Gpu { get; }
 
     /// <summary>The host's end of the sound card, or null when the kernel is offered none (<see cref="KernelOptions.Sound"/>).</summary>
     public SoundDevice? Sound => _sound;
+
+    /// <summary>The USB host controller's ports, or null when the kernel is offered none (<see cref="KernelOptions.UsbPorts"/>).</summary>
+    public UsbController? Usb => _usb.Ports > 0 ? _usb : null;
+
+    /// <summary>The host's end of the camera, or null when the kernel is offered none (<see cref="KernelOptions.Camera"/>).</summary>
+    public CameraDevice? Camera => _options.Camera is null ? null : _camera;
 
     /// <summary>The nodes of rlcdev, or null when the kernel is offered none (<see cref="KernelOptions.ManagedDevices"/>).</summary>
     public ManagedDeviceCollection? ManagedDevices { get; }
@@ -904,8 +939,11 @@ public sealed class KernelHost : IDisposable
         Input?.Close();
         Framebuffer?.Close();
         _serial.Close();
+        _bluetooth.Shutdown();
         _shm.Close();
         _sound?.Close();
+        _usb.Close();
+        _camera.Close();
         _wake.Set();
         HostProfile.Report();
         _exited.TrySetResult(result);
@@ -1223,10 +1261,13 @@ public sealed class KernelHost : IDisposable
                 Network = _net.SaveState(),
                 Input = Input?.SaveState(),
                 Framebuffer = Framebuffer is not null,
+                Bluetooth = _bluetooth.SaveState(),
                 Shm = _shm.SaveState(),
                 Balloon = _balloon is not null ? new BalloonSnapshot(_virtio.SaveState(_balloonIndex), _balloon.Actual) : null,
+                Usb = _usb.SaveState(),
                 Sound = _sound?.SaveState(),
                 SoundIn = _sound?.SaveCaptureState(),
+                Camera = _camera.SaveState(),
             },
         };
         Trace($"[host] snapshot: {snapshot.Memory.StoredBytes / 1048576.0:F1} MiB of {snapshot.Memory.Size / 1048576} MiB kept ({freeBytes / 1048576.0:F1} MiB free left out), copied in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F0} ms");
@@ -1306,8 +1347,10 @@ public sealed class KernelHost : IDisposable
         if (DiskSnapshots.Mismatch(snapshot.Disks, _options.Disks) is { } disks) throw new SnapshotException($"snapshot: {disks}");
         var network = _options.Network;
         if (snapshot.Devices.Mismatch(_options.EnableVsock, network is not null, network is not null ? network.MacAddress : default, _options.EnableShm,
-            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true, input: Input is not null, framebuffer: Framebuffer is not null) is { } devices)
+            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true, input: Input is not null, framebuffer: Framebuffer is not null,
+            bluetooth: _options.EnableBluetooth, camera: _options.Camera is not null, cameraEncodes: _options.Camera is ICameraEncoder) is { } devices)
             throw new SnapshotException($"snapshot: {devices}");
+        if (UsbSnapshot.Mismatch(snapshot.Devices.Usb, _usb.Ports) is { } usb) throw new SnapshotException($"snapshot: {usb}");
         if (_options.Gpu is not null) throw new SnapshotException("snapshot: the snapshot has no graphics card, but this machine is given one");
         if (_options.ManagedDevices is not null) throw new SnapshotException("snapshot: the snapshot has no managed devices, but this machine is given some");
         if (!SupportsSnapshots) throw new SnapshotException("snapshot: this kernel cannot resume one (no kw_resume)");
@@ -1364,7 +1407,10 @@ public sealed class KernelHost : IDisposable
         }
         if (snapshot.Devices.Network is { } network) _net.RestoreState(network);
         if (snapshot.Devices.Input is { } input) Input!.RestoreState(input);
+        if (snapshot.Devices.Usb is { } usb) _usb.RestoreState(usb);
+        if (snapshot.Devices.Bluetooth is { } bluetooth) _bluetooth.RestoreState(bluetooth);
         _sound?.RestoreState(snapshot.Devices.Sound, snapshot.Devices.SoundIn);
+        _camera.RestoreState(snapshot.Devices.Camera);
         if (snapshot.Devices.Shm is { } shm) _shm.RestoreState(shm);
         if (snapshot.Devices.Balloon is { } balloon && _balloon is not null)
         {

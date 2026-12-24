@@ -1,7 +1,7 @@
 # Built-in C# kernel modules
 
-The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock, virtio, sound, shared memory, framebuffer and serial
-drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
+The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB,
+Bluetooth, camera and serial drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
 replace the input driver, run Linux initialization callbacks or register read-only procfs files.
 Modules share per-CPU setup, memory attachment and shutdown. The guest needs no .NET installation.
 
@@ -19,7 +19,7 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 Expect `2`, `aarch64` and the Linux build number. Use `--cpus 1` for the uniprocessor kernel.
 Add `--cpu-engine interpreter` before `--exec` to disable translation of guest instructions into
-host code. The shipped assemblies already contain all nine modules. Setting
+host code. The shipped assemblies already contain all twelve modules. Setting
 `LinuxMachineOptions.UseKernelAssembly = false` compiles Wasm at startup and uses
 `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll` beside the application.
 
@@ -34,7 +34,7 @@ dotnet run --project src/Rulidot.Cli -c Release -p:RulidotKernelModules=standard
 ```
 
 The old `--cpu-only` option and `RulidotKernelModules=cpu-only` still work with their original
-output directory. They also include the standard input, Ethernet, vsock, virtio, sound, shared memory, framebuffer and serial drivers.
+output directory. They also include the standard input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera and serial drivers.
 
 ## Use Ethernet
 
@@ -44,7 +44,7 @@ The guest IRQ is named `rulidot-net`. The initial MTU can be set with
 `rulidot_net.mtu=` on the Linux command line.
 
 The shared API, including `IInputDriver`, remains in `Rulidot.Kernel.Modules`.
-The built-in drivers live in the `Input`, `Net`, `Vsock`, `Virtio`, `Shm`, `Fb` and `Serial` subnamespaces of
+The built-in drivers live in the `Input`, `Net`, `Vsock`, `Virtio`, `Sound`, `Shm`, `Fb`, `Usb`, `Bt`, `Cam` and `Serial` subnamespaces of
 that assembly. [RulidotNetDriver](../kernel/modules/Net/RulidotNetDriver.cs) handles
 registration, interface lifecycle, NAPI, packet ordering and delivery.
 [Linux bindings](../kernel/patches/0015-kernel-managed-net.patch) provide
@@ -195,6 +195,141 @@ the kernel while the hangup runs can fail with `EIO` instead. Programs
 treat both as the hangup. A machine restored with fewer ports keeps the
 snapshot's ttys. The missing ones fail to open with `ENODEV`.
 
+## Use USB
+
+Set `LinuxMachineOptions.UsbPorts` (1 to 8) to give the guest a USB host
+controller, and plug devices into `LinuxMachine.Usb`. A device is a C# object
+derived from [UsbDevice](../src/Rulidot.Host/Devices/Usb/UsbDevice.cs). It
+answers the transfers of the guest's own drivers and of usbfs programs.
+[StandardUsbDevice](../src/Rulidot.Host/Devices/Usb/StandardUsbDevice.cs)
+answers the standard requests of enumeration from descriptors and leaves
+class and vendor requests and the other endpoints to a subclass.
+
+```csharp
+sealed class Loopback(byte[] device, byte[] configuration)
+    : StandardUsbDevice(UsbSpeed.Full, device, configuration, "Example", "Loopback")
+{
+    private byte[] _last = [];
+
+    // The endpoints other than the default one. Standard requests are answered from the descriptors.
+    protected override void Transfer(UsbTransfer transfer)
+    {
+        if (transfer.IsIn)
+        {
+            transfer.Complete(_last); // at most transfer.Length bytes reach the guest
+            return;
+        }
+        _last = transfer.Data.ToArray();
+        transfer.Complete();
+    }
+}
+
+await using var machine = LinuxMachine.Create(new LinuxMachineOptions { UsbPorts = 2 });
+int port = machine.Usb!.Attach(new Loopback(device, configuration)); // before the boot or while the machine runs
+await machine.StartAsync();
+machine.Usb.Detach(port); // the guest sees the cable pulled
+```
+
+The guest has two root hubs with the same ports: `usb1` (USB 2.0) for low,
+full and high speed devices and `usb2` (USB 3) for SuperSpeed ones. A device
+in port N is `1-N` or `2-N`. `Submit` runs on a kernel thread and must not
+block. A device finishes a transfer there or later from any thread
+(`Complete`, `Stall`, `Fail`), and `Cancel` tells it that the guest withdrew
+one. Without ports the driver registers nothing and the guest has no USB bus.
+No hub is passed through, and the host's own USB devices are not offered:
+a device is what the application implements.
+
+[RulidotUsbDriver](../kernel/modules/Usb/RulidotUsbDriver.cs) models both
+root hubs (port status, resets, hub descriptors) and decides where a URB
+goes. [Linux bindings](../kernel/patches/0024-kernel-managed-usb.patch) own
+the two HCDs, a record per URB with its place in three lists, the port table
+and one lock, all in Linux memory. The driver sends a URB to the host on
+CPU 0. Another CPU queues it and raises IRQ 13 there, so an endpoint's URBs
+keep their order. The interrupt handler reaps up to 64 completions per call
+and Linux gives the URBs back after it drops the lock.
+
+[UsbController](../src/Rulidot.Host/Devices/Usb/UsbController.cs) registers
+seven [typed services](../kernel/modules/Usb/UsbHostServices.cs) for
+`rulidot_usb` on CPU 0. It reads a transfer and its OUT data from kernel
+memory during `Submit` and writes IN data into the URB's own buffers during
+`Reap`. A snapshot keeps the port count and no device. On restore Linux gives
+every URB back with `-ESHUTDOWN`, disconnects every port and reads the ports
+of the new machine, which must have the same number of them.
+
+## Use Bluetooth
+
+Set `LinuxMachineOptions.EnableBluetooth` and attach an `IBluetoothController`
+to `LinuxMachine.Bluetooth` to give the guest `hci0`. [Bluetooth](bluetooth.md)
+describes the API. Without the option the driver logs
+`rulidot-bt: no host Bluetooth` and registers nothing.
+
+[RulidotBtDriver](../kernel/modules/Bt/RulidotBtDriver.cs) is an HCI transport.
+It handles IRQ 14, which the host raises when a packet waits, the controller has
+room again or a controller came or went. A work item on CPU 0 follows the
+host's controller: it unregisters the `hci_dev` of a controller that left and
+registers one for a new controller, which carries a new id. The driver sends
+the kernel's packets in order and keeps a refused packet first until the host
+reports room. Each receive pass takes up to 64 packets, checks their type and
+length, and retries after 10 ms if Linux cannot allocate an skb.
+
+[Linux bindings](../kernel/patches/0025-kernel-managed-bt.patch) own the
+`hci_dev`, the send queue, the work items and the driver's 32 bytes of state.
+On SMP a send from another CPU queues the skb and raises the interrupt on CPU 0,
+and the kernel's open and close calls run there through `kw_host_call`.
+
+[BluetoothHost](../src/Rulidot.Host/Devices/BluetoothHost.cs) registers eight
+[typed services](../kernel/modules/Bt/BtHostServices.cs) for `rulidot_bt` on
+CPU 0. Send and receive borrow spans of kernel memory only during the call.
+On restore the driver forgets the adapter of the snapshot and attaches again to
+what the new host has.
+
+## Use the camera
+
+Set `LinuxMachineOptions.Camera` to an `ICameraSource` to give the guest a V4L2 capture
+device, `/dev/video0`. Without a source, Linux registers none. The CLI option `--camera`
+offers `CameraSources.TestPattern()`, color bars with a moving marker.
+
+| Format | Offered | Sizes | Frames a second |
+|---|---|---|---|
+| `YU12` (planar 4:2:0, the default), `NV12`, `YUYV` | Always | 320x240, 640x480 (default), 1280x720 | 30 (default), 25, 20, 15, 10, 5 |
+| `H264` | When the source is an `ICameraEncoder` | Same | Same |
+
+Raw frames are BT.601 limited range. The stream's timer asks the source for one frame per
+interval on CPU 0's kernel thread and passes the guest's buffer as a span. `ReadFrame` must
+not block. Capture on a thread of the source and hand over the latest frame. When the source
+has none, the guest gets a black frame and never waits for the host. An `ICameraEncoder` hands
+over H.264 access units, which the guest copies. The V4L2 bitrate, GOP size and key frame
+controls reach it through `CameraFormat` and `ReadChunk`.
+
+```csharp
+using Rulidot;
+using Rulidot.Devices;
+
+await using var machine = LinuxMachine.Create(new LinuxMachineOptions { Camera = CameraSources.TestPattern() });
+await machine.StartAsync();
+// One frame of the default format through read(): 640x480 YU12 is 460,800 bytes
+var read = await machine.ExecuteAsync("dd", ["if=/dev/video0", "bs=460800", "count=1"]);
+byte[] frame = read.StandardOutputBytes;
+Console.WriteLine(machine.Camera!.Statistics);
+```
+
+[RulidotCamDriver](../kernel/modules/Cam/RulidotCamDriver.cs) names the device, negotiates
+formats, frame rates and buffer counts, runs the stream and fills the frames.
+[Linux bindings](../kernel/patches/0026-kernel-managed-cam.patch) own the V4L2 device, the
+videobuf2 queue (MMAP, DMABUF and `read`), the controls and the stream's timer. The driver's
+record lives in Linux memory, so a snapshot keeps a running stream. The driver tells the
+restored host of the stream with the first frame it asks for. Offer a camera on both
+machines. A kernel that was offered H.264 needs an `ICameraEncoder` again.
+[CameraDevice](../src/Rulidot.Host/Devices/Camera/CameraDevice.cs) registers four
+[typed services](../kernel/modules/Cam/CamHost.cs) for `rulidot_cam` on CPU 0.
+`machine.Camera` gives the running stream's format and counters.
+
+The V4L2 driver, its platform device and the video device are named `rulidot-cam`, and the
+card `Rulidot host camera`. The initramfs writes the camera's udev entry under these names,
+with the link `/dev/v4l/by-path/platform-rulidot-cam-video-index0`. Guest scripts matching
+upstream `kwcam` names must use the new values. `KWCAM_IOC_FRAME` of `<linux/kwcam.h>` is
+unchanged. The host keeps no frames, so the frame ids it returns are zero.
+
 ## Direct host services
 
 Linux calls `rulidot_net.Poll`, `Transmit` and `Drain` as before. The driver has
@@ -234,7 +369,7 @@ The drivers check it at startup. Registration is internal to the host.
 The CPU engine keeps its dedicated path.
 
 Use the host, driver and kernel from the same build. The host provides
-Ethernet, vsock, virtio, sound, shared memory and serial services through the per-machine registry.
+Ethernet, vsock, virtio, sound, shared memory, USB and serial services through the per-machine registry.
 
 See [the comparison with the Wasm relay](../eng/network/host-services.md).
 
@@ -583,7 +718,12 @@ requests, the ioctls, the limits and what a failure leaves held, and the
 [integration tests](../tests/Rulidot.Test/ShmTests.cs) read and write real files from both
 sides, across a snapshot and past 4 GiB. [Serial tests](../tests/Rulidot.Test/SerialTests.cs)
 exchange bytes, modem signals and receive errors on one and two CPUs and restore a machine with an open port.
-To compare startup
+[USB driver tests](../tests/Rulidot.Kernel.Modules.Test/RulidotUsbDriverTests.cs)
+cover the root hubs, URB ordering across CPUs and restore, [controller tests](../tests/Rulidot.Host.Test/UsbControllerTests.cs)
+the host's end, and [USB tests](../tests/Rulidot.Test/UsbTests.cs) let the kernel's `ftdi_sio` driver bind a serial
+adapter written in C# and carry bytes both ways. [Camera driver tests](../tests/Rulidot.Kernel.Modules.Test/RulidotCamDriverTests.cs)
+cover format negotiation, the stream's timing and the controls, and [camera tests](../tests/Rulidot.Test/CameraTests.cs)
+read frames in a guest on one and two CPUs and across a snapshot. To compare startup
 and relay throughput with the current commit, run the benchmark once per CPU count.
 
 ```sh

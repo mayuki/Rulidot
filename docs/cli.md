@@ -104,6 +104,7 @@ rulidot --data data.img --mount work:/work --restore alpine.snap --exec 'cat /tm
 | `--sound-wav FILE` | A sound card whose playback is written to `FILE` as a WAV (the first stream's format; later streams converted, gaps not recorded) |
 | `--sound-in[=host\|tone]` | Capture on the card (`/dev/snd/pcmC0D0c`, reads of `/dev/dsp`; implies `--sound`) from the host's default input (`host`, opened only while the guest records) or a 440 Hz tone (`tone`) |
 | `--sound-in-wav FILE` | Capture on the card that records `FILE` (8 or 16 bit PCM WAV, mixed to mono, resampled to the program's rate) once, then silence |
+| `--camera` | Offer a camera (V4L2 capture on `/dev/video0`: YUV420, NV12 or YUYV, 320x240 to 1280x720, up to 30 frames a second) that shows a test pattern: color bars with a moving marker. See [the camera](kernel-modules.md#use-the-camera) |
 
 ### CPU Engine, Performance & Memory
 
@@ -122,7 +123,7 @@ rulidot --data data.img --mount work:/work --restore alpine.snap --exec 'cat /tm
 | Option | Description |
 |---|---|
 | `--input "TEXT"` | Script console input: `\n` = Enter, `^C` = Ctrl-C, `{N}` = wait `N` seconds, `{save=FILE}` = save snapshot and keep running, `{suspend=FILE}` = save snapshot and stop |
-| `--restore FILE` | Resume a snapshot instead of booting. Requires the same kernel, unchanged `--disk`/`--data` images, matching devices (`--no-net`, `--no-vsock`, `--shm`, `--no-free-page-reporting`, a sound card with or without capture), matching `--cpus`, and `--mount` entries for each saved mount. `--mem`, `--initrd`, and `--append` do not apply |
+| `--restore FILE` | Resume a snapshot instead of booting. Requires the same kernel, unchanged `--disk`/`--data` images, matching devices (`--no-net`, `--no-vsock`, `--shm`, `--no-free-page-reporting`, a sound card with or without capture, `--camera`), matching `--cpus`, and `--mount` entries for each saved mount. `--mem`, `--initrd`, and `--append` do not apply |
 | `--timeout SECONDS` | Stop after `SECONDS` (exit code `124`) |
 | `-v`, `--verbose` | Print timings, task-switch/CPU-engine statistics, free page reporting and sound counters, and host diagnostics |
 | `--save-assembly PATH` | Compile the kernel to CIL, save the assembly, and exit (used by `eng/update-kernel`). Respects `--checked-memory`, `--no-kernel-split`, `--cpus` (for SMP), and `--cpu-in-assembly` |
