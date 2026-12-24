@@ -60,14 +60,14 @@ playback and capture streams. [Linux](modules/Sound/Linux.cs) provides per-CPU a
 streams' timers and the PCM core. [SoundHostServices](modules/Sound/SoundHostServices.cs) binds the
 machine's sound card on CPU 0. All five drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build cd28c1cb4813
+## Provenance of build 0c39ee5d9484
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `fbff3996a38d`,
-which is commit `4608f4a62d04` with the managed sound changes. Both include the in-kernel TCP relay.
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `e83890085ade`,
+which is commit `6cfbb84ed870` with the managed sound changes. Both include the in-kernel TCP relay.
 The compiler was clang 22.1.8 as apt.llvm.org packages it for Ubuntu 24.04, and the linker the wasm-ld
 that upstream's `kernel/build.sh` builds from LLVM 22.1.8 with its patches.
 The Linux link used the generated CPU archives for UP and SMP.
-The module linker added CPU, input, Ethernet, vsock and sound control exports to each memory64 kernel before the upstream
+The module linker added CPU, input, Ethernet, vsock, virtio and sound control exports to each memory64 kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
 from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and
 rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The saved kernel assemblies
