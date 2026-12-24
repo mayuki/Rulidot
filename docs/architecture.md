@@ -540,7 +540,8 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `rulidot_fb` services | [VirtualFramebuffer](kernel-modules.md#use-the-framebuffer) with `Framebuffer`. The managed `rulidot_fb` driver registers `/dev/fb0`; without a display it registers nothing. |
 | `rulidot_usb` host services | [UsbController](kernel-modules.md#use-usb) with `UsbPorts`: the ports of the managed `rulidot_usb` driver's root hubs and the transfers of their devices. Without ports the driver registers nothing. |
 | `rulidot_bt` | The managed Bluetooth transport ([bluetooth.md](bluetooth.md)): its host services are `BluetoothHost`'s, offered with `EnableBluetooth`. Without it the probe answers `-ENODEV` |
-| Other `wasm_driver_*_init` | No device (`-ENODEV`): camera, serial |
+| `rulidot_cam` host services | [CameraDevice](kernel-modules.md#use-the-camera) with `Camera`: the frames and H.264 chunks of the managed `rulidot_cam` driver's stream. Without a source the driver registers nothing. |
+| Other `wasm_driver_*_init` | No device (`-ENODEV`): serial |
 | Everything else | Stubs that trap when called (none is called during boot) |
 
 ### IRQs and console input
@@ -1212,10 +1213,11 @@ Departures from upstream: guest programs, port forwards and the guest's TCP conn
 Network frames, and without a mount vsock packets, queued for the guest do not make a snapshot fail as upstream's
 do: the restored machine starts without them, which is a frame lost on the network and nothing on vsock, whose
 other connections are reset. Upstream's detachable terminal sessions (`tty.ts`) and the devices
-Rulidot has no host side for (display, camera, serial) are not there either. USB devices are C# objects
+Rulidot has no host side for (display, serial) are not there either. USB devices are C# objects
 of the application, which attaches them to the restored machine again. A Bluetooth controller is not in
 a snapshot: the restored kernel replaces its adapter by one for what the new machine has attached
-([bluetooth.md](bluetooth.md), Snapshots). The sound card's
+([bluetooth.md](bluetooth.md), Snapshots). The camera's stream is in the kernel's memory, and the rulidot-cam
+driver tells the restored host of it ([kernel-modules.md](kernel-modules.md#use-the-camera)). The sound card's
 streams are, as upstream's ([sound.md](sound.md), Snapshots). Virtual input saves its open mask,
 pending events and held keys and buttons. Restore delivers the queued events and releases the held codes.
 

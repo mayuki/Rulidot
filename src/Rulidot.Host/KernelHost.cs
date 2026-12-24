@@ -173,6 +173,11 @@ public sealed record KernelOptions
     /// </summary>
     public SoundOptions? Sound { get; init; }
     /// <summary>
+    /// Offer a camera (rulidot-cam, <see cref="CameraDevice"/>: /dev/video0 in the guest) whose frames come from this
+    /// source; null, the default, for none.
+    /// </summary>
+    public ICameraSource? Camera { get; init; }
+    /// <summary>
     /// What the kernel's CPU engine makes of the guest's code (docs/guest-cpu-engine.md; the kernel's side brings
     /// the engine: <see cref="KernelPart"/>). With an SMP kernel every CPU has an engine of its own.
     /// </summary>
@@ -266,6 +271,7 @@ public sealed class KernelHost : IDisposable
     private readonly VirtioHost _virtio;
     private readonly SoundDevice? _sound;
     private readonly UsbController _usb;
+    private readonly CameraDevice _camera;
     private readonly VirtioBalloon? _balloon;
     private readonly int _balloonIndex;
     // The parts of the kernel that its side brings (KernelPart): CPU 0's instance's; every other CPU has its own
@@ -330,6 +336,8 @@ public sealed class KernelHost : IDisposable
             _sound = new SoundDevice(sound, Log);
             _sound.RegisterServices(_hostServices);
         }
+        _camera = new CameraDevice(options.Camera, Log);
+        _camera.RegisterServices(_hostServices);
         _virtio = new VirtioHost(() => Memory, RaiseIrq, Log);
         _virtio.RegisterServices(_hostServices);
         if (options.Gpu is { } gpu)
@@ -572,6 +580,9 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>The USB host controller's ports, or null when the kernel is offered none (<see cref="KernelOptions.UsbPorts"/>).</summary>
     public UsbController? Usb => _usb.Ports > 0 ? _usb : null;
+
+    /// <summary>The host's end of the camera, or null when the kernel is offered none (<see cref="KernelOptions.Camera"/>).</summary>
+    public CameraDevice? Camera => _options.Camera is null ? null : _camera;
 
     /// <summary>The nodes of rlcdev, or null when the kernel is offered none (<see cref="KernelOptions.ManagedDevices"/>).</summary>
     public ManagedDeviceCollection? ManagedDevices { get; }
@@ -920,6 +931,7 @@ public sealed class KernelHost : IDisposable
         _shm.Close();
         _sound?.Close();
         _usb.Close();
+        _camera.Close();
         _wake.Set();
         HostProfile.Report();
         _exited.TrySetResult(result);
@@ -1243,6 +1255,7 @@ public sealed class KernelHost : IDisposable
                 Usb = _usb.SaveState(),
                 Sound = _sound?.SaveState(),
                 SoundIn = _sound?.SaveCaptureState(),
+                Camera = _camera.SaveState(),
             },
         };
         Trace($"[host] snapshot: {snapshot.Memory.StoredBytes / 1048576.0:F1} MiB of {snapshot.Memory.Size / 1048576} MiB kept ({freeBytes / 1048576.0:F1} MiB free left out), copied in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F0} ms");
@@ -1323,7 +1336,7 @@ public sealed class KernelHost : IDisposable
         var network = _options.Network;
         if (snapshot.Devices.Mismatch(_options.EnableVsock, network is not null, network is not null ? network.MacAddress : default, _options.EnableShm,
             _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true, input: Input is not null, framebuffer: Framebuffer is not null,
-            bluetooth: _options.EnableBluetooth) is { } devices)
+            bluetooth: _options.EnableBluetooth, camera: _options.Camera is not null, cameraEncodes: _options.Camera is ICameraEncoder) is { } devices)
             throw new SnapshotException($"snapshot: {devices}");
         if (UsbSnapshot.Mismatch(snapshot.Devices.Usb, _usb.Ports) is { } usb) throw new SnapshotException($"snapshot: {usb}");
         if (_options.Gpu is not null) throw new SnapshotException("snapshot: the snapshot has no graphics card, but this machine is given one");
@@ -1385,6 +1398,7 @@ public sealed class KernelHost : IDisposable
         if (snapshot.Devices.Usb is { } usb) _usb.RestoreState(usb);
         if (snapshot.Devices.Bluetooth is { } bluetooth) _bluetooth.RestoreState(bluetooth);
         _sound?.RestoreState(snapshot.Devices.Sound, snapshot.Devices.SoundIn);
+        _camera.RestoreState(snapshot.Devices.Camera);
         if (snapshot.Devices.Shm is { } shm) _shm.RestoreState(shm);
         if (snapshot.Devices.Balloon is { } balloon && _balloon is not null)
         {

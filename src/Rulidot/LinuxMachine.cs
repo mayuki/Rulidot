@@ -138,6 +138,13 @@ public sealed record LinuxMachineOptions
     /// </summary>
     public SoundOptions? Sound { get; init; }
     /// <summary>
+    /// Offer a camera (<see cref="LinuxMachine.Camera"/>): the V4L2 capture device <c>/dev/video0</c> in the guest,
+    /// whose frames come from this source, e.g. <see cref="CameraSources.TestPattern"/> or code of the
+    /// application's. An <see cref="ICameraEncoder"/> also offers its H.264 stream. Null, the default, for none.
+    /// The caller keeps ownership of the source.
+    /// </summary>
+    public ICameraSource? Camera { get; init; }
+    /// <summary>
     /// How the kernel's CPU engine (kernel/cpu, docs/guest-cpu-engine.md) runs the guest's code: by its interpreter
     /// alone, with blocks of hot code as CIL, or with blocks as machine code of its own. Default: the best this
     /// process can have. One that it cannot have gives way to the next, and the log says so
@@ -210,7 +217,7 @@ public sealed record LinuxMachineOptions
     /// Resume this snapshot (<see cref="LinuxMachine.SnapshotAsync"/>) instead of booting. It needs the same kernel, the
     /// same disks unchanged (<see cref="DistroImage"/>, <see cref="Disks"/> and <see cref="DataDiskPath"/> as they were;
     /// <see cref="KernelSnapshot.DistroDisk"/> names the distro image) and the same devices (<see cref="EnableVsock"/>,
-    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="EnableInput"/>, <see cref="Framebuffer"/>, <see cref="UsbPorts"/>, <see cref="EnableBluetooth"/>, <see cref="FreePageReporting"/>, <see cref="Sound"/> with or
+    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="EnableInput"/>, <see cref="Framebuffer"/>, <see cref="UsbPorts"/>, <see cref="EnableBluetooth"/>, <see cref="Camera"/>, <see cref="FreePageReporting"/>, <see cref="Sound"/> with or
     /// without its <see cref="SoundOptions.Input"/>; no <see cref="Gpu"/>), and runs on the
     /// snapshot's CPUs: <see cref="Cpus"/>, <see cref="MemoryMiB"/>, <see cref="CommandLine"/>,
     /// <see cref="ExtraCommandLine"/> and <see cref="Initrd"/> do not apply. <see cref="LinuxMachine.StartAsync"/> fails
@@ -349,6 +356,7 @@ public sealed class LinuxMachine : IAsyncDisposable
             ManagedDevices = options.ManagedDevices,
             Network = options.Network,
             Sound = options.Sound,
+            Camera = options.Camera,
             CpuEngine = options.CpuEngine,
             Hypervisor = options.Hypervisor,
             HypervisorMode = options.HypervisorMode,
@@ -923,6 +931,12 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// (<see cref="LinuxMachineOptions.Sound"/>).
     /// </summary>
     public SoundDevice? Sound => _host.Sound;
+
+    /// <summary>
+    /// The host's end of the guest's camera (its running stream and counters), or null when the machine has none
+    /// (<see cref="LinuxMachineOptions.Camera"/>).
+    /// </summary>
+    public CameraDevice? Camera => _host.Camera;
 
     /// <summary>
     /// The guest's nodes served by this machine (<see cref="ManagedDeviceCollection.AddAsync(ManagedDeviceDefinition, CancellationToken)"/>
