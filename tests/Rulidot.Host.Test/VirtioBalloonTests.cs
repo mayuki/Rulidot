@@ -51,7 +51,7 @@ public sealed class VirtioBalloonTests : IDisposable
         Assert.True(host.QueueMax(0, ReportingQueue) >= 32);
         // num_pages 0: the driver never inflates
         _memory.GetSpan(0x800, 16).Fill(0xEE);
-        host.Config(0, 0, 0x800, 16, write: 0);
+        host.ReadConfig(0, 0, _memory.GetSpan(0x800, 16));
         Assert.Equal(0u, _memory.ReadU32(0x800));
     }
 
@@ -105,7 +105,7 @@ public sealed class VirtioBalloonTests : IDisposable
     {
         var (host, balloon, driver) = Create();
         driver.Start(3, Version1 | Reporting);
-        host.Config(0, 4, 0x800, 4, write: 1); // actual (0)
+        host.WriteConfig(0, 4, _memory.GetSpan(0x800, 4)); // actual (0)
         Report(driver, (Free, 0x10000));
         Assert.NotNull(driver.Reap(ReportingQueue));
         Assert.Null(host.SnapshotBlocker());

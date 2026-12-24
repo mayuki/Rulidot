@@ -824,11 +824,11 @@ public sealed record DeviceSnapshots
     public NetworkSnapshot? Network { get; init; }
     /// <summary>Virtual evdev input, separate from the console byte queue.</summary>
     public InputSnapshot? Input { get; init; }
-    /// <summary>kwshm, or null when the machine did not offer it.</summary>
+    /// <summary>The shm device, or null when the machine did not offer it.</summary>
     public ShmSnapshot? Shm { get; init; }
     /// <summary>The virtio balloon of free page reporting, or null when the machine did not offer it.</summary>
     public BalloonSnapshot? Balloon { get; init; }
-    /// <summary>The sound card's playback stream (kwsnd), or null when the machine had no sound card.</summary>
+    /// <summary>The sound card's playback stream, or null when the machine had no sound card.</summary>
     public SoundSnapshot? Sound { get; init; }
     /// <summary>The sound card's capture stream, or null when the machine's card had none.</summary>
     public SoundSnapshot? SoundIn { get; init; }
@@ -908,7 +908,7 @@ public sealed record DeviceSnapshots
                     json.WriteNumber("gen", e.Generation);
                     json.WriteNumber("size", e.Size);
                     json.WriteStartArray("pages");
-                    foreach (uint page in e.Pages) json.WriteNumberValue(page);
+                    foreach (ulong page in e.Pages) json.WriteNumberValue(page);
                     json.WriteEndArray();
                     json.WriteEndObject();
                 }
@@ -1012,7 +1012,7 @@ public sealed record DeviceSnapshots
                 foreach (var e in es.EnumerateArray())
                 {
                     exports.Add(new ShmExportSnapshot(e.GetProperty("id").GetUInt32(), e.GetProperty("flags").GetUInt32(), e.GetProperty("gen").GetUInt32(),
-                        e.GetProperty("size").GetUInt64(), [.. e.GetProperty("pages").EnumerateArray().Select(p => p.GetUInt32())]));
+                        e.GetProperty("size").GetUInt64(), [.. e.GetProperty("pages").EnumerateArray().Select(p => p.GetUInt64())]));
                 }
             }
             shm = new ShmSnapshot(s.ValueKind == JsonValueKind.Object, exports);
@@ -1071,13 +1071,13 @@ public sealed record DeviceSnapshots
 /// <summary>Open evdev mask, pressed codes and pending events as device/type/code/value tuples.</summary>
 public sealed record InputSnapshot(int Mask, int[] Keys, int[] Buttons, int[] TabletButtons, int[] Queue);
 
-/// <summary>A stream of the sound card in a snapshot (kwsnd): whether the kernel had probed the card, and the stream's state.</summary>
+/// <summary>A stream of the sound card in a snapshot: whether the kernel had probed the card, and the stream's state.</summary>
 public sealed record SoundSnapshot(bool Probed, SoundState State);
 
 /// <summary>The virtio balloon of free page reporting in a snapshot: its transport, and the size its driver said it has.</summary>
 public sealed record BalloonSnapshot(VirtioDeviceSnapshot Transport, uint Actual);
 
-/// <summary>A kwvirtio device's transport in a snapshot: its virtio ID, the driver's status and features, and its queues.</summary>
+/// <summary>A rulidot-virtio device's transport in a snapshot: its virtio ID, the driver's status and features, and its queues.</summary>
 public sealed record VirtioDeviceSnapshot(int DeviceId, int Status, ulong Features, IReadOnlyList<VirtqueueSnapshot> Queues);
 
 /// <summary>A split virtqueue in a snapshot: its rings in the kernel's memory and the next available slot the device takes.</summary>
@@ -1278,11 +1278,11 @@ public sealed record HostMount(string HostDirectory, string GuestPath, bool Read
 /// <summary>rulidot-net's host side in a snapshot: the MAC the guest's driver got, or null if it had not started.</summary>
 public sealed record NetworkSnapshot(byte[]? Mac);
 
-/// <summary>kwshm's host side in a snapshot: whether its driver started, and the exports and their pages (the kernel keeps the pages held).</summary>
+/// <summary>rulidot-shm's host side in a snapshot: whether its driver started, and the exports and their pages (the kernel keeps the pages held).</summary>
 public sealed record ShmSnapshot(bool Started, IReadOnlyList<ShmExportSnapshot> Exports);
 
-/// <summary>One kwshm export: its id, flags, generation, size and the linear address of each page.</summary>
-public sealed record ShmExportSnapshot(uint Id, uint Flags, uint Generation, ulong Size, uint[] Pages);
+/// <summary>One export of the shm device: its id, flags, generation, size and the linear address of each page (past 4 GiB in a larger machine).</summary>
+public sealed record ShmExportSnapshot(uint Id, uint Flags, uint Generation, ulong Size, ulong[] Pages);
 
 /// <summary>Options of <see cref="KernelHost.SnapshotAsync"/>.</summary>
 public sealed record SnapshotOptions

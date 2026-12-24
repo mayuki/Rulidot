@@ -8,11 +8,11 @@ the host's device model and the public API, with the helpers of the second; the 
 
 ## In short
 
-- **A virtio device of our own on kwvirtio, with a driver of its own in the guest kernel.** kwvirtio is the
+- **A virtio device of our own on rulidot-virtio, with a driver of its own in the guest kernel.** rulidot-virtio is the
   transport the graphics card already uses: any virtio device the host offers is bound by the kernel's driver for
   that device ID. A new driver, `rlcdev` (`drivers/char/rlcdev.c`, about 1,100 lines), binds to a new device type,
   creates a character device for each node the host announces, and forwards the file operations to the host as
-  requests on a virtqueue. No new host import, no guest program, no change to kwvirtio.
+  requests on a virtqueue. No new host import, no guest program, no change to the transport.
 - **The node is the kernel's own.** The driver adds it as a device of a class `rlcdev`, so devtmpfs
   (which the guest's `/dev` is) makes `/dev/NAME` at once, with the mode, owner and group the host gave. It is a
   real character device (a major number of its own, `/sys/class/rlcdev/NAME`): `open(2)`, `read(2)`,
@@ -144,7 +144,7 @@ those), and devices whose driver must run in the guest kernel's own context (DMA
 ## Options
 
 What the guest kernel already has (`arch/wasm/configs/kw_defconfig` of unkernel's Linux series: no modules,
-`FUSE_FS=y`, no `CUSE`, no `VIRTIO_CONSOLE`; drivers rulidot-serial and kwvirtio), and what each way would need:
+`FUSE_FS=y`, no `CUSE`, no `VIRTIO_CONSOLE`; drivers rulidot-serial and rulidot-virtio), and what each way would need:
 
 | | Kernel change | Guest program | Node | ioctl | poll | mmap | Hot-plug | Path of an operation |
 |---|---|---|---|---|---|---|---|---|
@@ -153,7 +153,7 @@ What the guest kernel already has (`arch/wasm/configs/kw_defconfig` of unkernel'
 | CUSE | `CUSE=y` | a relay `/dev/cuse` ⇄ vsock per device | `/dev/NAME` | yes (with retries) | yes | no | yes | guest kernel → relay process → vsock → host |
 | FUSE on a file | none | a relay `/dev/fuse` ⇄ vsock, a mount per device | a regular file | restricted | yes | no | yes | the same |
 | A kw driver with imports | a driver | none | `/dev/NAME` | yes | yes | yes | yes | new imports, an IRQ bit |
-| **rlcdev on kwvirtio** | **a driver** | **none** | **`/dev/NAME`** | **yes** | **yes** | **yes (M3)** | **yes** | **virtqueue** |
+| **rlcdev on rulidot-virtio** | **a driver** | **none** | **`/dev/NAME`** | **yes** | **yes** | **yes (M3)** | **yes** | **virtqueue** |
 
 - **rulidot-serial** is the C# driver for the host's serial ports, in the place of upstream's kwserial.
   `LinuxMachineOptions.SerialPorts` gives byte streams on `/dev/ttyACM0`–`3`
@@ -171,9 +171,9 @@ What the guest kernel already has (`arch/wasm/configs/kw_defconfig` of unkernel'
   container's PID namespace). FUSE on a file (mounted with `rootmode=0100666`) is in the kernel, but has the same
   relay, regular files for nodes and only restricted ioctls.
 - **A kw driver with imports of its own** (as kwshm) would do, but needs new imports (`wasm_driver_cdev_*`) in every
-  host of the kernel, an IRQ bit and SMP plumbing that kwvirtio already has (calls from other CPUs sent to CPU 0,
+  host of the kernel, an IRQ bit and SMP plumbing that rulidot-virtio already has (calls from other CPUs sent to CPU 0,
   answers kept until the kernel's interrupt), and its host side would repeat `VirtioHost`.
-- **rlcdev on kwvirtio** is chosen: the transport, its SMP handling and its host side exist; the kernel's import
+- **rlcdev on rulidot-virtio** is chosen: the transport, its SMP handling and its host side exist; the kernel's import
   list and `KW_ABI_VERSION` do not change; old hosts offer no such device and old kernels bind none. Upstream's
   JavaScript host could serve the same device. The cost is the driver.
 
@@ -188,7 +188,7 @@ guest program            open("/dev/sensor0") read() write() ioctl() poll() clos
 guest kernel   rlcdev (drivers/char/rlcdev.c): a cdev per node, the class rlcdev, devtmpfs nodes
                  file ops → requests (requestq), cancels (cancelq); events (eventq) → nodes, readiness
                                         │ virtio split rings in kernel memory
-               kwvirtio (exists): wasm_driver_virtio_* imports, WASM_IRQ_VIRTIO
+               rulidot-virtio (exists): the rulidot_virtio driver and its host services, WASM_IRQ_VIRTIO
 ═══════════════════════════════════════════════════════════════════════════════════ kernel ⇅ host
 Rulidot.Host VirtioHost (exists) → ManagedDeviceTransport : IVirtioDevice (new)
                  pops chains on CPU 0's thread, dispatches each request, completes it from any thread,
@@ -199,10 +199,10 @@ Rulidot      ManagedDevice / ManagedDeviceFile (the application's), LinuxMachine
 
 ## The guest's driver (rlcdev)
 
-A virtio driver, built in (`CONFIG_RLCDEV=y`, depends on `KWVIRTIO`), in a patch of its own to unkernel's Linux
+A virtio driver, built in (`CONFIG_RLCDEV=y`, depends on `RULIDOT_VIRTIO`), in a patch of its own to unkernel's Linux
 series with its UAPI header `include/uapi/linux/virtio_rlcdev.h` (the [wire protocol](#wire-protocol) below). It
-binds to the device ID `VIRTIO_ID_RLCDEV`; kwvirtio matches drivers by device ID alone (`id.vendor` is
-`VIRTIO_DEV_ANY_ID`). Its name has no `kw`: that prefix is unkernel's, for its own drivers (kwvirtio, kwtty,
+binds to the device ID `VIRTIO_ID_RLCDEV`; rulidot-virtio matches drivers by device ID alone (`id.vendor` is
+`VIRTIO_DEV_ANY_ID`). Its name has no `kw`: that prefix is unkernel's, for its own drivers and tools (kwtty,
 kwshm, ...), and this driver is Rulidot's.
 
 ### Device, features, queues and configuration
@@ -213,7 +213,7 @@ kwshm, ...), and this driver is Rulidot's.
 - **Queues**: 0 `requestq` (requests and room for their answers, 256 entries), 1 `eventq` (empty buffers the host
   fills with events, 64 entries), 2 `cancelq` (cancellations, 16 entries: a queue of their own, so that a full
   request queue cannot hold one up, as virtio-fs's hiprio queue).
-- **Features**: `VIRTIO_F_VERSION_1` (kwvirtio's), and two of the device's own, for later milestones:
+- **Features**: `VIRTIO_F_VERSION_1` (rulidot-virtio's), and two of the device's own, for later milestones:
   `RLCDEV_F_MMAP` (bit 0, shared regions) and `RLCDEV_F_CALLER_MEMORY` (bit 1, the caller's memory during a
   request). A driver that does not know one does not accept it, and the host then does not use it.
 - **Configuration space** (read once at probe): `max_nodes` (the minors the driver reserves, 1–256),
@@ -223,7 +223,7 @@ kwshm, ...), and this driver is Rulidot's.
 Probe: `alloc_chrdev_region()` for `max_nodes` minors under the name `rlcdev` (in `/proc/devices`; the class
 `rlcdev` is registered once, at init), the three queues, the event buffers made available, `virtio_device_ready()`.
 The host announces its nodes when the event queue is first notified, filling the buffers it has during the kick
-(kwvirtio: an answer given inside the notify import is in the used ring when the import returns; on an SMP kernel
+(rulidot-virtio: an answer given inside the notification is in the used ring when the call returns; on an SMP kernel
 probe notifies through `kw_host_call()`, so on CPU 0). Probe then takes the events and applies them, and does it again
 until a round brings no node event (64 buffers, and up to 256 nodes): **the nodes the host gave at boot exist before
 the kernel runs init.**
@@ -321,7 +321,7 @@ program that polls before a blocking read still works (the read then waits in th
 
 Payloads go through a bounce buffer of the driver, one `kmalloc()` of the request's size (at most `max_io`; when
 memory is short, halved down to a page, which makes a short read or write). A chain is at most four descriptors
-(the header, the payload, the answer's header, its payload): with no indirect descriptors (kwvirtio's host refuses
+(the header, the payload, the answer's header, its payload): with no indirect descriptors (rulidot-virtio's host refuses
 them) 64 requests fit in the 256 entries. A later step, measured before it is taken: the caller's pages pinned
 (`pin_user_pages_fast()`) as the payload's descriptors instead of a bounce buffer (the guest's user memory is in the
 linear memory too, so the host would read and write it in place).
@@ -361,9 +361,9 @@ that went away) sets `EPOLLHUP` in the file's mask and answers what it likes.
 ### SMP and atomic context
 
 Everything the driver does runs in process context except taking answers and events, which run in the queue
-callbacks (the kwvirtio interrupt, on CPU 0): an answer completes its request, a `READY` event updates a mask and
+callbacks (the rulidot-virtio interrupt, on CPU 0): an answer completes its request, a `READY` event updates a mask and
 wakes (`wake_up()` and `kill_fasync()` are fine there), and node events go to a work item. The queues are protected
-by spin locks, the node table by a mutex, the readiness of the files by their table's lock. kwvirtio sends
+by spin locks, the node table by a mutex, the readiness of the files by their table's lock. rulidot-virtio sends
 notifications from other CPUs to CPU 0 itself. Nothing in the driver needs to know it runs on Wasm but the probe's
 first notification, made on CPU 0 (`kw_host_call()`) so that the host's answer is there when it returns.
 
@@ -802,7 +802,7 @@ Why these shapes:
 Milestone 1 refuses `SnapshotAsync` on a machine with managed devices, as it does for the graphics card: the
 transport's state (the queues' rings and positions, the chains taken and not answered) is not in a snapshot.
 
-Milestone 4 saves it: kwvirtio's state per device in `KernelSnapshot` (status, features, each queue's addresses and
+Milestone 4 saves it: rulidot-virtio's state per device in `KernelSnapshot` (status, features, each queue's addresses and
 `LastAvail`) and the transport's (the nodes: id, name, minor; the event buffers it holds; the requests in flight,
 which a restore answers `-ENODEV` at once). A restore needs a `ManagedDevicesOptions` whose `Devices` give every node
 of the snapshot by name (as `RestoreMounts` gives every mount); open files do not survive (the driver's restore
@@ -824,7 +824,7 @@ own `/dev` (below) apply as to any device.
 
 ## Performance
 
-An operation is: the request's allocation and copy in the guest, the kick (an import on CPU 0; kwvirtio sends
+An operation is: the request's allocation and copy in the guest, the kick (a host service on CPU 0; rulidot-virtio sends
 another CPU's there), a work item on the host, the handler, the answer kept and `WASM_IRQ_VIRTIO` raised, the
 kernel's interrupt writing it, and the waiter woken. With `Inline` dispatch and a synchronous handler, the answer is
 there when the kick returns, and only the copies are left. Milestone 1 measures the round trip for both
@@ -840,7 +840,7 @@ registered under a name), added to the sandbox's machine and, since the containe
 
 ## Testing
 
-- **Unit tests** (`tests/Rulidot.Host.Test`), with the existing `VirtioDriver` (a C# stand-in for kwvirtio and a
+- **Unit tests** (`tests/Rulidot.Host.Test`), with the existing `VirtioDriver` (a C# stand-in for rulidot-virtio and a
   driver, on a `LinearMemory`) playing rlcdev: nodes announced at the first event kick, OPEN/READ/WRITE/IOCTL
   answered, a held READ answered after a CANCEL with `-EINTR` and with data, readiness events coalesced, sequence
   numbers, malformed requests (lengths, unknown handles, oversized payloads), removal with requests in flight,

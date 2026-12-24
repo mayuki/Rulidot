@@ -135,13 +135,13 @@ public sealed record KernelOptions
     /// </summary>
     public int SerialPorts { get; init; }
     /// <summary>
-    /// Offer a virtio-gpu device over kwvirtio (<see cref="VirtioGpu"/>; /dev/dri/card0 and renderD128 in the guest),
+    /// Offer a virtio-gpu device over rulidot-virtio (<see cref="VirtioGpu"/>; /dev/dri/card0 and renderD128 in the guest),
     /// with this display and, when asked for and the host can, 3D; null for none, and the kernel then registers
     /// nothing of virtio.
     /// </summary>
     public VirtioGpuOptions? Gpu { get; init; }
     /// <summary>
-    /// Offer rlcdev over kwvirtio (<see cref="ManagedDeviceCollection"/>; docs/managed-devices.md): character devices of
+    /// Offer rlcdev over rulidot-virtio (<see cref="ManagedDeviceCollection"/>; docs/managed-devices.md): character devices of
     /// the guest whose file operations <see cref="ManagedDevice"/>s answer. Null, the default, offers nothing. The
     /// kernel needs the rlcdev driver.
     /// </summary>
@@ -156,7 +156,7 @@ public sealed record KernelOptions
     /// <summary>The guest's Ethernet device (rulidot-net), e.g. a <see cref="NetStack"/>; null for no network.</summary>
     public INetworkDevice? Network { get; init; }
     /// <summary>
-    /// Offer a sound card (kwsnd, <see cref="SoundDevice"/>: ALSA card 0 and OSS /dev/dsp in the guest) whose playback
+    /// Offer a sound card (rulidot-snd, <see cref="SoundDevice"/>: ALSA card 0 and OSS /dev/dsp in the guest) whose playback
     /// goes to <see cref="SoundOptions.Output"/> and, with <see cref="SoundOptions.Input"/>, whose capture comes from
     /// it; null, the default, for none.
     /// </summary>
@@ -307,8 +307,14 @@ public sealed class KernelHost : IDisposable
         _serial = new SerialDevice(options.SerialPorts, RaiseIrq);
         _serial.RegisterServices(_hostServices);
         _shm = new ShmDevice(options.EnableShm, () => Memory, RaiseIrq);
-        if (options.Sound is { } sound) _sound = new SoundDevice(sound, () => Memory, Log);
+        _shm.RegisterServices(_hostServices, Cpus);
+        if (options.Sound is { } sound)
+        {
+            _sound = new SoundDevice(sound, Log);
+            _sound.RegisterServices(_hostServices);
+        }
         _virtio = new VirtioHost(() => Memory, RaiseIrq, Log);
+        _virtio.RegisterServices(_hostServices);
         if (options.Gpu is { } gpu)
         {
             Gpu = VirtioGpu.TryCreate(gpu, () => Memory, Log);
@@ -554,7 +560,7 @@ public sealed class KernelHost : IDisposable
     /// </summary>
     public FreePageReportingStatistics? FreePageReporting => _balloon?.Statistics;
 
-    /// <summary>The kernel has kwvirtio and asked for the host's virtio devices.</summary>
+    /// <summary>The kernel has rulidot-virtio and asked for the host's virtio devices.</summary>
     internal bool VirtioProbed => _virtio.Probed;
 
     /// <summary>Loads a kernel Wasm (unkernel.wasm, vmlinux, or the vmlinux32.wasm that upstream lowers it to).</summary>
@@ -1393,34 +1399,6 @@ public sealed class KernelHost : IDisposable
             imports.AddFunction(M, "wasm_driver_input_read", new Func<long, long, long>(input.Read));
             imports.AddFunction(M, "wasm_driver_input_state", new Action<int>(input.State));
         }
-
-        // kwshm
-        imports.AddFunction(M, "wasm_driver_shm_init", new Func<int, int>(_shm.Init));
-        imports.AddFunction(M, "wasm_driver_shm_request", new Func<long, int, int>(_shm.Request));
-        imports.AddFunction(M, "wasm_driver_shm_attach", new Action<int, int, int, long, long, int>(_shm.Attach));
-        imports.AddFunction(M, "wasm_driver_shm_detach", new Action<int>(_shm.Detach));
-        imports.AddFunction(M, "wasm_driver_shm_reply", new Action<int, int>(_shm.Reply));
-
-        // kwsnd: without a sound card the probe answers -ENODEV (a stub) and the kernel calls none of the others
-        if (_sound is { } sound)
-        {
-            imports.AddFunction(M, "wasm_driver_sound_init", new Func<long>(sound.Init));
-            imports.AddFunction(M, "wasm_driver_sound_event", new Action<int, int, int, int>(sound.PlaybackEvent));
-            imports.AddFunction(M, "wasm_driver_sound_capture_event", new Action<int, int, int, int>(sound.CaptureEvent));
-            imports.AddFunction(M, "wasm_driver_sound_write", new Func<long, long, long>(sound.Write));
-            imports.AddFunction(M, "wasm_driver_sound_read", new Func<long, long, long>(sound.Read));
-        }
-
-        // kwvirtio: with no device, init answers 0 and the kernel calls none of the others
-        imports.AddFunction(M, "wasm_driver_virtio_init", new Func<int, int>(_virtio.Init));
-        imports.AddFunction(M, "wasm_driver_virtio_features", new Func<int, long>(_virtio.Features));
-        imports.AddFunction(M, "wasm_driver_virtio_set_features", new Func<int, long, int>(_virtio.SetFeatures));
-        imports.AddFunction(M, "wasm_driver_virtio_config", new Action<int, int, long, int, int>(_virtio.Config));
-        imports.AddFunction(M, "wasm_driver_virtio_status", new Action<int, int>(_virtio.Status));
-        imports.AddFunction(M, "wasm_driver_virtio_queue_max", new Func<int, int, int>(_virtio.QueueMax));
-        imports.AddFunction(M, "wasm_driver_virtio_queue_set", new Func<int, int, int, long, long, long, int>(_virtio.QueueSet));
-        imports.AddFunction(M, "wasm_driver_virtio_notify", new Action<int, int>(_virtio.Notify));
-        imports.AddFunction(M, "wasm_driver_virtio_interrupt", new Func<int, int>(_virtio.Interrupt));
     }
 
     internal void DumpStackTrace(long buf, long max)

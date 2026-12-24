@@ -1,6 +1,6 @@
 # Built-in C# kernel modules
 
-The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock and serial
+The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock, virtio, sound, shared memory and serial
 drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
 replace the input driver, run Linux initialization callbacks or register read-only procfs files.
 Modules share per-CPU setup, memory attachment and shutdown. The guest needs no .NET installation.
@@ -19,7 +19,7 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 Expect `2`, `aarch64` and the Linux build number. Use `--cpus 1` for the uniprocessor kernel.
 Add `--cpu-engine interpreter` before `--exec` to disable translation of guest instructions into
-host code. The shipped assemblies already contain all five modules. Setting
+host code. The shipped assemblies already contain all eight modules. Setting
 `LinuxMachineOptions.UseKernelAssembly = false` compiles Wasm at startup and uses
 `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll` beside the application.
 
@@ -34,7 +34,7 @@ dotnet run --project src/Rulidot.Cli -c Release -p:RulidotKernelModules=standard
 ```
 
 The old `--cpu-only` option and `RulidotKernelModules=cpu-only` still work with their original
-output directory. They also include the standard input, Ethernet, vsock and serial drivers.
+output directory. They also include the standard input, Ethernet, vsock, virtio, sound, shared memory and serial drivers.
 
 ## Use Ethernet
 
@@ -44,7 +44,7 @@ The guest IRQ is named `rulidot-net`. The initial MTU can be set with
 `rulidot_net.mtu=` on the Linux command line.
 
 The shared API, including `IInputDriver`, remains in `Rulidot.Kernel.Modules`.
-The built-in drivers live in the `Input`, `Net`, `Vsock` and `Serial` subnamespaces of
+The built-in drivers live in the `Input`, `Net`, `Vsock`, `Virtio`, `Shm` and `Serial` subnamespaces of
 that assembly. [RulidotNetDriver](../kernel/modules/Net/RulidotNetDriver.cs) handles
 registration, interface lifecycle, NAPI, packet ordering and delivery.
 [Linux bindings](../kernel/patches/0015-kernel-managed-net.patch) provide
@@ -74,6 +74,78 @@ checks up to 64 packets and retries after 10 ms if Linux cannot allocate an skb.
 only during the call. On restore, Linux resumes with its queues intact and
 the driver asks the new host which established connections belong to
 restored mounts. Linux resets the remaining connections.
+
+## Use virtio
+
+[RulidotVirtioDriver](../kernel/modules/Virtio/RulidotVirtioDriver.cs) is the
+transport of the host's virtio devices: the graphics card, the balloon that
+reports free pages and [managed devices](managed-devices.md). At boot it asks the
+host for its devices in order and registers each under a platform device,
+`rulidot-virtio.N`. A host without devices gets no Linux call and no kernel message.
+
+[Linux bindings](../kernel/patches/0018-kernel-managed-virtio.patch) own the
+virtio devices, the vrings and the shared IRQ 10. The C# driver negotiates
+features (only `VIRTIO_F_VERSION_1` devices are accepted), copies the config
+space, creates the queues Linux names and gives the host their rings. Linux
+sends a call from process context to CPU 0. A notification on another CPU is
+left as a bit for CPU 0's interrupt handler, which delivers it before it asks
+the host for the interrupt status.
+
+[VirtioHost](../src/Rulidot.Host/Devices/VirtioHost.cs) registers ten
+[typed services](../kernel/modules/Virtio/VirtioHostServices.cs) for
+`rulidot_virtio` on CPU 0. The config space is a span of kernel memory borrowed
+for the call. The transport's state (devices, queues, pending notifications) is
+in Linux memory, so a restored kernel resumes with a fresh driver and the
+host's restored devices. See [the device side](architecture.md#virtio-devices-rulidot-virtio).
+
+## Use sound
+
+Set `LinuxMachineOptions.Sound` to give the guest a sound card: ALSA card 0 (`rulidot`, `hw:0,0`) and
+OSS `/dev/dsp`. Without it the driver registers no card and logs `rulidot-snd: no host audio`.
+[Sound](sound.md) describes the sinks and sources, the host's audio and the CLI options.
+
+[RulidotSoundDriver](../kernel/modules/Sound/RulidotSoundDriver.cs) decides whether there is a card,
+paces each stream by the kernel's monotonic clock and tells the host of every change in order.
+[Linux bindings](../kernel/patches/0019-kernel-managed-snd.patch) own the card, the PCM and each open
+stream with its timer, work item and state. The driver keeps a stream's state in 64 bytes at the start
+of Linux's stream, so a snapshot holds it and the fresh driver of a restored machine goes on with a
+stream that runs. Linux sets the ring's address, rate, sizes and direction there. The rest is the driver's.
+
+A timer on CPU 0 ticks every 2 to 10 ms. Each tick hands the host the frames that the elapsed time is
+worth as spans over the stream's ring, or asks it for them and fills what it lacks with silence. A late
+tick hands over at most three ticks' worth, or 15 ms' worth with short ticks, and skips the rest.
+
+[SoundDevice](../src/Rulidot.Host/Devices/Sound/SoundDevice.cs) registers four
+[typed services](../kernel/modules/Sound/SoundHostServices.cs) for `rulidot_snd` on CPU 0. Linux runs
+open, prepare and close there. A start or stop on another CPU leaves its event in the stream's state
+and queues a work item on CPU 0, which tells the host before anything else is said of that stream.
+
+## Use shared memory
+
+Set `LinuxMachineOptions.EnableShm = true` to let the host read and write guest
+shmem files (a memfd, a file in `/dev/shm`) in place. `LinuxMachine.Shm` opens or
+creates a file of `/dev/shm` by name. A guest program exports a file it holds with
+an ioctl on `/dev/kwshm` and sends the id, as the Wayland relay does for its apps'
+buffers. Without the option the driver registers nothing. See
+[the device](architecture.md#shared-memory-rulidot-shm).
+
+[RulidotShmDriver](../kernel/modules/Shm/RulidotShmDriver.cs) keeps the exports,
+answers the host's requests and the ioctls, applies the limits (4096 exports,
+half of RAM pinned) and tells the host where an export's pages are.
+[Linux bindings](../kernel/patches/0020-kernel-managed-shm.patch) own the files,
+the pinned folios, the id table, the lock, IRQ 7 (`rulidot-shm`), the work item
+and the device node. The node and its ioctls keep the names and numbers of
+unkernel's `kwshm` (`include/uapi/linux/kwshm.h`), so the guest programs of the
+upstream release work unchanged.
+
+[ShmDevice](../src/Rulidot.Host/Devices/ShmDevice.cs) registers five
+[typed services](../kernel/modules/Shm/ShmHostServices.cs) for `rulidot_shm` on
+every CPU. The work item that takes the host's requests runs on CPU 0. A guest
+program's export or release tells the host on the CPU the program runs on, under
+the Linux lock, without a hop to CPU 0. A page list is a span of 64-bit linear
+addresses borrowed for the call, so an export may lie past 4 GiB of a large
+guest's memory. The driver's state and records live in Linux memory. A restored
+kernel keeps its exports, and the host gets their page lists from the snapshot.
 
 ## Use serial ports
 
@@ -159,7 +231,7 @@ The drivers check it at startup. Registration is internal to the host.
 The CPU engine keeps its dedicated path.
 
 Use the host, driver and kernel from the same build. The host provides
-Ethernet, vsock and serial services through the per-machine registry.
+Ethernet, vsock, virtio, sound, shared memory and serial services through the per-machine registry.
 
 See [the comparison with the Wasm relay](../eng/network/host-services.md).
 
@@ -437,9 +509,17 @@ built-in modules from both the saved assemblies and Wasm. [Input tests](../tests
 read real evdev records and exercise snapshot restore. Build the example above to enable the
 optional procfs tests. [Ethernet tests](../tests/Rulidot.Test/ManagedNetTests.cs)
 exercise interface restart and snapshot restore. [Vsock tests](../tests/Rulidot.Kernel.Modules.Test/RulidotVsockDriverTests.cs)
-cover packet ordering, retries and malformed input. [Serial tests](../tests/Rulidot.Test/SerialTests.cs)
-exchange bytes, modem signals and receive errors on one and two CPUs and restore a machine with an open port. [Relay tests](../tests/Rulidot.Test/KernelTcpRelayTests.cs)
-exercise TCP half-close under backpressure on one and two CPUs. To compare startup
+cover packet ordering, retries and malformed input. [Virtio tests](../tests/Rulidot.Kernel.Modules.Test/RulidotVirtioDriverTests.cs)
+cover device discovery, queue setup and teardown, and notifications from other CPUs. [Sound driver tests](../tests/Rulidot.Kernel.Modules.Test/RulidotSoundDriverTests.cs)
+cover pacing, late ticks, capture and the order of events from two CPUs. [Sound tests](../tests/Rulidot.Test/SoundTests.cs)
+play and record through `/dev/dsp` on one and two CPUs and across a snapshot. [Relay tests](../tests/Rulidot.Test/KernelTcpRelayTests.cs)
+exercise TCP half-close under backpressure on one and two CPUs.
+[Shared memory tests](../tests/Rulidot.Kernel.Modules.Test/RulidotShmDriverTests.cs) cover the
+requests, the ioctls, the limits and what a failure leaves held, and the
+[integration tests](../tests/Rulidot.Test/ShmTests.cs) read and write real files from both
+sides, across a snapshot and past 4 GiB. [Serial tests](../tests/Rulidot.Test/SerialTests.cs)
+exchange bytes, modem signals and receive errors on one and two CPUs and restore a machine with an open port.
+To compare startup
 and relay throughput with the current commit, run the benchmark once per CPU count.
 
 ```sh
