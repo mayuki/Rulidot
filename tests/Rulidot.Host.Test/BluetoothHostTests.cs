@@ -254,9 +254,9 @@ public class BluetoothHostTests
         Assert.Equal(2, document.RootElement.GetProperty("bluetooth").GetProperty("lastId").GetInt32());
         var read = DeviceSnapshots.Read(document.RootElement);
         Assert.Equal(saved, read.Bluetooth);
-        Assert.Null(read.Mismatch(vsock: true, network: false, default, shm: false, balloon: false, sound: false, soundIn: false, input: false, bluetooth: true));
+        Assert.Null(read.Mismatch(vsock: true, network: false, default, shm: false, balloon: false, sound: false, soundIn: false, input: false, framebuffer: false, bluetooth: true));
         Assert.Contains("has a Bluetooth device", read.Mismatch(vsock: true, network: false, default, shm: false));
-        Assert.Contains("has no Bluetooth device", (read with { Bluetooth = null }).Mismatch(true, false, default, false, false, false, false, false, bluetooth: true));
+        Assert.Contains("has no Bluetooth device", (read with { Bluetooth = null }).Mismatch(true, false, default, false, false, false, false, false, framebuffer: false, bluetooth: true));
 
         // The restored kernel does not start its driver again. A controller attached before the restore moves on.
         var restored = new Driver();
