@@ -200,7 +200,8 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | | Block devices (`rulidot-blk`) | ✅ Supported | File-backed, in-memory, copy-on-write overlays, distro images (Alpine, Debian), persistent `/data` disk |
 | | Networking (`rulidot-net`) & port forwarding | ⚠️ Partial | User-mode TCP/UDP NAT (DHCP, DNS, `host.docker.internal`), TCP & UDP port forwarding; IPv6 is not supported |
 | | Graphics (`virtio-gpu`) & Wayland GUI | ⚠️ Partial | Software 2D KMS + C# Wayland compositor with Avalonia (Windows, Linux, macOS) and WPF (Windows) desktop apps; 3D OpenGL via `virglrenderer` on Windows (verified on x64, built for arm64); clipboard and IME are not supported yet |
-| | Sound (`kwsnd`) | ⚠️ Partial | ALSA `hw:0,0` and OSS `/dev/dsp` (8/16-bit, 1–2 channels, 8–48 kHz, one stream at a time) on the host's speakers and microphone via `Rulidot.Audio` (played on Windows with WASAPI, macOS with AudioQueue, and Linux with PulseAudio and ALSA), WAV files or C# sinks and sources; snapshots keep the streams ([design](docs/sound.md)) |
+| | Sound (`rulidot-snd`) | ⚠️ Partial | ALSA `hw:0,0` and OSS `/dev/dsp` (8/16-bit, 1–2 channels, 8–48 kHz, one stream at a time) on the host's speakers and microphone via `Rulidot.Audio` (played on Windows with WASAPI, macOS with AudioQueue, and Linux with PulseAudio and ALSA), WAV files or C# sinks and sources; snapshots keep the streams ([design](docs/sound.md)) |
+| | Framebuffer (`rulidot-fb`) | ⚠️ Partial | fbdev `/dev/fb0` (32-bit XRGB8888) that the host application reads in place through `LinuxMachine.Framebuffer`, kept across snapshots; library API only, no CLI option or desktop viewer yet ([guide](docs/kernel-modules.md#use-the-framebuffer)) |
 | | Other devices | ❌ Not supported | Input, camera, serial, USB, Bluetooth |
 | **Containers** | OCI container runtime (`rulic`) | ⚠️ Partial | `linux/arm64` images only, `rulic load` of `docker save` and OCI archives, shared `erofs` layers, volumes, bind mounts, tmpfs, `cp`, DNS networks, TTY (`-it`), health checks, restart policies; `docker build` and `rulic top` are not supported yet |
 | | Bundles (`rulic bundle`) | ⚠️ Partial | An image and Rulidot as one executable: container arguments, `--rulidot` options, ports, volumes, consent for host access; tested on Linux, not yet for macOS ([guide](docs/containers-guide.md#bundles-an-image-as-one-executable-rulic-bundle)) |
@@ -248,7 +249,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | [Host Commands](docs/host-commands.md) | Exposing C# methods as guest programs (`kwcmd` over vsock) |
 | [Managed File Systems](docs/managed-file-systems.md) | Serving Plan 9-style C# file trees over 9P2000.L |
 | [Managed Devices](docs/managed-devices.md) | Serving guest `/dev/*` character devices from C# (`rlcdev`) |
-| [Sound](docs/sound.md) | Playing and recording through the guest's sound card (kwsnd) on the host's audio devices |
+| [Sound](docs/sound.md) | Playing and recording through the guest's sound card (rulidot-snd) on the host's audio devices |
 | [.NET Guest Performance Study](docs/dotnet-guest-performance.md) | Profiling and performance investigation of .NET workloads in the guest |
 | [Process Starts & System Calls](docs/process-start-performance.md) | Profiling and optimizing process creation, syscalls, and task hand-overs on the CPU engine |
 | [Exits of the Hypervisor Modes](docs/hypervisor-exits.md) | What a hypervisor exit costs on each host, ways to make the efficiency mode's exits cheaper or fewer, and lanes on macOS |

@@ -1,0 +1,386 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 05:00:00 +0000
+Subject: [PATCH] kernel: link the Rulidot C# virtio transport
+
+---
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -37,3 +37,3 @@
+ wasm-kwshm-host-access-to-the-pages-of-shmem-files.patch
+-wasm-kwvirtio-a-virtio-transport-to-the-JavaScript-h.patch
++wasm-managed-virtio.patch
+ wasm-kwcam-a-V4L2-camera-fed-by-the-JavaScript-host.patch
+diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+--- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
++++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+@@ -225,5 +225,5 @@
+-+# kwvirtio: virtio devices of the host (only virtio-gpu so far), when it
+++# rulidot-virtio: virtio devices of the host (only virtio-gpu so far), when it
+ +# offers them; no other virtio transport or device driver
+ +CONFIG_VIRTIO_MENU=y
+-+CONFIG_KWVIRTIO=y
+++CONFIG_RULIDOT_VIRTIO=y
+ +# CONFIG_VIRTIO_BALLOON is not set
+diff --git a/kernel/patches/linux/wasm-managed-virtio.patch b/kernel/patches/linux/wasm-managed-virtio.patch
+new file mode 100644
+--- /dev/null
++++ b/kernel/patches/linux/wasm-managed-virtio.patch
+@@ -0,0 +1,356 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Thu, 24 Dec 2026 05:00:00 +0000
++Subject: [PATCH] wasm: bind the virtio transport to the rulidot-virtio driver
++
++---
++diff --git a/drivers/virtio/Kconfig b/drivers/virtio/Kconfig
++--- a/drivers/virtio/Kconfig
+++++ b/drivers/virtio/Kconfig
++@@ -152,2 +152,10 @@ config VIRTIO_INPUT
++
+++config RULIDOT_VIRTIO
+++	bool "Rulidot host virtio devices"
+++	depends on WASM && HAS_DMA
+++	select VIRTIO
+++	help
+++	  Provide the Linux virtio transport bindings for the linked Rulidot
+++	  driver. Without host devices nothing is registered.
+++
++ config VIRTIO_MMIO
++diff --git a/drivers/virtio/Makefile b/drivers/virtio/Makefile
++--- a/drivers/virtio/Makefile
+++++ b/drivers/virtio/Makefile
++@@ -6,2 +6,3 @@
++ obj-$(CONFIG_VIRTIO_MMIO) += virtio_mmio.o
+++obj-$(CONFIG_RULIDOT_VIRTIO) += rulidot_virtio.o
++ obj-$(CONFIG_VIRTIO_PCI) += virtio_pci.o
++diff --git a/drivers/virtio/rulidot_virtio.c b/drivers/virtio/rulidot_virtio.c
++new file mode 100644
++--- /dev/null
+++++ b/drivers/virtio/rulidot_virtio.c
++@@ -0,0 +1,324 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * Linux bindings for the Rulidot C# virtio transport. Based on unkernel
+++ * drivers/virtio/kwvirtio.c, Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>.
+++ * Linux owns the virtio and platform devices, the rings, each device's
+++ * status byte and the notifications that other CPUs leave for CPU 0, across
+++ * restores. The driver's calls from process context and the interrupt run
+++ * on CPU 0, where the host answers. A notification comes from any CPU.
+++ */
+++#include <linux/dma-mapping.h>
+++#include <linux/init.h>
+++#include <linux/interrupt.h>
+++#include <linux/platform_device.h>
+++#include <linux/slab.h>
+++#include <linux/virtio.h>
+++#include <linux/virtio_config.h>
+++#include <linux/virtio_ring.h>
+++#include <uapi/linux/virtio_config.h>
+++#include <asm/irq.h>
+++#include <asm/wasm.h>
+++
+++#define MAX_DEVICES 8
+++/* Only the legacy ring layout uses the alignment. */
+++#define RING_ALIGN PAGE_SIZE
+++
+++#define DRIVER(name) __attribute__((import_module("rulidot_virtio"), import_name(#name)))
+++#define API(ret, name, ...) \
+++	ret rvio_##name(__VA_ARGS__) __attribute__((export_name("rulidot_virtio_" #name), used)); \
+++	ret rvio_##name(__VA_ARGS__)
+++
+++struct transport {
+++	struct virtio_device vdev;
+++	struct platform_device *pdev;
+++	u32 index;		/* the host's device number */
+++	u8 status;
+++	unsigned long pending;	/* queues another CPU notified, for CPU 0 */
+++};
+++
+++#define to_transport(v) container_of(v, struct transport, vdev)
+++
+++int rvio_driver_init(u32) DRIVER(Init);
+++u64 rvio_driver_features(u32) DRIVER(Features);
+++int rvio_driver_accept(u32, u64) DRIVER(Accept);
+++int rvio_driver_config(u32, u32, void *, u32, int) DRIVER(Config);
+++void rvio_driver_status(u32, u32) DRIVER(Status);
+++int rvio_driver_find(struct transport *, u32, u32, struct virtqueue **,
+++		     struct virtqueue_info *) DRIVER(FindQueues);
+++void rvio_driver_delete(struct transport *, u32) DRIVER(DeleteQueues);
+++int rvio_driver_notify(struct transport *, u32, u32, int) DRIVER(Notify);
+++int rvio_driver_irq(struct transport *, u32, int, unsigned long) DRIVER(Interrupt);
+++
+++/* The calls from process context reach the driver on CPU 0 as a whole. */
+++enum { FEATURES, ACCEPT, CONFIG, STATUS, FIND, DELETE };
+++
+++struct call {
+++	int op;
+++	struct transport *t;
+++	u32 a, b, c;	/* offset, length, write; the status; the queue count */
+++	u64 features;
+++	void *p, *q;	/* the config buffer; the queues and their descriptions */
+++};
+++
+++static long answer(void *arg)
+++{
+++	struct call *c = arg;
+++	u32 dev = c->t->index;
+++
+++	switch (c->op) {
+++	case FEATURES:
+++		c->features = rvio_driver_features(dev);
+++		return 0;
+++	case ACCEPT:
+++		return rvio_driver_accept(dev, c->features);
+++	case CONFIG:
+++		return rvio_driver_config(dev, c->a, c->p, c->b, c->c);
+++	case STATUS:
+++		rvio_driver_status(dev, c->a);
+++		return 0;
+++	case FIND:
+++		return rvio_driver_find(c->t, dev, c->a, c->p, c->q);
+++	case DELETE:
+++		rvio_driver_delete(c->t, dev);
+++		return 0;
+++	}
+++	return -EINVAL;
+++}
+++
+++static long driver(struct call *c)
+++{
+++#ifdef CONFIG_SMP
+++	return kw_host_call(answer, c);
+++#else
+++	return answer(c);
+++#endif
+++}
+++
+++static u64 get_features(struct virtio_device *vdev)
+++{
+++	struct call c = { .op = FEATURES, .t = to_transport(vdev) };
+++
+++	driver(&c);
+++	return c.features;
+++}
+++
+++static int finalize_features(struct virtio_device *vdev)
+++{
+++	struct call c = { .op = ACCEPT, .t = to_transport(vdev) };
+++	int err;
+++
+++	/* Give virtio_ring a chance to accept features. */
+++	vring_transport_features(vdev);
+++	c.features = vdev->features;
+++	err = driver(&c);
+++	if (err)
+++		dev_err(&vdev->dev, "rulidot-virtio needs VIRTIO_F_VERSION_1 and features the host offered\n");
+++	return err;
+++}
+++
+++static void get(struct virtio_device *vdev, unsigned int offset, void *buf, unsigned int len)
+++{
+++	struct call c = { .op = CONFIG, .t = to_transport(vdev), .a = offset, .b = len, .p = buf };
+++
+++	driver(&c);
+++}
+++
+++static void set(struct virtio_device *vdev, unsigned int offset, const void *buf, unsigned int len)
+++{
+++	struct call c = {
+++		.op = CONFIG, .t = to_transport(vdev),
+++		.a = offset, .b = len, .c = 1, .p = (void *)buf,
+++	};
+++
+++	driver(&c);
+++}
+++
+++static u8 get_status(struct virtio_device *vdev)
+++{
+++	return to_transport(vdev)->status;
+++}
+++
+++static void set_status(struct virtio_device *vdev, u8 status)
+++{
+++	struct transport *t = to_transport(vdev);
+++	struct call c = { .op = STATUS, .t = t, .a = status };
+++
+++	/* 0 is a reset, which goes through ->reset(). */
+++	WARN_ON(!status);
+++	t->status = status;
+++	driver(&c);
+++}
+++
+++static void reset(struct virtio_device *vdev)
+++{
+++	struct transport *t = to_transport(vdev);
+++	struct call c = { .op = STATUS, .t = t };
+++
+++	t->status = 0;
+++	driver(&c);
+++}
+++
+++static int find_vqs(struct virtio_device *vdev, unsigned int nvqs, struct virtqueue *vqs[],
+++		    struct virtqueue_info vqs_info[], struct irq_affinity *desc)
+++{
+++	struct call c = { .op = FIND, .t = to_transport(vdev), .a = nvqs, .p = vqs, .q = vqs_info };
+++
+++	return driver(&c);
+++}
+++
+++static void del_vqs(struct virtio_device *vdev)
+++{
+++	struct call c = { .op = DELETE, .t = to_transport(vdev) };
+++
+++	driver(&c);
+++}
+++
+++static void synchronize_cbs(struct virtio_device *vdev)
+++{
+++	synchronize_irq(WASM_IRQ_VIRTIO);
+++}
+++
+++static const char *bus_name(struct virtio_device *vdev)
+++{
+++	return dev_name(&to_transport(vdev)->pdev->dev);
+++}
+++
+++static const struct virtio_config_ops ops = {
+++	.get			= get,
+++	.set			= set,
+++	.get_status		= get_status,
+++	.set_status		= set_status,
+++	.reset			= reset,
+++	.find_vqs		= find_vqs,
+++	.del_vqs		= del_vqs,
+++	.synchronize_cbs	= synchronize_cbs,
+++	.get_features		= get_features,
+++	.finalize_features	= finalize_features,
+++	.bus_name		= bus_name,
+++};
+++
+++/* Atomic context: the host takes the buffers during the call or later. */
+++static bool notify(struct virtqueue *vq)
+++{
+++	struct transport *t = to_transport(vq->vdev);
+++
+++	return rvio_driver_notify(t, t->index, vq->index, raw_smp_processor_id());
+++}
+++
+++static irqreturn_t interrupt(int irq, void *data)
+++{
+++	struct transport *t = data;
+++	unsigned long pending = 0;
+++
+++#ifdef CONFIG_SMP
+++	if (READ_ONCE(t->pending))
+++		pending = xchg(&t->pending, 0);
+++#endif
+++	return IRQ_RETVAL(rvio_driver_irq(t, t->index, irq, pending));
+++}
+++
+++static void release(struct device *dev)
+++{
+++	kfree(to_transport(dev_to_virtio(dev)));
+++}
+++
+++/* A device's parent, on which its drivers map their buffers: or an errno. */
+++API(long, platform, u32 index, u32 dma_bits)
+++{
+++	struct platform_device_info info = {
+++		.name = "rulidot-virtio",
+++		.id = index,
+++		.dma_mask = DMA_BIT_MASK(dma_bits),
+++	};
+++
+++	return (long)platform_device_register_full(&info);
+++}
+++API(void, unplatform, struct platform_device *pdev) { platform_device_unregister(pdev); }
+++
+++API(struct transport *, create, struct platform_device *pdev, u32 index, u32 id)
+++{
+++	struct transport *t = kzalloc_obj(*t);
+++
+++	if (!t)
+++		return NULL;
+++	t->pdev = pdev;
+++	t->index = index;
+++	t->vdev.id.device = id;
+++	t->vdev.id.vendor = VIRTIO_DEV_ANY_ID;
+++	t->vdev.config = &ops;
+++	t->vdev.dev.parent = &pdev->dev;
+++	t->vdev.dev.release = release;
+++	return t;
+++}
+++API(int, register_device, struct transport *t) { return register_virtio_device(&t->vdev); }
+++/* After a failed registration: the last reference frees the device. */
+++API(void, put, struct transport *t) { put_device(&t->vdev.dev); }
+++API(void, report, u32 index, u32 id, int error)
+++{
+++	if (error)
+++		pr_warn("rulidot-virtio.%u: virtio device %u not added (%d)\n", index, id, error);
+++	else
+++		pr_info("rulidot-virtio.%u: virtio device %u\n", index, id);
+++}
+++
+++API(int, request, struct transport *t)
+++{
+++	return request_irq(WASM_IRQ_VIRTIO, interrupt, IRQF_SHARED, dev_name(&t->vdev.dev), t);
+++}
+++API(void, unrequest, struct transport *t) { free_irq(WASM_IRQ_VIRTIO, t); }
+++
+++API(int, queue_named, struct virtqueue_info *info, u32 slot) { return info[slot].name != NULL; }
+++API(void, queue_none, struct virtqueue **vqs, u32 slot) { vqs[slot] = NULL; }
+++API(struct virtqueue *, queue_create, struct transport *t, struct virtqueue **vqs,
+++    struct virtqueue_info *info, u32 slot, u32 index, u32 num)
+++{
+++	struct virtqueue *vq = vring_create_virtqueue(index, num, RING_ALIGN, &t->vdev, true, true,
+++						      info[slot].ctx, notify, info[slot].callback,
+++						      info[slot].name);
+++
+++	if (vq)
+++		vq->num_max = num;
+++	vqs[slot] = vq;
+++	return vq;
+++}
+++API(u32, queue_size, struct virtqueue *vq) { return virtqueue_get_vring_size(vq); }
+++API(u64, queue_desc, struct virtqueue *vq) { return virtqueue_get_desc_addr(vq); }
+++API(u64, queue_avail, struct virtqueue *vq) { return virtqueue_get_avail_addr(vq); }
+++API(u64, queue_used, struct virtqueue *vq) { return virtqueue_get_used_addr(vq); }
+++API(struct virtqueue *, queue_first, struct transport *t)
+++{
+++	return list_first_entry_or_null(&t->vdev.vqs, struct virtqueue, list);
+++}
+++API(u32, queue_index, struct virtqueue *vq) { return vq->index; }
+++API(void, queue_delete, struct virtqueue *vq) { vring_del_virtqueue(vq); }
+++
+++/* A notification on another CPU, for CPU 0's handler to send. */
+++API(int, defer, struct transport *t, u32 queue)
+++{
+++#ifdef CONFIG_SMP
+++	if (WARN_ON_ONCE(queue >= BITS_PER_LONG))
+++		return 0;
+++	set_bit(queue, &t->pending);
+++	kw_irq_raise(0, BIT(WASM_IRQ_VIRTIO));
+++	return 1;
+++#else
+++	return 0;
+++#endif
+++}
+++API(void, config_changed, struct transport *t) { virtio_config_changed(&t->vdev); }
+++API(int, rings, struct transport *t, int irq)
+++{
+++	struct virtqueue *vq;
+++	irqreturn_t ret = IRQ_NONE;
+++
+++	virtio_device_for_each_vq(&t->vdev, vq)
+++		ret |= vring_interrupt(irq, vq);
+++	return ret != IRQ_NONE;
+++}
+++
+++static int __init rulidot_virtio_init(void)
+++{
+++	rvio_driver_init(MAX_DEVICES);
+++	return 0;
+++}
+++device_initcall(rulidot_virtio_init);
