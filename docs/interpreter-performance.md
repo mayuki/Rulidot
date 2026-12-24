@@ -246,6 +246,277 @@ the Node.js script, −24.5% (−0.1%) for `zlib.js` and −3.1% (0.0%) for the 
 
 We did not run Windows, macOS, an arm64 host or the hypervisor. The host had no KVM.
 
+## AdvSIMD on whole vectors
+
+After #119 the interpreter still ran most AdvSIMD instructions a lane at a time. It copied the
+registers, looped over the elements, and widened each element to 128 bits or handed it to the
+soft-float. Only the three-register integer instructions of `ThreeSameWhole`, the `REV` family and
+the lanes of vector `FADD`, `FSUB`, `FMUL` and `FDIV` used the host's arithmetic. One `UQADD V.16B`
+cost between 210 and 330 ns and one `FSQRT V.4S` between 310 and 440 ns, where `ADD V.16B` cost 6.
+
+[#122](https://github.com/mayuki/Rulidot/pull/122) adds one decoded form, `VecWhole`
+(`CpuEngine.Interpreter.SimdWhole.cs`), measured here against
+[`f75e466`](https://github.com/mayuki/Rulidot/commit/f75e466). The decoder gives the form to about
+sixty kinds of instruction, and the form computes each on the whole register with `Vector128`:
+
+- **Copies.** `DUP`, `INS`, `UMOV`, `SMOV` and `MOV` of an element, `EXT`, `TBL` and `TBX`, `UZP`,
+  `TRN`, `ZIP`, and the immediates (`MOVI`, `MVNI`, `ORR`, `BIC`, `FMOV`), whose 64 bits the decoder
+  makes once.
+- **Integer arithmetic.** Halving and saturating adds and subtracts, absolute differences, `MLA` and
+  `MLS`, the pairwise add, maximum and minimum, the long, wide and narrowing-high forms (`UADDL`,
+  `UMLAL`, `UABAL`, `UADDW`, `ADDHN` and their kin), multiplies by an element, `ADDLP` and `ADALP`,
+  `CNT`, `NOT`, compares with zero, `ABS`, `NEG`, `XTN`, the sums and extremes across lanes, and the
+  scalar `ADD`, `SUB`, compares and saturating adds.
+- **Shifts by an immediate.** `SHR`, `SRA` and their rounding forms, `SRI`, `SHL`, `SLI`, `SHRN`,
+  `RSHRN`, `SSHLL` and `USHLL`, on vectors and on `D`.
+- **Floating point.** `FADD`, `FSUB`, `FMUL`, `FDIV`, `FMLA`, `FMLS`, the compares, `FMAX`, `FMIN`,
+  `FMAXNM`, `FMINNM`, `FADDP`, `FABS`, `FNEG`, `FSQRT`, `SCVTF`, `UCVTF`, `FCVTZS`, `FCVTZU`, and
+  `FMUL`, `FMLA` and `FMLS` by an element.
+
+The floating-point instructions follow the rules of the scalar FP forms above. The host's arithmetic
+runs only when FPCR is zero and every lane's result is one the guest would get: normal or zero for a
+sum, inside the range where no underflow can show for a product or a quotient, no NaN for a compare
+or a maximum. While the guest's inexact flag is clear only exact results count, and the fused
+multiplies and the square root wait for the flag to be set. A register of two singles has its unused
+half filled with 1.0 so that it can raise nothing. When any lane fails a condition the form leaves
+the whole instruction to the `Vector` form, which runs it from its word as before.
+
+The decoder makes the form where the interpreter is the engine: `--cpu-engine interpreter`, and a
+process that can have no other engine. In the first tier of the machine code and of the blocks made
+as CIL the same words stay the `Vector` form's, for the reason measured under "Why the form is the
+interpreter engine's alone" below. `RULIDOT_CPU_VEC_FORMS=0` turns the form off, and
+`RULIDOT_CPU_VEC_FORMS=1` turns it on in every engine.
+
+An earlier attempt put whole-vector cases inside the lane-by-lane code and slowed the instructions it
+did not cover. This one is a separate form chosen at decode time, so the lane-by-lane code and its
+callers are as they were, and the word interpreter stays the reference that the form is tested
+against. `Kind` has 253 of its 256 values in use now: the sixty instructions share one value and a
+second switch inside the form.
+
+Three smaller changes are in the same pull request:
+
+- **Halves without `Vector64`.** The first version took and joined the halves of a register with
+  `GetLower`, `WithUpper` and `Vector128.Create(Vector64, Vector64)`. On x64 that sent values through
+  memory, and a typical instruction of the form took 12 ns. With a constant mask and
+  `Sse2.UnpackLow` and `UnpackHigh` in their place it takes 7.
+- **The lane helpers inlined.** What stays lane by lane is the shifts by a register, `SQDMULH` and
+  the other saturating multiplies, saturating shifts and narrowing, `CLS`, `CLZ`, `RBIT`, `PMUL`, the
+  rounding and estimate instructions of floating point, `FCVTN`, `FCVTL`, `FMULX`, the pairwise and
+  across-lanes maxima of floating point, the fixed-point conversions and a few more. Their helpers
+  (`El`, `SetEl`, `MaskOf`, `Wide`) switch on the element size, which the JIT and the Native AOT
+  compiler both rate too costly to inline, so every lane paid several calls. They are now marked for
+  inlining.
+- **The exactness check inlined.** The scalar `FADD` and `FSUB` forms call `IlTranslator.Rounded`
+  only while the guest's inexact flag is clear. A compiler whose profile held no count for that call
+  left it a call, and the form then kept a frame and three saved registers on every instruction.
+  The profile collected for this change did that to `FADD` of doubles on Native AOT (2.5 to 3.5 ns),
+  as the baseline's profile already did to `FSUB`. The method is now always inlined, which also took
+  `FADD D` from 3.7 to 2.6 ns on the JIT hosts.
+
+### What the workloads run
+
+A counter in the lane-by-lane code showed how little of each workload is vector code that reached it,
+and which instructions that is:
+
+| Guest workload | Guest instructions | Lane by lane before | Most frequent |
+| --- | ---: | ---: | --- |
+| `zlib.js` | 5.78 G | 9.4 M (0.16%) | `USHR V.2S` 57%, `ADD D` 11%, `MVNI`, `UQSUB V.8H`, `UADDW` |
+| Node.js script | 14.7 G | 32.6 M (0.22%) | `EXT V.16B, #8` 33%, `USHR V.2S` 16%, `MOV D, V.D[1]`, `DUP V.16B, W` |
+| Short shell script | 6.08 G | 7.8 M (0.13%) | `UQSUB H` 49%, `DUP V.16B, W` 28%, `MOVI` 19% |
+| .NET SDK | 28.8 G | 85.3 M (0.30%) | `MOVI V.2D, #0` 25%, `UMOV X, V.D[1]` 15%, `CNT` with `ADDV` 11% |
+
+The form covers all of these except `USHL`, which is 0.26% of the SDK's count. These workloads can
+therefore gain only a few percent. The larger gain is for guest code that is mostly vectors.
+
+### One instruction at a time
+
+A freestanding guest program ran each instruction 16 times in a loop of 100,000 iterations and
+timed the loop with the guest's clock. Each cell is nanoseconds per instruction before and after,
+the least of nine or more rounds from three or four processes of each build. The loop's own
+instructions are included. The builds are `f75e466` and `f21951f`, the branch before it merged main.
+
+| Instruction | .NET 10 JIT | .NET 10 Native AOT | .NET 11 JIT |
+| --- | ---: | ---: | ---: |
+| `USHR V.2S, #10` | 34.0 → 8.0 | 32.7 → 7.5 | 35.6 → 7.5 |
+| `USHR V.16B, #7` | 169.5 → 8.0 | 119.0 → 7.4 | 183.6 → 7.5 |
+| `SHRN V.8B, V.8H, #4` | 85.4 → 7.1 | 77.8 → 7.3 | 89.9 → 6.9 |
+| `USHLL V.8H, V.8B, #0` | 66.2 → 6.8 | 49.3 → 7.1 | 66.7 → 6.6 |
+| `DUP V.16B, W` | 50.6 → 6.7 | 30.9 → 6.3 | 50.4 → 6.3 |
+| `UMOV X, V.D[1]` | 16.6 → 6.2 | 14.5 → 6.8 | 17.3 → 5.9 |
+| `MOVI V.2D, #0` | 18.8 → 6.2 | 15.9 → 6.7 | 18.8 → 5.9 |
+| `EXT V.16B, #8` | 31.4 → 6.5 | 27.1 → 7.2 | 32.2 → 6.5 |
+| `TBL V.16B` (one register) | 34.4 → 6.3 | 32.1 → 6.8 | 35.7 → 6.3 |
+| `ZIP1 V.16B` | 90.1 → 7.7 | 51.9 → 7.9 | 84.5 → 7.7 |
+| `UQSUB V.8H` | 168.8 → 7.3 | 149.8 → 6.8 | 170.4 → 6.9 |
+| `UQSUB H` (scalar) | 32.6 → 7.6 | 28.3 → 8.0 | 35.2 → 7.5 |
+| `ADD D` (scalar) | 28.7 → 6.5 | 30.3 → 7.0 | 29.0 → 6.2 |
+| `UABD V.16B` | 295.5 → 6.3 | 163.0 → 7.3 | 298.1 → 6.2 |
+| `ADDP V.16B` | 303.5 → 13.1 | 175.9 → 11.9 | 316.9 → 13.3 |
+| `UADDW V.4S` | 68.5 → 7.3 | 64.4 → 6.9 | 69.2 → 7.0 |
+| `UMLAL V.4S` | 68.7 → 11.4 | 64.0 → 10.4 | 70.1 → 11.1 |
+| `CNT V.8B` | 21.8 → 7.9 | 19.7 → 7.7 | 21.3 → 8.3 |
+| `CMEQ V.16B, #0` | 162.6 → 6.8 | 79.4 → 7.3 | 168.9 → 6.8 |
+| `XTN V.8B` | 56.5 → 6.2 | 51.9 → 6.5 | 58.4 → 6.0 |
+| `ADDV B, V.8B` | 58.3 → 6.5 | 42.2 → 7.1 | 61.6 → 6.5 |
+| `UMAXV B, V.16B` | 87.2 → 7.6 | 62.1 → 7.5 | 87.5 → 7.2 |
+| `MUL V.4S, V.S[1]` | 51.9 → 7.1 | 49.9 → 7.2 | 54.2 → 7.1 |
+| `FADD V.4S` | 80.4 → 9.2 | 80.4 → 8.8 | 82.8 → 9.3 |
+| `FMUL V.2D` | 45.5 → 8.5 | 41.1 → 8.1 | 43.5 → 8.0 |
+| `FMLA V.4S` | 264.3 → 9.6 | 273.5 → 10.4 | 216.3 → 9.9 |
+| `FMAX V.4S` | 183.8 → 9.3 | 179.7 → 9.0 | 181.2 → 9.3 |
+| `FCMGT V.4S` | 154.9 → 10.0 | 148.6 → 8.8 | 137.9 → 9.3 |
+| `FSQRT V.4S` | 321.2 → 8.6 | 314.1 → 8.5 | 436.6 → 8.7 |
+| `FCVTZS V.4S` | 99.7 → 11.3 | 103.7 → 10.9 | 90.3 → 11.4 |
+
+All 82 instructions measured that have the form took between 2% and 47% of the time before on all
+three hosts, and between 6 and 16 ns afterwards.
+
+Instructions without the form, and three that other forms already ran, for comparison:
+
+| Instruction | .NET 10 JIT | .NET 10 Native AOT | .NET 11 JIT |
+| --- | ---: | ---: | ---: |
+| `SQDMULH V.4S` | 134.3 → 87.8 | 159.0 → 75.0 | 134.9 → 85.2 |
+| `USHL V.4S` | 103.4 → 65.4 | 81.3 → 42.3 | 104.9 → 64.5 |
+| `SQXTN V.8B` | 120.7 → 86.9 | 146.6 → 92.9 | 113.8 → 86.0 |
+| `RBIT V.16B` | 59.2 → 59.4 | 57.9 → 58.6 | 60.2 → 63.9 |
+| `CLZ V.4S` | 35.3 → 26.9 | 33.8 → 18.8 | 35.4 → 28.2 |
+| `SQSHL V.4S, #3` | 80.6 → 59.4 | 90.3 → 45.8 | 75.2 → 58.7 |
+| `FRINTM V.4S` | 128.5 → 121.9 | 121.6 → 120.1 | 122.3 → 114.2 |
+| `FCVTL V.2D` | 65.4 → 63.3 | 64.4 → 65.7 | 56.6 → 58.2 |
+| `FMAXV S, V.4S` | 116.4 → 118.2 | 119.3 → 125.4 | 93.8 → 101.4 |
+| `SCVTF V.4S, #8` | 92.9 → 87.1 | 92.0 → 76.6 | 89.8 → 90.1 |
+| `FCMGT S` (scalar) | 47.9 → 68.7 | 50.8 → 50.4 | 46.2 → 44.0 |
+| `FMULX V.4S` | 195.6 → 198.2 | 203.4 → 189.8 | 175.2 → 162.9 |
+| `ADD X` (for scale) | 1.1 → 1.1 | 1.2 → 1.2 | 1.1 → 1.1 |
+| `ADD V.16B` (`ThreeSameWhole`) | 5.7 → 5.8 | 5.8 → 5.9 | 5.5 → 5.5 |
+| `FADD D` (scalar FP form) | 3.7 → 2.6 | 2.5 → 2.1 | 3.7 → 2.6 |
+
+The first six rows gain from the inlined lane helpers and `FADD D` from the inlined exactness check.
+`FCMGT S` on the .NET 10 JIT is the one cell that is clearly slower. It took 67 to 71 ns in every
+round of the full sequence, with tiered PGO on and off. A build of this change took 50 ns with tiered
+compilation off and 47 ns when the benchmark ran that instruction alone, and the JIT reported the
+same code sizes for the four methods involved in all of those runs. The cell is as it was without
+the inlined lane helpers (49 ns). We did not establish the mechanism and read it as where the
+runtime placed that code in that sequence, not as a cost that the change puts on the instruction.
+The remaining differences in that table are inside what repeated runs of one build show (up to 8%).
+
+### Workloads
+
+The comparison ran as for #119: all builds of a cell at the same time on one logical CPU, host
+process CPU time, the median over the rounds as a change against `f75e466`. For the SDK the value is
+CPU time per guest instruction. The change is `f21951f`, the branch before it merged the kernel of
+#120, and its Native AOT executable has the profile collected again on the changed code.
+
+The interpreter as the engine:
+
+| Guest workload | Rounds | .NET 10 JIT | .NET 10 Native AOT | .NET 11 JIT |
+| --- | ---: | ---: | ---: | ---: |
+| `zlib.js` | 6 | −4.2% | −4.0% | −3.8% |
+| Node.js script | 4 | −2.5% | −2.4% | −2.2% |
+| Short shell script | 8 | −1.1% | −0.8% | −1.2% |
+| .NET SDK, per guest instruction | 2 | −1.3% | −1.2% | −2.1% |
+
+The changed build was below the baseline in each of the 60 rounds.
+
+### Why the form is the interpreter engine's alone
+
+The machine code and the blocks made as CIL run the interpreter as their first tier, on code that is
+not hot yet. `f21951f` decoded the form there too, which is what `RULIDOT_CPU_VEC_FORMS=1` still
+gives. Beside it ran the same build with `RULIDOT_CPU_VEC_FORMS=0`, which for the machine code is
+what was merged. Each cell is the form off, and in parentheses the form in the first tier. For the
+blocks made as CIL the first value is a build of `f21951f` whose decoder makes the form only where
+the interpreter is the engine:
+
+| Engine | Guest workload | Rounds | .NET 10 JIT | .NET 10 Native AOT | .NET 11 JIT |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Machine code | Short shell script | 8 | 0.0% (+2.8%) | −0.5% (−0.5%) | −0.2% (+0.5%) |
+| Machine code | `zlib.js` | 6 to 8 | −2.7% (−0.5%) | −0.8% (−0.4%) | +0.2% (0.0%) |
+| Machine code | Node.js script | 6 to 8 | −0.3% (+0.2%) | −0.4% (−0.9%) | +0.1% (0.0%) |
+| Machine code | .NET SDK, per guest instruction | 3 to 9 | not run | not run (−0.6%) | −0.2% (+0.1%) |
+| Blocks made as CIL | Short shell script | 3 to 4 | not run | none there | +0.1% (−0.1%) |
+| Blocks made as CIL | `zlib.js` | 3 to 4 | not run | none there | +0.1% (−0.9%) |
+| Blocks made as CIL | Node.js script | 2 | not run | none there | not run (−0.7%) |
+
+On Native AOT nothing separates the two, and the rounds of the blocks made as CIL are too few and
+too far apart (−1.4% to +2.7% for `zlib.js`) to say that the form gave them anything. On the JIT
+hosts the form in the first tier cost processor time:
+
+- **The runtime has to compile it.** `WholeRun` is one method of 5 KB of IL. Timed alone with
+  `RuntimeHelpers.PrepareMethod`, the JIT of .NET 10 and of .NET 11 took 5 to 7 ms for it at the
+  first tier and 25 to 39 ms optimized (10 KB of machine code). A process that only starts the base
+  system and runs `uname -r` compiled it at the first tier on every engine, because the C library
+  there uses `DUP` and `MOVI`, and the summary of the JIT (`DOTNET_JitDisasmSummary`) showed both
+  compilations in the shell script's run.
+- **It shows in a short run.** With each thread's processor time read from `/proc` while the three
+  builds ran together, the short shell script on machine code took +0.3% (.NET 10, 24 rounds) and
+  +0.9% (.NET 11, 16 rounds) with the form in the first tier, and 0.0% and +0.4% with the form off.
+  The guest's own threads took +0.3% and +0.6%, against 0.0% and 0.0% with it off. `zlib.js` on
+  .NET 10 read +0.6% against +0.2% (12 rounds). That is 20 to 60 ms of a process of six to ten
+  seconds. The Node.js script (a process of 22 to 25 s) and the SDK showed nothing.
+
+So the decoder makes the form only where the engine makes no blocks. Measured again that way against
+the same baseline, with the form in the first tier beside it, the short shell script on machine code
+read −0.1% on .NET 11 and 0.0% on .NET 10 for the whole process (16 rounds each; +0.3% and +0.1%
+with the form in the first tier), and the interpreter as the engine kept its gain (`zlib.js` on
+.NET 11, 4 rounds: −5.3%, and −4.9% for `f21951f`).
+
+One thing in the table above is not the change. On the .NET 10 JIT the runtime's tiered-compilation
+thread took 0.9 to 1.3 s in most runs of the short shell script on machine code and 1.6 to 1.8 s in
+some, whichever build ran: 4 of 30 runs of the baseline, 4 of 30 with the form in the first tier and
+6 of 30 with the form off. One such run moves a round by 5%, and the medians of six or eight rounds
+in the .NET 10 column are made of such rounds: four of the eight behind +2.8% read +5% to +6%, and
+three of the six behind −2.7% read −5% to −8%. .NET 11 showed two such runs in 96.
+
+### Start-up
+
+`eng/bench check` on `start.base` (the CLI starts the base system and runs `uname -r`, with
+`--precompile`), the branch as merged against `5ec378a`, 10 rounds, milliseconds before and after:
+
+| Engine | 1 CPU | 2 CPUs |
+| --- | ---: | ---: |
+| Machine code | 368.9 → 371.4 | 447.7 → 451.3 |
+| Blocks made as CIL | 417.9 → 409.5 | 492.3 → 496.2 |
+| Interpreter | 361.3 → 367.0 | 431.8 → 426.5 |
+
+Native AOT, 40 alternating pairs of each, medians:
+
+| Engine | 1 CPU | 2 CPUs |
+| --- | ---: | ---: |
+| Machine code | 67.7 → 64.8 | 111.7 → 111.4 |
+| Interpreter | 59.4 → 57.6 | 100.9 → 100.4 |
+
+No difference is resolved. The spread of a cell of the first table is 2% to 6%, and the quartiles of
+each pair of the second overlap. On Native AOT `--cpu-engine il` is the interpreter, because the
+runtime compiles no dynamic methods there.
+
+### After the merge of main
+
+Main moved twice while this was measured, to the kernel of #120 (Linux 7.4) and to the blocks made
+as CIL of #121. The branch merged both, and the saved kernel assemblies and the profile were saved
+again. The Native AOT executable as merged against one of `5ec378a`:
+
+| Engine | Guest workload | Rounds | Change |
+| --- | --- | ---: | ---: |
+| Interpreter | `zlib.js` | 6 | −4.1% |
+| Interpreter | Node.js script | 3 | −2.5% |
+| Interpreter | Short shell script | 8 | −1.0% |
+| Machine code | Short shell script | 8 | −0.2% (−0.4%) |
+| Machine code | `zlib.js` | 8 | −0.4% (−0.6%) |
+| Machine code | Node.js script | 6 | −0.5% (−0.6%) |
+
+In parentheses is the same executable with `RULIDOT_CPU_VEC_FORMS=1`. The interpreter was
+below the baseline in each of its 17 rounds.
+
+Timed one at a time on these two executables, the 82 instructions of the form took 6.0 to 13.3 ns,
+3% to 52% of the time before. Scalar `FADD D` read 2.6 ns against 2.1. Its form is the same in both
+but for the order of two blocks, which the compiler takes from the profile's counts: with this draw
+of the profile the test for a sum that is zero is on the path of every other sum, and with the draw
+of `5ec378a` it is off the path. The executable of `f21951f`, with its own draw, read 2.1 ns. The
+scalar FP forms' speed on Native AOT moves by half a nanosecond with such draws, in both directions.
+
+We did not run Windows, macOS, an arm64 host or the hypervisor. The host had no KVM. On an arm64
+host the form runs the same `Vector128` code, which nothing here measured.
+
 ## Experiments left out of the merge
 
 The reference for the following experiments was the six-change build. An **A/A** pair runs two
@@ -322,9 +593,10 @@ Ratios are CPU time relative to the baseline, so values below 1 are faster.
 - **Crossing pages without the run loop.** Following a branch into another page inside the loop took
   1 to 2.3% off the shell script and 0.6% off Node.js, and added 0.8 to 0.9% to the SDK. A variant that
   skipped the interrupt check delayed interrupts by up to 8,192 guest instructions.
-- **Vector instructions computed whole.** Computing `USHR` and similar instructions on the whole vector
-  took one of them from 164 to 5.6 ns and a further 3% off `zlib.js` and the shell script. The vector
-  instructions it did not handle got slower (`UADDW` from 44 to 63 ns), so it needs another design.
+- **Vector instructions computed whole, inside the lane-by-lane code.** Computing `USHR` and similar
+  instructions on the whole vector there took one of them from 164 to 5.6 ns and a further 3% off
+  `zlib.js` and the shell script. The vector instructions it did not handle got slower (`UADDW` from
+  44 to 63 ns). The decoded form under "AdvSIMD on whole vectors" above took its place.
 - **Combined forms for instruction pairs** were only sized. The SDK costs 5.3 ns per guest
   instruction. By an estimate from samples (the host has no hardware counters), about 20% of its
   dispatches are mispredicted indirect jumps, against 2 to 8% in the other workloads. Fewer dispatches

@@ -1153,7 +1153,9 @@ engine on Windows, above); `RULIDOT_CPU_SPACES` how many address spaces are reme
 `RULIDOT_CPU_SPACE_FIRST` and `RULIDOT_CPU_SPACE_TURNS` for how many turns a page is brought back without
 being asked for, at first and at most, and `RULIDOT_CPU_SPACE_ENTRIES` how many pages of a kind at most.
 `RULIDOT_CPU_BACKEND=il` has the engine make its blocks as CIL for the runtime's JIT (Blocks made as CIL, below).
-`RULIDOT_CPU_FP_FORMS=0` has the interpreter run scalar floating point from its words again, and
+`RULIDOT_CPU_FP_FORMS=0` has the interpreter run scalar floating point from its words again,
+`RULIDOT_CPU_VEC_FORMS=0` the AdvSIMD instructions that it computes on whole registers where it is
+the engine (`RULIDOT_CPU_VEC_FORMS=1` has the first tier of the other engines compute them so too), and
 `RULIDOT_CPU_TLB_SECOND` says how many pages of a kind are kept once another page has put them out of a TLB
 (256; 0: none, and every such miss walks the page tables) (Subsequent interpreter measurements, below).
 `RULIDOT_CPU_SYSCALLS=1` counts the guest's system calls by their number (`-v` prints the most frequent, and the
@@ -2791,7 +2793,9 @@ scripts on the JIT and Native AOT, reports Redis and PostgreSQL separately, and 
 a compare with its branch. Its baseline already includes the allocation and dispatch changes above.
 It also covers the changes after those: scalar floating point as decoded forms of its own, the
 decoded ops in one range of large pages on Linux, and a second table for the TLB entries that
-another page puts out, with the other engines measured beside the interpreter.
+another page puts out, with the other engines measured beside the interpreter. Its last part is
+the AdvSIMD instructions that one decoded form computes on whole registers with `Vector128`, each
+instruction timed alone before and after, and why that form is the interpreter engine's alone.
 
 ## The guest's clocks without a system call
 
