@@ -113,22 +113,22 @@ new file mode 100644
 ++#define SHM_DIR "/dev/shm"
 ++#define WORK_CPU (IS_ENABLED(CONFIG_SMP) ? 0 : WORK_CPU_UNBOUND)
 ++
-++/* What rs_mode() says of an open file. */
+++/* What rshm_mode() says of an open file. */
 ++#define MODE_READ	1
 ++#define MODE_WRITE	2
 ++#define MODE_SEALED	4	/* against writes */
 ++
 ++#define DRIVER(name) __attribute__((import_module("rulidot_shm"), import_name(#name)))
 ++#define API(ret, name, ...) \
-++	ret rs_##name(__VA_ARGS__) __attribute__((export_name("rulidot_shm_" #name), used)); \
-++	ret rs_##name(__VA_ARGS__)
+++	ret rshm_##name(__VA_ARGS__) __attribute__((export_name("rulidot_shm_" #name), used)); \
+++	ret rshm_##name(__VA_ARGS__)
 ++
-++int rs_driver_init(u32 page_size) DRIVER(Init);
-++void rs_driver_irq(void) DRIVER(Interrupt);
-++void rs_driver_work(void) DRIVER(Work);
-++int rs_driver_export(struct file *client, struct kwshm_export *arg) DRIVER(Export);
-++int rs_driver_release(struct file *client, u32 id) DRIVER(Release);
-++void rs_driver_closed(struct file *client) DRIVER(Closed);
+++int rshm_driver_init(u32 page_size) DRIVER(Init);
+++void rshm_driver_irq(void) DRIVER(Interrupt);
+++void rshm_driver_work(void) DRIVER(Work);
+++int rshm_driver_export(struct file *client, struct kwshm_export *arg) DRIVER(Export);
+++int rshm_driver_release(struct file *client, u32 id) DRIVER(Release);
+++void rshm_driver_closed(struct file *client) DRIVER(Closed);
 ++
 ++/* Pinned folios, in the driver's record. The driver keeps more after it. */
 ++struct rulidot_shm_pins {
@@ -142,19 +142,19 @@ new file mode 100644
 ++static DEFINE_IDR(shm_ids);
 ++static u64 shm_state[8];		/* the driver's own */
 ++
-++static void shm_worker(struct work_struct *work) { rs_driver_work(); }
+++static void shm_worker(struct work_struct *work) { rshm_driver_work(); }
 ++static DECLARE_WORK(shm_work, shm_worker);
 ++
 ++static irqreturn_t shm_interrupt(int irq, void *data)
 ++{
-++	rs_driver_irq();
+++	rshm_driver_irq();
 ++	return IRQ_HANDLED;
 ++}
 ++
 ++/* The /dev/kwshm file is the client: its exports die with it. */
 ++static int shm_release(struct inode *inode, struct file *file)
 ++{
-++	rs_driver_closed(file);
+++	rshm_driver_closed(file);
 ++	return 0;
 ++}
 ++
@@ -168,16 +168,16 @@ new file mode 100644
 ++	case KWSHM_IOC_EXPORT:
 ++		if (copy_from_user(&a, (void __user *)arg, sizeof(a)))
 ++			return -EFAULT;
-++		ret = rs_driver_export(file, &a);
+++		ret = rshm_driver_export(file, &a);
 ++		if (!ret && copy_to_user((void __user *)arg, &a, sizeof(a))) {
-++			rs_driver_release(file, a.id);
+++			rshm_driver_release(file, a.id);
 ++			ret = -EFAULT;
 ++		}
 ++		return ret;
 ++	case KWSHM_IOC_RELEASE:
 ++		if (get_user(id, (u32 __user *)arg))
 ++			return -EFAULT;
-++		return rs_driver_release(file, id);
+++		return rshm_driver_release(file, id);
 ++	}
 ++	return -ENOTTY;
 ++}
@@ -413,7 +413,7 @@ new file mode 100644
 ++
 ++	BUILD_BUG_ON(sizeof(struct rulidot_shm_pins) != 24);
 ++	BUILD_BUG_ON(sizeof(struct kwshm_export) != 40);
-++	err = rs_driver_init(PAGE_SIZE);
+++	err = rshm_driver_init(PAGE_SIZE);
 ++	if (err == -ENODEV) {
 ++		pr_info("rulidot-shm: no host shm\n");
 ++		return 0;
