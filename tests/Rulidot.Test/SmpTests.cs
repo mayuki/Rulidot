@@ -89,18 +89,18 @@ public class SmpTests
         Assert.Equal(jit && !BootedMachine.MakesNoBlocks(m.GuestCodeRunner), m.GuestCpuCounters!["blocks"] > 0);
     }
 
-    // Exercise the linked kernel's short idle on CoreCLR too. The first kwtty
+    // A boot on several CPUs gets the short idle (kw.smp=5000000) from the host. The first kwtty
     // session must wait for every CPU to be active, including the last one.
     [Theory]
     [InlineData(2), InlineData(4)]
     public async Task TheFirstProgramSeesEveryCpuWithTheShortIdle(int cpus)
     {
-        await using var m = BootedMachine.CreateOrSkip(o => o with { Cpus = cpus, ExtraCommandLine = "kw.smp=5000000" });
+        await using var m = BootedMachine.CreateOrSkip(o => o with { Cpus = cpus });
         Assert.SkipWhen(KernelPatch.SmpKernelFromBundle(File.ReadAllBytes(m.KernelPath)) is null, "this kernel file carries no SMP kernel");
         await m.StartAsync(Token);
-        var result = await m.ExecuteAsync("nproc", cancellationToken: Token);
+        var result = await m.ExecuteAsync("sh", ["-c", "nproc; cat /proc/cmdline"], cancellationToken: Token);
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal($"{cpus}\n", result.StandardOutput);
+        Assert.StartsWith($"{cpus}\nkw.smp=5000000 ", result.StandardOutput);
     }
 
     [Fact]
