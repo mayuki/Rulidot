@@ -76,14 +76,14 @@ It chooses the mode, owns the life of the pixel buffer and checks mode changes a
 [FbHost](modules/Fb/FbHost.cs) binds the machine's display on CPU 0.
 All seven drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build 2bf99ae71a44
+## Provenance of build 6909519bdd09
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `c81a72b76fbd`,
-which is commit `a3aeafe5835d` with the managed shared memory changes. Both include the in-kernel TCP relay.
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `3b9a5f258b67`,
+which is commit `17aef6237b2c` with the managed framebuffer changes. Both include the in-kernel TCP relay.
 The compiler was clang 22.1.8 as apt.llvm.org packages it for Ubuntu 24.04, and the linker the wasm-ld
 that upstream's `kernel/build.sh` builds from LLVM 22.1.8 with its patches.
 The Linux link used the generated CPU archives for UP and SMP.
-The module linker added CPU, input, Ethernet, vsock, virtio, sound and shared memory control exports to each memory64 kernel before the upstream
+The module linker added CPU, input, Ethernet, vsock, virtio, sound, shared memory and framebuffer control exports to each memory64 kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
 from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and
 rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The saved kernel assemblies
