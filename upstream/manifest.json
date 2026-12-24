@@ -2,13 +2,13 @@
   "upstream": "https://github.com/pithings/unkernel",
   "kernel": {
     "file": "kernel/unkernel.wasm",
-    "sha256": "d8426b176eb8adc9027b291bbea5df6f6e1bda78dad01b6d35a99e211e65125a",
+    "sha256": "efa8177fc70c68ee65a1b1d4fbbdb8a6d8b3ead489a8d847a24ec230d66ba107",
     "description": "UP and SMP Linux kernels built from the pinned source with kernel/patches as upstream builds them, wasm64 modules of a memory64 and a table64 (vmlinux, optimized by wasm-opt -O2 as upstream's lowering to vmlinux32.wasm is, without the lowering), and linked to the rulidot_cpu, rulidot_input, rulidot_net and rulidot_vsock modules. Includes the release initramfs with Rulidot X.Org input identifiers, rebuilt kwbox and updated init and rc scripts from kernel/guest, the command line, disk template and an SMP patch.",
     "commit": "5c62e135ccf8a176fc003bb63af22331f11aef23",
     "patches": "kernel/patches",
     "cpu": "kernel/cpu",
     "modules": "kernel/modules",
-    "linuxBanner": "Linux version 7.4.0-rulidot-g9aca1f4b172e (unkernel@unkernel) (Ubuntu clang version 22.1.8 (++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80), LLD 22.1.8 (https://github.com/llvm/llvm-project.git 44579e1aaf38a4cdf33e4476588de8f97cc262f1)) #09c498d89bef Wed Dec 23 10:50:07 UTC 2026",
+    "linuxBanner": "Linux version 7.4.0-rulidot-g500edc8bc3d0 (unkernel@unkernel) (Ubuntu clang version 22.1.8 (++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80), LLD 22.1.8 (https://github.com/llvm/llvm-project.git 44579e1aaf38a4cdf33e4476588de8f97cc262f1)) #0c7900959cf7 Wed Dec 23 10:50:07 UTC 2026",
     "kwAbiVersion": 9,
     "rulidotAbiVersion": 3,
     "targetFeatures": ["mutable-globals", "nontrapping-fptoint", "bulk-memory", "sign-ext", "reference-types", "multivalue", "memory64", "bulk-memory-opt", "call-indirect-overlong"]
