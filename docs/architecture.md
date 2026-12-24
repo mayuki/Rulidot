@@ -29,9 +29,9 @@ LinuxMachine / Rulidot.Cli       … lifecycle, console, guest programs (kwtty),
 ## Upstream artifacts
 
 `upstream/manifest.json` pins two things, with their SHA-256: the upstream commit the kernel is built from
-(`kernel.commit`, `8a09fc1`), and the upstream release whose base initramfs, command line and data disk template the
+(`kernel.commit`, `5c62e13`), and the upstream release whose base initramfs, command line and data disk template the
 kernel file carries and whose distro images go with them (`release`: the npm package
-`unkernel@0.3.0-261207-8a09fc1`, upstream commit `8a09fc1`, the same).
+`unkernel@0.3.0-261207-8a09fc1`, upstream commit `8a09fc1`, an earlier one: the kernel is newer than the release).
 The repository carries the kernel as `kernel/unkernel.wasm`, with its CIL (see
 [The saved kernel assembly](#the-saved-kernel-assembly)). `eng/build-kernel.sh` builds it with upstream's own
 `kernel/build.sh` from that commit, without kwemu, the emulator of the guest's CPU that upstream links into its
@@ -956,9 +956,15 @@ which Linux does not mind of a free page. A kernel that poisons or zeroes what i
 `page_poison`) needs the content of free pages kept: its driver turns reporting off by itself, since the device does
 not offer VIRTIO_BALLOON_F_PAGE_POISON. A kernel without the driver leaves the device alone.
 
-The kernel reports blocks of 2^`page_reporting_order` pages (its `pageblock_order` by default) once they have been
+The kernel reports blocks of 2^`page_reporting_order` pages once they have been
 free for a while (two seconds after the last report), so the process gives back what the guest has freed a few
-seconds after it did, in blocks large enough to cost nothing to find again. `LinuxMachine.FreePageReporting` counts
+seconds after it did, in blocks large enough to cost nothing to find again. The order is the largest the page
+allocator has, 10, which is 4 MiB: Linux's default is its `pageblock_order`, which was that too until upstream's
+kernel got pageblocks of 256 KiB with Linux 7.4, and the driver names the order since (`kernel/patches`, 0008).
+With blocks of 256 KiB an idle machine of 1 GiB held 150 MiB of the process for 156 to 159 MiB, and a write of
+32 MiB to a disk took 45 ms for 17 ms, on Linux 7.3.8 and on 7.4 alike: memory that was given back a moment ago
+is brought in anew, a page fault at a time. After 400 MB were allocated and freed both orders gave back as much.
+`page_reporting.page_reporting_order=6` on the kernel's command line chooses the small blocks. `LinuxMachine.FreePageReporting` counts
 the reports and the bytes given back (`-v` prints them). The measurement above again: the guest's memory held
 539 MiB of the process after the 500 MiB were written, 283 MiB two seconds after they were deleted and 35 MiB two
 seconds later, and so after each round of 300 MiB more (343, then 43 MiB). A snapshot keeps the balloon's queues
