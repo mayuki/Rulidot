@@ -75,14 +75,14 @@ the host's ports, moves the bytes and turns the host's status word into tty even
 [SerialHostServices](modules/Serial/SerialHostServices.cs) binds the machine's ports on CPU 0.
 All seven drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build 2bf99ae71a44
+## Provenance of build 56a37963bba7
 
-Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `c81a72b76fbd`,
-which is commit `a3aeafe5835d` with the managed shared memory changes. Both include the in-kernel TCP relay.
+Both kernels were built from Linux 7.3.8 by `eng/build-kernel.sh` from Rulidot commit `091a3a9e2552`,
+which is commit `17aef6237b2c` with the managed serial changes. Both include the in-kernel TCP relay.
 The compiler was clang 22.1.8 as apt.llvm.org packages it for Ubuntu 24.04, and the linker the wasm-ld
 that upstream's `kernel/build.sh` builds from LLVM 22.1.8 with its patches.
 The Linux link used the generated CPU archives for UP and SMP.
-The module linker added CPU, input, Ethernet, vsock, virtio, sound and shared memory control exports to each memory64 kernel before the upstream
+The module linker added CPU, input, Ethernet, vsock, virtio, sound, shared memory and serial control exports to each memory64 kernel before the upstream
 bundler computed the SMP patch. The initramfs, command line and disk template came
 from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and
 rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The saved kernel assemblies
