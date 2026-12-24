@@ -112,6 +112,7 @@ public sealed unsafe partial class CpuEngine
         forms[(int)Kind.Fcvtz] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Fcvtz;
         forms[(int)Kind.VecSame] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_VecSame;
         forms[(int)Kind.VecRev] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_VecRev;
+        forms[(int)Kind.VecWhole] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_VecWhole;
         forms[(int)Kind.Crypto] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Crypto;
         forms[(int)Kind.Ands64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Ands64;
         forms[(int)Kind.Ands32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Ands32;
@@ -369,6 +370,7 @@ public sealed unsafe partial class CpuEngine
         codes[(int)Kind.Fcvtz] = new FormCode(Form_Fcvtz);
         codes[(int)Kind.VecSame] = new FormCode(Form_VecSame);
         codes[(int)Kind.VecRev] = new FormCode(Form_VecRev);
+        codes[(int)Kind.VecWhole] = new FormCode(Form_VecWhole);
         codes[(int)Kind.Crypto] = new FormCode(Form_Crypto);
         codes[(int)Kind.Ands64] = new FormCode(Form_Ands64);
         codes[(int)Kind.Ands32] = new FormCode(Form_Ands32);
@@ -1788,6 +1790,21 @@ public sealed unsafe partial class CpuEngine
     {
         ulong* x = lap->Regs;
         { Reversed(x, op->A, op->B, (ulong)op->Imm, op->C != 0); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_VecWhole(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                if (!WholeRun(x, op)) return Form_Vector(op, lap, f, left);
+                goto next;
         }
     next:
         op++;

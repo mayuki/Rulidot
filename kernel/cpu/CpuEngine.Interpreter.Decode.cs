@@ -97,6 +97,9 @@ public sealed unsafe partial class CpuEngine
         VecSame,
         // REV16, REV32, REV64 of vectors: V[A] = V[B]'s bytes in the order Imm gives for each eight of them (C: Q, the upper eight too)
         VecRev,
+        // AdvSIMD that the host's vectors compute whole (CpuEngine.Interpreter.SimdWhole.cs): A is which instruction (Whole),
+        // Imm the word, or of the immediates their 64 bits; the floating-point ones leave to the Vector form what the host's arithmetic does not run
+        VecWhole,
         // LD1 and ST1 of one to four whole registers from V[A] on at X[B]: Imm's bits 0 to 7 the bytes, 8 to 10 the
         // registers, 16 Q, 17 written back (by the bytes, or by X[C] where C is not 31)
         LdV1, StV1,
@@ -992,6 +995,12 @@ public sealed unsafe partial class CpuEngine
                         if (fp != Kind.None) return fp;
                         op->C = (byte)rm;
                         op->Imm = w;
+                        Whole whole = WholeOf(op, w);
+                        if (whole != Whole.None)
+                        {
+                            op->A = (byte)whole;
+                            return Kind.VecWhole;
+                        }
                         return Kind.Vector;
                     }
                     return Kind.Slow;
