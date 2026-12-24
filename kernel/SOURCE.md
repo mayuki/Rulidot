@@ -109,11 +109,11 @@ requests and ends them. [Linux](modules/Blk/Linux.cs) binds calls to the current
 [BlkHost](modules/Blk/BlkHost.cs) binds the machine's disks on CPU 0.
 All twelve drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
 
-## Provenance of build e8041eca7681
+## Provenance of build 2d938f8e58bf
 
-Both kernels were built from Linux 7.4 by `eng/build-kernel.sh` from Rulidot commit `a4a3dd44b31a`,
+Both kernels were built from Linux 7.4 by `eng/build-kernel.sh` from Rulidot commit `77ef52ec7656`,
 which is commit `5ae3f5b264ab` with the kernel's sources on upstream unkernel `5c62e135ccf8` in place of
-`8a09fc177abc` (see the patches below). Both include the in-kernel TCP relay.
+`8a09fc177abc`, and patch `0027` (see the patches below). Both include the in-kernel TCP relay.
 The compiler was clang 22.1.8 as apt.llvm.org packages it for Ubuntu 24.04, and the linker the wasm-ld
 that upstream's `kernel/build.sh` builds from LLVM 22.1.8 with its patches.
 The Linux link used the generated CPU archives for UP and SMP.

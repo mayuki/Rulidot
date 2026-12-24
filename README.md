@@ -16,16 +16,16 @@ Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/p
 
 ```text
 $ rulidot
-[    0.000000] Linux version 7.4.0-rulidot-ga4a3dd44b31a ...
+[    0.000000] Linux version 7.4.0-rulidot-g77ef52ec7656 ...
 [    0.377477] rulidot-blk: wda: 3 MiB, ro
 [    0.752467] erofs (device wda): mounted with root inode @ nid 128.
 Welcome to Alpine Linux v3.24 on unkernel (aarch64)
 ~ ⇒ uname -a
-Linux unkernel 7.4.0-rulidot-ga4a3dd44b31a #e8041eca7681 Thu Dec 24 05:00:00 UTC 2026 aarch64 Linux
+Linux unkernel 7.4.0-rulidot-g77ef52ec7656 #2d938f8e58bf Thu Dec 24 12:00:00 UTC 2026 aarch64 Linux
 ```
 ```text
 C:\>dnx rulic run -it --rm busybox uname -a
-Linux bc32f6cb81e1 7.4.0-rulidot-ga4a3dd44b31a #e8041eca7681 Thu Dec 24 05:00:00 UTC 2026 aarch64 GNU/Linux
+Linux bc32f6cb81e1 7.4.0-rulidot-g77ef52ec7656 #2d938f8e58bf Thu Dec 24 12:00:00 UTC 2026 aarch64 GNU/Linux
 ```
 
 ![Chromium (Debian arm64) and foot running as native windows via Rulidot Desktop on Windows](docs/images/desktop-chromium.png)
