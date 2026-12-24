@@ -10,7 +10,7 @@ diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 @@ -39,2 +39,2 @@
 -wasm-kwcam-a-V4L2-camera-fed-by-the-JavaScript-host.patch
 +wasm-managed-cam.patch
- wasm-kwserial-serial-ports-of-the-JavaScript-host.patch
+ wasm-managed-serial.patch
 diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
 --- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
 +++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch

@@ -7,7 +7,7 @@ using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Test;
 
-/// <summary>The standard CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera and block modules and the optional procfs module.</summary>
+/// <summary>The standard CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial modules and the optional procfs module.</summary>
 public class KernelModuleTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -70,6 +70,10 @@ public class KernelModuleTests
         Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kwfb_", StringComparison.Ordinal));
         foreach (string suffix in new[] { "words", "option", "text", "close" })
             Assert.Contains(kernel.Exports, e => e.Name == $"rulidot_fb_{suffix}");
+        foreach (string call in new[] { "Init", "Interrupt", "Restored", "Startup", "Shutdown", "Configure", "Break", "TxEmpty", "SetSignals", "StartTx", "StopRx", "Throttle" })
+            Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_serial" && f.Name == call);
+        Assert.DoesNotContain(kernel.FunctionImports, f => f.Name.StartsWith("wasm_driver_serial_", StringComparison.Ordinal));
+        Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kwserial_", StringComparison.Ordinal));
         foreach (string call in new[] { "Init", "Service", "Follow", "Up", "Down", "Transmit", "Purge", "Restored" })
             Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_bt" && f.Name == call);
         Assert.DoesNotContain(kernel.FunctionImports, f => f.Name.StartsWith("wasm_driver_bt_", StringComparison.Ordinal));
@@ -104,7 +108,7 @@ public class KernelModuleTests
         Assert.True(initrd.AsSpan().IndexOf("platform-rulidot-cam-video-index"u8) >= 0, "Missing the camera's udev entry");
         Assert.True(initrd.AsSpan().IndexOf("platform-kwcam"u8) < 0, "The rc script names upstream's camera");
         Assert.Equal(proc, kernel.FunctionImports.Any(f => f.Module == "rulidot_modules"));
-        foreach (string module in new[] { "rulidot_cpu", "rulidot_input", "rulidot_net", "rulidot_vsock", "rulidot_virtio", "rulidot_snd", "rulidot_shm", "rulidot_bt", "rulidot_cam", "rulidot_blk" })
+        foreach (string module in new[] { "rulidot_cpu", "rulidot_input", "rulidot_net", "rulidot_vsock", "rulidot_virtio", "rulidot_snd", "rulidot_shm", "rulidot_bt", "rulidot_cam", "rulidot_blk", "rulidot_serial" })
         foreach (string suffix in new[] { "words", "option", "text", "close" })
             Assert.Contains(kernel.Exports, e => e.Name == $"{module}_{suffix}");
 
@@ -129,6 +133,7 @@ public class KernelModuleTests
         Assert.Contains("RulidotBtDriver", types);
         Assert.Contains("RulidotCamDriver", types);
         Assert.Contains("RulidotBlkDriver", types);
+        Assert.Contains("RulidotSerialDriver", types);
         Assert.Contains("RulidotInputDriver", types);
         Assert.Contains("RulidotFbDriver", types);
         Assert.Contains("RulidotUsbDriver", types);
@@ -178,13 +183,19 @@ public class KernelModuleTests
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions
         {
             KernelPath = stock, UseKernelAssembly = saved, MemoryMiB = 128, Cpus = cpus, CpuEngine = GuestCpuEngine.Interpreter,
-            Hypervisor = GuestCpuHypervisor.Off, Network = network,
+            Hypervisor = GuestCpuHypervisor.Off, Network = network, SerialPorts = 1,
         });
         await machine.StartAsync(Token);
         Assert.Equal("aarch64\n500500\n", await ReadAsync(machine,
             "test ! -e /proc/rulidot_clock && uname -m && seq 1 1000 | awk '{ s += $1 } END { print s }'"));
         Assert.Equal(cpus, machine.CpusStarted);
-        Assert.Contains("rulidot-vsock", await ReadAsync(machine, "cat /proc/interrupts"));
+        string interrupts = await ReadAsync(machine, "cat /proc/interrupts");
+        Assert.Contains("rulidot-vsock", interrupts);
+        Assert.Contains("rulidot-serial", interrupts);
+        await ReadAsync(machine, "test -c /dev/ttyACM0 && test ! -e /dev/ttyACM1 && stty -F /dev/ttyACM0 raw && printf serial > /dev/ttyACM0");
+        byte[] line = new byte[6];
+        await machine.SerialPorts[0].Stream.ReadExactlyAsync(line, Token);
+        Assert.Equal("serial"u8, line);
         Assert.Equal(saved, machine.GuestCpuIsOfTheKernelsAssembly);
         await ReadAsync(machine, "ping -c 1 -W 3 10.0.2.2");
         Assert.True(network.Statistics.FramesToGuest > 0);

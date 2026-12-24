@@ -138,26 +138,27 @@ $ cat /sys/class/rlcdev/upper0/dev
 7. Later: memory shared with the host (`mmap`), the caller's memory during an `ioctl` (pointers inside the
    argument), snapshots, containers (`docker run --device`).
 
-Not goals: block devices (rulidot-blk is there), network devices (rulidot-net), ttys (kwserial, below, is the way for
+Not goals: block devices (rulidot-blk is there), network devices (rulidot-net), ttys (rulidot-serial, below, is the way for
 those), and devices whose driver must run in the guest kernel's own context (DMA, interrupts of hardware).
 
 ## Options
 
 What the guest kernel already has (`arch/wasm/configs/kw_defconfig` of unkernel's Linux series: no modules,
-`FUSE_FS=y`, no `CUSE`, no `VIRTIO_CONSOLE`; drivers kwserial and rulidot-virtio), and what each way would need:
+`FUSE_FS=y`, no `CUSE`, no `VIRTIO_CONSOLE`; drivers rulidot-serial and rulidot-virtio), and what each way would need:
 
 | | Kernel change | Guest program | Node | ioctl | poll | mmap | Hot-plug | Path of an operation |
 |---|---|---|---|---|---|---|---|---|
-| kwserial (exists) | none | none | `/dev/ttyACM0`–`3` | termios only | yes | no | 4 slots | 8 imports, IRQ 12 |
+| rulidot-serial (exists) | none | none | `/dev/ttyACM0`–`3` | termios only | yes | no | 4 slots | 8 host services, IRQ 12 |
 | virtio-console | `VIRTIO_CONSOLE=y` | a symlink per port | `/dev/vportNpM` | no | yes | no | yes | virtqueue |
 | CUSE | `CUSE=y` | a relay `/dev/cuse` ⇄ vsock per device | `/dev/NAME` | yes (with retries) | yes | no | yes | guest kernel → relay process → vsock → host |
 | FUSE on a file | none | a relay `/dev/fuse` ⇄ vsock, a mount per device | a regular file | restricted | yes | no | yes | the same |
 | A kw driver with imports | a driver | none | `/dev/NAME` | yes | yes | yes | yes | new imports, an IRQ bit |
 | **rlcdev on rulidot-virtio** | **a driver** | **none** | **`/dev/NAME`** | **yes** | **yes** | **yes (M3)** | **yes** | **virtqueue** |
 
-- **kwserial** is upstream's driver for the host's serial ports, and Rulidot's host answers it `-ENODEV` today.
-  Its host side alone would give byte streams on `/dev/ttyACM0`–`3` with no kernel change. They are ttys: a line
-  discipline in between (raw mode has to be set by the program), at most four, no ioctl of our own. Worth doing for
+- **rulidot-serial** is the C# driver for the host's serial ports, in the place of upstream's kwserial.
+  `LinuxMachineOptions.SerialPorts` gives byte streams on `/dev/ttyACM0`–`3`
+  ([Use serial ports](kernel-modules.md#use-serial-ports)). They are ttys: a line
+  discipline in between (raw mode has to be set by the program), at most four, no ioctl of our own. The way for
   what is a serial port (a C# end of a guest's `/dev/ttyACM0`), but not this.
 - **virtio-console** is a stock driver that only needs the configuration (`VIRTIO_CONSOLE=y`), with named ports
   that the host adds and removes and open and close notices. It is a stream: no ioctl, one opener at a time, and
@@ -368,7 +369,7 @@ first notification, made on CPU 0 (`kw_host_call()`) so that the host's answer i
 
 ### Restore of a snapshot
 
-Not in milestone 1, which refuses snapshots. For milestone 4, the driver registers a park restore notifier (`kw_park_register_restore_notifier()`, as rulidot-vsock and kwserial do):
+Not in milestone 1, which refuses snapshots. For milestone 4, the driver registers a park restore notifier (`kw_park_register_restore_notifier()`, as rulidot-vsock and rulidot-serial do):
 after a restore, the host it talks to is a new one, which knows the nodes again (see [Snapshots](#snapshots)) but
 none of the open files. Every open file becomes dead as above (`EPOLLHUP`, `-ENODEV`), its RELEASE still sent.
 

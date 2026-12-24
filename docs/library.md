@@ -133,6 +133,14 @@ Set `Framebuffer = new FramebufferOptions { Width = 1024, Height = 768 }` to giv
 (`Mode`, `ModeChanged`, `TryCopyPixels`, `TryCopyRgba`), and offer another size with `SetSize`. The framebuffer is
 off by default. See [the framebuffer example](kernel-modules.md#use-the-framebuffer).
 
+### Serial ports
+
+Set `SerialPorts` to a number from 1 to 4 to give the guest `/dev/ttyACM0` to `/dev/ttyACM3`.
+`machine.SerialPorts[n]` is the host's end of a port: `Stream` carries the bytes, `Settings` has the
+guest's termios line settings, and the modem signals are properties in both directions. `HangUp()`
+and `IsAttached = false` act as an unplugged device. A snapshot keeps nothing of a port. See
+[the serial example](kernel-modules.md#use-serial-ports).
+
 ### USB devices in C#
 
 Set `UsbPorts` (1 to 8) and plug `UsbDevice` objects into `machine.Usb`, before the boot or while the machine

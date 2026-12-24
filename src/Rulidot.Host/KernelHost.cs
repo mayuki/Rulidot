@@ -141,6 +141,12 @@ public sealed record KernelOptions
     /// </summary>
     public FramebufferOptions? Framebuffer { get; init; }
     /// <summary>
+    /// The serial ports to offer, 0 to 4: <c>/dev/ttyACM0</c> and up in the guest, each a <see cref="VirtualSerialPort"/>
+    /// of <see cref="KernelHost.SerialPorts"/>. None by default.
+    /// </summary>
+    public int SerialPorts { get; init; }
+
+    /// <summary>
     /// Offer the Bluetooth transport (<see cref="BluetoothHost"/>): the guest has hci0 while a controller is
     /// attached. Without it the kernel registers nothing of Bluetooth.
     /// </summary>
@@ -267,6 +273,7 @@ public sealed class KernelHost : IDisposable
     private readonly VsockDevice _vsockDevice;
     private readonly BluetoothHost _bluetooth;
     private readonly NetDevice _net;
+    private readonly SerialDevice _serial;
     private readonly ShmDevice _shm;
     private readonly VirtioHost _virtio;
     private readonly SoundDevice? _sound;
@@ -329,6 +336,8 @@ public sealed class KernelHost : IDisposable
         _usb.RegisterServices(_hostServices);
         _bluetooth = new BluetoothHost(options.EnableBluetooth, RaiseIrq, Log);
         _bluetooth.RegisterServices(_hostServices);
+        _serial = new SerialDevice(options.SerialPorts, RaiseIrq);
+        _serial.RegisterServices(_hostServices);
         _shm = new ShmDevice(options.EnableShm, () => Memory, RaiseIrq);
         _shm.RegisterServices(_hostServices, Cpus);
         if (options.Sound is { } sound)
@@ -569,6 +578,9 @@ public sealed class KernelHost : IDisposable
 
     /// <summary>The host's end of /dev/fb0, or null when the kernel is offered none (<see cref="KernelOptions.Framebuffer"/>).</summary>
     public VirtualFramebuffer? Framebuffer { get; }
+    /// <summary>The host's ends of the guest's serial ports (<see cref="KernelOptions.SerialPorts"/>), by their numbers.</summary>
+    public IReadOnlyList<VirtualSerialPort> SerialPorts => _serial.Ports;
+
     /// <summary>The Bluetooth transport's host end, or null unless <see cref="KernelOptions.EnableBluetooth"/> was set.</summary>
     public BluetoothHost? Bluetooth => _options.EnableBluetooth ? _bluetooth : null;
 
@@ -927,6 +939,7 @@ public sealed class KernelHost : IDisposable
         _net.Close();
         Input?.Close();
         Framebuffer?.Close();
+        _serial.Close();
         _bluetooth.Shutdown();
         _shm.Close();
         _sound?.Close();

@@ -1,0 +1,675 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 05:00:00 +0000
+Subject: [PATCH] kernel: use rulidot-serial in place of kwserial.c
+
+---
+ kernel/patches/linux/series                   |   2 +-
+ .../patches/linux/wasm-add-kw_defconfig.patch |   4 +-
+ .../patches/linux/wasm-managed-serial.patch   | 637 ++++++++++++++++++
+ 3 files changed, 640 insertions(+), 3 deletions(-)
+ create mode 100644 kernel/patches/linux/wasm-managed-serial.patch
+
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+index 7f4e68d..32fe89a 100644
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -39,3 +39,3 @@ wasm-kwvirtio-a-virtio-transport-to-the-JavaScript-h.patch
+ wasm-kwcam-a-V4L2-camera-fed-by-the-JavaScript-host.patch
+-wasm-kwserial-serial-ports-of-the-JavaScript-host.patch
++wasm-managed-serial.patch
+ wasm-kwbt-a-Bluetooth-HCI-transport-to-the-JavaScrip.patch
+diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+index de3004d..3e8d87b 100644
+--- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
++++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+@@ -175,4 +175,4 @@ new file mode 100644
+ +CONFIG_HVC_WASM=y
+-+# kwserial: /dev/ttyACM* when the host has serial ports (serial_core, no 8250)
+-+CONFIG_SERIAL_KWSERIAL=y
+++# rulidot-serial: /dev/ttyACM* when the host has serial ports (serial_core, no 8250)
+++CONFIG_SERIAL_RULIDOT=y
+ +# CONFIG_HW_RANDOM is not set
+diff --git a/kernel/patches/linux/wasm-managed-serial.patch b/kernel/patches/linux/wasm-managed-serial.patch
+new file mode 100644
+index 0000000..100a21e
+--- /dev/null
++++ b/kernel/patches/linux/wasm-managed-serial.patch
+@@ -0,0 +1,637 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Thu, 24 Dec 2026 05:00:00 +0000
++Subject: [PATCH] wasm: bind serial_core ports to the rulidot-serial driver
++
++---
++ drivers/tty/serial/Kconfig          |   9 +
++ drivers/tty/serial/Makefile         |   1 +
++ drivers/tty/serial/rulidot_serial.c | 596 ++++++++++++++++++++++++++++
++ 3 files changed, 606 insertions(+)
++ create mode 100644 drivers/tty/serial/rulidot_serial.c
++
++diff --git a/drivers/tty/serial/Kconfig b/drivers/tty/serial/Kconfig
++index bf680d2..59a27f3 100644
++--- a/drivers/tty/serial/Kconfig
+++++ b/drivers/tty/serial/Kconfig
++@@ -1595,2 +1595,11 @@ config SERIAL_NUVOTON_MA35D1_CONSOLE
++ 
+++config SERIAL_RULIDOT
+++	bool "Rulidot host serial ports"
+++	depends on WASM
+++	select SERIAL_CORE
+++	help
+++	  Provide the Linux serial_core bindings for the linked Rulidot
+++	  serial driver: the host's ports as /dev/ttyACM0 to ttyACM3.
+++	  Without host ports nothing is registered.
+++
++ endmenu
++diff --git a/drivers/tty/serial/Makefile b/drivers/tty/serial/Makefile
++index bba7b21..26ac643 100644
++--- a/drivers/tty/serial/Makefile
+++++ b/drivers/tty/serial/Makefile
++@@ -100 +100,2 @@ obj-$(CONFIG_KGDB_SERIAL_CONSOLE) += kgdboc.o
++ obj-$(CONFIG_SERIAL_NUVOTON_MA35D1) += ma35d1_serial.o
+++obj-$(CONFIG_SERIAL_RULIDOT)	+= rulidot_serial.o
++diff --git a/drivers/tty/serial/rulidot_serial.c b/drivers/tty/serial/rulidot_serial.c
++new file mode 100644
++index 0000000..5812103
++--- /dev/null
+++++ b/drivers/tty/serial/rulidot_serial.c
++@@ -0,0 +1,596 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * Linux bindings for the linked Rulidot C# serial driver. Based on unkernel
+++ * drivers/tty/serial/kwserial.c, Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>.
+++ * serial_core, the ttys and each port's lock stay on this side. The driver
+++ * keeps its words for a port in struct state, in Linux memory, where every
+++ * CPU's instance of it and a restored snapshot find them.
+++ */
+++#include <linux/init.h>
+++#include <linux/interrupt.h>
+++#include <linux/kw_park.h>
+++#include <linux/notifier.h>
+++#include <linux/platform_device.h>
+++#include <linux/serial.h>
+++#include <linux/serial_core.h>
+++#include <linux/slab.h>
+++#include <linux/tty.h>
+++#include <linux/tty_flip.h>
+++#include <linux/workqueue.h>
+++#include <asm/irq.h>
+++#include <asm/wasm.h>
+++
+++#define BAUD_MIN	50
+++#define BAUD_MAX	4000000
+++/* What the host may hold beyond the wire, for serial_core's drain estimate. */
+++#define FIFO_SIZE	4096
+++#define RX_CHUNK	512
+++#define WORK_CPU	(IS_ENABLED(CONFIG_SMP) ? 0 : WORK_CPU_UNBOUND)
+++/* Only CPU 0 can call the host. */
+++#define THIS_CPU	(IS_ENABLED(CONFIG_SMP) ? raw_smp_processor_id() : 0)
+++
+++/* The input signals in state.levels and modem_changed. */
+++#define LEVEL_CTS	BIT(0)
+++#define LEVEL_DSR	BIT(1)
+++#define LEVEL_DCD	BIT(2)
+++#define LEVEL_RI	BIT(3)
+++/* The output signals of SetSignals. */
+++#define SIGNAL_DTR	BIT(0)
+++#define SIGNAL_RTS	BIT(1)
+++/* Configure's mode: data bits, the rest of the line settings, then the tty's wishes. */
+++#define MODE_STOP2	BIT(4)
+++#define MODE_PARODD	BIT(5)
+++#define MODE_PAREVEN	BIT(6)
+++#define MODE_CRTSCTS	BIT(7)
+++#define MODE_INPCK	BIT(8)
+++#define MODE_IGNBRK	BIT(9)
+++#define MODE_BRKINT	BIT(10)
+++#define MODE_PARMRK	BIT(11)
+++#define MODE_IGNPAR	BIT(12)
+++#define MODE_CREAD	BIT(13)
+++/* rx_event's kinds and reports. */
+++enum { EVENT_BREAK, EVENT_PARITY, EVENT_FRAME, EVENT_OVERRUN };
+++enum { REPORT_NONE, REPORT_PLAIN, REPORT_FLAGGED };
+++
+++/* One port's words of the driver, which reads and writes them under port.lock. */
+++struct state {
+++	u32 levels;
+++	u32 signals;
+++	u32 flags;
+++	s32 open_err;
+++	u32 report;
+++	u32 ignore;
+++	u64 tx;			/* tx_pending's bytes */
+++	u8 rx[RX_CHUNK];	/* rx_push's bytes */
+++};
+++
+++struct line {
+++	struct uart_port port;
+++	struct state state;
+++};
+++
+++#define DRIVER(name) __attribute__((import_module("rulidot_serial"), import_name(#name)))
+++#define API(ret, name, ...) \
+++	ret rser_##name(__VA_ARGS__) __attribute__((export_name("rulidot_serial_" #name), used)); \
+++	ret rser_##name(__VA_ARGS__)
+++
+++int rser_driver_init(void) DRIVER(Init);
+++void rser_driver_irq(void) DRIVER(Interrupt);
+++void rser_driver_restored(void) DRIVER(Restored);
+++int rser_driver_startup(struct state *, u32) DRIVER(Startup);
+++void rser_driver_shutdown(struct state *, u32) DRIVER(Shutdown);
+++void rser_driver_config(struct state *, u32, u32, u32) DRIVER(Configure);
+++void rser_driver_break(struct state *, u32, int) DRIVER(Break);
+++int rser_driver_tx_empty(struct state *, u32) DRIVER(TxEmpty);
+++void rser_driver_signals(struct state *, u32, u32, int) DRIVER(SetSignals);
+++void rser_driver_start_tx(struct state *, u32, int) DRIVER(StartTx);
+++void rser_driver_stop_rx(struct state *) DRIVER(StopRx);
+++void rser_driver_throttle(struct state *, u32, int, int) DRIVER(Throttle);
+++
+++static struct line *lines;
+++static unsigned int nr;
+++static struct platform_device *pdev;
+++static struct delayed_work retry_work;
+++/* serial_core's tty operations, with port_open() for open. */
+++static struct tty_operations tty_ops;
+++static int (*uart_open)(struct tty_struct *tty, struct file *filp);
+++
+++static struct uart_driver driver = {
+++	.owner		= THIS_MODULE,
+++	.driver_name	= "rulidot-serial",
+++	.dev_name	= "ttyACM",
+++};
+++
+++#define to_line(p) container_of(p, struct line, port)
+++
+++static irqreturn_t interrupt(int irq, void *data)
+++{
+++	rser_driver_irq();
+++	return IRQ_HANDLED;
+++}
+++
+++static void retry(struct work_struct *work)
+++{
+++	rser_driver_irq();
+++}
+++
+++static int restored(struct notifier_block *nb, unsigned long action, void *data)
+++{
+++	rser_driver_restored();
+++	return NOTIFY_OK;
+++}
+++
+++static struct notifier_block restore_nb = { .notifier_call = restored };
+++
+++/* The operations of process context run on CPU 0 as a whole. */
+++enum { OP_STARTUP, OP_SHUTDOWN, OP_CONFIG, OP_BREAK, OP_TX_EMPTY };
+++
+++struct call {
+++	struct line *p;
+++	int op;
+++	u32 a, b;
+++};
+++
+++static long host_op(void *arg)
+++{
+++	struct call *c = arg;
+++	struct state *s = &c->p->state;
+++	u32 line = c->p->port.line;
+++
+++	switch (c->op) {
+++	case OP_STARTUP:
+++		return rser_driver_startup(s, line);
+++	case OP_SHUTDOWN:
+++		rser_driver_shutdown(s, line);
+++		return 0;
+++	case OP_CONFIG:
+++		rser_driver_config(s, line, c->a, c->b);
+++		return 0;
+++	case OP_BREAK:
+++		rser_driver_break(s, line, c->a);
+++		return 0;
+++	default:
+++		return rser_driver_tx_empty(s, line);
+++	}
+++}
+++
+++static long on_host(struct uart_port *port, int op, u32 a, u32 b)
+++{
+++	struct call c = { .p = to_line(port), .op = op, .a = a, .b = b };
+++
+++#ifdef CONFIG_SMP
+++	return kw_host_call(host_op, &c);
+++#else
+++	return host_op(&c);
+++#endif
+++}
+++
+++static unsigned int tx_empty(struct uart_port *port)
+++{
+++	return on_host(port, OP_TX_EMPTY, 0, 0) ? TIOCSER_TEMT : 0;
+++}
+++
+++static void set_mctrl(struct uart_port *port, unsigned int mctrl)
+++{
+++	u32 signals = 0;
+++
+++	if (mctrl & TIOCM_DTR)
+++		signals |= SIGNAL_DTR;
+++	if (mctrl & TIOCM_RTS)
+++		signals |= SIGNAL_RTS;
+++	rser_driver_signals(&to_line(port)->state, port->line, signals, THIS_CPU);
+++}
+++
+++/* The input signals as of the driver's last status read. */
+++static unsigned int get_mctrl(struct uart_port *port)
+++{
+++	u32 levels = to_line(port)->state.levels;
+++	unsigned int mctrl = 0;
+++
+++	if (levels & LEVEL_CTS)
+++		mctrl |= TIOCM_CTS;
+++	if (levels & LEVEL_DSR)
+++		mctrl |= TIOCM_DSR;
+++	if (levels & LEVEL_DCD)
+++		mctrl |= TIOCM_CAR;
+++	if (levels & LEVEL_RI)
+++		mctrl |= TIOCM_RNG;
+++	return mctrl;
+++}
+++
+++/* tx_pending answers nothing while output is stopped. */
+++static void stop_tx(struct uart_port *port)
+++{
+++}
+++
+++static void start_tx(struct uart_port *port)
+++{
+++	rser_driver_start_tx(&to_line(port)->state, port->line, THIS_CPU);
+++}
+++
+++static void throttle(struct uart_port *port)
+++{
+++	rser_driver_throttle(&to_line(port)->state, port->line, 1, THIS_CPU);
+++}
+++
+++static void unthrottle(struct uart_port *port)
+++{
+++	rser_driver_throttle(&to_line(port)->state, port->line, 0, THIS_CPU);
+++}
+++
+++static void stop_rx(struct uart_port *port)
+++{
+++	rser_driver_stop_rx(&to_line(port)->state);
+++}
+++
+++static void break_ctl(struct uart_port *port, int ctl)
+++{
+++	on_host(port, OP_BREAK, ctl != 0, 0);
+++}
+++
+++static int port_startup(struct uart_port *port)
+++{
+++	return on_host(port, OP_STARTUP, 0, 0);
+++}
+++
+++static void port_shutdown(struct uart_port *port)
+++{
+++	on_host(port, OP_SHUTDOWN, 0, 0);
+++}
+++
+++static void set_termios(struct uart_port *port, struct ktermios *termios,
+++			const struct ktermios *old)
+++{
+++	tcflag_t cflag, iflag;
+++	unsigned int baud;
+++	unsigned long flags;
+++	u32 mode;
+++
+++	/* No mark or space parity. */
+++	termios->c_cflag &= ~CMSPAR;
+++	cflag = termios->c_cflag;
+++	iflag = termios->c_iflag;
+++	baud = uart_get_baud_rate(port, termios, old, BAUD_MIN, BAUD_MAX);
+++
+++	mode = tty_get_char_size(cflag);
+++	if (cflag & CSTOPB)
+++		mode |= MODE_STOP2;
+++	if (cflag & PARENB)
+++		mode |= cflag & PARODD ? MODE_PARODD : MODE_PAREVEN;
+++	if (cflag & CRTSCTS)
+++		mode |= MODE_CRTSCTS;
+++	if (cflag & CREAD)
+++		mode |= MODE_CREAD;
+++	if (iflag & INPCK)
+++		mode |= MODE_INPCK;
+++	if (iflag & IGNBRK)
+++		mode |= MODE_IGNBRK;
+++	if (iflag & BRKINT)
+++		mode |= MODE_BRKINT;
+++	if (iflag & PARMRK)
+++		mode |= MODE_PARMRK;
+++	if (iflag & IGNPAR)
+++		mode |= MODE_IGNPAR;
+++
+++	uart_port_lock_irqsave(port, &flags);
+++	uart_update_timeout(port, cflag, baud);
+++	/* The host does RTS/CTS itself, so serial_core leaves both alone. */
+++	if (cflag & CRTSCTS)
+++		port->status |= UPSTAT_AUTOCTS | UPSTAT_AUTORTS;
+++	else
+++		port->status &= ~(UPSTAT_AUTOCTS | UPSTAT_AUTORTS);
+++	uart_port_unlock_irqrestore(port, flags);
+++
+++	if (tty_termios_baud_rate(termios))
+++		tty_termios_encode_baud_rate(termios, baud, baud);
+++	on_host(port, OP_CONFIG, baud, mode);
+++}
+++
+++static const char *type(struct uart_port *port)
+++{
+++	return port->type == PORT_GENERIC ? "rulidot-serial" : NULL;
+++}
+++
+++static void release_port(struct uart_port *port)
+++{
+++}
+++
+++static int request_port(struct uart_port *port)
+++{
+++	return 0;
+++}
+++
+++static void config_port(struct uart_port *port, int flags)
+++{
+++	if (flags & UART_CONFIG_TYPE)
+++		port->type = PORT_GENERIC;
+++}
+++
+++static int verify_port(struct uart_port *port, struct serial_struct *ser)
+++{
+++	if (ser->type != PORT_UNKNOWN && ser->type != PORT_GENERIC)
+++		return -EINVAL;
+++	if (ser->irq != port->irq)
+++		return -EINVAL;
+++	return 0;
+++}
+++
+++static const struct uart_ops ops = {
+++	.tx_empty	= tx_empty,
+++	.set_mctrl	= set_mctrl,
+++	.get_mctrl	= get_mctrl,
+++	.stop_tx	= stop_tx,
+++	.start_tx	= start_tx,
+++	.throttle	= throttle,
+++	.unthrottle	= unthrottle,
+++	.stop_rx	= stop_rx,
+++	.break_ctl	= break_ctl,
+++	.startup	= port_startup,
+++	.shutdown	= port_shutdown,
+++	.set_termios	= set_termios,
+++	.type		= type,
+++	.release_port	= release_port,
+++	.request_port	= request_port,
+++	.config_port	= config_port,
+++	.verify_port	= verify_port,
+++};
+++
+++/*
+++ * serial_core lets CAP_SYS_ADMIN open a port whose startup failed, for
+++ * setserial. There is nothing to reconfigure here: the open fails for root
+++ * too, with the host's error (ENODEV: nothing attached).
+++ */
+++static int port_open(struct tty_struct *tty, struct file *filp)
+++{
+++	int ret = uart_open(tty, filp);
+++	int err = READ_ONCE(lines[tty->index].state.open_err);
+++
+++	if (!ret && test_bit(TTY_IO_ERROR, &tty->flags) && err)
+++		ret = err;
+++	return ret;
+++}
+++
+++API(int, prepare, unsigned int ports)
+++{
+++	BUILD_BUG_ON(offsetof(struct state, tx) != 24);
+++	BUILD_BUG_ON(offsetof(struct state, rx) != 32);
+++	BUILD_BUG_ON(sizeof(struct state) != 32 + RX_CHUNK);
+++	lines = kzalloc_objs(*lines, ports);
+++	if (!lines)
+++		return -ENOMEM;
+++	pdev = platform_device_register_simple("rulidot-serial", -1, NULL, 0);
+++	if (!IS_ERR(pdev)) {
+++		driver.nr = ports;
+++		return 0;
+++	}
+++	kfree(lines);
+++	lines = NULL;
+++	return PTR_ERR(pdev);
+++}
+++
+++API(void, release, void)
+++{
+++	platform_device_unregister(pdev);
+++	kfree(lines);
+++	lines = NULL;
+++}
+++
+++API(int, register_driver, void)
+++{
+++	int err = uart_register_driver(&driver);
+++
+++	if (err)
+++		return err;
+++	tty_ops = *driver.tty_driver->ops;
+++	uart_open = tty_ops.open;
+++	tty_ops.open = port_open;
+++	tty_set_operations(driver.tty_driver, &tty_ops);
+++	INIT_DELAYED_WORK(&retry_work, retry);
+++	return 0;
+++}
+++
+++API(void, unregister_driver, void) { uart_unregister_driver(&driver); }
+++API(int, request, void)
+++{
+++	return request_irq(WASM_IRQ_SERIAL, interrupt, 0, "rulidot-serial", &driver);
+++}
+++API(void, unrequest, void) { free_irq(WASM_IRQ_SERIAL, &driver); }
+++
+++API(int, add, u32 line)
+++{
+++	struct uart_port *port = &lines[line].port;
+++	int err;
+++
+++	port->dev = &pdev->dev;
+++	port->line = line;
+++	port->type = PORT_GENERIC;
+++	port->iotype = UPIO_MEM;
+++	port->irq = WASM_IRQ_SERIAL;
+++	port->uartclk = BAUD_MAX * 16;
+++	port->fifosize = FIFO_SIZE;
+++	port->flags = UPF_FIXED_TYPE;
+++	/* Throttling reaches the driver in every mode: it stops reading the host. */
+++	port->status = UPSTAT_SYNC_FIFO;
+++	port->ops = &ops;
+++	err = uart_add_one_port(&driver, port);
+++	if (err)
+++		pr_warn("rulidot-serial: ttyACM%u not added (%d)\n", line, err);
+++	else
+++		nr = line + 1;
+++	return err;
+++}
+++
+++API(void, notify, void) { kw_park_register_restore_notifier(&restore_nb); }
+++API(u32, count, void) { return nr; }
+++API(struct state *, state, u32 line) { return &lines[line].state; }
+++
+++API(unsigned long, lock, u32 line)
+++{
+++	unsigned long flags;
+++
+++	uart_port_lock_irqsave(&lines[line].port, &flags);
+++	return flags;
+++}
+++
+++API(void, unlock, u32 line, unsigned long flags)
+++{
+++	uart_port_unlock_irqrestore(&lines[line].port, flags);
+++}
+++
+++/* Leave the work to the interrupt handler on CPU 0. */
+++API(void, kick, void)
+++{
+++#ifdef CONFIG_SMP
+++	kw_irq_raise(0, BIT(WASM_IRQ_SERIAL));
+++#endif
+++}
+++
+++API(void, retry, unsigned int delay_ms)
+++{
+++	mod_delayed_work_on(WORK_CPU, system_percpu_wq, &retry_work, msecs_to_jiffies(delay_ms));
+++}
+++
+++/*
+++ * The tty's work hangs it up later: this runs under the port's lock. A
+++ * restore asks here too. It cannot hang up before its tasks run again
+++ * (tty_port_tty_vhangup() in the restore notifier): uart_shutdown() ends in
+++ * synchronize_irq(), which waits for an RCU grace period (irq_work_sync()),
+++ * and the kernel threads that end one are parked until the notifier returns.
+++ */
+++API(void, hangup, u32 line)
+++{
+++	struct tty_port *tport = &lines[line].port.state->port;
+++
+++	if (tport->tty)
+++		tty_hangup(tport->tty);
+++}
+++
+++/* Every edge counts for TIOCMIWAIT, RI's too. */
+++API(void, modem_changed, u32 line, u32 changed, u32 levels)
+++{
+++	struct uart_port *port = &lines[line].port;
+++
+++	if (changed & LEVEL_RI)
+++		port->icount.rng++;
+++	if (changed & LEVEL_DSR)
+++		port->icount.dsr++;
+++	if (changed & LEVEL_DCD)
+++		uart_handle_dcd_change(port, levels & LEVEL_DCD);
+++	if (changed & LEVEL_CTS)
+++		uart_handle_cts_change(port, levels & LEVEL_CTS);
+++	wake_up_interruptible(&port->state->port.delta_msr_wait);
+++}
+++
+++/* Count a receive event. A report gives the tty a NUL in its place; returns whether it did. */
+++API(int, rx_event, u32 line, int kind, int report)
+++{
+++	static const u8 flag[] = { TTY_BREAK, TTY_PARITY, TTY_FRAME, TTY_OVERRUN };
+++	struct uart_port *port = &lines[line].port;
+++
+++	switch (kind) {
+++	case EVENT_BREAK:
+++		port->icount.brk++;
+++		if (uart_handle_break(port))
+++			return 0;
+++		break;
+++	case EVENT_PARITY:
+++		port->icount.parity++;
+++		break;
+++	case EVENT_FRAME:
+++		port->icount.frame++;
+++		break;
+++	case EVENT_OVERRUN:
+++		port->icount.overrun++;
+++		break;
+++	default:
+++		return 0;
+++	}
+++	if (report == REPORT_NONE)
+++		return 0;
+++	return tty_insert_flip_char(&port->state->port, 0,
+++				    report == REPORT_FLAGGED ? flag[kind] : TTY_NORMAL) != 0;
+++}
+++
+++API(u32, rx_room, u32 line)
+++{
+++	return tty_buffer_space_avail(&lines[line].port.state->port);
+++}
+++
+++/* The first @count bytes of state.rx: to the tty, or only counted. */
+++API(void, rx_push, u32 line, u32 count, int drop)
+++{
+++	struct line *p = &lines[line];
+++	unsigned int copied;
+++
+++	count = min_t(u32, count, RX_CHUNK);
+++	p->port.icount.rx += count;
+++	if (drop)
+++		return;
+++	copied = tty_insert_flip_string(&p->port.state->port, p->state.rx, count);
+++	if (copied < count)
+++		p->port.icount.buf_overrun += count - copied;
+++}
+++
+++API(void, rx_flip, u32 line) { tty_flip_buffer_push(&lines[line].port.state->port); }
+++
+++/* The XON/XOFF character waiting to go out ahead of the FIFO, or NULL. */
+++API(u8 *, x_char, u32 line)
+++{
+++	struct uart_port *port = &lines[line].port;
+++
+++	return port->x_char ? &port->x_char : NULL;
+++}
+++
+++API(void, x_char_sent, u32 line)
+++{
+++	struct uart_port *port = &lines[line].port;
+++
+++	port->icount.tx++;
+++	port->x_char = 0;
+++}
+++
+++/* The transmit FIFO's linear bytes: their count, and their address in state.tx. */
+++API(u32, tx_pending, u32 line)
+++{
+++	struct line *p = &lines[line];
+++	u8 *tail;
+++	u32 len;
+++
+++	if (uart_tx_stopped(&p->port))
+++		return 0;
+++	len = kfifo_out_linear_ptr(&p->port.state->port.xmit_fifo, &tail, UART_XMIT_SIZE);
+++	p->state.tx = (u64)tail;
+++	return len;
+++}
+++
+++API(void, tx_advance, u32 line, u32 count) { uart_xmit_advance(&lines[line].port, count); }
+++
+++API(void, tx_wakeup, u32 line)
+++{
+++	struct uart_port *port = &lines[line].port;
+++
+++	if (kfifo_len(&port->state->port.xmit_fifo) < WAKEUP_CHARS)
+++		uart_write_wakeup(port);
+++}
+++
+++API(int, tx_idle, u32 line)
+++{
+++	struct uart_port *port = &lines[line].port;
+++
+++	return !port->x_char && kfifo_is_empty(&port->state->port.xmit_fifo);
+++}
+++
+++static int __init rulidot_serial_init(void)
+++{
+++	int ports = rser_driver_init();
+++
+++	if (ports == -ENODEV) {
+++		pr_info("rulidot-serial: no host serial ports\n");
+++		return 0;
+++	}
+++	if (ports < 0)
+++		return ports;
+++	pr_info("rulidot-serial: %d host serial port(s)\n", ports);
+++	return 0;
+++}
+++device_initcall(rulidot_serial_init);

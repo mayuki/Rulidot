@@ -98,6 +98,12 @@ public sealed record LinuxMachineOptions
     /// </summary>
     public FramebufferOptions? Framebuffer { get; init; }
     /// <summary>
+    /// The serial ports to offer, 0 to 4: <c>/dev/ttyACM0</c> and up in the guest. A guest program's bytes and modem
+    /// signals reach the host's code through <see cref="LinuxMachine.SerialPorts"/>. None by default.
+    /// </summary>
+    public int SerialPorts { get; init; }
+
+    /// <summary>
     /// Offer the Bluetooth transport: the guest has <c>hci0</c> while a controller is attached with
     /// <see cref="LinuxMachine.Bluetooth"/> (docs/bluetooth.md). Off by default.
     /// </summary>
@@ -351,6 +357,7 @@ public sealed class LinuxMachine : IAsyncDisposable
             Framebuffer = options.Framebuffer,
             UsbPorts = options.UsbPorts,
             EnableBluetooth = options.EnableBluetooth,
+            SerialPorts = options.SerialPorts,
             FreePageReporting = options.FreePageReporting,
             Gpu = options.Gpu,
             ManagedDevices = options.ManagedDevices,
@@ -904,6 +911,12 @@ public sealed class LinuxMachine : IAsyncDisposable
 
     /// <summary>The host's end of <c>/dev/fb0</c>, or null unless <see cref="LinuxMachineOptions.Framebuffer"/> was set.</summary>
     public VirtualFramebuffer? Framebuffer => _host.Framebuffer;
+
+    /// <summary>
+    /// The host's ends of the guest's serial ports (<see cref="LinuxMachineOptions.SerialPorts"/>): the port of
+    /// index 0 is the guest's <c>/dev/ttyACM0</c>. Empty when the guest is offered none.
+    /// </summary>
+    public IReadOnlyList<VirtualSerialPort> SerialPorts => _host.SerialPorts;
 
     /// <summary>
     /// The ports of the USB host controller, to attach and detach devices while the machine runs, or null

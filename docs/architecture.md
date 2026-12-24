@@ -18,7 +18,7 @@ WasmInstance.Instantiate           … host-allocated memory, imports, table, da
   ▼
 KernelHost                         … runs _start on a dedicated thread; WASI and unkernel imports in C#
   │                                   every wasm_switch_to wakes a task thread and parks the caller
-  │                                   devices: rulidot-blk (BlockHost), rulidot-vsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice),
+  │                                   devices: rulidot-blk (BlockHost), rulidot-vsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice), rulidot-serial (SerialDevice),
   │                                   rulidot-shm (ShmDevice), rulidot-virtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
   │                                   rulidot-usb (UsbController) with devices in C# (UsbDevice)
   │                                   the kernel's CPU for guest code (KernelPart → kernel/cpu): the imports of rulidot_cpu
@@ -541,12 +541,12 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `rulidot_usb` host services | [UsbController](kernel-modules.md#use-usb) with `UsbPorts`: the ports of the managed `rulidot_usb` driver's root hubs and the transfers of their devices. Without ports the driver registers nothing. |
 | `rulidot_bt` | The managed Bluetooth transport ([bluetooth.md](bluetooth.md)): its host services are `BluetoothHost`'s, offered with `EnableBluetooth`. Without it the probe answers `-ENODEV` |
 | `rulidot_cam` host services | [CameraDevice](kernel-modules.md#use-the-camera) with `Camera`: the frames and H.264 chunks of the managed `rulidot_cam` driver's stream. Without a source the driver registers nothing. |
-| Other `wasm_driver_*_init` | No device (`-ENODEV`): serial |
+| `rulidot_serial` services | [VirtualSerialPort](kernel-modules.md#use-serial-ports) with `SerialPorts`. The managed `rulidot_serial` driver registers `/dev/ttyACM0` to `ttyACM3`; without ports it registers nothing. |
 | Everything else | Stubs that trap when called (none is called during boot) |
 
 ### IRQs and console input
 
-The kernel takes pending IRQs from a 32-bit word at `wasm_host_irqs` (bit 1 console, 2 net, 3 block, 4 sync, 5 input, 6 vsock, 7 shm, 8 snapshot, 10 virtio, 11 drop caches, 13 USB, 14 Bluetooth).
+The kernel takes pending IRQs from a 32-bit word at `wasm_host_irqs` (bit 1 console, 2 net, 3 block, 4 sync, 5 input, 6 vsock, 7 shm, 8 snapshot, 10 virtio, 11 drop caches, 12 serial, 13 USB, 14 Bluetooth).
 The UP kernel reads and writes the word non-atomically, so writing it from a host thread could lose updates.
 The host keeps its own pending bits instead and copies them into the word when a kernel thread enters the host (`clock_time_get`, `sched_yield`, `poll_oneoff`).
 New input wakes a waiting `poll_oneoff` through an `AutoResetEvent`.
@@ -1140,7 +1140,7 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   CPUs with `wasm_cpu_start` as at boot, and they enter `kw_secondary_resume`. The monotonic clock goes on from the
   snapshot's (an offset in `WasiHost`, which the kernel's CPU is told again for the guest's counter), the unread console input is queued again, the console size is the
   snapshot's when the new machine has none. The kernel does the rest: its CPU for guest code starts anew (`kw_host_reset`:
-  the restored machine's engine may make other code than the saved one's did); rulidot-vsock resets its connections; kwparkd steps the realtime clock and reseeds the random generator
+  the restored machine's engine may make other code than the saved one's did); rulidot-vsock resets its connections; rulidot-serial hangs up the ports that were open; kwparkd steps the realtime clock and reseeds the random generator
   (`random: crng reseeded due to virtual machine fork`).
 - **Devices.** `DeviceSnapshots` keeps what the kernel told a device's host side once and does not tell a restored
   host again: rulidot-vsock's guest CID and largest packet, rulidot-net's MAC (the network is attached to the restored device),
@@ -1212,8 +1212,9 @@ every task at a point where all of its state is in memory, so a snapshot is the 
 Departures from upstream: guest programs, port forwards and the guest's TCP connections do not survive a restore.
 Network frames, and without a mount vsock packets, queued for the guest do not make a snapshot fail as upstream's
 do: the restored machine starts without them, which is a frame lost on the network and nothing on vsock, whose
-other connections are reset. Upstream's detachable terminal sessions (`tty.ts`) and the devices
-Rulidot has no host side for (display, serial) are not there either. USB devices are C# objects
+other connections are reset. Upstream's detachable terminal sessions (`tty.ts`) and the device
+Rulidot has no host side for (display) are not there either. A serial port's host end is not in a
+snapshot: the restored kernel hangs up the ports that were open. USB devices are C# objects
 of the application, which attaches them to the restored machine again. A Bluetooth controller is not in
 a snapshot: the restored kernel replaces its adapter by one for what the new machine has attached
 ([bluetooth.md](bluetooth.md), Snapshots). The camera's stream is in the kernel's memory, and the rulidot-cam
@@ -1451,6 +1452,7 @@ app), and closing the launcher stopping the guest. Not run yet on Windows or mac
 - `PlaceTasks` (default true): see Task switching. `Statistics`: task switches, tasks started and the threads they ran on, idles.
 - Console: `SendConsoleInput`, `ConsoleText`, `WaitForConsoleOutputAsync(text, timeout)`, `SkipConsoleOutput`, `ResizeConsole`.
 - Devices: `DistroImage`, `Disks`, `DataDiskPath`, `EnableVsock`, `Network` options; `EnableShm` and `Shm` (kwshm);
+  `SerialPorts` (rulidot-serial: `/dev/ttyACM*`, each a `VirtualSerialPort`);
   `EnableBluetooth` and `Bluetooth` (`BluetoothHost`: `Attach` an `IBluetoothController`, `Detach`; see [bluetooth.md](bluetooth.md));
   `Gpu` (`VirtioGpuOptions`: the display, `Virgl` for 3D) and the `Gpu` property (`VirtioGpu`: `Is3D` and `Renderer`,
   `ScanoutChanged`, `Flushed` and `CopyScanout` for the display's picture, `ReadResource` for a 3D resource's,
