@@ -7,18 +7,18 @@ Subject: [PATCH] kernel: link the Rulidot C# camera driver
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 --- a/kernel/patches/linux/series
 +++ b/kernel/patches/linux/series
-@@ -39,2 +39,2 @@
+@@ -61,2 +61,2 @@
 -wasm-kwcam-a-V4L2-camera-fed-by-the-JavaScript-host.patch
 +wasm-managed-cam.patch
  wasm-managed-serial.patch
 diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
 --- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
 +++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
-@@ -198,2 +198,2 @@
+@@ -213,2 +213,2 @@
 -+# kwcam: /dev/video0, V4L2 capture when the host has a camera. It selects
 ++# rulidot-cam: /dev/video0, V4L2 capture when the host has a camera. It selects
  +# the V4L2 core and videobuf2-dma-contig; every media category of the
-@@ -208,2 +208,2 @@
+@@ -223,2 +223,2 @@
 -+CONFIG_VIDEO_KWCAM=y
 ++CONFIG_VIDEO_RULIDOT=y
  +# kwusb: the host's USB devices (WebUSB in a browser) on a virtual host

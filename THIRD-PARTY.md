@@ -95,7 +95,7 @@ build of the same source. Rulidot updates the three input identifiers in the ini
 (`20-kw-input.conf`, © 2026 Pooya Parsa, GPL-2.0-or-later) and the camera's names in its `rc` script. It holds, of what upstream's own THIRD-PARTY.md lists for
 its kernel:
 
-- **Linux** 7.3.8, GPL-2.0-only, with unkernel's patches (`kernel/patches/linux`, GPL-2.0-only; `arch/wasm` grew
+- **Linux** 7.4, GPL-2.0-only, with unkernel's patches (`kernel/patches/linux`, GPL-2.0-only; `arch/wasm` grew
   from [linux-wasm](https://github.com/joelseverin/linux-wasm) by Joel Severin) and Rulidot's (`kernel/patches/`):
   among them the guest's vDSO, AArch64 code built from Linux's own `lib/vdso` and from files after `arch/arm64`'s
   vDSO (© ARM Limited), which the kernel holds as data and maps into the guest's processes

@@ -7,7 +7,7 @@ Subject: [PATCH] kernel: link the Rulidot C# shm driver
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 --- a/kernel/patches/linux/series
 +++ b/kernel/patches/linux/series
-@@ -36,3 +36,3 @@
+@@ -58,3 +58,3 @@
  wasm-managed-vsock.patch
 -wasm-kwshm-host-access-to-the-pages-of-shmem-files.patch
 +wasm-managed-shm.patch
@@ -15,7 +15,7 @@ diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
 --- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
 +++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
-@@ -183,3 +183,3 @@
+@@ -196,3 +196,3 @@
  +# kwshm: the host reads and writes shmem files in place, /dev/kwshm
 -+CONFIG_KWSHM=y
 ++CONFIG_RULIDOT_SHM=y
@@ -34,7 +34,7 @@ new file mode 100644
 +diff --git a/Documentation/userspace-api/ioctl/ioctl-number.rst b/Documentation/userspace-api/ioctl/ioctl-number.rst
 +--- a/Documentation/userspace-api/ioctl/ioctl-number.rst
 ++++ b/Documentation/userspace-api/ioctl/ioctl-number.rst
-+@@ -386,6 +386,7 @@ Code  Seq#    Include File                                             Comments
++@@ -387,6 +387,7 @@ Code  Seq#    Include File                                             Comments
 +                                                                        <mailto:linux-hyperv@vger.kernel.org>
 + 0xBA  00-0F  uapi/linux/liveupdate.h                                   Pasha Tatashin
 +                                                                        <mailto:pasha.tatashin@soleen.com>
@@ -45,7 +45,7 @@ new file mode 100644
 +diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
 +--- a/drivers/misc/Kconfig
 ++++ b/drivers/misc/Kconfig
-+@@ -581,6 +581,18 @@ source "drivers/misc/bcm-vk/Kconfig"
++@@ -596,6 +596,18 @@ source "drivers/misc/bcm-vk/Kconfig"
 + source "drivers/misc/cardreader/Kconfig"
 + source "drivers/misc/uacce/Kconfig"
 + source "drivers/misc/pvpanic/Kconfig"
@@ -67,10 +67,10 @@ new file mode 100644
 +diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
 +--- a/drivers/misc/Makefile
 ++++ b/drivers/misc/Makefile
-+@@ -71,3 +71,4 @@ obj-y				+= keba/
-+ obj-y				+= amd-sbi/
++@@ -72,3 +72,4 @@ obj-y				+= amd-sbi/
 + obj-$(CONFIG_MISC_RP1)		+= rp1/
 + obj-$(CONFIG_INTEL_SSEI)	+= issei/
++ obj-$(CONFIG_TC9564_PCI)	+= tc9564-pci.o
 ++obj-$(CONFIG_RULIDOT_SHM)	+= rulidot_shm.o
 +diff --git a/drivers/misc/rulidot_shm.c b/drivers/misc/rulidot_shm.c
 +new file mode 100644

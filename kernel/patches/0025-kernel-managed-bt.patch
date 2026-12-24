@@ -7,14 +7,14 @@ Subject: [PATCH] kernel: link the Rulidot C# Bluetooth transport
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 --- a/kernel/patches/linux/series
 +++ b/kernel/patches/linux/series
-@@ -41,2 +41,2 @@
+@@ -63,2 +63,2 @@
 -wasm-kwbt-a-Bluetooth-HCI-transport-to-the-JavaScrip.patch
 +wasm-managed-bt.patch
  wasm-managed-usb.patch
 diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
 --- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
 +++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
-@@ -135,6 +135,6 @@ new file mode 100644
+@@ -148,6 +148,6 @@ new file mode 100644
  +CONFIG_RULIDOT_VSOCK=y
 -+# Bluetooth: hci0 while the host has a controller attached (kwbt); the
 ++# Bluetooth: hci0 while the host has a controller attached (rulidot-bt); the
@@ -37,7 +37,7 @@ new file mode 100644
 +diff --git a/drivers/bluetooth/Kconfig b/drivers/bluetooth/Kconfig
 +--- a/drivers/bluetooth/Kconfig
 ++++ b/drivers/bluetooth/Kconfig
-+@@ -473,3 +473,13 @@ config BT_INTEL_PCIE
++@@ -487,3 +487,13 @@ config BT_INTEL_PCIE
 + 	  Say Y here to compiler support for Intel Bluetooth PCIe device into
 + 	  the kernel or say M to compile it as module (btintel_pcie)
 ++

@@ -35,6 +35,7 @@ internal static class CpuContract
             /* Generated from the Linux CPU contract by eng/kernel-modules. */
             #include "kw_emu.h"
             _Static_assert(KW_ABI_VERSION == {{KernelCpu.AbiVersion}}, "CPU ABI mismatch");
+            _Static_assert(KW_RULIDOT_ABI_VERSION == {{KernelCpu.RulidotAbiVersion}}, "CPU ABI mismatch in what Rulidot's CPU adds");
             uint32_t kw_abi_version(void) { return KW_ABI_VERSION; }
             uint32_t kw_debug_last_stop(struct kw_cpu *cpu, uint64_t *block) { *block = 0; return 0; }
 
@@ -53,9 +54,9 @@ internal static class CpuContract
             bool init = method == nameof(Seat.CpuInit);
             string import = $"{module}_{method}";
             code.AppendLine($"__attribute__((import_module(\"{module}\"), import_name(\"{method}\")))");
-            code.AppendLine($"{result} {import}({parameters}{(init ? ", uint64_t size, uint32_t abi" : "")});");
+            code.AppendLine($"{result} {import}({parameters}{(init ? ", uint32_t abi, uint32_t rulidot_abi" : "")});");
             code.AppendLine($"{result} {symbol}({parameters}) {{");
-            code.AppendLine($"    {(result == "void" ? "" : "return ")}{import}({arguments}{(init ? ", KW_CPU_SIZE, KW_ABI_VERSION" : "")});");
+            code.AppendLine($"    {(result == "void" ? "" : "return ")}{import}({arguments}{(init ? ", KW_ABI_VERSION, KW_RULIDOT_ABI_VERSION" : "")});");
             code.AppendLine("}");
         }
         File.WriteAllText(output, code.ToString().ReplaceLineEndings("\n"));
