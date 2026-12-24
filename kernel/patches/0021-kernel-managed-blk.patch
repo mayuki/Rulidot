@@ -1,0 +1,323 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 04:40:00 +0000
+Subject: [PATCH] kernel: link the Rulidot C# block driver
+
+---
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -29,3 +29,3 @@ drm-virtio-wait-up-to-30-s-for-a-capset-and-killably.patch
+ wasm-add-the-Wasm-WebAssembly-architecture.patch
+-wasm-kwblk-host-backed-block-devices.patch
++wasm-managed-blk.patch
+ wasm-managed-net.patch
+diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+--- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
++++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+@@ -149,3 +149,3 @@ new file mode 100644
+ +CONFIG_BLK_DEV_LOOP_MIN_COUNT=0
+-+CONFIG_BLK_DEV_KWBLK=y
+++CONFIG_BLK_DEV_RULIDOT=y
+ +CONFIG_NETDEVICES=y
+@@ -258,3 +258,3 @@ new file mode 100644
+ +CONFIG_TMPFS_POSIX_ACL=y
+-+# erofs: a distro's read-only root image on kwblk, compressed with zstd
+++# erofs: a distro's read-only root image on rulidot-blk, compressed with zstd
+ +# (or microLZMA); xattrs with ACLs and security.* (file capabilities). lz4,
+@@ -284,3 +284,3 @@ new file mode 100644
+ +# iso9660 with Joliet and zisofs. With MBR and GPT partition tables (the
+-+# defaults) on kwblk and loop devices. The NLS tables are FAT's default
+++# defaults) on rulidot-blk and loop devices. The NLS tables are FAT's default
+ +# codepage and iocharset and UTF-8, the default for the others (Joliet's
+diff --git a/kernel/patches/linux/wasm-managed-blk.patch b/kernel/patches/linux/wasm-managed-blk.patch
+new file mode 100644
+--- /dev/null
++++ b/kernel/patches/linux/wasm-managed-blk.patch
+@@ -0,0 +1,286 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Thu, 24 Dec 2026 04:40:00 +0000
++Subject: [PATCH] wasm: bind block devices to the rulidot-blk driver
++
++---
++diff --git a/drivers/block/Kconfig b/drivers/block/Kconfig
++--- a/drivers/block/Kconfig
+++++ b/drivers/block/Kconfig
++@@ -222,2 +222,9 @@ config BLK_DEV_NBD
++
+++config BLK_DEV_RULIDOT
+++	bool "Rulidot block devices"
+++	depends on WASM
+++	help
+++	  Provide the Linux block bindings for the linked Rulidot driver.
+++	  The host lists the disks at boot. They are named wda, wdb, ...
+++
++ config BLK_DEV_RAM
++diff --git a/drivers/block/Makefile b/drivers/block/Makefile
++--- a/drivers/block/Makefile
+++++ b/drivers/block/Makefile
++@@ -21,2 +21,3 @@ obj-$(CONFIG_N64CART)		+= n64cart.o
++ obj-$(CONFIG_BLK_DEV_RAM)	+= brd.o
+++obj-$(CONFIG_BLK_DEV_RULIDOT)	+= rulidot_blk.o
++ obj-$(CONFIG_BLK_DEV_LOOP)	+= loop.o
++diff --git a/drivers/block/rulidot_blk.c b/drivers/block/rulidot_blk.c
++new file mode 100644
++--- /dev/null
+++++ b/drivers/block/rulidot_blk.c
++@@ -0,0 +1,255 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * Linux bindings for the linked Rulidot C# block driver. Based on unkernel
+++ * drivers/block/kwblk.c, Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>.
+++ * Linux owns the disks, the requests and the list of requests that wait
+++ * for CPU 0, and a snapshot includes them. The driver decides when a
+++ * request is submitted and when it ends. Disks are named wda, wdb, ...
+++ */
+++#include <linux/blk-mq.h>
+++#include <linux/blkdev.h>
+++#include <linux/init.h>
+++#include <linux/interrupt.h>
+++#include <linux/module.h>
+++#include <linux/slab.h>
+++#include <asm/irq.h>
+++#include <asm/wasm.h>
+++
+++#define MAX_DISKS 16
+++#define MINORS 16
+++#define MAX_PARTS 128
+++
+++/* A disk's flags and a request's operations, as the host defines them. */
+++#define DISK_RO BIT(0)
+++#define DISK_FLUSH BIT(1) /* volatile write cache */
+++#define DISK_DISCARD BIT(2)
+++#define DISK_WRITE_ZEROES BIT(3)
+++
+++enum { OP_READ, OP_WRITE, OP_FLUSH, OP_DISCARD, OP_WRITE_ZEROES };
+++
+++struct part { u64 address, length; };
+++
+++/* The request's PDU, little-endian. The host reads it at the address the driver passes. */
+++struct rblk_req {
+++	u32 disk;
+++	u32 op;
+++	u64 sector; /* 512-byte units */
+++	u64 bytes;
+++	u32 count;
+++	u32 reserved;
+++	struct part parts[MAX_PARTS]; /* direct-mapped, owned by the request until it ends */
+++};
+++
+++struct rblk_disk {
+++	u32 index;
+++	struct blk_mq_tag_set tags;
+++	struct gendisk *disk;
+++};
+++
+++#define DRIVER(name) __attribute__((import_module("rulidot_blk"), import_name(#name)))
+++#define API(ret, name, ...) \
+++	ret rblk_##name(__VA_ARGS__) __attribute__((export_name("rulidot_blk_" #name), used)); \
+++	ret rblk_##name(__VA_ARGS__)
+++
+++int rblk_driver_init(int) DRIVER(Init);
+++void rblk_driver_queue(struct rblk_req *, int) DRIVER(Queue);
+++int rblk_driver_irq(void) DRIVER(Interrupt);
+++
+++/* Started requests of other CPUs, for CPU 0 to submit (rq->queuelist). */
+++static LIST_HEAD(waiting);
+++static DEFINE_SPINLOCK(waiting_lock);
+++
+++static blk_status_t queue_rq(struct blk_mq_hw_ctx *hctx, const struct blk_mq_queue_data *bd)
+++{
+++	struct rblk_disk *d = hctx->queue->queuedata;
+++	struct request *rq = bd->rq;
+++	struct rblk_req *req = blk_mq_rq_to_pdu(rq);
+++	struct req_iterator iter;
+++	struct bio_vec bv;
+++	unsigned int n = 0;
+++
+++	switch (req_op(rq)) {
+++	case REQ_OP_READ:
+++		req->op = OP_READ;
+++		break;
+++	case REQ_OP_WRITE:
+++		req->op = OP_WRITE;
+++		break;
+++	case REQ_OP_FLUSH:
+++		req->op = OP_FLUSH;
+++		break;
+++	case REQ_OP_DISCARD:
+++		req->op = OP_DISCARD;
+++		break;
+++	case REQ_OP_WRITE_ZEROES:
+++		req->op = OP_WRITE_ZEROES;
+++		break;
+++	default:
+++		return BLK_STS_NOTSUPP;
+++	}
+++	req->disk = d->index;
+++	req->sector = blk_rq_pos(rq);
+++	req->bytes = blk_rq_bytes(rq);
+++
+++	if (req->op == OP_READ || req->op == OP_WRITE) {
+++		rq_for_each_segment(bv, rq, iter) {
+++			u64 address = (u64)(unsigned long)bvec_virt(&bv);
+++
+++			/* Merge physically contiguous pieces. */
+++			if (n && req->parts[n - 1].address + req->parts[n - 1].length == address) {
+++				req->parts[n - 1].length += bv.bv_len;
+++				continue;
+++			}
+++			if (WARN_ON_ONCE(n == MAX_PARTS))
+++				return BLK_STS_IOERR;
+++			req->parts[n].address = address;
+++			req->parts[n].length = bv.bv_len;
+++			n++;
+++		}
+++	}
+++	req->count = n;
+++
+++	/* blk-mq dispatches in atomic context. The driver never sleeps here. */
+++	blk_mq_start_request(rq);
+++	rblk_driver_queue(req, IS_ENABLED(CONFIG_SMP) ? smp_processor_id() : -1);
+++	return BLK_STS_OK;
+++}
+++
+++static irqreturn_t interrupt(int irq, void *data)
+++{
+++	return rblk_driver_irq() ? IRQ_HANDLED : IRQ_NONE;
+++}
+++
+++static const struct blk_mq_ops mq_ops = {
+++	.queue_rq = queue_rq,
+++};
+++
+++static const struct block_device_operations fops = {
+++	.owner = THIS_MODULE,
+++};
+++
+++API(int, register_major, void) { return register_blkdev(0, "rulidot-blk"); }
+++API(void, unregister_major, int major) { unregister_blkdev(major, "rulidot-blk"); }
+++API(int, request, void) { return request_irq(WASM_IRQ_BLOCK, interrupt, 0, "rulidot-blk", &waiting); }
+++API(void, unrequest, void) { free_irq(WASM_IRQ_BLOCK, &waiting); }
+++
+++API(struct rblk_disk *, alloc, u32 index, u32 depth)
+++{
+++	struct rblk_disk *d = kzalloc(sizeof(*d), GFP_KERNEL);
+++
+++	if (!d)
+++		return NULL;
+++	d->index = index;
+++	d->tags.ops = &mq_ops;
+++	d->tags.nr_hw_queues = 1;
+++	d->tags.nr_maps = 1;
+++	d->tags.queue_depth = depth;
+++	d->tags.numa_node = NUMA_NO_NODE;
+++	d->tags.cmd_size = sizeof(struct rblk_req);
+++	d->tags.driver_data = d;
+++	return d;
+++}
+++
+++API(void, release, struct rblk_disk *d) { kfree(d); }
+++API(int, alloc_tags, struct rblk_disk *d) { return blk_mq_alloc_tag_set(&d->tags); }
+++API(void, free_tags, struct rblk_disk *d) { blk_mq_free_tag_set(&d->tags); }
+++
+++API(int, alloc_disk, struct rblk_disk *d, u32 block_size, u32 flags)
+++{
+++	struct queue_limits lim = {
+++		.max_hw_sectors = 1024, /* 512 KiB */
+++		.max_segments = MAX_PARTS,
+++		.logical_block_size = block_size,
+++	};
+++
+++	if (flags & DISK_FLUSH)
+++		lim.features |= BLK_FEAT_WRITE_CACHE;
+++	if (flags & DISK_DISCARD) {
+++		lim.max_hw_discard_sectors = UINT_MAX >> SECTOR_SHIFT;
+++		lim.discard_granularity = PAGE_SIZE;
+++	}
+++	if (flags & DISK_WRITE_ZEROES)
+++		lim.max_write_zeroes_sectors = UINT_MAX >> SECTOR_SHIFT;
+++	d->disk = blk_mq_alloc_disk(&d->tags, &lim, d);
+++	return PTR_ERR_OR_ZERO(d->disk);
+++}
+++
+++API(void, put_disk, struct rblk_disk *d) { put_disk(d->disk); }
+++
+++API(int, add_disk, struct rblk_disk *d, int major, u64 size, u32 flags)
+++{
+++	struct gendisk *disk = d->disk;
+++	int err;
+++
+++	disk->major = major;
+++	disk->first_minor = d->index * MINORS;
+++	disk->minors = MINORS;
+++	disk->fops = &fops;
+++	disk->private_data = d;
+++	snprintf(disk->disk_name, DISK_NAME_LEN, "wd%c", 'a' + d->index);
+++	set_capacity(disk, size >> SECTOR_SHIFT);
+++	if (flags & DISK_RO)
+++		set_disk_ro(disk, true);
+++	err = add_disk(disk);
+++	if (err)
+++		return err;
+++	pr_info("rulidot-blk: %s: %llu MiB%s%s%s\n", disk->disk_name, size >> 20,
+++		flags & DISK_RO ? ", ro" : "", flags & DISK_FLUSH ? ", flush" : "",
+++		flags & DISK_DISCARD ? ", discard" : "");
+++	return 0;
+++}
+++
+++API(void, end, struct rblk_req *req, int status)
+++{
+++	blk_mq_end_request(blk_mq_rq_from_pdu(req), errno_to_blk_status(status));
+++}
+++
+++API(void, enqueue, struct rblk_req *req)
+++{
+++	unsigned long flags;
+++
+++	spin_lock_irqsave(&waiting_lock, flags);
+++	list_add_tail(&blk_mq_rq_from_pdu(req)->queuelist, &waiting);
+++	spin_unlock_irqrestore(&waiting_lock, flags);
+++}
+++
+++API(struct rblk_req *, dequeue, void)
+++{
+++	struct request *rq;
+++	unsigned long flags;
+++
+++	spin_lock_irqsave(&waiting_lock, flags);
+++	rq = list_first_entry_or_null(&waiting, struct request, queuelist);
+++	if (rq)
+++		list_del_init(&rq->queuelist);
+++	spin_unlock_irqrestore(&waiting_lock, flags);
+++	return rq ? blk_mq_rq_to_pdu(rq) : NULL;
+++}
+++
+++API(int, waiting, void) { return !list_empty(&waiting); }
+++
+++API(void, kick, void)
+++{
+++#ifdef CONFIG_SMP
+++	kw_irq_raise(0, BIT(WASM_IRQ_BLOCK));
+++#endif
+++}
+++
+++API(unsigned long, irq_save, void)
+++{
+++	unsigned long flags;
+++
+++	local_irq_save(flags);
+++	return flags;
+++}
+++
+++API(void, irq_restore, unsigned long flags) { local_irq_restore(flags); }
+++
+++static int __init rulidot_blk_init(void)
+++{
+++	BUILD_BUG_ON(offsetof(struct rblk_req, parts) != 32);
+++	BUILD_BUG_ON(sizeof(struct part) != 16);
+++	/* An initcall runs on CPU 0, where the driver reaches the host. */
+++	return rblk_driver_init(MAX_DISKS);
+++}
+++device_initcall(rulidot_blk_init);

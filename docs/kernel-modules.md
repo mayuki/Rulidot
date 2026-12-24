@@ -1,7 +1,7 @@
 # Built-in C# kernel modules
 
 The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB,
-Bluetooth and camera drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
+Bluetooth, camera and block drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
 replace the input driver, run Linux initialization callbacks or register read-only procfs files.
 Modules share per-CPU setup, memory attachment and shutdown. The guest needs no .NET installation.
 
@@ -19,7 +19,7 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 Expect `2`, `aarch64` and the Linux build number. Use `--cpus 1` for the uniprocessor kernel.
 Add `--cpu-engine interpreter` before `--exec` to disable translation of guest instructions into
-host code. The shipped assemblies already contain all eleven modules. Setting
+host code. The shipped assemblies already contain all twelve modules. Setting
 `LinuxMachineOptions.UseKernelAssembly = false` compiles Wasm at startup and uses
 `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll` beside the application.
 
@@ -34,7 +34,7 @@ dotnet run --project src/Rulidot.Cli -c Release -p:RulidotKernelModules=standard
 ```
 
 The old `--cpu-only` option and `RulidotKernelModules=cpu-only` still work with their original
-output directory. They also include the standard input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth and camera drivers.
+output directory. They also include the standard input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera and block drivers.
 
 ## Use Ethernet
 
@@ -44,7 +44,7 @@ The guest IRQ is named `rulidot-net`. The initial MTU can be set with
 `rulidot_net.mtu=` on the Linux command line.
 
 The shared API, including `IInputDriver`, remains in `Rulidot.Kernel.Modules`.
-The built-in drivers live in the `Input`, `Net`, `Vsock`, `Virtio`, `Sound`, `Shm`, `Fb`, `Usb`, `Bt` and `Cam` subnamespaces of
+The built-in drivers live in the `Input`, `Net`, `Vsock`, `Virtio`, `Sound`, `Shm`, `Fb`, `Usb`, `Bt`, `Cam` and `Blk` subnamespaces of
 that assembly. [RulidotNetDriver](../kernel/modules/Net/RulidotNetDriver.cs) handles
 registration, interface lifecycle, NAPI, packet ordering and delivery.
 [Linux bindings](../kernel/patches/0015-kernel-managed-net.patch) provide
@@ -282,6 +282,28 @@ with the link `/dev/v4l/by-path/platform-rulidot-cam-video-index0`. Guest script
 upstream `kwcam` names must use the new values. `KWCAM_IOC_FRAME` of `<linux/kwcam.h>` is
 unchanged. The host keeps no frames, so the frame ids it returns are zero.
 
+## Use block devices
+
+Each `IBlockDevice` in `LinuxMachineOptions.Disks` becomes a disk, `/dev/wda`, `/dev/wdb` and so on
+in that order, up to 16. [RulidotBlkDriver](../kernel/modules/Blk/RulidotBlkDriver.cs)
+registers the disks that the host lists at boot. It submits each request to the host and ends it,
+at once or on IRQ 3 when the device completes it later. The guest IRQ and the block major are
+named `rulidot-blk`. Guest scripts matching upstream's `kwblk` in the kernel log, `/proc/interrupts`
+or `/proc/devices` must use the new name. Disk names are unchanged.
+
+[Linux bindings](../kernel/patches/0021-kernel-managed-blk.patch) own the tag sets, disks, request
+records and the list of requests waiting for CPU 0. Linux fills in a request's record, with one
+address and length per run of contiguous pages, before it calls the driver. On SMP another CPU
+queues its request and raises the interrupt on CPU 0. CPU 0 submits the list in order with
+interrupts off, then its own request.
+
+[BlockHost](../src/Rulidot.Host/Devices/BlockHost.cs) registers three typed services for
+`rulidot_blk` on CPU 0. `Info` fills a 16-byte span with a disk's size, flags and block size.
+`Submit` takes a request's address and returns its status, or 1 when the device completes it later.
+`Reap` returns the next completed request with its status. The host reads the record and transfers
+data in guest memory until the request ends. A snapshot waits until no request is in flight. On
+restore Linux resumes with its disks and the driver gets fresh bindings without running `Init`.
+
 ## Direct host services
 
 Linux calls `rulidot_net.Poll`, `Transmit` and `Drain` as before. The driver has
@@ -321,7 +343,7 @@ The drivers check it at startup. Registration is internal to the host.
 The CPU engine keeps its dedicated path.
 
 Use the host, driver and kernel from the same build. The host provides
-Ethernet, vsock, virtio, sound, shared memory and USB services through the per-machine registry.
+Ethernet, vsock, virtio, sound, shared memory, USB and block services through the per-machine registry.
 
 See [the comparison with the Wasm relay](../eng/network/host-services.md).
 
@@ -674,7 +696,10 @@ cover the root hubs, URB ordering across CPUs and restore, [controller tests](..
 the host's end, and [USB tests](../tests/Rulidot.Test/UsbTests.cs) let the kernel's `ftdi_sio` driver bind a serial
 adapter written in C# and carry bytes both ways. [Camera driver tests](../tests/Rulidot.Kernel.Modules.Test/RulidotCamDriverTests.cs)
 cover format negotiation, the stream's timing and the controls, and [camera tests](../tests/Rulidot.Test/CameraTests.cs)
-read frames in a guest on one and two CPUs and across a snapshot. To compare startup
+read frames in a guest on one and two CPUs and across a snapshot.
+[Block driver tests](../tests/Rulidot.Kernel.Modules.Test/RulidotBlkDriverTests.cs)
+cover cleanup on failed registration and request order across CPUs. [Disk tests](../tests/Rulidot.Test/ManagedBlkTests.cs)
+exercise deferred completions on one and two CPUs and snapshot restore. To compare startup
 and relay throughput with the current commit, run the benchmark once per CPU count.
 
 ```sh

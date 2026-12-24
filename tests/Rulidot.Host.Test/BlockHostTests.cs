@@ -1,13 +1,14 @@
+using System.Buffers.Binary;
 using Rulidot.Devices;
 using Rulidot.Runtime.Execution;
 
 namespace Rulidot.Host.Test;
 
-/// <summary>The kwblk request protocol, driven the way the kernel drives it.</summary>
+/// <summary>The rulidot-blk request protocol, driven the way the driver drives it.</summary>
 public sealed class BlockHostTests : IDisposable
 {
     private const int OpRead = 0, OpWrite = 1, OpFlush = 2;
-    private const ulong Req = 0x1000, Buf1 = 0x4000, Buf2 = 0x8000, Info = 0x200;
+    private const ulong Req = 0x1000, Buf1 = 0x4000, Buf2 = 0x8000;
     private readonly LinearMemory _memory = LinearMemory.Allocate(1);
     private readonly List<int> _irqs = [];
     private readonly List<string> _log = [];
@@ -15,7 +16,7 @@ public sealed class BlockHostTests : IDisposable
     private BlockHost Create(params IBlockDevice[] disks)
         => new(disks, () => _memory, irq => { lock (_irqs) _irqs.Add(irq); }, _log.Add);
 
-    /// <summary>struct kwblk_req: dev u32, op u32, sector u64, bytes u64, nr_segs u32, status s32, segs[] { addr u64, len u64 }.</summary>
+    /// <summary>struct rblk_req: disk u32, op u32, sector u64, bytes u64, count u32, reserved u32, parts[] { address u64, length u64 }.</summary>
     private void Request(int dev, int op, long sector, params (ulong Addr, int Length)[] segments)
     {
         _memory.WriteU32(Req, (uint)dev);
@@ -36,11 +37,12 @@ public sealed class BlockHostTests : IDisposable
     {
         using var disk = new MemoryBlockDevice(1 << 20, readOnly: true);
         var host = Create(disk);
-        Assert.Equal(0, host.Info(0, (long)Info));
-        Assert.Equal(1UL << 20, _memory.ReadU64(Info));
-        Assert.Equal(1u, _memory.ReadU32(Info + 8) & 1); // read-only
-        Assert.Equal(512u, _memory.ReadU32(Info + 12));
-        Assert.Equal(-19, host.Info(1, (long)Info)); // ENODEV
+        Span<byte> info = stackalloc byte[16];
+        Assert.Equal(0, host.Info(0, info));
+        Assert.Equal(1L << 20, BinaryPrimitives.ReadInt64LittleEndian(info));
+        Assert.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(info[8..]) & 1); // read-only
+        Assert.Equal(512, BinaryPrimitives.ReadInt32LittleEndian(info[12..]));
+        Assert.Equal(-19, host.Info(1, info)); // ENODEV
     }
 
     [Fact]
@@ -61,7 +63,7 @@ public sealed class BlockHostTests : IDisposable
         Request(0, OpFlush, 0);
         Assert.Equal(0, host.Submit((long)Req));
         Assert.Empty(_irqs); // synchronous completions need no IRQ
-        Assert.Equal(0, host.Reap());
+        Assert.Equal(default, host.Reap());
     }
 
     [Fact]
@@ -106,7 +108,7 @@ public sealed class BlockHostTests : IDisposable
         var host = Create(disk);
         Request(0, OpRead, 0, (Buf1, 512));
         Assert.Equal(1, host.Submit((long)Req)); // in flight
-        Assert.Equal(0, host.Reap());
+        Assert.Equal(default, host.Reap());
         Assert.Equal(1, host.InFlight);
 
         // The IRQ is raised once the request is done and queued, after it is no longer in flight: the kernel reaps
@@ -114,14 +116,40 @@ public sealed class BlockHostTests : IDisposable
         disk.Gate.SetResult();
         Assert.True(SpinWait.SpinUntil(() => { lock (_irqs) return _irqs.Count > 0; }, TimeSpan.FromSeconds(10)));
         Assert.Equal(0, host.InFlight);
-        Assert.Equal((long)Req, host.Reap());
-        Assert.Equal(0u, _memory.ReadU32(Req + 28)); // status
+        Assert.True(host.Busy); // done and not reaped yet: a snapshot would lose it
+        Assert.Equal(((long)Req, 0), host.Reap());
+        Assert.False(host.Busy);
+        Assert.Equal(0xDEADu, _memory.ReadU32(Req + 28)); // the host writes nothing into the request
         Assert.Equal(0x5A, _memory.ReadU8(Buf1 + 100));
         lock (_irqs) Assert.Equal([BlockHost.Irq], _irqs);
 
         Request(0, OpWrite, 0, (Buf1, 512));
         Assert.Equal(-5, host.Submit((long)Req)); // a failing device is EIO
         Assert.Contains(_log, l => l.Contains("broken disk"));
+    }
+
+    [Fact]
+    public async Task BlockServicesBelongToOneMachineAndItsPrimaryCpu()
+    {
+        using var disk = new MemoryBlockDevice(1 << 20);
+        var services = new KernelHostServices();
+        var other = new KernelHostServices();
+        Create(disk).RegisterServices(services);
+        Create().RegisterServices(other);
+        Assert.Null(services.For("rulidot_blk", 1));
+        var resolve = services.For("rulidot_blk", 0);
+        Assert.NotNull(resolve);
+        Assert.Throws<MissingMethodException>(() => resolve("Close"));
+        byte[] info = new byte[16];
+        Assert.Equal(0, Assert.IsType<Func<int, Span<byte>, int>>(resolve("Info"))(0, info));
+        Assert.Equal(-19, Assert.IsType<Func<int, Span<byte>, int>>(other.For("rulidot_blk", 0)!("Info"))(0, info));
+        _memory.Write(Buf1, Enumerable.Repeat((byte)0xC3, 512).ToArray());
+        Request(0, OpWrite, 2, (Buf1, 512));
+        Assert.Equal(0, Assert.IsType<Func<long, int>>(resolve("Submit"))((long)Req));
+        Assert.Equal(default, Assert.IsType<Func<(long, int)>>(resolve("Reap"))());
+        byte[] written = new byte[512];
+        await disk.ReadAsync(1024, written, TestContext.Current.CancellationToken);
+        Assert.All(written, b => Assert.Equal(0xC3, b));
     }
 
     public void Dispose() => _memory.Dispose();
