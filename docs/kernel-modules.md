@@ -1,7 +1,7 @@
 # Built-in C# kernel modules
 
-The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock, virtio, sound, shared memory, framebuffer and block
-drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
+The standard Rulidot kernel includes the AArch64 CPU engine and Linux input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB,
+Bluetooth and block drivers written in C#. The CPU keeps its dedicated call path. A library can use the public module API to
 replace the input driver, run Linux initialization callbacks or register read-only procfs files.
 Modules share per-CPU setup, memory attachment and shutdown. The guest needs no .NET installation.
 
@@ -19,7 +19,7 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 Expect `2`, `aarch64` and the Linux build number. Use `--cpus 1` for the uniprocessor kernel.
 Add `--cpu-engine interpreter` before `--exec` to disable translation of guest instructions into
-host code. The shipped assemblies already contain all nine modules. Setting
+host code. The shipped assemblies already contain all eleven modules. Setting
 `LinuxMachineOptions.UseKernelAssembly = false` compiles Wasm at startup and uses
 `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll` beside the application.
 
@@ -34,7 +34,7 @@ dotnet run --project src/Rulidot.Cli -c Release -p:RulidotKernelModules=standard
 ```
 
 The old `--cpu-only` option and `RulidotKernelModules=cpu-only` still work with their original
-output directory. They also include the standard input, Ethernet, vsock, virtio, sound, shared memory, framebuffer and block drivers.
+output directory. They also include the standard input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth and block drivers.
 
 ## Use Ethernet
 
@@ -44,7 +44,7 @@ The guest IRQ is named `rulidot-net`. The initial MTU can be set with
 `rulidot_net.mtu=` on the Linux command line.
 
 The shared API, including `IInputDriver`, remains in `Rulidot.Kernel.Modules`.
-The built-in drivers live in the `Input`, `Net`, `Vsock`, `Virtio`, `Shm`, `Fb` and `Blk` subnamespaces of
+The built-in drivers live in the `Input`, `Net`, `Vsock`, `Virtio`, `Sound`, `Shm`, `Fb`, `Usb`, `Bt` and `Blk` subnamespaces of
 that assembly. [RulidotNetDriver](../kernel/modules/Net/RulidotNetDriver.cs) handles
 registration, interface lifecycle, NAPI, packet ordering and delivery.
 [Linux bindings](../kernel/patches/0015-kernel-managed-net.patch) provide
@@ -147,6 +147,94 @@ addresses borrowed for the call, so an export may lie past 4 GiB of a large
 guest's memory. The driver's state and records live in Linux memory. A restored
 kernel keeps its exports, and the host gets their page lists from the snapshot.
 
+## Use USB
+
+Set `LinuxMachineOptions.UsbPorts` (1 to 8) to give the guest a USB host
+controller, and plug devices into `LinuxMachine.Usb`. A device is a C# object
+derived from [UsbDevice](../src/Rulidot.Host/Devices/Usb/UsbDevice.cs). It
+answers the transfers of the guest's own drivers and of usbfs programs.
+[StandardUsbDevice](../src/Rulidot.Host/Devices/Usb/StandardUsbDevice.cs)
+answers the standard requests of enumeration from descriptors and leaves
+class and vendor requests and the other endpoints to a subclass.
+
+```csharp
+sealed class Loopback(byte[] device, byte[] configuration)
+    : StandardUsbDevice(UsbSpeed.Full, device, configuration, "Example", "Loopback")
+{
+    private byte[] _last = [];
+
+    // The endpoints other than the default one. Standard requests are answered from the descriptors.
+    protected override void Transfer(UsbTransfer transfer)
+    {
+        if (transfer.IsIn)
+        {
+            transfer.Complete(_last); // at most transfer.Length bytes reach the guest
+            return;
+        }
+        _last = transfer.Data.ToArray();
+        transfer.Complete();
+    }
+}
+
+await using var machine = LinuxMachine.Create(new LinuxMachineOptions { UsbPorts = 2 });
+int port = machine.Usb!.Attach(new Loopback(device, configuration)); // before the boot or while the machine runs
+await machine.StartAsync();
+machine.Usb.Detach(port); // the guest sees the cable pulled
+```
+
+The guest has two root hubs with the same ports: `usb1` (USB 2.0) for low,
+full and high speed devices and `usb2` (USB 3) for SuperSpeed ones. A device
+in port N is `1-N` or `2-N`. `Submit` runs on a kernel thread and must not
+block. A device finishes a transfer there or later from any thread
+(`Complete`, `Stall`, `Fail`), and `Cancel` tells it that the guest withdrew
+one. Without ports the driver registers nothing and the guest has no USB bus.
+No hub is passed through, and the host's own USB devices are not offered:
+a device is what the application implements.
+
+[RulidotUsbDriver](../kernel/modules/Usb/RulidotUsbDriver.cs) models both
+root hubs (port status, resets, hub descriptors) and decides where a URB
+goes. [Linux bindings](../kernel/patches/0024-kernel-managed-usb.patch) own
+the two HCDs, a record per URB with its place in three lists, the port table
+and one lock, all in Linux memory. The driver sends a URB to the host on
+CPU 0. Another CPU queues it and raises IRQ 13 there, so an endpoint's URBs
+keep their order. The interrupt handler reaps up to 64 completions per call
+and Linux gives the URBs back after it drops the lock.
+
+[UsbController](../src/Rulidot.Host/Devices/Usb/UsbController.cs) registers
+seven [typed services](../kernel/modules/Usb/UsbHostServices.cs) for
+`rulidot_usb` on CPU 0. It reads a transfer and its OUT data from kernel
+memory during `Submit` and writes IN data into the URB's own buffers during
+`Reap`. A snapshot keeps the port count and no device. On restore Linux gives
+every URB back with `-ESHUTDOWN`, disconnects every port and reads the ports
+of the new machine, which must have the same number of them.
+
+## Use Bluetooth
+
+Set `LinuxMachineOptions.EnableBluetooth` and attach an `IBluetoothController`
+to `LinuxMachine.Bluetooth` to give the guest `hci0`. [Bluetooth](bluetooth.md)
+describes the API. Without the option the driver logs
+`rulidot-bt: no host Bluetooth` and registers nothing.
+
+[RulidotBtDriver](../kernel/modules/Bt/RulidotBtDriver.cs) is an HCI transport.
+It handles IRQ 14, which the host raises when a packet waits, the controller has
+room again or a controller came or went. A work item on CPU 0 follows the
+host's controller: it unregisters the `hci_dev` of a controller that left and
+registers one for a new controller, which carries a new id. The driver sends
+the kernel's packets in order and keeps a refused packet first until the host
+reports room. Each receive pass takes up to 64 packets, checks their type and
+length, and retries after 10 ms if Linux cannot allocate an skb.
+
+[Linux bindings](../kernel/patches/0025-kernel-managed-bt.patch) own the
+`hci_dev`, the send queue, the work items and the driver's 32 bytes of state.
+On SMP a send from another CPU queues the skb and raises the interrupt on CPU 0,
+and the kernel's open and close calls run there through `kw_host_call`.
+
+[BluetoothHost](../src/Rulidot.Host/Devices/BluetoothHost.cs) registers eight
+[typed services](../kernel/modules/Bt/BtHostServices.cs) for `rulidot_bt` on
+CPU 0. Send and receive borrow spans of kernel memory only during the call.
+On restore the driver forgets the adapter of the snapshot and attaches again to
+what the new host has.
+
 ## Use block devices
 
 Each `IBlockDevice` in `LinuxMachineOptions.Disks` becomes a disk, `/dev/wda`, `/dev/wdb` and so on
@@ -208,7 +296,7 @@ The drivers check it at startup. Registration is internal to the host.
 The CPU engine keeps its dedicated path.
 
 Use the host, driver and kernel from the same build. The host provides
-Ethernet, vsock, virtio, sound, shared memory and block services through the per-machine registry.
+Ethernet, vsock, virtio, sound, shared memory, USB and block services through the per-machine registry.
 
 See [the comparison with the Wasm relay](../eng/network/host-services.md).
 
@@ -556,6 +644,10 @@ exercise TCP half-close under backpressure on one and two CPUs.
 requests, the ioctls, the limits and what a failure leaves held, and the
 [integration tests](../tests/Rulidot.Test/ShmTests.cs) read and write real files from both
 sides, across a snapshot and past 4 GiB.
+[USB driver tests](../tests/Rulidot.Kernel.Modules.Test/RulidotUsbDriverTests.cs)
+cover the root hubs, URB ordering across CPUs and restore, [controller tests](../tests/Rulidot.Host.Test/UsbControllerTests.cs)
+the host's end, and [USB tests](../tests/Rulidot.Test/UsbTests.cs) let the kernel's `ftdi_sio` driver bind a serial
+adapter written in C# and carry bytes both ways.
 [Block driver tests](../tests/Rulidot.Kernel.Modules.Test/RulidotBlkDriverTests.cs)
 cover cleanup on failed registration and request order across CPUs. [Disk tests](../tests/Rulidot.Test/ManagedBlkTests.cs)
 exercise deferred completions on one and two CPUs and snapshot restore. To compare startup

@@ -824,11 +824,15 @@ public sealed record DeviceSnapshots
     public NetworkSnapshot? Network { get; init; }
     /// <summary>Virtual evdev input, separate from the console byte queue.</summary>
     public InputSnapshot? Input { get; init; }
+    /// <summary>The USB host controller, or null when the machine had none. No device and no transfer is kept.</summary>
+    public UsbSnapshot? Usb { get; init; }
     /// <summary>
     /// Whether the machine offered a framebuffer. The pixels and the mode are in the kernel's memory, and its driver
     /// tells a restored host where they are.
     /// </summary>
     public bool Framebuffer { get; init; }
+    /// <summary>The Bluetooth transport (rulidot-bt), or null when the machine did not offer it.</summary>
+    public BluetoothSnapshot? Bluetooth { get; init; }
     /// <summary>The shm device, or null when the machine did not offer it.</summary>
     public ShmSnapshot? Shm { get; init; }
     /// <summary>The virtio balloon of free page reporting, or null when the machine did not offer it.</summary>
@@ -898,6 +902,13 @@ public sealed record DeviceSnapshots
             }
         }
         if (Framebuffer) json.WriteBoolean("framebuffer", true);
+        if (Usb is { } usb)
+        {
+            json.WriteStartObject("usb");
+            json.WriteBoolean("started", usb.Started);
+            json.WriteNumber("ports", usb.Ports);
+            json.WriteEndObject();
+        }
         if (Shm is { } s)
         {
             json.WritePropertyName("shm");
@@ -942,6 +953,17 @@ public sealed record DeviceSnapshots
             }
             json.WriteEndArray();
             json.WriteEndObject();
+        }
+        if (Bluetooth is { } bluetooth)
+        {
+            json.WritePropertyName("bluetooth");
+            if (!bluetooth.Started) json.WriteNullValue();
+            else
+            {
+                json.WriteStartObject();
+                json.WriteNumber("lastId", bluetooth.LastId);
+                json.WriteEndObject();
+            }
         }
         // (upstream's shape: null where the kernel had not probed the card, else {"state": {...}})
         if (Sound is { } sound) WriteSound(json, "sound", sound);
@@ -1042,6 +1064,10 @@ public sealed record DeviceSnapshots
         {
             Input = input,
             Framebuffer = d.TryGetProperty("framebuffer", out var framebuffer) && framebuffer.ValueKind == JsonValueKind.True,
+            Usb = d.TryGetProperty("usb", out var usb) ? new UsbSnapshot(usb.GetProperty("started").GetBoolean(), usb.GetProperty("ports").GetInt32()) : null,
+            Bluetooth = d.TryGetProperty("bluetooth", out var bt)
+                ? new BluetoothSnapshot(bt.ValueKind == JsonValueKind.Object, bt.ValueKind == JsonValueKind.Object ? bt.GetProperty("lastId").GetInt32() : 0)
+                : null,
             Vsock = vsock,
             Network = network,
             Shm = shm,
@@ -1064,12 +1090,12 @@ public sealed record DeviceSnapshots
     public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon, bool sound, bool soundIn, bool input)
         => Mismatch(vsock, network, mac, shm, balloon, sound, soundIn, input, framebuffer: false);
 
-    /// <summary>Check all devices, including the framebuffer registered at boot.</summary>
-    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon, bool sound, bool soundIn, bool input, bool framebuffer)
+    /// <summary>Check all devices, including the framebuffer registered at boot and the Bluetooth transport.</summary>
+    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon, bool sound, bool soundIn, bool input, bool framebuffer, bool bluetooth = false)
     {
         foreach (var (kind, had, present) in (ReadOnlySpan<(string, bool, bool)>)[("vsock", Vsock is not null, vsock), ("network", Network is not null, network), ("shm", Shm is not null, shm),
             ("free page reporting (virtio balloon)", Balloon is not null, balloon), ("sound", Sound is not null, sound), ("sound capture", SoundIn is not null, soundIn),
-            ("virtual input", Input is not null, input), ("framebuffer", Framebuffer, framebuffer)])
+            ("virtual input", Input is not null, input), ("framebuffer", Framebuffer, framebuffer), ("Bluetooth", Bluetooth is not null, bluetooth)])
         {
             if (had && !present) return $"the snapshot has a {kind} device, which this machine is not given";
             if (!had && present) return $"the snapshot has no {kind} device, but this machine is given one";
@@ -1077,6 +1103,20 @@ public sealed record DeviceSnapshots
         if (Network?.Mac is { } saved && network && !mac.SequenceEqual(saved)) return "the network device has another MAC than in the snapshot";
         return null;
     }
+}
+
+/// <summary>The USB host controller in a snapshot: whether the kernel's driver had registered it, and its ports.</summary>
+public sealed record UsbSnapshot(bool Started, int Ports)
+{
+    /// <summary>Why a machine with this many USB ports cannot resume a snapshot with this controller, or null if it can.</summary>
+    internal static string? Mismatch(UsbSnapshot? saved, int ports) => (saved, ports) switch
+    {
+        (null, 0) => null,
+        (null, _) => "the snapshot has no USB controller, but this machine is given one",
+        (_, 0) => "the snapshot has a USB controller, which this machine is not given",
+        _ when saved.Ports != ports => $"the snapshot's USB controller has {saved.Ports} ports, this machine's has {ports}",
+        _ => null,
+    };
 }
 
 /// <summary>Open evdev mask, pressed codes and pending events as device/type/code/value tuples.</summary>
