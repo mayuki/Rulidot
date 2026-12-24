@@ -2,13 +2,13 @@
   "upstream": "https://github.com/pithings/unkernel",
   "kernel": {
     "file": "kernel/unkernel.wasm",
-    "sha256": "de90b77860d11fd6481a8049697a27e2688d3fb314b49548fbb84d5e842a59d4",
-    "description": "UP and SMP Linux kernels built from the pinned source with kernel/patches as upstream builds them, wasm64 modules of a memory64 and a table64 (vmlinux, optimized by wasm-opt -O2 as upstream's lowering to vmlinux32.wasm is, without the lowering), and linked to the rulidot_cpu, rulidot_input, rulidot_net and rulidot_vsock modules. Includes the release initramfs with Rulidot X.Org input identifiers, rebuilt kwbox and updated init and rc scripts from kernel/guest, the command line, disk template and an SMP patch.",
+    "sha256": "760c6d8939126627e6e69288bf0d331e8e74d868711e20044dd64e1b5d7bd233",
+    "description": "UP and SMP Linux kernels built from the pinned source with kernel/patches as upstream builds them, wasm64 modules of a memory64 and a table64 (vmlinux, optimized by wasm-opt -O2 as upstream's lowering to vmlinux32.wasm is, without the lowering), and linked to the rulidot_cpu, rulidot_input, rulidot_net, rulidot_vsock and rulidot_shm modules. Includes the release initramfs with Rulidot X.Org input identifiers, rebuilt kwbox and updated init and rc scripts from kernel/guest, the command line, disk template and an SMP patch.",
     "commit": "8a09fc177abc18a8b5b92dba0ddb2f1ee2a0ae2f",
     "patches": "kernel/patches",
     "cpu": "kernel/cpu",
     "modules": "kernel/modules",
-    "linuxBanner": "Linux version 7.3.8-rulidot-g186eef8b9f9a-dirty (unkernel@unkernel) (Debian clang version 22.1.8 (++20260613092233+e80beda6e255-1~exp1~20260613092250.77), Debian LLD 22.1.8) #221109f944b2 Mon Dec 21 16:55:00 UTC 2026",
+    "linuxBanner": "Linux version 7.3.8-rulidot-g4608f4a62d04-dirty (unkernel@unkernel) (Ubuntu clang version 22.1.8 (++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80), LLD 22.1.8 (https://github.com/llvm/llvm-project.git af14b0e9e81c18262f37c0fda3d3b4f614683aa7)) #f74cb3b7be8f Thu Dec 24 05:00:00 UTC 2026",
     "kwAbiVersion": 7,
     "targetFeatures": ["mutable-globals", "nontrapping-fptoint", "bulk-memory", "sign-ext", "reference-types", "multivalue", "memory64", "bulk-memory-opt", "call-indirect-overlong"]
   },
