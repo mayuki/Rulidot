@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using Avalonia.OpenGL;
+using Avalonia.Platform;
 using Rulidot.Devices;
 using SkiaSharp;
 
@@ -78,28 +80,65 @@ internal readonly record struct CanvasShape(int Width, int Height, float Rx, flo
 internal sealed class CanvasRasterizer : IDisposable
 {
     internal static ReadOnlySpan<byte> Version => "RCA1"u8;
+    private readonly AngleContext? _angle;
     private readonly GRContext _context;
     private readonly SKSurface _surface;
     private readonly SKPaint _fill = new() { IsAntialias = true, Color = SKColors.White };
     private readonly byte[] _coverage = new byte[CanvasShape.Limit * CanvasShape.Limit];
     private int _draws, _paths;
     private long _bytes;
+    private bool _disposed;
 
-    private CanvasRasterizer(GRContext context, SKSurface surface)
+    private CanvasRasterizer(GRContext context, SKSurface surface, AngleContext? angle)
     {
+        _angle = angle;
         _context = context;
         _surface = surface;
-        Console.WriteLine($"Android Canvas rasterizer: {context.Backend}");
+        Console.WriteLine($"Android Canvas rasterizer: {angle?.Renderer ?? context.Backend.ToString()}");
     }
 
     internal static CanvasRasterizer? Create()
     {
-        var context = OperatingSystem.IsMacOS() ? MetalDisplay.CreateContext() : null;
-        if (context == null) return null;
-        var surface = SKSurface.Create(context, false, Info(CanvasShape.Limit, CanvasShape.Limit));
-        if (surface != null) return new(context, surface);
-        context.Dispose();
-        return null;
+        AngleContext? angle = null;
+        CanvasRasterizer? rasterizer = null;
+        try
+        {
+            if (OperatingSystem.IsWindows()) angle = AngleContext.TryCreate();
+            using var current = angle?.MakeCurrent();
+            var context = OperatingSystem.IsMacOS() ? MetalDisplay.CreateContext() : angle?.CreateContext();
+            if (context == null) return null;
+            try
+            {
+                var surface = SKSurface.Create(context, false, Info(CanvasShape.Limit, CanvasShape.Limit));
+                if (surface != null) rasterizer = new CanvasRasterizer(context, surface, angle);
+                return rasterizer;
+            }
+            finally { if (rasterizer == null) context.Dispose(); }
+        }
+        catch (Exception ex) when (ex is OpenGlException or PlatformGraphicsContextLostException
+            or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            Console.WriteLine($"Android Canvas GPU unavailable: {ex.Message}");
+            return null;
+        }
+        finally { if (rasterizer == null) angle?.Dispose(); }
+    }
+
+    internal static void Check()
+    {
+        using var gpu = Create()
+            ?? throw new InvalidOperationException("Canvas GPU unavailable. Use --gpu for layer composition only.");
+        try
+        {
+            var mask = gpu.Render(new CanvasShape(32, 32, 16, 16), []).Span;
+            if (mask.Length != 32 * 32 || mask[0] != 0 || mask[16 * 32 + 16] != 255)
+                throw new IOException("Canvas GPU returned an incorrect coverage mask.");
+            Console.WriteLine("Android Canvas GPU readback verified");
+        }
+        catch (Exception ex) when (ex is OpenGlException or PlatformGraphicsContextLostException)
+        {
+            throw new IOException($"Canvas GPU readback failed: {ex.Message}", ex);
+        }
     }
 
     private static SKImageInfo Info(int width, int height) =>
@@ -107,6 +146,7 @@ internal sealed class CanvasRasterizer : IDisposable
 
     internal unsafe ReadOnlyMemory<byte> Render(CanvasShape shape, ReadOnlySpan<byte> body)
     {
+        using var current = _angle?.MakeCurrent();
         if (!shape.Draw(_surface.Canvas, _fill, body)) return default;
         if (shape.Verbs != 0) _paths++;
         fixed (byte* ptr = _coverage)
@@ -156,13 +196,33 @@ internal sealed class CanvasRasterizer : IDisposable
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is OpenGlException or PlatformGraphicsContextLostException)
+        {
+            report($"Android Canvas GPU lost, using guest rendering: {ex.Message}");
+        }
     }
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         Console.WriteLine($"Android Canvas GPU masks: {_draws}, paths={_paths}, coverage bytes={_bytes}");
-        _fill.Dispose();
-        _surface.Dispose();
-        _context.Dispose();
+        IDisposable? current = null;
+        try
+        {
+            try { current = _angle?.MakeCurrent(); }
+            catch (Exception ex) when (ex is OpenGlException or PlatformGraphicsContextLostException)
+            {
+                _context.AbandonContext();
+            }
+            _fill.Dispose();
+            _surface.Dispose();
+            _context.Dispose();
+        }
+        finally
+        {
+            current?.Dispose();
+            _angle?.Dispose();
+        }
     }
 }

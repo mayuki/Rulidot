@@ -426,7 +426,7 @@ dotnet run --project src/Rulidroid -c Release -- --chromium --gpu --snapshot
 
 * `--gpu` moves eligible opaque app and premultiplied UI layers to Avalonia.
   On macOS the renderer can use shared Metal textures. On Windows the host
-  prefers ANGLE. The [SkiaGL adapter](../framework/api37/layers.c) matches
+  prefers ANGLE with software fallback. The [SkiaGL adapter](../framework/api37/layers.c) matches
   the shaders, geometry and buffer layout of the pinned image. Other frames
   stay in SurfaceFlinger. Guest apps and web pages still rasterize in software.
   The terminal reports the renderer and the number of split frames.
@@ -441,14 +441,23 @@ dotnet run --project src/Rulidroid -c Release -- --chromium --gpu --snapshot
   plaintext guest memory. Use trusted local test data. The same [suspend
   precautions](../api34/README.md#suspend-and-resume) apply to both releases.
 
+On Windows the first desktop frame identifies the Skia backend. With ANGLE,
+the UI thread copies each opaque RGBA frame into one of three buffers.
+The render thread uploads it to a texture on the window's context. The
+bitmap path handles busy buffers and unavailable textures. Set
+`RULIDOT_ANDROID_RENDERER` to `angle` to require ANGLE, `bitmap` to use the
+original bitmap upload with ANGLE, or `software` for CPU presentation.
+This setting controls the window independently of the Canvas GPU.
+
 ### Experimental Canvas rasterization
 
-```bash
-src/Rulidroid/run.sh --api37 --live --counter --gpu-canvas
+```sh
+dotnet run --project src/Rulidroid -c Release -- --counter --gpu-canvas
 ```
 
-`--gpu-canvas` includes `--gpu`. On macOS it also creates a Metal-backed Skia
-surface for app drawing. The regular Counter APK runs unchanged. For installed
+`--gpu-canvas` includes `--gpu`. It creates a separate Skia surface using
+[ANGLE over Direct3D 11](../AngleContext.cs) on Windows or Metal on macOS.
+The regular Counter APK runs unchanged. For installed
 APKs omit `--counter`. Append `--snapshot` for a resumable session and keep
 the same mode when resuming. Switching an existing profile requires a cold
 boot with `--persist`, which discards its suspended session.
@@ -471,8 +480,9 @@ and survives resume. The desktop reports the backend, first successful
 delivery and total mask count. A new session can display cached shapes with
 zero new requests.
 
-The Metal context is separate from the platform-independent command parser.
-Other hosts currently use the regular layer compositor. Hardware-accelerated
+If the host cannot create a GPU context, a cold boot uses the regular layer
+compositor and leaves Canvas drawing in Android. A snapshot requires the same
+Canvas availability it had when saved. Hardware-accelerated
 Android views, GLES, Vulkan, Chromium and WebView page rasterization are
 outside this path. In the Chromium navigation test the Canvas request count
 was zero.

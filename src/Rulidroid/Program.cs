@@ -79,9 +79,9 @@ internal sealed class App(Func<Action, Window>? setup) : Application
     internal static Win32RenderingMode[] WindowsRenderingModes(string? mode) => mode switch
     {
         null or "" => [Win32RenderingMode.AngleEgl, Win32RenderingMode.Software],
-        "angle" => [Win32RenderingMode.AngleEgl],
+        "angle" or "bitmap" => [Win32RenderingMode.AngleEgl],
         "software" => [Win32RenderingMode.Software],
-        _ => throw new ArgumentException("RULIDOT_ANDROID_RENDERER must be angle or software")
+        _ => throw new ArgumentException("RULIDOT_ANDROID_RENDERER must be angle, bitmap or software")
     };
 
     public override void Initialize()

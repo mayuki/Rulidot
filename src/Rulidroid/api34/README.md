@@ -505,10 +505,10 @@ the savings for some scenes.
 
 The same draw operations work on Metal, Windows ANGLE and software Skia.
 On Apple silicon the opaque surface can use the shared textures described
-above. Windows uses bitmap uploads and prefers ANGLE with software fallback.
-On Windows set `RULIDOT_ANDROID_RENDERER=angle` or `software` to force a
-backend for testing. The Windows settings are covered by unit tests, but
-the live GPU path has been exercised on Apple silicon only.
+above. Windows prefers ANGLE texture uploads with software fallback.
+Set `RULIDOT_ANDROID_RENDERER=angle` or `software` to force a backend for
+testing, or `bitmap` to use bitmap uploads with ANGLE. The Windows upload
+tests run offscreen. Live Android 14 GPU testing has used Apple silicon only.
 
 Check `Android desktop renderer` for the active backend and
 `Android layer composition active` for the first split frame. On exit

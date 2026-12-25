@@ -19,10 +19,10 @@ internal sealed class AndroidScreen : Control, IDisposable
     internal int LayerFrames { get; private set; }
     internal int UiFrames { get; private set; }
     private long _totalRows;
-    private MetalDisplay? _metal;
-    private volatile bool _enableMetal;
+    private TextureDisplay? _display;
+    private volatile bool _enableTextures;
     private bool _ready, _identified;
-    private int _sharedFrames, _bitmapFrames;
+    private int _textureFrames, _bitmapFrames;
     internal DisplayBenchmark? Benchmark { get; set; }
 
     public unsafe void Present(AndroidFrame frame)
@@ -32,30 +32,35 @@ internal sealed class AndroidScreen : Control, IDisposable
         {
             _bitmap.Dispose();
             _bitmap = CreateBitmap(frame.Landscape);
-            if (_metal != null)
+            if (_display != null)
             {
-                _metal.Dispose();
-                _metal = null;
-                _enableMetal = true;
+                _display.Dispose();
+                _display = null;
+                _enableTextures = true;
             }
         }
-        if (_enableMetal)
+        if (_enableTextures)
         {
-            _enableMetal = false;
-            _metal = MetalDisplay.Create(_bitmap.PixelSize);
-            Console.WriteLine(_metal == null ? "Metal shared textures unavailable" : "Using shared Metal textures");
+            _enableTextures = false;
+            _display = OperatingSystem.IsWindows() ? new AngleDisplay(_bitmap.PixelSize) : MetalDisplay.Create(_bitmap.PixelSize);
+            Console.WriteLine(_display switch
+            {
+                AngleDisplay => "Using ANGLE texture uploads",
+                MetalDisplay => "Using shared Metal textures",
+                _ => "Metal shared textures unavailable"
+            });
         }
 
-        var destination = _metal == null ? default : _metal.BeginFrame();
+        var destination = _display == null ? default : _display.BeginFrame();
         if (!destination.IsEmpty)
         {
             frame.Read(0, destination);
-            _sharedFrames++;
+            _textureFrames++;
         }
         else
         {
             // Also used while the render thread identifies its backend, or
-            // if it has not finished with any of the shared textures yet.
+            // if it has not finished with any of the buffers yet.
             using var pixels = _bitmap.Lock();
             if (pixels.RowBytes != _bitmap.PixelSize.Width * 4) throw new InvalidOperationException("Unexpected display stride");
             frame.Read(0, new Span<byte>((void*)pixels.Address, AndroidFrame.Bytes));
@@ -77,7 +82,7 @@ internal sealed class AndroidScreen : Control, IDisposable
         var target = new Rect(Bounds.Size).CenterRect(new Rect(Stretch.Uniform.CalculateSize(Bounds.Size, _bitmap.Size)));
         var markers = Benchmark?.Markers();
         if (markers != null) context.Custom(new Marker(target, null, markers.Value.Before));
-        if (_metal?.CreateDraw(target) is { } draw)
+        if (_display?.CreateDraw(target) is { } draw)
             context.Custom(draw);
         else
             context.DrawImage(_bitmap, target);
@@ -103,7 +108,8 @@ internal sealed class AndroidScreen : Control, IDisposable
                 using var lease = context.TryGetFeature<ISkiaSharpApiLeaseFeature>()?.Lease();
                 var backend = lease?.GrContext?.Backend;
                 Console.WriteLine($"Android desktop renderer: {backend?.ToString() ?? "software"}");
-                screen._enableMetal = MetalDisplay.IsSupported(backend);
+                screen._enableTextures = TextureDisplay.IsSupported(backend,
+                    Environment.GetEnvironmentVariable("RULIDOT_ANDROID_RENDERER"));
             }
             painted?.Invoke();
         }
@@ -112,12 +118,12 @@ internal sealed class AndroidScreen : Control, IDisposable
     public void Dispose()
     {
         if (Benchmark != null)
-            Console.WriteLine($"Display frames: shared={_sharedFrames} bitmap={_bitmapFrames}");
+            Console.WriteLine($"Display frames: textures={_textureFrames} bitmap={_bitmapFrames}");
         if (LayerFrames != 0)
-            Console.WriteLine($"Android layer frames: {LayerFrames}/{_sharedFrames + _bitmapFrames}, UI={UiFrames}, overlay rows={_totalRows}");
+            Console.WriteLine($"Android layer frames: {LayerFrames}/{_textureFrames + _bitmapFrames}, UI={UiFrames}, overlay rows={_totalRows}");
         _ui.Dispose();
         _overlay.Dispose();
-        _metal?.Dispose();
+        _display?.Dispose();
         _bitmap.Dispose();
     }
 }
