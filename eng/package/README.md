@@ -3,7 +3,7 @@
 **Run Linux — and Dockerless OCI containers — natively on .NET.**  
 No Docker. No WSL. No native runtime. No hypervisor required.
 
-Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/pithings/unkernel) to CIL on CoreCLR and runs AArch64 Linux user space (Alpine, Debian, BusyBox, or OCI container images) through a custom C# CPU engine (`kernel/cpu`) that translates AArch64 directly to x64/ARM64 machine code (or CIL).
+Rulidot runs the Linux kernel of [unkernel](https://github.com/pithings/unkernel) as CIL on CoreCLR, compiled straight from LLVM bitcode by [Rilica](https://github.com/mayuki/Rilica). AArch64 Linux user space (Alpine, Debian, BusyBox, or OCI container images) runs through a custom C# CPU engine (`kernel/cpu`) that translates AArch64 directly to x64/ARM64 machine code (or CIL).
 
 ## Highlights
 

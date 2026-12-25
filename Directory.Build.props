@@ -50,7 +50,7 @@
   -->
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Rulidot.Runtime'">
     <IsPackable>true</IsPackable>
-    <Description>The runtime of Rulidot: a WebAssembly-to-CIL compiler and the runtime that the Linux kernel compiled by it runs on (memory, tables, imports, saved and precompiled assemblies).</Description>
+    <Description>The runtime of Rulidot: what the Linux kernel runs on as CIL (memory, tables, imports, saved and precompiled assemblies), and a WebAssembly-to-CIL compiler for kernels given as WebAssembly.</Description>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(IsPackable)' == 'true'">

@@ -12,20 +12,20 @@
 **Run Linux — and Dockerless OCI containers — natively on .NET.**  
 No Docker. No WSL. No native runtime. No hypervisor required. It runs anywhere .NET runs including Windows, macOS, and Linux.
 
-Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/pithings/unkernel) straight to CIL on CoreCLR and runs AArch64 Linux user space (Alpine, Debian, BusyBox, or OCI container images) through a custom C# CPU engine (`kernel/cpu`) that translates AArch64 instructions directly to x64/ARM64 machine code — or CIL on any other host.
+Rulidot runs the Linux kernel of [unkernel](https://github.com/pithings/unkernel) as CIL on CoreCLR, compiled straight from LLVM bitcode by [Rilica](https://github.com/mayuki/Rilica). AArch64 Linux user space (Alpine, Debian, BusyBox, or OCI container images) runs through a custom C# CPU engine (`kernel/cpu`) that translates AArch64 instructions directly to x64/ARM64 machine code — or CIL on any other host.
 
 ```text
 $ rulidot
-[    0.000000] Linux version 7.4.0-rulidot-g77ef52ec7656 ...
+[    0.000000] Linux version 7.4.0-rulidot-g70a4aeb4031e ...
 [    0.377477] rulidot-blk: wda: 3 MiB, ro
 [    0.752467] erofs (device wda): mounted with root inode @ nid 128.
 Welcome to Alpine Linux v3.24 on unkernel (aarch64)
 ~ ⇒ uname -a
-Linux unkernel 7.4.0-rulidot-g77ef52ec7656 #2d938f8e58bf Thu Dec 24 12:00:00 UTC 2026 aarch64 Linux
+Linux unkernel 7.4.0-rulidot-g70a4aeb4031e #367a2a37287d Fri Dec 25 00:00:00 UTC 2026 aarch64 Linux
 ```
 ```text
 C:\>dnx rulic run -it --rm busybox uname -a
-Linux bc32f6cb81e1 7.4.0-rulidot-g77ef52ec7656 #2d938f8e58bf Thu Dec 24 12:00:00 UTC 2026 aarch64 GNU/Linux
+Linux bc32f6cb81e1 7.4.0-rulidot-g70a4aeb4031e #367a2a37287d Fri Dec 25 00:00:00 UTC 2026 aarch64 GNU/Linux
 ```
 
 ![Chromium (Debian arm64) and foot running as native windows via Rulidot Desktop on Windows](docs/images/desktop-chromium.png)
@@ -245,7 +245,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 
 | Document | Topic |
 |---|---|
-| [Architecture & Design Decisions](docs/architecture.md) | Wasm-to-CIL compiler, task switching, host devices, SMP, snapshots, and Wayland desktop |
+| [Architecture & Design Decisions](docs/architecture.md) | The kernel as CIL, the Wasm-to-CIL compiler, task switching, host devices, SMP, snapshots, and Wayland desktop |
 | [Guest CPU Engine](docs/guest-cpu-engine.md) | The AArch64-to-x64/ARM64/CIL engine (`kernel/cpu`), interpreter, benchmarks, and macOS/Windows notes |
 | [Guest Interpreter Performance](docs/interpreter-performance.md) | Decoded dispatch and code pages, allocation measurements, JIT and Native AOT workloads, and database benchmarks |
 | [Containers: Research & Design](docs/containers.md) | Micro-VM-per-container design, erofs layers, guest agent, networking, and Engine API |
