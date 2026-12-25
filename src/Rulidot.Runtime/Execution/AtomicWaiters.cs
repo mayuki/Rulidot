@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace Rulidot.Runtime.Execution;
 
 /// <summary>
-/// memory.atomic.wait32, wait64 and notify (the threads proposal): threads that sleep until another thread wakes
+/// memory.atomic.wait32 and notify of WebAssembly's threads: threads that sleep until another thread wakes
 /// those waiting on an address, which is how the instances of a module on one shared memory wait for each other
 /// (an SMP kernel's CPUs: a lock's holder, an interrupt for an idle CPU).
 /// </summary>
@@ -11,10 +11,10 @@ namespace Rulidot.Runtime.Execution;
 /// A wait compares the value at the address with the expected one and sleeps as one step with respect to notify:
 /// a thread that changes the value and then notifies never leaves a waiter behind that saw the old value.
 /// <list type="bullet">
-/// <item>On Linux a wait32 is a futex on the memory itself: the kernel does that compare-and-sleep, the timeout
+/// <item>On Linux a wait is a futex on the memory itself: the kernel does that compare-and-sleep, the timeout
 /// has the resolution of the system's timers, and a notify with nobody waiting is one system call.</item>
-/// <item>Elsewhere, and for wait64 (a futex word has 32 bits), waiters queue in a table by address under a lock
-/// per bucket; a notify looks there only while somebody waits that way. A timeout is rounded up to milliseconds,
+/// <item>Elsewhere waiters queue in a table by address under a lock
+/// per bucket; a notify looks there only while somebody waits. A timeout is rounded up to milliseconds,
 /// the resolution of the platform's waits; one below a millisecond is spent yielding.</item>
 /// </list>
 /// </remarks>
@@ -79,7 +79,7 @@ public static unsafe partial class AtomicWaiters
     /// <returns><see cref="Ok"/> when notified, <see cref="NotEqual"/> when the value was another one, <see cref="TimedOut"/>.</returns>
     public static int Wait32(int* address, int expected, long timeout)
     {
-        if (!UsesFutex) return WaitQueued(address, expected, timeout, wide: false);
+        if (!UsesFutex) return WaitQueued(address, expected, timeout);
         if (timeout == 0) return Volatile.Read(ref *address) != expected ? NotEqual : TimedOut;
         long started = timeout > 0 ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         long left = timeout;
@@ -107,13 +107,10 @@ public static unsafe partial class AtomicWaiters
                     break;
                 default:
                     // The system call is refused after all (a sandbox): the table's wait, never a loop of failing calls
-                    return WaitQueued(address, expected, timeout, wide: false);
+                    return WaitQueued(address, expected, timeout);
             }
         }
     }
-
-    /// <summary>As <see cref="Wait32"/>, for the 64-bit value at <paramref name="address"/>.</summary>
-    public static int Wait64(long* address, long expected, long timeout) => WaitQueued(address, expected, timeout, wide: true);
 
     /// <summary>Wakes up to <paramref name="count"/> (unsigned) threads that wait at <paramref name="address"/>; returns how many.</summary>
     public static int Notify(void* address, int count)
@@ -182,7 +179,8 @@ public static unsafe partial class AtomicWaiters
         return woken;
     }
 
-    private static int WaitQueued(void* address, long expected, long timeout, bool wide)
+    /// <summary><see cref="Wait32"/> where there are no futexes: the waiter is queued in the table.</summary>
+    internal static int WaitQueued(int* address, int expected, long timeout)
     {
         var bucket = BucketOf(address);
         var waiter = t_waiter ??= new Waiter();
@@ -191,11 +189,11 @@ public static unsafe partial class AtomicWaiters
             // Counted before the value is read: a notifier that finds the count 0 after its store then stored before
             // this read, which sees the new value
             Interlocked.Increment(ref s_queued);
-            long value = wide ? Volatile.Read(ref *(long*)address) : Volatile.Read(ref *(int*)address);
-            if (value != (wide ? expected : (int)expected) || timeout == 0)
+            int value = Volatile.Read(ref *address);
+            if (value != expected || timeout == 0)
             {
                 Interlocked.Decrement(ref s_queued);
-                return value != (wide ? expected : (int)expected) ? NotEqual : TimedOut;
+                return value != expected ? NotEqual : TimedOut;
             }
             waiter.Address = (nint)address;
             waiter.Woken = false;

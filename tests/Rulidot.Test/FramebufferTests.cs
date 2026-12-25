@@ -44,13 +44,11 @@ public class FramebufferTests
     }
 
     [Theory]
-    [InlineData(1, true)]
-    [InlineData(2, true)]
-    [InlineData(1, false)]
-    [InlineData(2, false)]
-    public async Task TheHostReadsWhatAGuestProgramDrawsWhileItHasTheDeviceOpen(int cpus, bool saved)
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task TheHostReadsWhatAGuestProgramDrawsWhileItHasTheDeviceOpen(int cpus)
     {
-        await using var machine = BootedMachine.CreateOrSkip(o => o with { Framebuffer = Display, Cpus = cpus, UseKernelAssembly = saved });
+        await using var machine = BootedMachine.CreateOrSkip(o => o with { Framebuffer = Display, Cpus = cpus });
         await machine.StartAsync(Token);
         var framebuffer = Assert.IsType<VirtualFramebuffer>(machine.Framebuffer);
         var modes = new ConcurrentQueue<FramebufferMode?>();

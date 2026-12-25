@@ -8,7 +8,7 @@ using Rulidot.GuestCpu;
 using Rulidot.Host;
 using Rulidot.Kernel.Modules.Input;
 using Rulidot.Kernel.Samples;
-using Rulidot.Runtime.Compilation;
+using Rulidot.Runtime.Execution;
 
 // The kernel's build (eng/build-kernel.sh) takes three things from here: the CPU's functions and the modules' control
 // exports as C for Linux's link, Rilica for that link, and the file that keeps what was linked. Compiling the
@@ -78,7 +78,7 @@ try
         providers.Add(path);
     }
 
-    var options = new List<string> { "--rulidot-runtime", typeof(WasmCompiler).Assembly.Location };
+    var options = new List<string> { "--rulidot-runtime", typeof(SavedAssembly).Assembly.Location };
     foreach (string provider in providers) options.AddRange(["--provider", provider]);
     foreach (string section in KernelLink.Sections)
         options.AddRange(["--custom-section", $"unkernel.{section}={Path.Combine(stage.FullName, section)}"]);
@@ -115,7 +115,7 @@ try
             .. libraries.Select(library => $"/lib:{Path.GetDirectoryName(library.Location)}"),
             input, rilica.Runtime, .. providers, .. libraries.Select(library => library.Location),
         ]);
-        var kernel = WasmCompiler.OpenKeptModule(Assembly.Load(File.ReadAllBytes(merged)))
+        var kernel = SavedAssembly.OpenModule(Assembly.Load(File.ReadAllBytes(merged)))
             ?? throw new InvalidDataException($"{name}.cil.dll does not keep its module");
         foreach (var module in modules.Values) module.Validate(kernel);
     }

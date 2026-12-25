@@ -147,13 +147,11 @@ public class UsbTests
         """);
 
     [Theory]
-    [InlineData(1, true)]
-    [InlineData(2, true)]
-    [InlineData(1, false)]
-    [InlineData(2, false)]
-    public async Task GuestDriverBindsAHostDeviceAndCarriesBytesBothWays(int cpus, bool saved)
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task GuestDriverBindsAHostDeviceAndCarriesBytesBothWays(int cpus)
     {
-        await using var machine = BootedMachine.CreateOrSkip(o => o with { UsbPorts = 2, Cpus = cpus, UseKernelAssembly = saved });
+        await using var machine = BootedMachine.CreateOrSkip(o => o with { UsbPorts = 2, Cpus = cpus });
         var usb = Assert.IsType<UsbController>(machine.Usb);
         Assert.Equal(2, usb.Ports);
         var device = new SerialAdapter();

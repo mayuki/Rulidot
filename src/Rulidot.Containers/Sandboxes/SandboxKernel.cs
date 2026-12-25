@@ -1,57 +1,33 @@
 using System.Globalization;
 using Rulidot.Host;
-using Rulidot.Runtime.Compilation;
+using Rulidot.Runtime.Execution;
 using Rulidot.Runtime.Wasm;
 
 namespace Rulidot.Containers.Sandboxes;
 
 /// <summary>
-/// What the containers take of the kernel their machines run, by its path (<see cref="LinuxMachine.FindKernel"/>):
-/// the kernel file's, or without one, at the path where the file would be, the kernel's that is linked into the
-/// application with its module (Native AOT) or that of the saved assembly there (the repository's). A machine of that
-/// path runs it, and the containers need nothing of a file: the templates and the grown disks are told apart by its
-/// identity, and the data disk's template and the kernel's release are its module's.
+/// What the containers take of the kernel their machines run, by its path (<see cref="LinuxMachine.FindKernel"/>): the
+/// kernel's that is linked into the application (Native AOT), or that of the saved assembly there. The templates and
+/// the grown disks are told apart by its identity, and the data disk's template and the kernel's release are its
+/// module's.
 /// </summary>
 internal static class SandboxKernel
 {
     /// <summary>
-    /// What tells this kernel from another for what is made of it and kept (templates, grown disks): a kernel file by
-    /// its path, length and time; without one, the linked kernel by what it was compiled from, or the saved assembly
-    /// beside where the file would be by its own path, length and time.
+    /// What tells this kernel from another for what is made of it and kept (templates, grown disks): the linked kernel
+    /// by what it was compiled from, a saved assembly by its path, length and time.
     /// </summary>
     public static string Identity(string kernelPath)
     {
-        var file = new FileInfo(kernelPath);
-        if (file.Exists) return Of(file);
-        if (KernelHost.LinkedModule() is { } linked) return "linked|" + WasmCompiler.GetIdentity(linked).CompilationId;
-        var saved = new FileInfo(KernelAssembly.GetPath(kernelPath));
-        return saved.Exists ? Of(saved) : file.FullName;
-
-        static string Of(FileInfo file) => string.Create(CultureInfo.InvariantCulture, $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}");
+        if (KernelHost.LinkedModule() is { } linked) return "linked|" + SavedAssembly.GetId(linked);
+        var file = new FileInfo(KernelAssembly.GetPath(kernelPath));
+        return file.Exists ? string.Create(CultureInfo.InvariantCulture, $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}") : file.FullName;
     }
 
-    /// <summary>
-    /// The kernel's module, for its sections and data (not its code): the kernel file's, read as its parts are asked
-    /// for, or without one the module that the linked kernel or the saved assembly beside where the file would be keeps.
-    /// </summary>
-    /// <exception cref="FileNotFoundException">There is neither a kernel file, nor a linked kernel, nor a saved assembly.</exception>
-    /// <exception cref="InvalidDataException">There is only a saved assembly, which is not this build's.</exception>
-    public static WasmModule Module(string kernelPath)
-    {
-        if (Kept(kernelPath) is { } kept) return kept;
-        string saved = KernelAssembly.GetPath(kernelPath);
-        if (!File.Exists(kernelPath) && File.Exists(saved))
-            throw new InvalidDataException($"the kernel's saved assembly {saved} is of other sources of Rulidot.Runtime than this build (eng/update-kernel saves it again)");
-        return WasmModule.OpenFile(kernelPath);
-    }
-
-    private static WasmModule? Kept(string kernelPath)
-    {
-        if (File.Exists(kernelPath)) return null;
-        if (KernelHost.LinkedModule() is { } linked) return linked;
-        string saved = KernelAssembly.GetPath(kernelPath);
-        return File.Exists(saved) ? KernelHost.KeptModule(saved) : null;
-    }
+    /// <summary>The kernel's module, for its sections and data: the linked kernel's, or the saved assembly's.</summary>
+    /// <exception cref="FileNotFoundException">There is neither a linked kernel nor a saved assembly.</exception>
+    /// <exception cref="InvalidDataException">The saved assembly is not this build's.</exception>
+    public static WasmModule Module(string kernelPath) => KernelHost.LinkedModule() ?? KernelHost.OpenModule(KernelAssembly.GetPath(kernelPath));
 
     /// <summary>
     /// The kernel's release (what <c>uname -r</c> says in its machines), from the banner in its data: "Linux version
@@ -63,19 +39,17 @@ internal static class SandboxKernel
         if (kernelPath is null) return null;
         try
         {
-            if (File.Exists(kernelPath)) return ReleaseIn(File.ReadAllBytes(kernelPath));
-            if (Kept(kernelPath) is not { } kept) return null;
-            foreach (var segment in kept.Data)
+            foreach (var segment in Module(kernelPath).Data)
                 if (ReleaseIn(segment.Data.Span) is { } release) return release;
             return null;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or WasmFormatException)
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException or WasmFormatException)
         {
             return null;
         }
     }
 
-    /// <summary>The release in a kernel's bytes (its file's, or a segment of its data), or null.</summary>
+    /// <summary>The release in a segment of a kernel's data, or null.</summary>
     internal static string? ReleaseIn(ReadOnlySpan<byte> data)
     {
         ReadOnlySpan<byte> banner = "Linux version "u8;

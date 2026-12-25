@@ -70,8 +70,8 @@ rulidot --data data.img --mount work:/work --restore alpine.snap --exec 'cat /tm
 
 | Option | Description |
 |---|---|
-| `--kernel PATH` | The kernel: a path without an extension for its assemblies (`kernel/unkernel` for `unkernel.cil.dll` and `unkernel.smp.cil.dll`), or a WebAssembly file, which is compiled at start-up unless a current `.cil.dll` is next to it: a bundle (`unkernel.wasm`), `vmlinux` (wasm64) or `vmlinux32.wasm` (lowered to a 32-bit memory, at most 4 GiB). Default: `RULIDOT_KERNEL`, else `kernel/unkernel` beside the tool or in the repository |
-| `--mem MiB` | Guest memory in MiB (default: `256`; at most 1 TiB with the bundled memory64 kernel, 4 GiB with a `vmlinux32.wasm`). The host's memory is taken as the guest touches it |
+| `--kernel PATH` | The kernel: the path of its assembly, with or without the extension (`kernel/unkernel` for `unkernel.cil.dll`, with the SMP kernel's `unkernel.smp.cil.dll` beside it). Default: `RULIDOT_KERNEL`, else `kernel/unkernel` beside the tool or in the repository. WebAssembly kernels are not supported |
+| `--mem MiB` | Guest memory in MiB (default: `256`; at most 1 TiB). The host's memory is taken as the guest touches it |
 | `--append "ARGS"` | Kernel command line (default: the bundled one) |
 | `--initrd FILE\|none` | Initramfs image (default: the bundled one) |
 | `--distro NAME\|FILE\|none` | Distro image: `alpine` (default), `debian`, an image file, or `none` for the BusyBox base shell. Named images are downloaded once and cached |
@@ -115,8 +115,6 @@ rulidot --data data.img --mount work:/work --restore alpine.snap --exec 'cat /tm
 | `--hypervisor off\|auto\|required` | Run guest code in a host hypervisor VM (`auto` when available, `required` to fail if unavailable). Supported on Windows x64 (WHP), Linux x64 (KVM `/dev/kvm` — see [Generated code in a virtual machine on x64](guest-cpu-engine.md#generated-code-in-a-virtual-machine-on-x64)), Windows Arm64 from Windows 11 24H2 (WHP running unchanged AArch64 code — see [The guest's code unchanged on Windows on Arm](guest-cpu-engine.md#the-guests-code-unchanged-on-windows-on-arm)), and macOS Apple silicon (Hypervisor.framework running unchanged AArch64 code; requires `com.apple.security.hypervisor` entitlement — see [The guest's code unchanged on macOS](guest-cpu-engine.md#the-guests-code-unchanged-on-macos)). Default: `RULIDOT_HYPERVISOR`, else `off` |
 | `--hypervisor-mode latency\|efficiency` | Hypervisor execution mode: `latency` (vCPU stays entered on a dedicated core while guest runs; fastest) or `efficiency` (exits per syscall/fault; no spinning core). Default: `RULIDOT_HYPERVISOR_MODE`, else `latency` |
 | `--precompile` | Run the kernel precompiled to native ReadyToRun code with `crossgen2` (~10 s on first run, then cached per kernel). Optimizes all kernel functions regardless of size and speeds up boot |
-| `--no-kernel-split` | For a WebAssembly kernel: compile every kernel function as a single CIL method (by default, oversized functions are split so CoreCLR's JIT can optimize them; `--precompile` always compiles them whole) |
-| `--checked-memory` | Bounds-check every guest memory access (slower). Needs a WebAssembly kernel (`--kernel`): the bundled one runs on a guarded memory only. By default, guard address space is reserved behind guest memory for unchecked accesses (the memory's size rounded up to a power of two, at least 4 GiB, plus 4 GiB: 8 GiB for up to 4 GiB of memory), and the kernel's addresses are masked to it (an out-of-bounds kernel/JIT bug causes an access violation instead of a trap exit) |
 
 ### Automation, Snapshots & Diagnostics
 
@@ -126,7 +124,6 @@ rulidot --data data.img --mount work:/work --restore alpine.snap --exec 'cat /tm
 | `--restore FILE` | Resume a snapshot instead of booting. Requires the same kernel, unchanged `--disk`/`--data` images, matching devices (`--no-net`, `--no-vsock`, `--shm`, `--no-free-page-reporting`, a sound card with or without capture, `--camera`), matching `--cpus`, and `--mount` entries for each saved mount. `--mem`, `--initrd`, and `--append` do not apply |
 | `--timeout SECONDS` | Stop after `SECONDS` (exit code `124`) |
 | `-v`, `--verbose` | Print timings, task-switch/CPU-engine statistics, free page reporting and sound counters, and host diagnostics |
-| `--save-assembly PATH` | Compile a WebAssembly kernel (`--kernel`) to CIL, save the assembly, and exit. Respects `--checked-memory`, `--no-kernel-split`, `--cpus` (for SMP), and `--cpu-in-assembly` |
 
 ## Snapshots
 
@@ -146,7 +143,7 @@ Exit codes match upstream `unkernel`:
 | `2` | Restart (or invalid CLI arguments) |
 | `124` | Timed out (`--timeout`) |
 | `253` | Kernel panic |
-| `254` | Wasm trap |
+| `254` | Trap in the kernel's code |
 | `255` | Host fatal error |
 
 With `--exec`, `rulidot` exits with the guest command's exit code.

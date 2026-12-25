@@ -5,7 +5,7 @@
 | `unkernel.link` | The UP and the SMP kernel as LLVM bitcode, linked by [Rilica](https://github.com/mayuki/Rilica): Linux with the `rulidot_cpu`, `rulidot_input`, `rulidot_net`, `rulidot_vsock`, `rulidot_virtio`, `rulidot_snd`, `rulidot_shm`, `rulidot_fb`, `rulidot_usb`, `rulidot_bt`, `rulidot_cam`, `rulidot_blk`, `rulidot_serial` and `rulidot_modules` imports; the base initramfs, command line and disk template. `eng/update-kernel` compiles it; a machine does not read it. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
 | `unkernel.cil.dll` | The UP kernel compiled to CIL by Rilica (`eng/kernel-modules`, for a guarded memory), which is all that a machine of one CPU needs, with the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
 | `unkernel.smp.cil.dll` | The SMP kernel, for several CPUs, compiled to CIL the same way | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
-| `cpu/` | The AArch64 CPU engine built into both saved kernels and available as `Rulidot.Kernel.Cpu.dll` for a WebAssembly kernel that is compiled at startup. | GPL-2.0-or-later |
+| `cpu/` | The AArch64 CPU engine (`Rulidot.Kernel.Cpu.dll`), built into both saved kernels | GPL-2.0-or-later |
 | `guest/` | Guest patches and kwbox init helpers for the pinned release's initramfs | GPL-2.0-or-later |
 | `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock, virtio, sound, shared memory, the framebuffer, USB, Bluetooth, the camera, block devices, serial ports, where a fork's child starts, the hooks of C# libraries), and one that lets upstream's build take Rilica's tools | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
 | `modules/`, `samples/` | Standard evdev, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial drivers, C# module API and example library for Linux initialization and procfs, put into the kernels by [the kernel's tool](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
@@ -25,13 +25,12 @@ See [the engine documentation](../docs/guest-cpu-engine.md).
 call `KernelCpu.Seat` directly. Each CPU has its own instance and attaches the machine's memory.
 The host sends options and receives reports through a shared page. The exports are
 `rulidot_cpu_words`, `rulidot_cpu_option`, `rulidot_cpu_text` and `rulidot_cpu_close`.
-The host uses the same module beside the application for a WebAssembly kernel, which it compiles at startup.
 
 ## Input (`modules/Input/`)
 
 [RulidotInputDriver](modules/Input/RulidotInputDriver.cs) provides the keyboard, relative mouse and absolute pointer.
 [InputImports](modules/Input/InputImports.cs) connects the managed driver to Linux. The saved
-assemblies include both. A WebAssembly kernel uses `Rulidot.Kernel.Modules.dll`.
+assemblies include both.
 See [the module API](../docs/kernel-modules.md) for device configuration and replacement.
 
 ## Ethernet (`modules/Net/`)
@@ -108,7 +107,6 @@ machine's camera on CPU 0. [CamState](modules/Cam/CamState.cs) is the driver's r
 [RulidotBlkDriver](modules/Blk/RulidotBlkDriver.cs) registers the machine's disks, submits their
 requests and ends them. [Linux](modules/Blk/Linux.cs) binds calls to the current CPU's Linux instance.
 [BlkHost](modules/Blk/BlkHost.cs) binds the machine's disks on CPU 0.
-All twelve drivers ship in `Rulidot.Kernel.Modules.dll` too, for a WebAssembly kernel.
 
 ## Hooks of C# libraries (`modules/ModuleImports.cs`)
 
@@ -466,8 +464,8 @@ build of the same sources at another commit of this repository differs from the 
 6. Commit `kernel/`, `eng/aot-pgo.mibc` and `upstream/manifest.json`.
 
 `unkernel.cil.dll` and `unkernel.smp.cil.dll` are tied to the source of `src/Rulidot.Runtime`: after any change to
-it, or to `cpu/` or `modules/`, the files are stale, and a machine does not start until they are saved again: there is
-no WebAssembly of the kernel to compile at start-up instead. `eng/update-kernel.sh --no-profile` does it in half a
-minute, without the profile, while you work. The integration tests `TheRepositorysKernelAssemblyIsCurrent` and
-`TheRepositorysSmpKernelAssemblyIsCurrent` report stale files as skipped. Commit the files with the change that made
+it, or to `cpu/` or `modules/`, the files are stale, and a machine does not start until they are saved again.
+`eng/update-kernel.sh --no-profile` does it in half a
+minute, without the profile, while you work. The integration test `TheRepositorysKernelAssembliesAreCurrent`
+reports stale files as skipped. Commit the files with the change that made
 them stale, and once for a branch rather than with every commit: each version stays in the history.

@@ -9,12 +9,11 @@ This document describes the implementation of milestones M0–M7 (and the precom
 clang                              … Linux, upstream's, without kwemu and with kernel/patches, as LLVM bitcode (eng/build-kernel.sh)
   │  rilica ld                     … kernel/unkernel.link: the bitcode of the UP and the SMP kernel, linked
   ▼
-rilica compile                     … to CIL (eng/update-kernel): kernel/unkernel.cil.dll and unkernel.smp.cil.dll, which keep
-  │                                   the kernel's module without its code; what a checkout and the packages have
+rilica compile                     … to CIL (eng/update-kernel): kernel/unkernel.cil.dll and unkernel.smp.cil.dll, which hold
+  │                                   the code and a description of the kernel's module; what a checkout and the packages have
   ▼
-WasmCompiler.Load                  … into a load context of its own at each start, or
+SavedAssembly.Load                 … into a load context of its own at each start, or
 KernelPrecompiler                  … once per kernel: crossgen2 to native code (ReadyToRun), cached; each start loads that image
-  │                                   (a kernel given as WebAssembly: WasmModule.Parse and WasmCompiler.Compile, about 2 s)
   ▼
 WasmInstance.Instantiate           … host-allocated memory, imports, table, data
   │
@@ -37,7 +36,7 @@ LinuxMachine / Rulidot.Cli       … lifecycle, console, guest programs (kwtty),
 kernel file carries and whose distro images go with them (`release`: the npm package
 `unkernel@0.3.0-261207-8a09fc1`, upstream commit `8a09fc1`, an earlier one: the kernel is newer than the release).
 The repository carries the kernel twice: as its two assemblies, which are all that a machine needs (see
-[The saved kernel assembly](#the-saved-kernel-assembly)), and as `kernel/unkernel.link`, the linked LLVM bitcode
+[The kernel's assembly](#the-kernels-assembly)), and as `kernel/unkernel.link`, the linked LLVM bitcode
 that they are compiled from. `eng/build-kernel.sh` builds the latter with upstream's own
 `kernel/build.sh` from that commit, without kwemu, the emulator of the guest's CPU that upstream links into its
 kernel. [The kernel's tool](kernel-modules.md) generates imports of `rulidot_cpu` for the CPU
@@ -47,8 +46,8 @@ functions that were too large because of it, its JIT) was written and measured w
 the host served its JIT: Performance and Next steps above all, which are left as they were measured. `kernel/SOURCE.md` says where the GPL source is and how
 the file is built.
 
-The kernel is one of LLVM's target `wasm64`, and the module that an assembly keeps is a WebAssembly module without its
-code: a memory64 and a table64, which can be given more than 4 GiB (up to 1 TiB; see Guarded memory for what its
+The kernel is one of LLVM's target `wasm64`, and the module that an assembly describes is a WebAssembly module without
+its code: a memory64 and a table64, which can be given more than 4 GiB (up to 1 TiB; see Guarded memory for what its
 addresses cost). It has these custom sections, the first three as upstream's bundle of the release has them:
 
 | Custom section | Contents |
@@ -58,238 +57,120 @@ addresses cost). It has these custom sections, the first three as upstream's bun
 | `unkernel.datadisk` | The data disk template (a gzipped kwsparse image), the release's |
 | `rulidot.link` | What linked the kernel: the build of Rilica, which chose the addresses of its data, and the C# libraries whose hooks it has. A snapshot fits only a kernel of the same link and the same banner |
 
-Until Rilica built it, the kernel was a WebAssembly file, `kernel/unkernel.wasm`: linked by upstream's patched
-`wasm-ld`, optimized by `wasm-opt -O2` and compiled to CIL by this repository's `WasmCompiler`, with the SMP kernel as
-a patch in it (`unkernel.kernel.smp.kwpatch`). The host still runs a kernel of that kind which is given to it
-(`RULIDOT_KERNEL`, `--kernel`, `LinuxMachineOptions.KernelPath`): it compiles it at start-up or runs an assembly saved
-from it. Upstream's own bundle, whose kernel has kwemu in
-it, does not run on this host (`eng/fetch-unkernel` downloads it for the parts of it that the build takes).
+Until Rilica built it (December 2026), the kernel was a WebAssembly file, `kernel/unkernel.wasm`: linked by upstream's
+patched `wasm-ld`, optimized by `wasm-opt -O2` and compiled to CIL by a compiler of this repository (`WasmCompiler`,
+in `Rulidot.Runtime`), at start-up or ahead, with the SMP kernel as a patch in the file. That compiler is gone, and a
+WebAssembly kernel does not run any more, upstream's own bundle neither (`eng/fetch-unkernel` downloads that for the
+parts of it that the build takes). What is left of WebAssembly is what the kernel and its host say to each other:
+the description of the module, the memory and the table, the imports by module and name, and WASI. The history of the
+repository has the compiler and its documentation, up to commit `8d2691d`; the measurements below that name it, its split functions or
+its checked memory accesses are of that time.
 
-Of an early file of that kind, `Rulidot.Tools.Inspect` reported 15,398 defined functions, 83 imported functions plus the memory, 369 types, a table of 8,615 elements and 7.0 MB of code.
-The code uses the MVP instructions, sign extension, non-trapping float-to-int conversions and bulk memory (`memory.copy` / `memory.fill`).
-It uses no SIMD, no atomics, no multi-value functions and no block types given by type index (`target_features` declares multivalue and
-reference-types, but the code does not use them). The largest functions belong to kwemu: `.La64.decode.exec` (47 KB),
-`.La64.jit.emit.emitOp` (46 KB) and `.La64.jit.vec.emit` (35 KB). In upstream's own build, where the Wasm optimizer
-inlines kwemu's single-caller functions, they are `emitOp` (123 KB), `decode.exec` (61 KB) and the interpreter's
-`kw_run` (36 KB).
+## The kernel as CIL
 
-## Wasm-to-CIL compiler (a departure from the plan)
+A task switch wakes one thread and parks another (Task switching, below), so **several threads call into the same
+instance in turn while suspended call frames stay intact**. Every function of the kernel is a static method and every
+call a CLR call: the kernel's frames simply are CLR stack frames, and this holds by construction. The design document
+named WACS, an interpreter and compiler of WebAssembly, as the first candidate (explicitly undecided); it was not taken.
 
-The design document named WACS as the first candidate (explicitly undecided). The prototype instead uses a dedicated compiler built on Reflection.Emit.
+### The kernel's assembly
 
-Why:
+The kernel's CIL does not depend on the machine it runs on, so the repository carries it: `kernel/unkernel.cil.dll`,
+and `kernel/unkernel.smp.cil.dll` for several CPUs. `eng/update-kernel` makes them of `kernel/unkernel.link` with
+[Rilica](https://github.com/mayuki/Rilica), which optimizes the kernel's LLVM bitcode as one module and compiles it to
+CIL, and puts the kernel's C# parts (its CPU, its drivers) into the same file. `LinuxMachine` loads the assembly
+(`KernelAssembly`), and the runtime JIT-compiles its methods as they are first called.
 
-- Switching tasks with a thread per task requires that **several threads call into the same instance in turn while suspended call frames stay intact**.
-  When every Wasm function is a static method and every Wasm call is a CLR call, Wasm frames simply are CLR stack frames, so this holds by construction.
-  There is no engine-internal execution stack or context to verify or patch.
-- The kernel uses a small set of instructions (above), so the compiler stays small.
-- No external dependency, and the performance-critical parts of the generated code (memory bounds checks, indirect calls) are under direct control.
+What Rilica writes is an agreement between it and `Rulidot.Runtime` (`SavedAssembly` reads it; Rilica's `docs/design.md`
+has the other side):
 
-WACS and the other existing compilers were not evaluated. They remain candidates for comparison if performance or maintenance becomes a problem.
-
-### Generated code
-
-- `Wasm.State`: static fields for the linear memory pointer (`byte*`), its size, the bounds (`MemLimit1/2/4/8` = size − access width),
-  the globals (`G{n}`), the function table (the address of its first entry, and the `FunctionTable` that owns the memory), passive data and import delegates (`I{n}`).
-  Because the state is static, one generated assembly backs exactly one instance (each machine compiles the kernel again).
-- With `WasmCompilerOptions.StateMode = WasmStateMode.Argument` the state is an object instead: the fields are
-  instance fields of `Wasm.State`, every function (the import wrappers and the region methods of a split function
-  too) takes the object as its last parameter, after the Wasm parameters, and passes it on at every call, and one
-  generated assembly backs any number of instances, each with an object of its own (`WasmInstance.Instantiate`
-  makes it). An export is reached by an instance method of `Wasm.State` that passes the object it is called on. A
-  global or the table is then a load off a register and not off a fixed address, and a `global.set` keeps its
-  value in a temporary while the object goes below it. Imports bound when the module is compiled (`StaticImports`)
-  are then methods of an object per instance, which the type's `Open()` gives. Both saved kernels use this mode. Compiling
-  the UP kernel at startup still uses static fields.
-- `Wasm.F{n}`: the Wasm functions as static methods, 2,048 per class. Method names come from the name section, so stack traces show kernel function names.
-- `Wasm.Binding`: the generated code's `WasmBinding`, which does what instantiation and a host ask of the code with
-  the state's fields and the functions' methods themselves: it makes the state object, sets the memory, an import
-  (a switch on its index, with the delegate checked to be of its type), a global (boxed), the table and the
-  passive data, fills the table's entry points, calls the start function, makes an export's delegate (`ldftn` and
-  the delegate's constructor) and clears the state for another instance. `WasmCompiler.Load` makes one, and
-  nothing of the generated types is looked up by name: by reflection, finding a field among a hundred by its name
+- `Wasm.State`: the state of an instance, which is the memory's address (`byte*`) and the mask of its addresses, the
+  globals, the function table (the address of its first entry, and the `FunctionTable` that owns the memory) and the
+  delegates of the imports. In the UP kernel these are static fields, so a load of the assembly backs one instance at
+  a time. In the SMP kernel they are fields of an object that every function takes as its last parameter, and one
+  load backs an instance for each CPU (see Several CPUs).
+- Literal fields of `Wasm.State`: an ID of the assembly (of the module and of the runtime's source), the source of
+  `Rulidot.Runtime` that it was compiled for, that it is for a guarded memory, and the types whose methods are the imports
+  that the code calls directly (the kernel's CPU and drivers).
+- `Wasm.F{n}`: the functions, as static methods named as the kernel's C functions are, so that stack traces show
+  them.
+- `Wasm.Binding`: the code's `WasmBinding`, which does what instantiation and a host ask of the code with the
+  state's fields and the functions' methods themselves: it makes the state object, sets the memory, an import
+  (a switch on its index, with the delegate checked to be of its type), a global (boxed) and the table, fills the
+  table's entry points, makes an export's delegate (`ldftn` and the delegate's constructor) and clears the state for
+  another instance. Nothing of the generated types is looked up by name: by reflection, finding a field among a hundred by its name
   and setting it, or invoking a method, was tens of microseconds each, compiled ahead of time above all, and most of
-  a kernel's instantiation (4 to 5 ms). `Wasm.Stub` is the class of the stubs for imports that a host does not
-  serve (`WasmImports.AddTrap`, `AddConstant`): an object holds the trap's message or the constant, and the class has
-  a method of each kind per delegate type, which the binding makes the import's delegate of.
-- The Wasm operand stack maps onto the CIL evaluation stack. Values are spilled to temporary locals only when a branch must drop extra operands.
-- Memory accesses, checked (`WasmCompilerOptions.GuardedMemory` off, the compiler's default): they compute
-  `ea = (ulong)(uint)addr + offset`, compare it with `MemLimitN` and trap when out of bounds; nothing wraps around.
-- A memory64 (the kernel as it is built, before upstream lowers it to a 32-bit memory) has i64 addresses, which are not widened,
-  and a checked access also traps when the address plus the offset wraps around 2^64. memory.size and memory.grow
-  take and give i64 pages, the bulk memory instructions i64 addresses and counts (`WasmOps.MemoryCopy64` and the
-  others), data segments i64 offsets; a table64's `call_indirect` takes an i64 index.
-- Memory accesses on a guarded memory (below): `base + (nuint)(uint)addr + offset`, with no check; a memory64's
-  `base + (addr & mask) + offset` (below). A method that
-  accesses memory loads the base from `Wasm.State` into a local once, at its entry.
-- A constant that is an access's address, or is added to one, is left to the access
-  (`FunctionCompiler.Addresses.cs`; Guarded memory, below, has why). A constant address of a guarded memory64 is
-  the base and a displacement, with no mask. A constant below `WasmCompilerOptions.UnusedLowMemory` (for a kernel
-  the 64 KiB below its load address, `KernelHost.UnusedLowMemoryOf`) that is added to an address becomes the
-  access's offset: `(p & mask) + 8` for `(p + 8) & mask`. Nothing is emitted for such a constant or its add; the
-  access that takes the value is found by reading ahead through straight code.
-- A call of the kernel's `__multi3` is a multiplication in the caller (`WasmCompilerOptions.Multiply128Function`;
-  for a kernel `KernelHost.Multiply128FunctionOf`, which finds compiler-rt's function by its name and signature).
-  WebAssembly has no instruction for the high half of a product, so the kernel's compiler calls that function
-  for every product into an `__int128`: it makes the product of 32-bit pieces and stores it through a pointer.
-  The scheduler multiplies so for every task it picks, queues and takes off its queue (`pick_next_entity`,
-  `entity_eligible`: an entity's key by its weight), a dozen calls for a switch between two tasks, and in a
-  profile of a round trip between two processes the function was an eighth of the samples in the kernel's code.
-  The call is compiled as `WasmOps.Multiply128` (the processor's multiplication with its high half, UMULH on
-  arm64, and two more multiplications) and a store of 16 bytes, checked as one; the function itself is compiled
-  as it is, for a tail call or an indirect one. Measured beside a reference loop
-  ([process-start-performance.md](process-start-performance.md), The memory64 kernel's system calls; one x64
-  host, the kernel compiled at the start, five boots of each): a byte to another process and back took 4.5 µs
-  for 5.1, `fork` with exit and `wait` 32.1 µs for 33.7, and the calls of one process what they took.
-- The function table (`FunctionTable`) is an array of 16-byte entries on the pinned object heap, aligned to their
-  size: a function's entry point and, beside it, its canonical type ID (structurally equal function types share an ID; an empty entry has
-  −1). `call_indirect` checks the index against the table's length, which is a constant in the code (the table does
-  not grow: the compiler has no `table.grow`), compares the type ID at `table + 16 × index + 8` and calls the pointer
-  at `table + 16 × index` with `calli`: three loads and one cache line of the table. The index outside the table,
-  an empty entry and a function of another type are told apart only after the fact, by the helper that makes the
-  trap.
-- Integer division and remainder use CIL `div`/`rem`; the CLR exceptions for division by zero and overflow are treated as traps
-  (`rem_s` of INT_MIN by −1 is special-cased to return 0). Float min/max/nearest/trunc, u64-to-f32 conversion (without double rounding) and others
-  are implemented in `WasmOps` to match Wasm semantics.
-- Unreachable code (after `br` and similar) is not emitted; the polymorphic stack there is skipped rather than validated.
-- `memory.grow` succeeds only for 0 pages. The upstream host also gives the kernel a fixed-size memory.
-- SIMD (v128, the fixed-width SIMD proposal and relaxed SIMD; the kernel uses none, the guest JIT's modules do):
-  a v128 is a `Vector128<byte>` on the evaluation stack and in locals. Most instructions are calls of
-  `Vector128`'s own APIs (`i32x4.add` is `Vector128.Add<int>` between two `Vector128.As` reinterpretations,
-  `i32x4.extract_lane` `GetElement`, a shuffle `Vector128.Shuffle` of constant indices, the loads and stores
-  `ldobj`/`stobj`), which the JIT expands as intrinsics wherever they are; the others (the relaxed ones, extended
-  multiplications, pairwise additions, float minimum and maximum and a few more) call the `SimdOps` method named
-  after them (`i16x8.q15mulr_sat_s` is `I16x8Q15mulrSatS`, found by name through `SimdInstructions`). The JIT
-  inlines nothing into a method that has come close to the locals it tracks (`JitMaxLocalsToTrack`, 1,024; it
-  stops at 90%, its own temporaries counted), and kwemu's large modules have that many: there every helper stayed a
-  call, and so did the `Vector128` APIs that only call an operator of `Vector128<T>` (`Add`, `Xor`, `ShiftLeft`
-  and others), which the JIT expands by inlining them, so the compiler calls the operators (`op_Addition`) instead.
-  As calls, helpers and APIs made the crypto workloads up to 7 times slower (see Performance;
-  `SimdInstructions.IsDirect` says which instructions are which; `SimdConformanceTests` runs the cases in methods
-  with 1,100 more locals too). The process-wide `DOTNET_JitMaxLocalsToTrack` is read only from the environment, not
-  from runtimeconfig.json. Immediates are constants in the IL (a lane
-  index, the two halves of a `v128.const` or of a shuffle's indices), which the JIT folds. The scalar rotations
-  call `BitOperations` for the same reason. Loads and stores form their address as the scalar ones do; a
-  checked 16-byte access compares `ea + 8` with `MemLimit8`. The relaxed instructions take one of the results
-  their specification allows, always the same: the strict instruction's, and fused multiply-adds. Every
-  instruction is checked against V8's results (`SimdConformanceTests`: 410 functions, one per instruction, lane,
-  shuffle, constant and memory offset, on 32 inputs of special values).
+  a kernel's instantiation (4 to 5 ms). Its stubs serve the imports that a host does not
+  (`WasmImports.AddTrap`, `AddConstant`).
+- The manifest resource `Wasm.Module`: the module without its code, in WebAssembly's binary format: the types,
+  imports, exports, elements, data and custom sections. `SavedAssembly.OpenModule` opens it where the assembly has it (the
+  mapped file, or the application that the assembly is linked into): nothing is read or copied.
+
+What the code calls of `Rulidot.Runtime` is little: `WasmOps` (the traps, and the waits of a shared memory),
+`WasmTrapException` and `FunctionTable`'s layout, an array of 16-byte entries on the pinned object heap, aligned to
+their size: a function's entry point and, beside it, its canonical type ID (structurally equal function types share an
+ID; an empty entry has −1). An indirect call checks the index and the type ID and calls the entry point with `calli`.
+
+**An assembly is of the sources it was made of.** `SavedAssembly.RuntimeSourceHash` is a SHA-256 of `Rulidot.Runtime`'s C#
+sources and project file computed by its build (an inline MSBuild task, line endings normalized), rather than the
+assembly's MVID, which changes with the Roslyn version, the paths and the line endings of a checkout. Any change to
+the runtime's source makes the kernel's assemblies stale, and so does a change to `kernel/cpu` or `kernel/modules`,
+whose code they hold (`KernelAssembly.Check` compares the hashes, from the file's metadata, without loading it). A stale assembly is not run: the
+machine is refused with the reason, and `eng/update-kernel` makes the assemblies again. Nothing can load code that
+calls helpers which have changed.
+
+- Only the CIL is carried: native images depend on the runtime version and the platform and stay in the local cache.
+- It is made again with a change that makes it stale, once for a branch and not for every commit: each version is about
+  the size of the kernel, and stays in the history. The integration test `TheRepositorysKernelAssembliesAreCurrent` reports a
+  stale one as skipped.
+- It is the kernel translated, GPL-2.0 like Linux (THIRD-PARTY.md).
+
+`LinuxMachine.FindKernel` finds the assembly in a checkout or beside the application, and names where it would be
+where there is no file and the kernel is linked into the application (`LinuxMachine.IsKernelThere` says whether a
+machine can be made of a path). `LinuxMachineOptions.KernelPath`, `--kernel` and `RULIDOT_KERNEL` take another kernel, by the path of
+its assembly with or without `.cil.dll`; the SMP kernel's is beside it.
 
 ### Guarded memory
 
-A bounds check costs more than its compare and branch: the generated code loads the bound and the memory's base from
-static fields, and loads them again after every store (a store through the memory pointer could alias them, as far as
-the JIT knows), and each check is two more basic blocks of IL (see the size limits below). A browser engine has no
-such checks either: it reserves the address space a 32-bit access can reach and lets the hardware fault.
+The kernel's code does not check the addresses it accesses. A bounds check costs more than its compare and branch: the
+code would load the bound and the memory's base from its state, and load them again after every store (a store through
+the memory pointer could alias them, as far as the JIT knows), and each check is two more basic blocks of IL. A
+browser engine has no such checks either: it reserves the address space that an access can reach and lets the
+hardware fault.
 
-`LinearMemory.TryAllocateGuarded` does the same: it reserves 8 GiB plus a page of address space with no access
-(`mmap` with `PROT_NONE`, `VirtualAlloc` with `MEM_RESERVE`) and makes only the memory's size readable and writable.
-A 32-bit index plus a 32-bit offset plus the bytes accessed stays inside the reservation, so an unchecked access can
-never touch anything else: out of bounds, it faults. A module compiled with `WasmCompilerOptions.GuardedMemory` forms
-its addresses that way and can only be instantiated on such a memory (a saved assembly records the mode in a literal
-field of `Wasm.State`; `WasmInstance.Instantiate` refuses a memory without guards).
+`LinearMemory.TryAllocateGuarded` does the same: it reserves address space with no access (`mmap` with `PROT_NONE`,
+`VirtualAlloc` with `MEM_RESERVE`) and makes only the memory's size readable and writable. A memory64's index can reach
+anywhere, so no reservation holds what it can form. The code masks a pointer first, `base + (p & mask) + offset`: the mask is
+the memory's address span less one (`LinearMemory.AddressSpan`, the power of two that holds the memory, and at least
+4 GiB), kept in the state, and the reservation is the span, a 32-bit offset past it and a page
+(`LinearMemory.GuardedReservationOf`): 8 GiB and a page for up to 4 GiB of memory. An access past the memory's size and
+inside the reservation faults; a pointer past the span wraps around inside it, as upstream's lowering to a 32-bit memory
+wraps every address of the kernel to 32 bits. Where the address space cannot be reserved (a 32-bit process, a limit on
+the address space) a machine does not start, and says so.
 
-A memory64's index can reach anywhere, so no reservation holds what it can form. Its code masks the index first,
-`base + (addr & mask) + offset`: the mask is the memory's address span less one (`LinearMemory.AddressSpan`, the
-power of two that holds the memory, and at least 4 GiB), kept in a field of the state (`MemMask`) that a method
-loads into a local with the base, and the reservation is the span, a 32-bit offset past it and a page
-(`LinearMemory.GuardedReservationOf`). Up to 4 GiB that is the 32-bit memory's 8 GiB and a page, so any guarded
-memory runs either kind of code. An address past the memory's size and inside the span faults as before; one past
-the span wraps around inside it, as upstream's lowering to a 32-bit memory wraps every address of the kernel to 32
-bits (an offset past 32 bits, which no compiler makes of a field or an array, is added before the mask). The mask
-is one `and` per access where the lowered kernel had the truncation of its i64 address (`i32.wrap_i64`) and its
-widening again (`conv.u`), which the JIT folds into a 32-bit load or a move that costs nothing.
+The mask is what the memory64 kernel costs against one lowered to a 32-bit memory: process starts took about 5%
+longer, system calls that are the kernel's own code 4 to 7% (`open`, `fork`, `stat`, `mmap`, a signal), and workloads
+in containers what they took ([process-start-performance.md](process-start-performance.md), The memory64 kernel's
+system calls). Two rules keep it to that, and Rilica has both:
 
-That `and` is what the memory64 kernel costs. Measured against the lowered kernel of the same build (one x64 host,
-saved assemblies of both, the third to sixth of six rounds in a boot), process starts and a pipe's throughput, which
-are the kernel's code more than anything, took about 5% longer (by the lower quartiles and the minimums; the spread
-from boot to boot is larger than that). In containers, the workloads of [perf/README.md](perf/README.md) (the shell
-script, Node.js, the .NET SDK's new, restore and builds, PostgreSQL's pgbench and redis-benchmark through a port
-forward), each repeated in its container and the best warm run taken, in four rounds of either order, differed by
-no more than they did from round to round (from 20 to 40% on that host), but for the loop that reads `/proc/uptime`,
-which is system calls and nothing else: 4% longer, in every round. With the kernel modules of `kernel/modules` linked
-in, [eng/bench](../eng/bench/README.md) ran both kernels of one build as two subjects of the same build of Rulidot
-(`RULIDOT_KERNEL`), five rounds: its check tier, and its `osb`, `proc`, `9p`, `ext4`, `http`, `redis.net`,
-`postgres`, `sdk` and `memory.reclaim`. It marked nothing beyond its noise. Some values of `osb` and `proc` were
-apart in every round of one run and the other way round in the next: by 36% for page faults, one run slower, the
-next faster. The exact counts of host instructions for each guest instruction were the same, as they should be: the
-guest's own code does not run in the kernel. The same memory64 kernel compiled with its addresses wrapped to 32 bits as
-the lowered kernel's are was as fast as the lowered one, and a mask read from the state at each access in place of
-a local was no faster. A machine of up to 4 GiB could run code of that kind, which a 32-bit index never leaves the
-reservation of, but it would be a second saved assembly of each kernel and a choice by the memory's size, and the
-repository keeps one: every machine runs the masked code.
+- **A small constant is added after the mask.** The kernel is compiled with wrapping pointer arithmetic
+  (`-fno-strict-overflow`), so a structure's field is a load from `p + 8`. The code forms `(p & mask) + 8` for it,
+  not `(p + 8) & mask`: `p & mask` is computed once for all fields of `p`, and the 8 is the instruction's displacement.
+  The two differ only where `p + 8` crosses the span's end: the access then was to one of the first bytes of the
+  memory, and now is past the span, in the reservation, where it faults. A kernel uses nothing there: it is linked at
+  `CONFIG_KERNEL_START`, 64 KiB by default ("to leave a small area at the beginning of the memory to avoid dangling
+  NULL pointers wreaking too much havoc"), and only constants below that are taken so. What changes is a kernel bug of one shape,
+  an error pointer's field at an offset past the error's number (`ERR_PTR(-2)->field` at 16): it read address 14 and
+  now ends the process.
+- **A constant address has no mask.** Below 4 GiB it is inside every memory's span: the base and a displacement.
 
-Measured again by rounds beside a reference loop, which the host's changes of speed do not blur
-([process-start-performance.md](process-start-performance.md), The memory64 kernel's system calls), the memory64
-kernel cost more than that where a system call is the kernel's own code: `stat` and `mmap` with `munmap` took 15%
-longer than on the lowered kernel of the commit before, a signal 11%, `open` 9%, `fork` 5% (and `getppid`, which
-is the way into the kernel and out, nothing). Two things were in it beside the mask of a pointer, and both are gone:
-
-- **`memory.fill` and `memory.copy` were calls.** A kernel clears and assigns structures by them: 1,549 of the
-  2,714 in the kernel of one CPU have a constant count, half of them of 128 bytes or less. The JIT inlined the
-  32-bit memory's helpers by its own estimate, and a constant count then made the runtime's fill a few vector
-  stores in place (three for the 188 bytes that `vfs_getattr_nosec` clears); the memory64's helpers, whose checks
-  are a little more IL, it left as calls of the general loop. They are marked for inlining now
-  (`WasmOps.MemoryFill64`, `MemoryCopy64` and the 32-bit ones), and throw their trap in place, as generated code
-  throws its own: a throw ends its block for the compiler, where a call of a method that only throws is a call
-  that returns as far as the compiler can tell (unless it may look into the method), with what the function
-  holds in registers kept across it. A first form that called such a method made a signal 23% slower in the
-  Native AOT executable ([process-start-performance.md](process-start-performance.md), The Native AOT
-  executable).
-- **Constants were masked.** The kernel is compiled with wrapping pointer arithmetic (`-fno-strict-overflow`), so
-  its compiler cannot make a field's offset the offset of the load: a field is `i64.load (i64.add p (i64.const 8))`,
-  and a variable `i64.load (i64.const address)`. Lowered, the first was one instruction for the address
-  (`lea edi, [rbx+8]`, the add and the truncation) and the second none (`[r15+0xE8A68]`). Masked, each field of a
-  structure had a mask of its own (`lea rdi, [rbx+8]`, `and rdi, r14`), since `p + 8` and `p + 16` are different
-  values, and a variable's address was masked at run time (`mov rsi, r14`, `and rsi, 0xE8AC8`). Of the 351,397
-  loads and stores of the kernel of one CPU, 26,133 have a constant address and 135,931 a small constant added to
-  theirs. The compiler now leaves both to the access (Generated code, above): a constant address below 4 GiB is
-  inside every memory's span and needs no mask, and `(p + 8) & mask` is formed as `(p & mask) + 8`, where the JIT
-  computes `p & mask` once for all fields of `p` and the 8 is the instruction's displacement. `lookup_fast`, which
-  `stat` runs for each part of a path, is 277 instructions masked and 249 so, with 24 `and` for 36 (232 and one
-  lowered); the saved assemblies are 6% smaller (15.4 MB and 17.6 MB).
-
-The second is exact only for a program that leaves the start of its memory unused, which is what
-`UnusedLowMemory` says. `(p + c) & mask` and `(p & mask) + c` differ where `p + c` crosses the span's end (or
-2^64): the access then was to one of the first `c` bytes of the memory, and now is past the span, in the
-reservation, where it faults (a checked memory traps; a 32-bit memory the same at 2^32). A valid access is at an
-address the program uses, so with nothing used below 64 KiB no access with a constant below 64 KiB changes. The
-kernel is such a program: it is linked at `CONFIG_KERNEL_START`, 64 KiB by default ("to leave a small area at the
-beginning of the memory to avoid dangling NULL pointers wreaking too much havoc"), and its memory begins there for
-it too (`memory_start`). The host reads the address off the module, where its data begins
-(`WasmModule.GetLowestDataAddress`: the active segments, or what an SMP kernel's start function places), takes at
-most 64 KiB, and nothing for a kernel whose data begins in the first 4 KiB. A null pointer's field is read as
-before (`0 + c` crosses nothing). What changes is a kernel bug of one shape, an error pointer's field at an offset
-past the error's number (`ERR_PTR(-2)->field` at 16): it read address 14 and now ends the process, as the fields
-at lower offsets do on a memory smaller than its span.
-
-With both, the system calls above take 4% (`open`, `fork`) to 7% (`stat`, `mmap`, a signal) longer than on the
-lowered kernel, and `sched_yield`, a pipe's round and the thin ones what they took; the Native AOT executables,
-whose compiler inlined the fills and copies already, the same (2 to 7%, from 3 to 14%). What is left is the mask of a
-pointer itself: an instruction in the path of every pointer that is followed. The memory64 kernel with its
-addresses wrapped to 32 bits and both changes was as fast as the lowered kernel (within 1% for `stat`, `open`,
-`sched_yield` and `mmap`), so that is all of it. Two ways to have that for the machines of up to 4 GiB were
-looked at and not taken. A mask that the JIT knows as a constant (a `static readonly` field: of
-`x & 0xFFFFFFFF` it makes the lowered kernel's code, to the instruction) came within 1 to 4% of the lowered
-kernel, but an assembly's load would be of one mask for good, and neither crossgen2 nor Native AOT has such a
-constant; a second saved assembly of each kernel is the cost named above.
-
-The price is how a bug shows: a fault in generated code is an access violation, which the runtime does not let
+The price is how a bug shows: a fault in the kernel's code is an access violation, which the runtime does not let
 managed code catch, so the process ends there ("Fatal error. System.AccessViolationException", with the stack) instead
-of the machine ending with a trap. `KernelOptions.GuardedMemory` (on by default; `LinuxMachineOptions.GuardedMemory`,
-CLI `--checked-memory` to turn it off) chooses; where the address space cannot be reserved (a 32-bit process, a limit
-on the address space) the host falls back to checked accesses by itself. Host functions always go through
-`LinearMemory`'s checked accessors, and bulk memory instructions through `WasmOps`, which checks (`memory.fill` and
-`memory.copy` are inlined into the function with their check, so that the constant count of a structure that is
-cleared or assigned is the runtime's fill's or copy's constant: a few vector stores in place).
-
-With the precompiled kernel the interpreter-only workloads of the table below run 10–30% faster on a guarded memory
-(the kernel is the interpreter), and the guest JIT's modules gain more, since their IL shrinks by a third.
+of the machine ending with a trap. Host functions always go through `LinearMemory`'s checked accessors.
 
 On Linux a guarded memory also asks for large pages (`VirtualMemory.PreferLargePages`: `madvise` with
-`MADV_HUGEPAGE` over the committed part). The memory holds the guest's RAM and kwemu's own tables (its block table,
-the decoded ops, the software TLBs): tens of megabytes that the interpreter reads at scattered addresses, each read a
-miss of the host's TLB on 4 KiB pages. Most distributions give 2 MiB pages only to memory that asks (`madvise` in
+`MADV_HUGEPAGE` over the committed part). The memory holds the guest's RAM: tens of megabytes read at scattered
+addresses, each read a miss of the host's TLB on 4 KiB pages. Most distributions give 2 MiB pages only to memory that asks (`madvise` in
 `/sys/kernel/mm/transparent_hugepage/enabled`; with `always` nothing needs to be asked, with `never` nothing is
 given), and the request is advice: a kernel that refuses it leaves the memory as it was. The boot measured in
 [dotnet-guest-performance.md](dotnet-guest-performance.md) (Large pages, and the interpreter's loop) is 7% shorter
@@ -301,182 +182,44 @@ request out. Windows has nothing like it for this memory: its large pages must b
 reserved and committed in one step, are never paged out and need the privilege to lock memory, and a guarded memory
 is committed inside a larger reservation.
 
-### Huge functions: split for the JIT, whole for crossgen2
-
-(Written when the kernel had kwemu in it: five of the nine functions named here, and the measurements of
-interpreted guest code, are kwemu's. The kernel has four such functions now: `ZSTD_decompressBlock_internal`,
-`_start`, `dev_ioctl` and `kernel_clone`, `copy_process` in the SMP kernel. The mechanism is as described.)
+### The precompiled kernel
 
 CoreCLR's JIT compiles methods with too much IL (over 60,000 bytes or 20,000 instructions), too many basic blocks or
 too many references to locals with MinOpts instead of optimizing them, and the release runtime offers no setting to
-change that. Nine functions of upstream's kernel are past these limits (`ILCost`; compiled for a guarded memory):
-kwemu's instruction loop `kw_run` (54 KB of IL, 25,600 instructions) and its decoder `.La64.decode.exec` (85 KB,
-43,900), which are where guest code spends its time until the guest JIT has compiled it (and around the compiled
-blocks afterwards), the guest JIT's own `emitOp` (174 KB, five times the limit), `emitModule` and `fpFast`, and
-`ZSTD_decompressBlock_internal`, `_start`, `dev_ioctl` and `kernel_clone`. Whole, they run as unoptimized code.
-The repository's kernel has nine too, but not the same: its instruction loop is a function of its own within the
-limits (`.La64.tier.run`, 26 KB; `kernel/patches/0003`, which leaves kwemu's functions as its source has them), and
-past them are the decoder (65 KB), `emitOp` (69 KB), the vector emitter `.La64.jit.vec.emit` (53 KB), `emitModule`,
-`fpFast` and the same four of Linux.
+change that. No method that Rilica makes of the kernel is past these limits, so the kernel that the JIT compiles is an
+optimized one. (Of the kernel's functions as WebAssembly four were, and nine with kwemu, and the compiler split them.) Compiled ahead of time, a
+kernel starts sooner still (M8 of the design document, brought forward):
 
-Where the JIT compiles the kernel (compiled at start-up, or loaded from the saved assembly below), these functions
-are compiled in several methods (see Splitting huge functions; `KernelOptions.SplitKernelFunctions`, on by default,
-CLI `--no-kernel-split` to compare). 44 regions move out, 16 in the repository's kernel, and every method is within
-the limits. With the repository's kernel, whose loop the JIT optimized before, kwemu's interpreter takes 0.88 of
-the time (`--no-jit`: awk, a shell loop and a `dd` of 64-byte blocks, 14.4 s against 16.3 s; three rounds in
-turns). The measurements that follow were made with upstream's kernel, where the loop is among the nine:
-
-- kwemu's interpreter takes 0.56 ± 0.01 of the time (`--no-jit`: a shell loop 0.60, awk 0.49, a loop of `fork` and
-  `exec` 0.56, a `dd` of 64-byte blocks 0.23; four rounds of the three kernels in turns). The precompiled kernel
-  takes 0.53.
-- With the guest JIT, the base shell's workloads take 0.72 ± 0.01 of the time (four repeats each of a shell loop
-  0.81, awk 0.79, sort 0.81 and gzip 0.57; four rounds), where the precompiled kernel takes 0.71: 1.03 of its time.
-  Run once each right after the start (the table under Performance), they take 0.83 ± 0.02, the precompiled kernel
-  0.75.
-- The parts of a split function are compiled optimized at their first call. Left to the tiers, they ran
-  instrumented until the runtime got round to optimizing methods of this size in the background: the same
-  workloads once each took as long as with whole functions (0.99 ± 0.03), and with four repeats 0.83 ± 0.02, the
-  first of them the same or slower (a shell loop 1.05 ± 0.04 first and 0.77 ± 0.03 last). Whole, the JIT compiles
-  such a function once, unoptimized, and never again.
-- Starting takes as long as before from the saved assembly (2.3 s to the shell's prompt and off again) and 0.25 s
-  longer when the kernel is compiled at start-up (3.8 s against 3.55): the estimates of the larger functions, and
-  the plan and the liveness of nine, in code that runs for the first time.
-
-Precompiled ahead of time (ReadyToRun), the limits do not apply and the functions stay whole. A split only adds
-calls there: a split kernel precompiled ran 10% slower interpreting and 15% slower with the guest JIT than a whole
-one (four rounds in turns). Precompiling is still what makes the fastest kernel (M8 of the design document, brought
-forward):
-
-- `WasmCompiler.Save` emits the same code into a `PersistedAssemblyBuilder` (.NET 9+) and writes an assembly file. A
-  literal field records `WasmCompiler.GetCompilationId` (a SHA-256 of the module and of the compiler's source, see
-  below); `WasmCompiler.Load` binds a loaded assembly to its module and refuses one compiled from anything else.
-- `KernelPrecompiler` (in `Rulidot`) runs crossgen2, the SDK's ReadyToRun compiler, on that assembly against the
+- `KernelPrecompiler` (in `Rulidot`) runs crossgen2, the SDK's ReadyToRun compiler, on the kernel's assembly against the
   running runtime's own assemblies and `Rulidot.Runtime`, and keeps the image in the cache directory
-  (`kernels/kernel-<hash>.dll`, about 28 MB, or 55 MB with bounds checks), named after the compilation ID, the build
-  of `Rulidot.Runtime` (its MVID: the image inlines its helpers), the runtime version, the platform and the
-  compiler options. The assembly it compiles has every function whole (`KernelAssembly.SaveAsync` with
-  `splitFunctions: false`): the saved kernel assembly below is split for the JIT, and is the input only if it was
-  saved whole. It takes about 11 s on 4 cores (2 s to save, 9 s for crossgen2).
+  (`kernels/kernel-<hash>.dll`), named after the assembly's ID, the build of `Rulidot.Runtime` (its MVID: the image
+  inlines its helpers), the sources of the kernel's C# parts, the runtime version, the platform and the compiler
+  options. It takes about 10 s on 4 cores.
 - crossgen2 must be of the running runtime's version. It is the `Microsoft.NETCore.App.Crossgen2.<rid>` package: taken
   from the NuGet packages folder when restored there, else downloaded once from nuget.org (15 MB) into the cache
   (`KernelPrecompilerOptions`, `RULIDOT_CROSSGEN2` and `RULIDOT_NUGET_SOURCE` change where it comes from).
-- crossgen2 gets `--codegenopt JitMaxLocalsToTrack=16384`. The JIT tracks (enregisters, analyses) only 1,024 locals of a
-  method by default, and once it has added its own temporaries the biggest kernel functions have more: with the default
-  the precompiled `kw_run` keeps almost every value on the stack, and the interpreter runs at half the speed.
-- crossgen2 also gets `--opt-cross-module:Rulidot.Runtime`. An image's code may normally inline only code of its own
-  assembly (its version bubble), so every use of a `WasmOps` helper (`select`, bit counts, rotations,
-  reinterpretations) was a call through an import cell of the image and then through the runtime's stub for the
-  helper, in code that is rarely recompiled: the interpreter stays in the image's code for good. With the option
-  the compiler inlines the helpers and records their IL, which the runtime checks against the loaded
-  `Rulidot.Runtime` when it prepares a method. Of 23 helpers the image called, 4 are left (the two that make traps,
-  `memory.copy` and `memory.fill`); the interpreter's workloads below run 7% faster together, and the image is 1%
-  smaller.
+- crossgen2 gets `--codegenopt JitMaxLocalsToTrack=16384`: the JIT tracks (enregisters, analyses) only 1,024 locals of a
+  method by default, and once it has added its own temporaries the biggest functions have more. It also gets
+  `--opt-cross-module:Rulidot.Runtime`: an image's code may normally inline only code of its own assembly (its version
+  bubble). With the option the compiler inlines the runtime's helpers and records their IL, which the runtime checks
+  against the loaded `Rulidot.Runtime` when it prepares a method.
 - `KernelHost.StartAsync(precompiledKernelPath)` loads the image into a new, non-collectible `AssemblyLoadContext`:
-  the generated code keeps its state in static fields, so every instance needs its own copy, and the runtime ignores
-  ReadyToRun code in collectible contexts (the whole kernel would be JIT-compiled again, slower than a dynamic
-  assembly). Instances started this way stay loaded until the process exits (a kernel compiled at start-up is not
-  collectible either); the code pages are mapped from the image and shared. A machine that is taken apart hands its
-  assembly back for the next machine, which then loads nothing (see Exit, Tear-down). An image that cannot be loaded
-  or bound is reported, and the kernel is compiled at start-up instead.
+  the UP kernel keeps its state in static fields, so every instance needs its own copy, and the runtime ignores
+  ReadyToRun code in collectible contexts (the whole kernel would be JIT-compiled again). Instances started this way
+  stay loaded until the process exits; the code pages are mapped from the image and shared. A machine that is taken
+  apart hands its assembly back for the next machine, which then loads nothing (see Exit, Tear-down).
 - `LinuxMachine` does all this when asked (`LinuxMachineOptions.Precompile`, CLI `--precompile`): the first start of
-  a kernel builds the image, later ones load it in about 40 ms instead of compiling for 2 s. If the image cannot be
-  built (no network for crossgen2, a single-file app, an unsupported platform), the kernel is compiled at start-up.
-  It is off by default: the one-time build and download would make the first start slow and depend on nuget.org.
+  a kernel builds the image, later ones load it. If the image cannot be built (no network for crossgen2, a single-file
+  app, an unsupported platform) or cannot be used, that is reported and the machine runs the assembly as it is. It is
+  off by default: the one-time build and download would make the first start slow and depend on nuget.org.
 
-### The saved kernel assembly
-
-The kernel's CIL does not depend on the machine it runs on, so the repository carries it, for a guarded memory:
-`kernel/unkernel.cil.dll`, and `kernel/unkernel.smp.cil.dll` for several CPUs. `eng/update-kernel` makes them of
-`kernel/unkernel.link` with [Rilica](https://github.com/mayuki/Rilica), which optimizes the kernel's LLVM bitcode as one
-module and compiles it to CIL directly. What it writes is what `WasmCompiler.Save` writes of a WebAssembly file: the same
-state, imports, table and memory accesses, marked with the same literal fields (`WasmCompiler.ReadSavedAssemblyInfo`),
-bound to this build of `Rulidot.Runtime`. `LinuxMachine` loads it like a precompiled image (`KernelAssembly`), and the
-runtime JIT-compiles its methods as it would a dynamic assembly's.
-
-A kernel's functions have to stay within what CoreCLR's JIT optimizes. `WasmCompiler` splits the huge ones, and says so in
-a literal field (`SavedAssemblyInfo.SplitFunctions`, `KernelAssembly.IsSplit`): the precompiler does not take such an
-assembly for its input unless it holds the kernel's CPU, and a machine asked for whole functions
-(`SplitKernelFunctions = false`) compiles its WebAssembly file instead. Rilica's assemblies hold every function whole, and
-none is past the JIT's limits, so they serve both.
-
-An assembly keeps the kernel's module, without its code (`WasmCompilerOptions.KeepModule`,
-`WasmModule.WithoutCode`: a manifest resource, `Wasm.Module`): the types, imports, exports, elements, data and
-custom sections, which are what running the compiled code takes of a kernel, with the length of the module it
-was saved from, the digests of its mebibytes and the compiler's source hash in literal fields.
-`WasmCompiler.OpenKeptModule` opens it where the assembly has it (the mapped file, or the application the assembly
-is linked into: nothing is read or copied) and knows it for the module it was saved from, so that `WasmCompiler.Load`
-takes it as that module; its ID is the assembly's own where this build of the compiler saved it, and nothing is
-hashed for it. (Saved from a WebAssembly file, it leaves the SMP kernel's patch out, `KernelPatch.SmpPatchSection`: only
-the making of the SMP kernel reads it, from the file.)
-
-A machine takes the kept module in two cases (`LinuxMachine`'s `ParsedKernel`):
-
-- **There is no kernel file**, as with the repository's kernel and the packages'. `LinuxMachine.FindKernel` gives the
-  name a WebAssembly file would have (`kernel/unkernel.wasm`; a file is preferred, wherever one is found),
-  `LinuxMachine.IsKernelThere` says whether a machine can be made of a path, and a machine of a path without a file runs
-  with the assembly beside it alone (`FromAssemblyAlone`; `unkernel.smp.cil.dll` for more CPUs than one), or with the
-  kernel that is linked into the application, which then needs no file anywhere. What cannot be without a file is
-  whatever compiles the kernel's code at start-up: an assembly of another build of `Rulidot.Runtime` or of other sources
-  of the CPU and the modules (`eng/update-kernel` saves it again), a checked memory (`GuardedMemory = false`, or a
-  process that cannot reserve the address space), a machine without `UseKernelAssembly`. Such a machine is refused with
-  the reason (`AMachineRunsWithItsSavedAssemblyAloneWhereThereIsNoKernelFile`).
-- **The kernel file is noted as the one the assembly was saved from** (Start-up, The kernel file is not read): a
-  process that has the kernel linked into it, and one that runs the precompiled kernel (`Precompile`), which keep
-  such notes. The assembly a start would load without building anything is found by the kernel's compilation ID
-  alone (`KernelToLoad`: the cached image, or the saved assembly an image is yet to be made of), loaded then
-  (`KernelLoadContext.KeptModuleOf`, which keeps it for the start as a load ahead of it does), and its module
-  taken when its digests are the note's. The SMP kernel is found the same way, by its own assembly, and the
-  kernel file is neither read nor patched for it.
-
-A process that neither precompiles nor has the kernel linked in keeps no notes, and opens the kernel file when
-there is one. When it can use a saved assembly and has at least two host processors, it reads the
-candidate assembly's metadata alongside the first parse of the Wasm file. The start checks the
-file key again and validates the compilation ID and memory mode before using the assembly.
-
-The SMP kernel (see Several CPUs) is another module, so it has an assembly
-of its own beside the UP kernel's: `kernel/unkernel.smp.cil.dll` (`KernelAssembly.GetSmpPath`; `eng/update-kernel`
-makes both; of a WebAssembly file the CLI saves them, with `--save-assembly` and `--cpus 2 --save-assembly`). The SMP kernel's code takes its state as an object
-(`WasmStateMode.Argument`, see Several CPUs), so the file is loaded once and every CPU runs that load. (While
-every CPU ran a copy of the kernel, each a load of the file in a load context of its own, booting to the shell's
-prompt and off again took 2.6 s on two CPUs where it took 5.0 s without the file, and 4.1 s on four where it took
-7.2 s; one CPU on the UP kernel: 2.3 s and 3.8 s; three runs each, 4 cores.)
-
-- The compilation ID hashes `WasmCompiler.CompilerSourceHash`, a SHA-256 of `Rulidot.Runtime`'s C# sources and
-  project file computed by its build (an inline MSBuild task, line endings normalized), rather than the assembly's
-  MVID, which changes with the Roslyn version, the paths and the line endings of a checkout. Any change to the
-  runtime's source therefore makes the saved assembly stale: a WebAssembly file beside it is compiled at start-up as
-  without it, and the repository's kernel does not start until `eng/update-kernel` has run. Nothing can load generated
-  code that calls helpers which have changed.
-- `KernelAssembly.Check` reads the ID and the memory kind from the file's metadata (`WasmCompiler.ReadSavedAssemblyInfo`)
-  without loading it. With checked memory (`--checked-memory`, or where address space cannot be reserved) the
-  guarded assembly does not fit, and only a WebAssembly kernel can run, compiled at start-up.
-- Only the CIL is carried: native images depend on the runtime version and the platform and stay in the local cache.
-- It is saved again with a change that makes it stale, once for a branch and not for every commit: each version is about
-  the size of the kernel, and stays in the history. The integration test `TheRepositorysKernelAssemblyIsCurrent` reports a
-  stale one as skipped.
-- It is the kernel translated, GPL-2.0 like Linux (THIRD-PARTY.md).
-
-Tiered compilation stays on. Hot precompiled methods are recompiled at tier 1 like any others (better code for small
-methods: statics and calls without indirections); for `kw_run` and the decoder that recompilation switches to MinOpts,
-and the runtime then discards it and keeps the precompiled code (`TieredCompilationManager::CompileCodeVersion`). The
-measurements agree: `DOTNET_TieredCompilation=0` changes nothing for them, while an image without precompiled code for
-these two functions runs the interpreter three times slower.
-
-The repository's kernel keeps kwemu's cold paths out of the interpreter's loop (`kernel/patches/0003`; in upstream's
-build the Wasm optimizer inlines them, and the loop with them into `kw_run`). Its loop is `.La64.tier.run`, 26 KB of
-IL on a guarded memory against `kw_run`'s 56 KB, and within the JIT's limits: the tier-1 recompilation is kept, and
-once the function is hot the interpreter runs from that code, not from the image's. The image's code still runs it
-until then, and runs the decoder (65 KB of IL) for good. Until then is the first 9 to 15 s of a boot of the .NET SDK
-benchmark, since the runtime pauses tiering while methods are still being called for the first time; for this loop
-the image's code is as fast as the tier-1 code.
-
-The repository's apps run without dynamic PGO (`<TieredPGO>false</TieredPGO>` in `Rulidot.Cli` and the Windows
-app; `DOTNET_TieredPGO=1` in the environment turns it on, and a host of its own decides for its process). With it
-the runtime compiles a hot precompiled method twice, the first time with instrumentation, and what the JIT then
-makes of the loop is no better for it: its listing says "optimized using Synthesized PGO", the code was 24.4 KB
-where it was 22.0 KB without (the kernel of the first four patches), and 7% slower, after an instrumented phase
-that took 3% of the kernel thread's time in a boot. Without dynamic PGO the boot of the .NET SDK benchmark is 6% shorter, and short workloads in the
-base shell lose nothing (dotnet-guest-performance.md, The exec TLB, dynamic PGO and the next block).
+Tiered compilation stays on: hot precompiled methods are recompiled at tier 1 like any others (better code for small
+methods: statics and calls without indirections). The repository's apps run without dynamic PGO
+(`<TieredPGO>false</TieredPGO>` in the CLIs and the Windows app; `DOTNET_TieredPGO=1` in the environment turns it on, and a
+host of its own decides for its process). With it the runtime compiles a hot precompiled method twice, the first time
+with instrumentation, and what the JIT then made of the loop that interpreted guest code (kwemu's, then) was 7% slower.
+Without it the boot of the .NET SDK benchmark was 6% shorter, and short workloads in the base shell lost nothing
+(dotnet-guest-performance.md, The exec TLB, dynamic PGO and the next block).
 
 ## Task switching
 
@@ -591,8 +334,8 @@ Task threads do not necessarily stop at once after a stop: they unwind the next 
 
 A process that runs machine after machine (a test run, the containers' daemon) kept everything of every machine it had
 run: some 85 MiB each, 8 GiB of address space each for the guarded memory, and the kernel's code compiled again for
-each (with a precompiled image, by the JIT from the 17th machine on). The generated code keeps its instance's state in static fields of an
-assembly that is never unloaded (see The saved kernel assembly), and those fields reach the host through the imports'
+each (with a precompiled image, by the JIT from the 17th machine on). The UP kernel's code keeps its instance's state in static fields of an
+assembly that is never unloaded (see The kernel's assembly), and those fields reach the host through the imports'
 delegates, and the host everything else. `KernelHost.TearDownAsync`, which `LinuxMachine.DisposeAsync` calls, takes a
 machine apart once nothing can touch it any more:
 
@@ -612,16 +355,15 @@ machine apart once nothing can touch it any more:
 - **Then** it clears every static field of the kernels' generated code (`KernelHost.ReleaseState`: the memory's
   address, the imports, the table, the globals), so the host, the machine and all they reach become garbage
   (an SMP kernel's code has no such fields: its instances' state objects go with the machine);
-  hands a kernel loaded from an assembly (the saved one or a
+  hands the kernel's assembly (the saved one or a
   precompiled image) back to `KernelLoadContext`, whose next load of that file binds the same assembly again
-  (`WasmCompiler.Load`, which checks that it is of this kernel; instantiation sets every static field again) instead
-  of loading another copy; disposes the guest CPU engine's code; and frees the guest's memory. A kernel compiled at
-  start-up is released but not reused (its assembly is not one `WasmCompiler.Load` takes).
+  (`SavedAssembly.Load`, which checks that it is of this kernel; instantiation sets every static field again) instead
+  of loading another copy; disposes the guest CPU engine's code; and frees the guest's memory.
 - **What stays.** The memory, when the machine has a graphics card or rulidot-shm (their host sides read it from the
   host's threads, through objects the application holds), or when a thread has not unwound within the timeout (10 s;
   reported in the trace). The machine then keeps it, as every machine did before.
 
-None of it is in `Rulidot.Runtime`, whose source the saved kernel assembly's compilation ID hashes: the host
+None of it is in `Rulidot.Runtime`, whose source the kernel's assembly is tied to: the host
 clears the fields through the compiled module's public types, and binds a fresh `CompiledModule` to the assembly for
 each instance. Starting and disposing machines one after another (`kw.root=base`, 256 MiB, `true` run in each, the
 saved assembly): the process held 117 MiB after the first and 134 MiB after the 24th, where it held 570 MiB after the
@@ -1006,11 +748,9 @@ modules that kwemu made of hot guest code to CIL and installed them in the kerne
 by tail calls, SIMD, the guest's registers kept in kwemu's register file, and a spike of a compiler straight to
 x64, `Rulidot.Runtime.Native`). That code is gone with kwemu; the history of the repository and
 [dotnet-guest-performance.md](dotnet-guest-performance.md) have it and what it measured. The compiler's parts that
-were for kwemu's modules alone went with it: modules linked to another module's memory and table
-(`WasmCompiler.CompileLinked`), locals that mirror memory (register homes) and address bases kept for a parameter.
-What `Rulidot.Runtime` keeps of that work is WebAssembly's own or the kernel's too: tail calls, SIMD, dispatch
-loops and the splitting of functions past the JIT's limits. Where the sections below (Performance, Next steps)
-speak of the first three, they speak of what is gone.
+were for kwemu's modules alone went with it, and the rest of the compiler when Rilica came to build the kernel (Upstream
+artifacts, above). Where the sections below (Performance, Next steps) speak of the guest JIT, of the compiler or of split
+functions, they speak of what is gone.
 
 ## Several CPUs (the SMP kernel)
 
@@ -1018,23 +758,14 @@ One CPU is the default, on the UP kernel. `LinuxMachineOptions.Cpus` (`KernelOpt
 at most 16) runs the SMP kernel instead: upstream's `CONFIG_SMP` build of the same tree, an instance of the module
 per CPU on one shared memory (upstream `.agents/kernel/smp.md`, `js/core/cpu.ts`).
 
-- **The kernel.** The repository's is an assembly of its own, `kernel/unkernel.smp.cil.dll` (see The saved kernel
-  assembly). A WebAssembly file, as upstream bundles it and as this repository's was until Rilica built it, carries the
-  SMP kernel as a patch to its UP kernel (the custom section `unkernel.kernel.smp.kwpatch`, format KWP1): tables that renumber the UP kernel's function, global and type
-  indices and its data addresses to the SMP kernel's, so that the two code sections are the same bytes wherever
-  they do the same, then a byte difference in the manner of bsdiff. `KernelPatch` applies it (a port of upstream's
-  `js/core/kpatch.ts` and `kremap.ts`; 0.14 s) and checks the SHA-256 of the base and of the result against the
-  patch's.
-  The SMP kernel imports its memory as a shared one, has four more imports
-  (`wasm_cpu_count`, `wasm_cpu_start`, `wasm_init_flag`, `wasm_stack_drop`) and exports `kw_secondary_entry`. It is
-  another module with another compilation ID, so it has a precompiled image of its own.
-- **Atomics.** The SMP kernel has some 14,000 atomic instructions (the threads proposal, prefix 0xFE): 2,940 loads,
-  2,935 16-bit additions (a ticket lock's unlock), the read-modify-writes of `atomic_t` and the bit operations,
-  820 compare-exchanges, eight `memory.atomic.wait32` and two `notify`. The compiler emits each as the address of a
-  plain access (checked, or unchecked on a guarded memory) and a call of a `WasmOps` helper, which checks the
-  alignment (an unaligned atomic access traps) and uses `Interlocked` or `Volatile`. Every access is sequentially
-  consistent: a store is an exchange, since a volatile write is no barrier for the reads that follow it, and what
-  `Interlocked` lacks (8- and 16-bit additions and logic, exclusive or) is a loop of compare-exchanges.
+- **The kernel.** It is another build of Linux and an assembly of its own, `kernel/unkernel.smp.cil.dll` (see The
+  kernel's assembly), so it has a precompiled image of its own too. (Upstream's bundle carries it as a patch to its UP
+  kernel.) The SMP kernel imports its memory as a shared one, has four more imports
+  (`wasm_cpu_count`, `wasm_cpu_start`, `wasm_init_flag`, `wasm_stack_drop`) and exports `kw_secondary_entry`.
+- **Atomics.** The kernel's atomic operations (the read-modify-writes of `atomic_t`, the bit operations, compare-exchanges,
+  a ticket lock's unlock) are `Interlocked` operations on the guest's memory in the SMP kernel, and its fences the
+  barriers of their ordering (Rilica's `docs/design.md`, Atomic operations). In the UP kernel an atomic operation is the
+  plain one and a barrier nothing.
 - **Waits.** `memory.atomic.wait32` and `notify` are futexes on the memory itself on Linux (`AtomicWaiters`): the
   system compares and sleeps as one step, and timeouts have the resolution of its timers, which matters because the
   kernel waits for a lock's holder 100 µs at a time. Elsewhere, and for `wait64`, waiters queue in a table by address
@@ -1044,22 +775,16 @@ per CPU on one shared memory (upstream `.agents/kernel/smp.md`, `js/core/cpu.ts`
   shared traps.
 - **An instance per CPU.** The kernel's globals (`current`, the stack pointer, the interrupt flag) are per instance,
   which is how they are per CPU. The SMP kernel is therefore compiled to code that takes its instance's state as
-  an object (`WasmStateMode.Argument`, `KernelHost.StateModeOf`; see Generated code): the CPUs' instances are
-  state objects of one compiled module, which is compiled or loaded once and whose methods the JIT compiles and
+  an object (see The kernel's assembly): the CPUs' instances are
+  state objects of one compiled module, which is loaded once and whose methods the JIT compiles and
   tiers up once, for all CPUs. Measured on the kernels of one build with the guest CPU engine beside them, 4
   cores, medians of five: booting the base shell to `nproc` and off takes 2.15 s, and 2.16 s of processor time,
-  on four CPUs where it took 2.90 s, and 3.21 s of processor time, with a load of the saved assembly per CPU;
-  the process peaks at 290 MiB instead of 319, and on two CPUs the time is the same within the runs' spread. The price is in the kernel's own code, a register for the object and
+  on four CPUs where it took 2.90 s, and 3.21 s of processor time, with a load of the assembly per CPU (static fields
+  and all); the process peaks at 290 MiB instead of 319, and on two CPUs the time is the same within the runs' spread. The price is in the kernel's own code, a register for the object and
   a load for every global: with the UP kernel compiled both ways, 8 million one-byte `read`/`write` pairs take 5%
   longer, 300 `ls -lR` of `/proc/sys` and `/sys/devices` 7.5%, 6,000 `fork`/`exec` 2%, and tmpfs I/O and user-mode
-  work the same (x64 Linux; the best of five runs in a boot, medians of five boots). The UP kernel still uses static fields
-  both when saved and when compiled at startup. With `OpenImportProviders` a saved kernel keeps a fresh CPU object
-  in its state even in this mode. This avoids passing a state argument through all the UP kernel's functions.
-  (Before sharing the code every CPU had a copy of the
-  compiled kernel, static fields and all: another load of the saved assembly in a load context of its own, which
-  the JIT compiled again, or, of a precompiled image, a load of a copy of the file, `kernel-….2.dll`, since the
-  runtime gives an image's precompiled code to one module only. An SMP kernel's assembly that keeps its state in
-  static fields is still run that way.) A state held in a thread-static field, which leaves the signatures alone,
+  work the same (x64 Linux; the best of five runs in a boot, medians of five boots). The UP kernel's state is in static
+  fields for that. A state held in a thread-static field, which leaves the signatures alone,
   was tried too and is slower: 13% on the `read`/`write` pairs, 19% on `fork`/`exec`.
   `wasm_cpu_start(cpu, idle)` starts the CPU's first thread
   (`SecondaryCpu`), which checks that the word behind `wasm_init_flag` reads 2 (the start function of an instance
@@ -1467,10 +1192,9 @@ app), and closing the launcher stopping the guest. Not run yet on Windows or mac
 
 `LinuxMachine` follows the lifecycle of section 9.1 of the design document (`Created → Starting → Running → Stopping → Stopped`, `Faulted` on failure).
 
-- `LinuxMachine.Create(options)` → `StartAsync()` (compiles the kernel, or loads the precompiled kernel, building it first when it is
+- `LinuxMachine.Create(options)` → `StartAsync()` (loads the kernel's assembly, or the precompiled kernel, building it first when it is
   not cached; completes once the kernel runs) → `Completion` (the exit result).
 - `Precompile` (default false) and `PrecompilerOptions`; `KernelPrecompiler` for building images ahead (`PrecompileAsync`, `FindCached`).
-- `GuardedMemory` (default true; the `GuardedMemory` property tells what the started machine got): see Guarded memory.
 - `CpuEngine` (`GuestCpuEngine.Default`, `Interpreter`, `IL` or `Jit`: how the kernel's CPU engine runs guest code); `GuestCodeRunner`, `GuestCpuCounters`, `GuestCpuReport`.
 - `PlaceTasks` (default true): see Task switching. `Statistics`: task switches, tasks started and the threads they ran on, idles.
 - Console: `SendConsoleInput`, `ConsoleText`, `WaitForConsoleOutputAsync(text, timeout)`, `SkipConsoleOutput`, `ResizeConsole`.
@@ -1489,36 +1213,33 @@ app), and closing the launcher stopping the guest. Not run yet on Windows or mac
   `LoadAsync`, `WriteTo`, `ReadFrom`) and `RestoreMounts` (`HostMount` of a directory or of a `ManagedFileSystem`;
   the restored mounts are in `Mounts`); `PlaceholderBlockDevice` for a disk that the resumed machine brings; see
   Snapshots.
-- `LinuxMachine.PreloadKernelAsync(options)`: the kernel parsed and its assembly loaded ahead of the first machine
+- `LinuxMachine.PreloadKernelAsync(options)`: the kernel's assembly loaded ahead of the first machine
   of the process, on other threads (see Start-up).
 - `GuestProcessOptions.User` runs a guest program as another user (CLI `--user`); `GuestProcessOptions.Terminal` on
   a pseudo-terminal (`GuestProcess.IsTerminal`, `ResizeAsync`).
 - A stopped machine cannot be restarted; create a new instance. `DisposeAsync` takes the machine apart (see Exit,
   Tear-down; `IsTornDown`), and `LinuxMachine.KernelReuse` counts the compiled kernels loaded, taken again and kept.
-  Machines of one kernel file share its parse (once per process and file version).
+  Machines of one kernel share its module, which is opened once for the process and the file as it is.
 
 Departure from the plan: `StartAsync` completes when the kernel starts, not when the guest is ready. The guest programs
 API waits for the guest's kwtty server instead, which is up once the guest has booted.
 
 ## Verification
 
-- `tests/Rulidot.Runtime.Test` builds Wasm modules in C# (`WasmModuleBuilder`) and checks integer and float semantics and traps, branches that drop extra operands,
-  `br_table`, block parameters, unreachable code, memory bounds checks, bulk memory, data segments, `call_indirect` type checks, imports, globals,
-  the start function and instance isolation. The function table: its layout at a fixed address across collections, replacing an
-  entry point, and indirect calls (and tail calls) with an index outside the table, into an empty table, to an empty entry and to a
-  function of another type, from the module and from a module linked to it. State machines (a loop over a `br_table`): constant and computed transitions against a
-  model, a constant outside the table, code at the loop's head that every pass must run, and that the IL has no branch back to the
-  table from a constant transition. Compact IL: integer compares fused with `if` and `br_if` in every branch position and shifts
-  by constants, against the plain forms. Tail calls: five million in a row in constant stack space (direct, indirect, and in a function that is split), the table's type check, operands left below the arguments. Guarded memories: the reservation's layout (from `/proc/self/maps` on Linux), accesses up to the
-  last byte and above 2 GiB, saved modules, and split regions; `RULIDOT_TEST_GUARDED=1` runs the whole suite on code compiled
-  without bounds checks (and `RULIDOT_TEST_SPLIT=1` or `seq` with every function split).
+- `tests/Rulidot.Runtime.Test` reads descriptions of modules (`WasmModuleBuilder` writes them) and what is none; loads,
+  instantiates and refuses saved assemblies (`TestAssembly` emits small ones as Rilica writes them): memory, globals, table
+  and data of an instance, imports from the host, imports that are methods of the assembly, stubs, a state in an
+  object and in static fields; checks the function table's layout at a fixed address across collections, replacing an entry
+  point and what the trap of an indirect call says; the guarded memory's reservation (from `/proc/self/maps` on Linux) and
+  its mask, past 4 GiB too; and the waits of a shared memory (a wait that finds another value, times out, or is woken by
+  a notify of as many as asked, a store before a notify that no waiter misses). What the kernel's code computes is
+  Rilica's to test: its repository has the tests of its compiler, on `Rulidot.Runtime`'s interface among others.
 - `tests/Rulidot.Host.Test` checks that a round robin of tasks never runs two tasks at once, that stopped and re-forked tasks unwind their
   stacks, and fatal errors; that the thread of a dead task or of a dropped stack (a re-forked task's, or one the kernel moved to another CPU) runs the next new task, that only so many idle threads
   are kept and that they end when the kernel stops (with the futex and with the semaphore); on Linux, that a resumed task starts on the
   processor of the task that woke it and may use all its processors afterwards; the block devices and kwsparse images; the 9p host directory backend (including that symlinks are never followed); the 9p server against a scripted 9P2000.L client (requests answered as they finish, Tflush of a running and of a waiting request, the window, removes against the path gate, one fid's writes in order, files disposed after the calls using them, qid.version 0, the rest of a short read, errors); the helpers of managed file systems (`ManagedFileTree` from both sides, computed files, files the application opens, `FromBytes`, `FromPipe` as an exchange and as a stream); the kwblk request protocol (synchronous and asynchronous completion,
   errors); the vsock host against a scripted guest (credit, shutdown, reset, listeners); and the network stack fed with hand-built frames
-  (ARP, DHCP, ICMP, DNS, TCP, UDP); and kernel patches made by hand in upstream's format (differences, copies, seeks, runs across
-  controls, renumbered indices and addresses, a bundle's SMP kernel, and damaged or foreign patches refused). The virtio
+  (ARP, DHCP, ICMP, DNS, TCP, UDP). The virtio
   transport against a driver written for the tests (`VirtioDriver`: rings in a linear memory): devices by number, the
   config space, queues that need rings inside the memory, an answer during the notification and one from another
   thread at the interrupt, a driver that wants no interrupt, a config change, a reset, and malformed chains. The
@@ -1540,21 +1261,6 @@ API waits for the guest's kwtty server instead, which is up once the guest has b
   (the relay's table on its device) and the events of older versions, the protocol errors of
   zwp_linux_buffer_params_v1, a buffer made by `create` named to the relay before its `created` event, and a GPU
   commit showing the picture read from a GPU source.
-- `tests/Rulidot.Runtime.Test` also compiles modules linked to a host module: shared memory and table, `call_indirect`
-  in both directions, separate globals, that a released module is unloaded, that the entry point of a prepared module is
-  the one the runtime gives for compiled code, and that regions are compiled before the function that calls them. Every module the tests compile is also
-  saved as an assembly, loaded and JIT-compiled method by method; some run from the saved assembly, and `Load` must
-  refuse assemblies of other modules. The atomic instructions are checked at every width against plain accesses
-  (what a read-modify-write returns and leaves, compare-exchanges that store and that do not, unaligned and
-  out-of-bounds accesses, waits that find another value, time out, or are woken by a notify of as many as asked,
-  a store before a notify that no waiter misses, threads adding to one counter). Splitting is checked by compiling modules whole and split and comparing results
-  and traps (branches out of regions with values, `br_table` and `return` from inside, values below a region, float
-  values, sequences, both arms of an `if`, calls, a function past the limits split by default), by the parameters
-  of the region methods (a value for what is live at the start, a reference for what is assigned and read
-  afterwards, also where only a branch out of the region leads to the read, nothing for the rest), and with random
-  functions of nested blocks, loops and ifs with branches to the labels around them, in both orders and cut into
-  sequences (each rule of the liveness pass left out fails one of these); the whole suite also
-  passes with every block and loop, or every few instructions, split off (`RULIDOT_TEST_SPLIT=1` or `seq`).
 - `tests/Rulidot.Test` snapshots a booted machine and resumes it: a file in `/tmp`, a background job, the memory
   size and the console's shell there after a stop and a restore through the file format, with the monotonic clock
   going on from the snapshot; a machine that runs on after one and its snapshot resumed next to it; a commit that
@@ -1571,15 +1277,11 @@ API waits for the guest's kwtty server instead, which is up once the guest has b
   are empty, an exchange through one descriptor, a held read beside other requests, a signal cancelling a read, two
   mounts of one file system, a tree in memory with an exchange over a pipe, a held read failing a snapshot); keeps a file on the data disk
   across boots; reaches a host server through the NAT; boots Alpine from its distro image; checks that a workload
-  computes the same with and without the guest JIT (with modules split), with the kernel precompiled and compiled
-  at start-up, and with the kernel's huge functions split and whole; that every method of the split kernel is within
-  the JIT's limits; that the saved assembly is split, and the precompiled image whole even when it is given a split
-  one; that the SMP kernel's saved assembly boots two CPUs without compiling, and that it is not the UP kernel's
-  nor the UP kernel's its (the kernel is compiled then); that the precompiled image calls none of the helpers marked for inlining (read from the image's import cells);
-  that the guest JIT computes the same with bounds checks (`GuardedMemory` off), without chaining and with the registers in locals;
-  that the bundle's patch gives the SMP kernel (its hash is the patch's), which boots on two CPUs, with and without
-  the guest JIT, where several programs at once compute what one computes and both CPUs run them; and that an unusable
-  precompiled image, or one for a guarded memory on a checked one, falls back to compiling. A guest that is offered a
+  computes the same with machine code and without, and with the kernel precompiled and JIT-compiled; that the
+  repository's assemblies are of the sources they lie beside, for one CPU and for several, and hold the kernel's module;
+  that a machine runs with the assemblies alone, and that one of other sources, one that is no kernel's and a
+  WebAssembly file are refused; that several programs at once compute on two CPUs what one computes on one, and both
+  CPUs run them; and that an unusable precompiled image gives way to the assembly as it is. A guest that is offered a
   graphics card finds it with the stock driver (`card0`, `renderD128`, the connector's mode from the host's EDID), on
   one CPU and on two, and one that is offered none has no virtio device at all. On Debian it runs the guest .NET programs:
   the CoreCLR runtime checks (with an HTTP request to the host), the Native AOT build when eng/build-guest-aot.sh has
@@ -1610,11 +1312,9 @@ eleven restores of a snapshot of the last). Add `--cpus 2` to measure SMP. For c
 **Where the time went.** A machine of a process that has run others took 190 ms from `LinuxMachine.Create` to
 the result of its first program, and a restore of a snapshot 80 ms. Of those:
 
-- 40 ms were a hash. A saved or precompiled kernel is known by a SHA-256 of the kernel's 12 MB and of the
-  compiler's source (`WasmCompiler.GetCompilationId`), and a start asked for it four times over (is the saved
-  assembly current, which image is the precompiled one and of which saved assembly, is the loaded assembly of
-  this module), 10 ms each. It is computed once for a parsed module now, and what a saved assembly's metadata
-  says is read once for the file as it is (`KernelAssembly`).
+- 40 ms were a hash. The kernel was a WebAssembly file then, and what was compiled of it was known by a SHA-256 of its
+  12 MB, which a start asked for four times over, 10 ms each. There is no such file now, and an assembly carries its ID; what
+  its metadata says is read once for the file as it is (`KernelAssembly`).
 - 40 ms on average, and up to 100, were waiting. The host's first program is started through the guest's kwtty
   server, which is not up before the guest's init has run; the host asked again every 100 ms, so a guest that was
   ready after 110 ms answered at 190. The guest's `/proc/stat` showed it: four of its thirteen ticks idle. A
@@ -1644,9 +1344,9 @@ the result of its first program, and a restore of a snapshot 80 ms. Of those:
   of every type it keeps (method tables, generic dictionaries, frozen strings) from a compact form at each start,
   before `Main` (the runtime's `RehydrateData`: 4.3 MiB, 3.5 ms), and it kept the compiler and what writes an
   assembly (Reflection.Emit's `PersistedAssemblyBuilder`, System.Reflection.Metadata's `MetadataBuilder`), of
-  which a process that can load no assembly has no use: `KernelHost`'s compile and
-  `KernelPrecompiler.PrecompileAsync` could be reached as far as the AOT compiler could tell. Both test
-  `RuntimeFeature.IsDynamicCodeSupported` where it sees the test now (the precompiler outside its async method:
+  which a process that can load no assembly has no use: `KernelHost`'s compile, which is gone since, and
+  `KernelPrecompiler.PrecompileAsync` could be reached as far as the AOT compiler could tell. The precompiler tests
+  `RuntimeFeature.IsDynamicCodeSupported` where it sees the test now (outside its async method:
   in one, the code after such a test is still reached from where the method resumes after an await), and the
   data is 3.7 MiB, the executable 1.8 MB smaller. `rulic --version`, 80 runs of each in batches in turns, medians
   by probes: the rehydration 3.51 ms before, 2.99 after; process start to exit 6.07 and 5.35. A container's start
@@ -1703,8 +1403,8 @@ shell loop, 20,000 reads of `/proc/uptime`, `seq 100000 | sort -r`, `sha256sum` 
 first run: `rulidot --exec` compiles 1,600 methods (0.27 s of the JIT's time, some of it on other threads), half
 of them before the kernel is entered, and the kernel's precompiled code binds its calls as they are first made,
 so the same boot takes 240 ms in a new process and 100 ms in one that has booted before. Two things are for
-that. `LinuxMachine.PreloadKernelAsync` loads the kernel ahead of the first machine, on other threads (the file
-parsed, the saved or precompiled assembly loaded and kept as one that was handed back), for a process that
+that. `LinuxMachine.PreloadKernelAsync` loads the kernel ahead of the first machine, on other threads (the
+saved or precompiled assembly loaded and kept as one that was handed back), for a process that
 knows it will run a machine and has something else to do first: a container's helper process does it while it
 opens its store (containers.md, The CLI). And the tools can be published with their own code precompiled
 (`dotnet publish -r RID -p:PublishReadyToRun=true`; the single files of a release are published with
@@ -1717,39 +1417,35 @@ repository and the tools as .NET tools are CIL for every platform and have none 
 and by timing each step of a start (`RULIDOT_TRACE_START`), in the single file with the precompiled kernel:
 
 - 100 ms were five methods of the kernel's compiled by the JIT when they were first called, in every process:
-  the kernel's entry, process creation and the device ioctls, and parts of these, 20 KB of machine code each. A
-  saved assembly marks the functions it splits for the JIT, and their parts, for aggressive optimization (the
-  tiers would run them unoptimized for seconds), and crossgen2 compiles no method that asks for that: it says
-  "skipped", and the image has no code for it. The image is made of the saved assembly since the kernel's CPU is
-  in it, so it had none for these nine methods (the zstd decoder and the engine's loop without blocks are the
-  others). The precompiler clears the flag in the copy it hands to crossgen2
+  the kernel's entry, process creation and the device ioctls, and parts of these, 20 KB of machine code each. The
+  saved assembly marked the functions that were split for the JIT, and their parts, for aggressive optimization (the
+  tiers would run them unoptimized for seconds), as the kernel's CPU marks its loops still, and crossgen2 compiles no method that asks for that: it says
+  "skipped", and the image has no code for it. The precompiler clears the flag in the copy it hands to crossgen2
   (`KernelPrecompiler.ClearAggressiveOptimization`); the functions are then in the image like the others, and
   tiered up like them when they are hot. The guest's boot in a new process went from 230 ms to 115.
-- Binding the kernel's assembly to its module (`WasmCompiler.Load`) took 13 ms, and 10 in the Native AOT
+- Binding the kernel's assembly to its module (`SavedAssembly.Load`) took 13 ms, and 10 in the Native AOT
   executable, most of it the kernel's 14,000 methods looked up by name, of which a host calls a dozen. They
-  are looked up as they are asked for (`CompiledModule.GetFunctionMethod`; a saved assembly records how many
-  functions a class holds, so the class is known): 8 ms and 2.
-- 11 ms were the SHA-256 of the kernel file in the compilation ID. It is of the file's mebibytes now, each hashed
-  on one of a few threads (3 ms). The threads are the hashing's own: a process's first `Parallel.For` took 15 to
-  30 ms in the single file, longer than the work (`Shares` runs the restore's copy of a snapshot's memory and
-  the read of the kernel file on threads that it starts, for the same reason).
-- The table fill took the address of every function, of which the function table holds half; and the kernel
-  file (12 MB) and a snapshot's memory were read into more memory than the reading needed (the file on one
-  thread; the snapshot a chunk to an array, 175 of them, where a few arrays laid out as the file is are read in
-  one read each).
+  are looked up as they are asked for: 8 ms and 2.
+- 11 ms were the SHA-256 of the kernel file, which hashing on a few threads made 3 ms, and which nothing asks for
+  since. A process's first `Parallel.For` took 15 to
+  30 ms in the single file, longer than the work: `Shares` runs the restore's copy of a snapshot's memory
+  on threads that it starts, for that reason.
+- The table fill took the address of every function, of which the function table holds half; and a snapshot's memory
+  was read into more memory than the reading needed (a chunk to an array, 175 of them, where a few arrays laid out
+  as the file is are read in one read each).
 - 150 ms of a run of the CLI's default machine (Alpine, with the network) were none of the machine's: every run
   asked the release for its `distros.json` before it looked for the image in the cache. An image that is there
   and verified is taken by the index as it was read less than a day ago
   (`DistroFetchOptions.IndexMaxAge`), and the run waits for no network.
-- 25 to 40 ms were what the saved assembly's metadata says (its ID, its memory, whether it is split, the CPU's
-  sources), which names the precompiled image: the first use of the metadata reader in the process, for four
+- 25 to 40 ms were what the saved assembly's metadata says (its ID, the runtime it is for, the sources of its C#
+  parts), which names the precompiled image: the first use of the metadata reader in the process, for four
   values of a 12 MB file. A process that runs the precompiled kernel leaves them in a note beside the images
   (`kernels/saved-KEY.txt`, by the file's path, length and time: `KernelAssembly.Prime`), and the next takes
-  the note. An image found by a note that is wrong is still not loaded for another kernel: it carries its ID.
+  the note. An image found by a note that is wrong is still not run for another runtime: it carries what it was compiled for.
 - 15 ms of JIT were lists, dictionaries and sets of tuples and integers in the kernel's CPU: the framework's
   code, instantiated over types that are no image's, so the runtime compiled 190 of their methods while each
-  process's guest booted. The CPU's own assembly (`Rulidot.Kernel.Cpu.dll`) is a file beside the application
-  and not a reference, so the single file's composite image had nothing of it. It is among the assemblies the
+  process's guest booted. The application has no reference to the CPU's own assembly (`Rulidot.Kernel.Cpu.dll`),
+  so the single file's composite image had nothing of it. It is among the assemblies the
   single file precompiles now (`eng/RulidotTool.targets`), the composite has those instantiations, and the copy
   of the CPU that is in the kernel's image finds them there: 368 methods compiled at run time became 202.
 
@@ -1781,61 +1477,13 @@ restore 21–27 ms either way. The guest runs as it did: the shell loop, the rea
 turns, rounds two and three, medians), and 0.52, 0.25, 0.29, 0.15, 0.08, 1.53 and 0.44 s in the Native AOT
 executable.
 
-**The kernel file, as far as a start takes it.** A process that has the kernel compiled (the precompiled image,
-the saved assembly, or the kernel linked into a Native AOT executable) still read all of the kernel file and
-parsed it, and then hashed all of it: 12 MB into an array, 14,000 function bodies and as many names made into
-objects, and the SHA-256 of every mebibyte for the compilation ID, which says that the compiled kernel is this
-file's. A start takes of the file the sections that say what the module is, its data (1.5 MB) and the initramfs
-(1.5 MB); the code (6 MB) is for a compiler, the names for a trace, and the SMP kernel's patch (2 MB) for a
-machine of several CPUs.
-
-- The file is opened, not read (`WasmModule.OpenFile`): a module reads its bytes in blocks of 64 KiB as its
-  parts are asked for, parses what running compiled code takes, and leaves its code (`Bodies`) and its names
-  until somebody asks, which reads them then. A custom section's contents are read when the section is asked for
-  by its name. A start reads 3.4 MB in 10 reads; `Bytes`, which a compiler's ID and the SMP patch take, reads
-  the rest. The file is not kept open: each read opens it, and reads nothing of a file that has another length
-  or time than the one that was opened (a kernel file that is replaced is another file, and a machine made
-  after that opens it anew).
-- What identifies the bytes is noted beside the images (`kernels/file-KEY.txt`, by the file's path, length and
-  time: `KernelFile.Identify`): the digests of the mebibytes, and the ID that this build of the compiler makes of
-  them. A process that runs the precompiled kernel or the linked one takes the note (`WasmCompiler.Recall`) and
-  hashes nothing; the one that finds no note hashes the file once and leaves one, and a note by another build of
-  the compiler holds for the bytes, of which the ID is made anew. Nothing else says what the bytes are once they
-  are not read: a kernel file that is changed and given the length and the time it had is taken for the file it
-  was, as it always was by the machines of one process.
-- The table of the functions' method names (`FunctionNames`: the name section's names, with a function's index
-  after a name that an earlier function has) was made of all 14,000 names to find the dozen methods that a host
-  calls, 2 ms. The first few names that are asked for are found in the name section's bytes, by the table's rules
-  where they are simple (a plain name is another function's only as that function's own name); anything else,
-  and a compiler, which asks for every name, has the table.
-
-By the marks of a start (`RULIDOT_TRACE_START`), set against the command's own start, in the Native AOT
-executable on the base shell (21 runs of each in turns, medians):
-
-| ms after the command's start | Before | Now |
-|---|---|---|
-| The kernel file is opened and the machine starts | 12.6 | 7.3 |
-| The linked kernel is bound to the module | 21.7 | 10.7 |
-| The instance is made | 26.5 | 15.7 |
-| The kernel is entered | 27.4 | 16.7 |
-| The process ends | 102.4 | 93.4 |
-
-The guest boots as it did: by the kernel's own log, init starts 15.4 ms after the kernel's clock before and 14.3
-now, and the first program runs at 59.5 and 57.5. (Of the 11 ms that the kernel is entered sooner, 2 come back
-before the kernel's clock starts: the hashing was the process's first use of the system's cryptography, whose
-library is loaded then, and the kernel's first request for random bytes is that now.) Process start to exit,
-15 runs of each in turns:
-
-| Process start to exit | Before | Now |
-|---|---|---|
-| Native AOT, base shell | 109 ms | 98 ms |
-| Native AOT, the default machine | 142 ms | 125 ms |
-| Single file, base shell | 245 ms | 230 ms |
-| Single file, the default machine | 319 ms | 295 ms |
-| `rulic run --rm alpine cat /etc/alpine-release`, single file | 403 ms | 391 ms |
-
-In one process (`eng/start-bench.cs machines --precompile`, four runs of each in turns) the first machine took
-357, 320, 348 and 292 ms before and 327, 280, 282 and 288 ms now, and a machine after it as long as before.
+**The kernel file.** The kernel was a WebAssembly file of 12 MB, and a process that had it compiled still read, parsed
+and hashed it at every start. First a start read 3.4 MB of it, in the parts it needed (Native AOT, base shell: from 109 to 98 ms
+from start to exit); then the saved assembly kept the module, and nothing was read of the file (The kernel's assembly,
+above); and then there was no file. What is left of that work is how a module is read: its parts are parsed as they are asked for, where the
+assembly has them mapped, its names only when a trace or a lookup asks (the first few names are found in the name
+section's bytes, without a table of all 14,000, which took 2 ms), and the initramfs is given to the kernel where the module has it (`WasiHost`'s files are
+memory, not arrays).
 
 **A new CPU's engine is not emptied again.** `kw_cpu_init` made the CPU's engine and then reset it, as the contract
 asks, and the reset forgot the engine's code: it emptied and filled again tables that the new engine had just filled or
@@ -1879,28 +1527,8 @@ and clearing them) comes then instead; giving them on a thread of their own whil
 three rounds in turns) a machine and a restore take what they took, and the process's largest resident set was 229,
 244 and 235 MiB where it was 239, 250 and 240.
 
-**The kernel file is not read.** The kernel file is beside the application so that its code can be compiled when a
-machine starts. A process that has the code compiled still read 3.4 MB of it at every start (strace: the sections
-at its start, the 1.5 MB of data, the names, and the initramfs of 1.6 MB), into a buffer of the file's 12 MB, parsed
-them, copied the data into the kernel's memory and the initramfs into an array, from which the kernel copied it
-again. The saved assembly keeps the module now (The saved kernel assembly, above), and a process that has the
-kernel linked into it takes the module from there when the kernel file is noted as the one the assembly was saved
-from: by the file's path, length and time (`KernelFile.NotedDigests`, the note a process leaves that hashed the
-file), and the digests and length the assembly has (`LinkedKernel.KeptModule`). They are compared as they are, with
-nothing hashed: a first version made the kept module's ID anew, and loading the system's cryptography library for
-one SHA-256 took the 3 ms that not reading the file had gained. The kernel file is found and its length and time
-are looked at, and no more; without a note it is read and hashed once, as before. The initramfs is given to the
-kernel where the module has it (`WasiHost`'s files are memory, not arrays). A process that runs the precompiled
-kernel does the same with the image it loads, for one CPU and for several (strace: no `unkernel.wasm` opened from
-the second start on), and a machine runs with no kernel file at all (The saved kernel assembly, above). Such a
-process's start is 0.5 s of which the runtime's own compiling is most, and is no shorter for it that could be
-told (`--precompile --distro none`: 484 to 550 ms where it was 454 to 562; with two CPUs, where the file was read
-whole and patched, medians of 717 and 937 ms in two rounds of seven where they were 899 and 1,080).
-
-That alone gained nothing. By the marks of a start the kernel was entered 3 ms sooner (20.4 ms after the command's
-start, then 17.3), and the process took as long as before, because of the one garbage collection a start has. The
-buffer of 12 MB was more than a new process may put on the large object heap, so the collection came while the file
-was parsed: a background one, 1 ms. Without the buffer it came when the CPU's engine was made, in the middle of the
+**A start without a garbage collection.** Without the kernel file's buffer of 12 MB, which was more than a new process
+may put on the large object heap, the one collection of a start came when the CPU's engine was made, in the middle of the
 kernel's boot, by the engine's own large arrays (10 MiB and more: a page of code for each of a million slots, the
 slots' ages, a chunk of source words, the flushes by page, the records for a virtual machine), with the kernel's
 threads to stop and their stacks to walk: 2 to 6 ms. A collection forced before the kernel is entered did not keep
@@ -1909,8 +1537,8 @@ the second away, nor a larger gen0 budget, nor the latency modes; a region witho
 (`System.GC.LOHThreshold`) took the collection away and gained 1 ms or nothing. So the engine has no large objects
 when it is made (guest-cpu-engine.md, Machine code of hot code only): a boot of the base shell has no collection.
 
-Both together, the Native AOT executable before and after in turns, 41 runs of each, medians, on a host that was
-busier than in the tables above:
+This and not reading the kernel file, the Native AOT executable before and after in turns, 41 runs of each, medians, on a
+host that was busier than in the tables above:
 
 | `--distro none --no-net --exec true` | Before | Now |
 |---|---|---|
@@ -1918,12 +1546,6 @@ busier than in the tables above:
 | The first program's server answers | 95.9 ms | 89.9 ms |
 | Process start to exit (`dmesg` as the program) | 107 ms | 102 ms |
 | Garbage collections in the start | 1 (1 to 6 ms) | 0 |
-
-The executable is 29.3 MB where it was 25.8. Five workloads in the base shell (the loop, 20,000 reads of
-`/proc/uptime`, `seq | sort`, `sha256sum`, 300 runs of `/bin/true`), three runs of each build in turns, took what
-they took within what the runs differ by (the third round: 0.74 to 0.91, 0.34 to 0.43, 0.36 to 0.61, 0.22 to 0.28
-and 0.05 s before, 0.80 to 0.95, 0.32 to 0.47, 0.36 to 0.60, 0.21 to 0.28 and 0.04 to 0.06 s after). Not run: the
-.NET SDK, Node.js, a browser, and anything but Linux x64.
 
 **A snapshot's memory mapped from its file.** A restore read the snapshot's file into arrays (11 MB for a booted
 base) and copied them into the guest's memory. The file's chunks now start at a multiple of the system's page
@@ -2071,17 +1693,12 @@ now):
 | The single file (ReadyToRun), `--precompile` | 400 ms (357–482) | 287 ms (250–351) |
 | Native AOT, the kernel linked in | 133 ms (124–184) | 88 ms (78–109) |
 
-With the network (the default) the boot is 158 ms. Of a boot's 135 ms, 17 are the way to the machine's start
+With the network (the default) the boot is 158 ms. Of a boot's 135 ms, 17 were the way to the machine's start
 (the runtime, the kernel file read and parsed), 23 the linked kernel bound to the module, 5 the imports and the
-instance, 81 the guest up to the kwtty server's answer, and 9 the program and the exit. A restore has the
+instance, 81 the guest up to the kwtty server's answer, and 9 the program and the exit. A restore had the
 reading of its file (11 MiB into arrays: some 20 ms in a process that has allocated nothing yet), 4 ms of copy
-and 16 to 19 ms from the resume to the answer in place of the 81. The 23 ms of binding are the host's own doing
-and need not be: 13 are the SHA-256 that tells that the assembly was saved from this kernel file (with the load
-of the system's crypto library, which nothing else of the run needs), which an executable that carries its
-kernel file, or a cheaper identity of it, would not compute; 10 are the kernel's 14,000 methods looked up by
-name (`WasmCompiler.Load`), of which the host asks for the few exports it calls. Without them a boot would be at
-110 ms and a restore at 65. (Both are gone since: the hash is of the file's pieces on a few threads and the
-methods are looked up as they are asked for, and a boot is at 89 ms, a restore at 56.)
+and 16 to 19 ms from the resume to the answer in place of the 81. The 23 ms of binding were a SHA-256 of the kernel
+file and the kernel's 14,000 methods looked up by name; both are gone since.
 
 The guest runs no slower. Six runs of each build in turns (rounds two and three of a run, median): the shell
 loop 0.54 s (0.55 for the single file with the runtime's JIT compiling the kernel, 0.55 for the repository's
@@ -2097,15 +1714,12 @@ What such an executable does not do, and what the spike leaves open:
   until that machine is taken apart. The SMP kernel's saved assembly (`kernel/unkernel.smp.cil.dll`) is
   linked beside it (`Rulidot.LinkedKernel.Smp` in the application's metadata), so that a machine of more than one
   CPU runs it: its code takes its state as an object (see Several CPUs), and every CPU of the machine runs its
-  one compiled module (`LinuxMachine` takes its module for such a machine where the kernel file, or the lack of
-  one, is the linked kernel's). It too is one machine's at a time, as a loaded one is.
-- The kernel that is linked, and no other: no compiling at start-up, no `--precompile`, no `--kernel` of
-  another build (the check says so). Neither executable needs a kernel file: without one (`LinuxMachine.FindKernel`
-  then names where it would be beside the application) a machine runs the linked kernel as it is, and so do
-  `rulic`'s containers, whose templates and grown disks are then told by the linked kernel's identity and whose
-  data disk's template and kernel release are its module's (`SandboxKernel` in Rulidot.Containers). A kernel
-  file, where one is found, is to be the one the linked kernel was saved from, and nothing of it is read once
-  that is noted (The kernel file is not read, above).
+  one compiled module. It too is one machine's at a time, as a loaded one is.
+- The kernel that is linked, and no other: no `--precompile`, no `--kernel` of
+  another build (`rulidot` says that it does not take it). Neither executable needs a kernel file: `LinuxMachine.FindKernel`
+  then names where it would be beside the application, a machine runs the linked kernel, and so do
+  `rulic`'s containers, whose templates and grown disks are told by the linked kernel's identity and whose
+  data disk's template and kernel release are its module's (`SandboxKernel` in Rulidot.Containers).
 - Machine code or the interpreter for the guest: the engine's blocks as CIL (`--cpu-engine il`) need the runtime's
   JIT. The engine's x64 back end asks for AVX2, LZCNT and BMI1, which code compiled ahead of time for the least
   x64 CPU answers with no, so the executable is built for x86-64-v3 (`IlcInstructionSet`) and does not start on
@@ -2119,7 +1733,7 @@ What such an executable does not do, and what the spike leaves open:
   `win-arm64`: a command in the base shell, and `rulic version`), and on macOS checks that they are signed with the
   hypervisor's entitlement (`.github/workflows/release.yml`); a release of them is the first run on those.
 - Their sizes are 48 MB (`rulidot`) and 55 MB (`rulic`; its single file is 64 MB), of which the SMP kernel is
-  19 MB, and nothing is to be beside them (the kernel file is 12 MB). Without the SMP kernel they were 29 and 36 MB,
+  19 MB, and nothing is to be beside them. Without the SMP kernel they were 29 and 36 MB,
   and they start as soon (`rulic version` 10.4 ms with it and 10.8 without, `ps` 11.0 and 11.6, `run --rm` of
   Alpine 81 and 86 ms, in turns).
 
@@ -2179,8 +1793,7 @@ all, four traces of 16 to 19 MiB, a profile of 680 KB. Made on Linux x64, it has
 platform runs (the engine's arm64 back end, the hosts of Windows and macOS), which those builds compile as they
 would without it; the rest of it is theirs too.
 
-- The kernel's saved assemblies ask the JIT to optimize 13 of their methods at once (14 in the SMP kernel: the split
-  functions and their parts, the engine's loops), and the tiers neither instrument nor count such a method. The
+- The kernel's saved assemblies ask the JIT to optimize a few of their methods at once (the engine's loops), and the tiers neither instrument nor count such a method. The
   copies that the run uses have the flag taken off as the precompiler takes it off for crossgen2 (`KernelPrecompiler`);
   their IL and tokens are unchanged, so the counts are the executable's methods' too. The interpreter's forms keep
   it (`JitOnly`): they jump from one to the next only where they are optimized, and are straight code.
@@ -2215,7 +1828,10 @@ The JIT's build takes what it took, and so does guest code on machine code. The 
 
 ## Performance
 
-Indicative numbers on a 4-core Linux x64 container, .NET 11 runtime, Release build.
+Indicative numbers on a 4-core Linux x64 container, .NET 11 runtime, Release build. All of this section was measured
+with kwemu in the kernel, its guest JIT served by the host and the kernel compiled from WebAssembly by this repository's compiler, which
+split the functions that are past the JIT's limits; the current numbers are in [perf](perf/README.md) and
+[guest-cpu-engine.md](guest-cpu-engine.md).
 
 | | Rulidot `--precompile` | Rulidot | Upstream (Node.js 24) |
 |---|---|---|---|
@@ -2241,9 +1857,9 @@ package's CLI on Node.js 24.23):
 | `xz` of 1.3 MB of text | 4.5 s | 5.4 s | 6.4 s | 5.4 s | 0.82 of the time |
 | `md5sum` of 32 MiB (no SIMD) | 0.14 s | 0.17 s | 0.22 s | 0.20 s | |
 
-With the SIMD instructions as helper calls, and the operator APIs as calls (see Generated code), GCM ran at 13 MB/s
+With the SIMD instructions as helper calls, and the operator APIs as calls, GCM ran at 13 MB/s
 and SHA-256 at 12 (3 s runs). What separates the default from `--precompile` in this table is the kernel: its
-interpreter, decoder and instruction loop were functions that the JIT compiled with MinOpts (see Huge functions), and
+interpreter, decoder and instruction loop were functions that the JIT compiled with MinOpts (they are past its limits), and
 guest code returns to them between compiled blocks and for what kwemu leaves to the interpreter (a quarter of the
 samples of SHA-256). With those functions split, as they are by default now, most of it is gone (a later session,
 3 s runs, two rounds of the three kernels in turns): ChaCha20 runs at 270 MB/s against the precompiled kernel's 341,
@@ -2309,8 +1925,8 @@ to nearly three times upstream's:
   instead of from the register file: about 3% (four comparisons of six or eight rounds gave 5.8 ± 1.9%,
   2.5 ± 2.5%, and twice nothing within ± 3–6%), with the shell loop and sort ahead. In the profile below, taken
   before it, such reads were 1.6–2.8% of the time in the modules.
-- The kernel's huge functions split where the JIT compiles the kernel, which is the default (see Huge functions;
-  the precompiled kernel keeps them whole): half the time interpreted (0.51 ± 0.01 for the table's workloads), and
+- The kernel's huge functions split where the JIT compiles the kernel, which was the default (the
+  precompiled kernel kept them whole): half the time interpreted (0.51 ± 0.01 for the table's workloads), and
   with the guest JIT 0.83 ± 0.02 for the table's short runs and 0.72 ± 0.01 with four repeats of each, within 3% of
   the precompiled kernel there (1.027 of its time).
 
@@ -2409,7 +2025,7 @@ For the precompiled kernel: compiling it for the x86-64-v3 instruction set (cros
 process without dynamic PGO (`DOTNET_TieredPGO=0`, which changes the code of the guest JIT's modules too, though
 they are never instrumented) was on this list while the interpreter ran from the image's code: some runs were up to
 25% faster, but not when repeated in another order, and gzip was 10% slower. With the loop in tier-1 code it is a
-gain, and gzip is no slower: see Huge functions: split for the JIT, whole for crossgen2.
+gain, and gzip is no slower.
 For the registers: loading them per member instead of per region (every member loads what it uses when it is
 entered and stores what it wrote when it leaves for another member or the exit) made the workloads 11% slower
 together, sort 33%, with 27% more IL; keeping what two members share in locals across a direct transfer between

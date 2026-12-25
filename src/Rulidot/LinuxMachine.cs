@@ -14,7 +14,7 @@ public enum LinuxMachineState
 {
     /// <summary>Created but not started.</summary>
     Created,
-    /// <summary>Precompiling or compiling the kernel and starting it.</summary>
+    /// <summary>Loading the kernel (or precompiling it first) and starting it.</summary>
     Starting,
     /// <summary>The kernel is running.</summary>
     Running,
@@ -29,14 +29,17 @@ public enum LinuxMachineState
 public sealed record LinuxMachineOptions
 {
     /// <summary>
-    /// The kernel: a path whose extension is replaced for its saved assemblies (<see cref="KernelAssembly.GetPath"/>:
-    /// <c>kernel/unkernel.wasm</c> or <c>kernel/unkernel</c> for <c>kernel/unkernel.cil.dll</c>), or a WebAssembly file
-    /// to compile (vmlinux, or vmlinux32.wasm of at most 4 GiB of memory). When null, <see cref="LinuxMachine.FindKernel"/> looks for one.
+    /// The kernel: its saved assembly (<see cref="KernelAssembly"/>, <c>kernel/unkernel.cil.dll</c>), whose
+    /// <c>.cil.dll</c> may be left out. The SMP kernel's is found beside it (<see cref="KernelAssembly.GetSmpPath"/>).
+    /// When null, <see cref="LinuxMachine.FindKernel"/> looks for one. An application that has the kernel linked into it
+    /// (Native AOT) runs that one, whatever this says.
     /// </summary>
     public string? KernelPath { get; init; }
     /// <summary>
-    /// Guest memory in MiB: up to 1 TiB with the bundled kernel, whose memory is a memory64 one, and 4 GiB with a
-    /// kernel lowered to a 32-bit memory (vmlinux32.wasm). The host's memory is taken as the guest touches it.
+    /// Guest memory in MiB: up to 1 TiB. The host's memory is taken as the guest touches it. The kernel's code accesses
+    /// it without bounds checks: address space that it can reach is reserved behind the memory (8 GiB, inaccessible, and
+    /// more for a memory of more than 4 GiB), and an access out of bounds (a bug in the kernel) stops the whole
+    /// process with an access violation. A process that cannot reserve the address space runs no machine.
     /// </summary>
     public int MemoryMiB { get; init; } = 256;
     /// <summary>The kernel command line. When null, the bundled one is used.</summary>
@@ -179,18 +182,10 @@ public sealed record LinuxMachineOptions
     /// </summary>
     public GuestCpuHypervisorMode HypervisorMode { get; init; }
     /// <summary>
-    /// The kernel's functions that are too large for CoreCLR's JIT to optimize are compiled in several methods:
-    /// see <see cref="KernelOptions.SplitKernelFunctions"/>. On by default. False
-    /// runs the kernel with every function whole (to compare): a saved assembly (<see cref="UseKernelAssembly"/>) is
-    /// only used then if it was saved so. A precompiled kernel (<see cref="Precompile"/>) has whole functions
-    /// either way: crossgen2 optimizes them whatever their size.
-    /// </summary>
-    public bool SplitKernelFunctions { get; init; } = true;
-    /// <summary>
-    /// The guest's CPUs (1 to <see cref="KernelHost.MaxCpus"/>). One, the default, runs the bundle's UP kernel. More
-    /// run its SMP kernel, which the bundle carries as a patch: every CPU is an instance of that kernel on one
+    /// The guest's CPUs (1 to <see cref="KernelHost.MaxCpus"/>). One, the default, runs the UP kernel. More run the SMP
+    /// kernel beside it (<see cref="KernelAssembly.GetSmpPath"/>): every CPU is an instance of that kernel on one
     /// shared memory with threads of its own, so the guest's programs run at the same time, on as many of the
-    /// host's processors. A kernel file without the patch runs on one CPU (unless it is an SMP kernel itself).
+    /// host's processors. Without an SMP kernel the machine has one CPU.
     /// </summary>
     public int Cpus { get; init; } = 1;
     /// <summary>
@@ -199,30 +194,15 @@ public sealed record LinuxMachineOptions
     /// </summary>
     public bool PlaceTasks { get; init; } = true;
     /// <summary>
-    /// Run the kernel precompiled to native code (ReadyToRun, see <see cref="KernelPrecompiler"/>) instead of compiling
-    /// it to CIL at start-up: guest code runs a few percent faster (a tenth right after the start), and the kernel starts without
-    /// compiling. The image is cached; when it is missing, <see cref="LinuxMachine.StartAsync"/> builds it first (about
-    /// ten seconds, and crossgen2 is downloaded the first time). If that fails, the kernel is compiled at start-up.
+    /// Run the kernel precompiled to native code (ReadyToRun, see <see cref="KernelPrecompiler"/>) instead of leaving
+    /// its assembly to the JIT: guest code runs a few percent faster (a tenth right after the start), and the kernel starts
+    /// without compiling. The image is cached; when it is missing, <see cref="LinuxMachine.StartAsync"/> builds it first
+    /// (about ten seconds, and crossgen2 is downloaded the first time). If that fails, the assembly runs as it is.
     /// Off by default, so that nothing is built or downloaded unasked.
     /// </summary>
     public bool Precompile { get; init; }
-    /// <summary>
-    /// Run the kernel's saved assembly (<see cref="KernelAssembly"/>: <c>unkernel.cil.dll</c> next to the kernel, as
-    /// the repository's <c>kernel/</c> has; <c>unkernel.smp.cil.dll</c> for the SMP kernel of several
-    /// <see cref="Cpus"/>, every one of which runs a copy of it) instead of compiling the kernel to CIL at start-up,
-    /// when it is current. On by default.
-    /// </summary>
-    public bool UseKernelAssembly { get; init; } = true;
     /// <summary>Where precompiled kernels are kept, where crossgen2 comes from, progress.</summary>
     public KernelPrecompilerOptions? PrecompilerOptions { get; init; }
-    /// <summary>
-    /// Run the guest on a guarded memory: address space is reserved behind it (8 GiB, inaccessible), and the kernel's
-    /// code accesses memory without bounds checks, which is markedly faster. An access out
-    /// of bounds (a bug in the kernel or in generated code) then stops the whole process with an access violation,
-    /// where a checked access ends the machine with a trap (<see cref="ExitKind.Trap"/>). False checks every access;
-    /// so does a process that cannot reserve the address space.
-    /// </summary>
-    public bool GuardedMemory { get; init; } = true;
     /// <summary>
     /// Resume this snapshot (<see cref="LinuxMachine.SnapshotAsync"/>) instead of booting. It needs the same kernel, the
     /// same disks unchanged (<see cref="DistroImage"/>, <see cref="Disks"/> and <see cref="DataDiskPath"/> as they were;
@@ -267,16 +247,15 @@ public sealed record LinuxMachineOptions
 public sealed record LinuxMachineStatistics(long TaskSwitches, int TaskThreads, long Idles, int TasksStarted = 0);
 
 /// <summary>
-/// A virtual machine that runs the unkernel Linux kernel (Wasm) compiled to CIL.
+/// A virtual machine that runs the unkernel Linux kernel, compiled to CIL.
 /// An instance can be started only once.
 /// </summary>
 public sealed class LinuxMachine : IAsyncDisposable
 {
     private readonly LinuxMachineOptions _options;
-    private readonly WasmModule _module;
-    // The module is the SMP kernel that the kernel file carries as a patch, not the file's own kernel: its saved
-    // assembly is the other one next to the file (KernelAssembly.GetSmpPath)
-    private readonly bool _patched;
+    // The kernel's saved assembly, or the SMP kernel's; null: the kernel is linked into the application
+    private readonly string? _kernelAssemblyPath;
+    private readonly bool _precompile;
     private readonly KernelHost _host;
     private readonly TaskCompletionSource<ExitResult> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private ExitResult? _exitResult; // (under _lock: there from the last change of the state on, before _completion has it)
@@ -305,12 +284,8 @@ public sealed class LinuxMachine : IAsyncDisposable
         // A restored machine runs on the snapshot's CPUs (each task is held on the CPU it ran on)
         int cpus = options.Restore?.Cpus ?? options.Cpus;
         StartTrace.Mark("machine: to be made");
-        var kernel = ParsedKernel.For(kernelPath, options);
-        StartTrace.Mark("machine: kernel parsed");
-        _patched = kernel.Patched;
-        foreach (string message in kernel.Traces) options.Trace?.Invoke(message);
-        foreach (string message in kernel.Logs) options.Log?.Invoke(message);
-        var module = _module = kernel.Module;
+        (var module, _kernelAssemblyPath, _precompile) = OpenKernel(kernelPath, options);
+        StartTrace.Mark("machine: kernel opened");
         KernelTcpRelayEnabled = options.EnableKernelTcpRelay && module.Exports.Any(e => e.Name == "kw_tcp_relay_v1");
         var disks = new List<IBlockDevice>();
         try
@@ -371,9 +346,7 @@ public sealed class LinuxMachine : IAsyncDisposable
             CpuEngine = options.CpuEngine,
             Hypervisor = options.Hypervisor,
             HypervisorMode = options.HypervisorMode,
-            SplitKernelFunctions = options.SplitKernelFunctions,
             PlaceTasks = options.PlaceTasks,
-            GuardedMemory = options.GuardedMemory,
             Restore = options.Restore,
             RestoreMounts = options.RestoreMounts,
         });
@@ -409,7 +382,9 @@ public sealed class LinuxMachine : IAsyncDisposable
         return [.. initrd, .. new byte[(4 - initrd.Length % 4) % 4], .. links];
     }
 
-    /// <summary>Loads the kernel (<see cref="StartAsync"/> compiles and starts it).</summary>
+    /// <summary>Makes a machine of a kernel, which <see cref="StartAsync"/> starts.</summary>
+    /// <exception cref="FileNotFoundException">There is no kernel.</exception>
+    /// <exception cref="InvalidDataException">The kernel's assembly was made of other sources than this build of Rulidot (<see cref="KernelAssemblyStatus.Stale"/>), or is none.</exception>
     public static LinuxMachine Create(LinuxMachineOptions? options = null)
     {
         options ??= new LinuxMachineOptions();
@@ -421,41 +396,37 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// <summary>
     /// Finds the default kernel: the RULIDOT_KERNEL environment variable, then kernel/unkernel.cil.dll (the
     /// repository's, or the one the Rulidot.Kernel package lays beside the application) or artifacts/unkernel.cil.dll in
-    /// the current directory or the application directory or any of their parents. What is returned is the name of a
-    /// WebAssembly file beside it, unkernel.wasm, which need not be there: a machine of that path runs the assembly
-    /// (<see cref="IsKernelThere"/>), which keeps the kernel's module. Such a file is preferred where there is one. Where there is
-    /// neither and the process has the kernel linked into it with its module (Native AOT), where the file would be
-    /// beside the application: a machine of that path runs the linked kernel as it is.
+    /// the current directory or the application directory or any of their parents. Where there is none and the process has
+    /// the kernel linked into it (Native AOT), where the file would be beside the application: a machine of that path runs
+    /// the linked kernel.
     /// </summary>
     public static string? FindKernel()
     {
-        if (Environment.GetEnvironmentVariable("RULIDOT_KERNEL") is { Length: > 0 } env && (File.Exists(env) || File.Exists(KernelAssembly.GetPath(env)))) return env;
-        string? alone = null;
+        // (one that is there but is no kernel to run, a WebAssembly file, is for Create to refuse)
+        if (Environment.GetEnvironmentVariable("RULIDOT_KERNEL") is { Length: > 0 } env && (File.Exists(env) || IsKernelThere(env))) return env;
         foreach (var baseDir in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
         {
             for (var dir = new DirectoryInfo(baseDir); dir is not null; dir = dir.Parent)
             {
                 foreach (var folder in (ReadOnlySpan<string>)["kernel", "artifacts"])
                 {
-                    var candidate = Path.Combine(dir.FullName, folder, "unkernel.wasm");
+                    var candidate = Path.Combine(dir.FullName, folder, KernelAssembly.DefaultFileName);
                     if (File.Exists(candidate)) return candidate;
-                    // (the kernel's saved assembly without the kernel file: it keeps the kernel's module, and a
-                    // machine runs with it alone. The name is the kernel file's all the same; a file is preferred.)
-                    if (alone is null && File.Exists(KernelAssembly.GetPath(candidate))) alone = candidate;
                 }
             }
         }
-        return alone ?? (KernelHost.LinkedModule() is not null ? Path.Combine(AppContext.BaseDirectory, "kernel", "unkernel.wasm") : null);
+        return KernelHost.LinkedModule() is not null ? Path.Combine(AppContext.BaseDirectory, "kernel", KernelAssembly.DefaultFileName) : null;
     }
 
     /// <summary>
-    /// Whether a machine can be made of the kernel at <paramref name="kernelPath"/>: the kernel file is there, or
-    /// its saved assembly beside it, which keeps the kernel's module (<see cref="KernelAssembly.GetPath"/>), or
-    /// the process has the kernel linked into it with its module.
+    /// Whether a machine can be made of the kernel at <paramref name="kernelPath"/>
+    /// (<see cref="LinuxMachineOptions.KernelPath"/>): its saved assembly is there, or the process has the kernel linked
+    /// into it.
     /// </summary>
     public static bool IsKernelThere(string kernelPath)
-        => File.Exists(kernelPath) || File.Exists(KernelAssembly.GetPath(kernelPath)) || KernelHost.LinkedModule() is not null;
+        => !KernelAssembly.IsWebAssembly(kernelPath) && File.Exists(KernelAssembly.GetPath(kernelPath)) || KernelHost.LinkedModule() is not null;
 
+    /// <summary>The kernel, as it was given or found (<see cref="LinuxMachineOptions.KernelPath"/>).</summary>
     public string KernelPath { get; }
 
     public LinuxMachineState State
@@ -489,12 +460,6 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// <summary>What runs the guest's code, in a few words, for a log: "the guest CPU engine, x64 code" (or arm64). Known once the machine has started.</summary>
     public string GuestCodeRunner => _host.GuestCodeRunner;
 
-    /// <summary>
-    /// Whether the kernel's CPU for guest code is the one in the kernel's own assembly (the saved assembly holds
-    /// both: eng/update-kernel), and not of an assembly beside the application. Known once the kernel has started.
-    /// </summary>
-    public bool GuestCpuIsOfTheKernelsAssembly => _host.GuestCpuIsOfTheKernelsAssembly;
-
     /// <summary>What the kernel's CPU engine counts, by the names its side gives them ("instructions", "blocks", ...: kernel/cpu).</summary>
     public IReadOnlyDictionary<string, long>? GuestCpuCounters => _host.GuestCpuCounters;
 
@@ -515,13 +480,10 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// <summary>The CPUs the kernel has brought up so far.</summary>
     public int CpusStarted => _host.CpusStarted;
 
-    /// <summary>Whether the started machine runs on a guarded memory, without bounds checks (<see cref="LinuxMachineOptions.GuardedMemory"/>).</summary>
-    public bool GuardedMemory => _host.GuardedMemory;
-
     /// <summary>
-    /// Starts the kernel: compiled to CIL (or its saved assembly, <see cref="KernelAssembly"/>, when it is current), or precompiled (<see cref="LinuxMachineOptions.Precompile"/>, building the
-    /// image first when it is not cached). Completes once the kernel is running (it does not wait for a shell). Only
-    /// building the precompiled image can be cancelled.
+    /// Starts the kernel: its saved assembly (<see cref="KernelAssembly"/>), or the precompiled image of it
+    /// (<see cref="LinuxMachineOptions.Precompile"/>, building the image first when it is not cached). Completes once the
+    /// kernel is running (it does not wait for a shell). Only building the precompiled image can be cancelled.
     /// </summary>
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
@@ -540,10 +502,10 @@ public sealed class LinuxMachine : IAsyncDisposable
         Task<ExitResult> exited;
         try
         {
-            string? precompiled = await ChooseKernelAssemblyAsync(_module, KernelPath, _patched, _options, build: true, cancellationToken).ConfigureAwait(false);
+            string? assembly = await ChooseKernelAssemblyAsync(_kernelAssemblyPath, _precompile, _options, build: true, cancellationToken).ConfigureAwait(false);
             StartTrace.Mark("machine: kernel assembly chosen");
-            // Task.Run would unwrap and wait for the inner task (the kernel's exit); StartNew waits only for compile and start
-            exited = await Task.Factory.StartNew(() => _host.StartAsync(precompiled), cancellationToken,
+            // Task.Run would unwrap and wait for the inner task (the kernel's exit); StartNew waits only for the kernel's load and start
+            exited = await Task.Factory.StartNew(() => _host.StartAsync(assembly), cancellationToken,
                 TaskCreationOptions.DenyChildAttach, TaskScheduler.Default).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -574,47 +536,67 @@ public sealed class LinuxMachine : IAsyncDisposable
     }
 
     /// <summary>
-    /// The assembly a machine of these options runs its kernel from, or null when the kernel is compiled at its
-    /// start: the kernel compiled to CIL ahead of time (the repository's kernel/unkernel.cil.dll) when it is current,
-    /// or with <see cref="LinuxMachineOptions.Precompile"/> the precompiled image, which is built first when it is
-    /// not cached and <paramref name="build"/> says so.
+    /// The kernel that a machine of these options runs: its module, the saved assembly that it is of (null: the kernel
+    /// is linked into the application), and whether a start takes the precompiled image of it. The module is the image's
+    /// where a start will run that: what is loaded to open it is what the start takes.
     /// </summary>
-    private static async Task<string?> ChooseKernelAssemblyAsync(WasmModule module, string kernelPath, bool patched, LinuxMachineOptions options, bool build, CancellationToken cancellationToken)
+    private static (WasmModule Module, string? SavedAssembly, bool Precompile) OpenKernel(string kernelPath, LinuxMachineOptions options)
     {
-        // (a process that can load no assembly runs the kernel that is linked into it, which the host finds itself)
-        if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported) return null;
-        string assemblyPath = patched ? KernelAssembly.GetSmpPath(kernelPath) : KernelAssembly.GetPath(kernelPath);
-        // (with the precompiled kernel the saved assembly is asked about but not loaded: what it says is noted where the images are)
-        if (options.Precompile && options.UseKernelAssembly)
-            KernelAssembly.Prime(assemblyPath, Path.Combine(KernelPrecompiler.CacheRoot(options.PrecompilerOptions), "kernels"));
-        var assemblyStatus = options.UseKernelAssembly ? KernelAssembly.Check(module, assemblyPath, options.GuardedMemory) : KernelAssemblyStatus.Missing;
-        string? saved = assemblyStatus == KernelAssemblyStatus.Current ? assemblyPath : null;
-        // It runs as it was saved: with the kernel's huge functions split, normally (SplitKernelFunctions)
-        string? precompiled = saved is not null && (options.SplitKernelFunctions || !KernelAssembly.IsSplit(saved)) ? saved : null;
-        if (build && assemblyStatus is KernelAssemblyStatus.Stale or KernelAssemblyStatus.Invalid)
-            options.Trace?.Invoke($"[host] {assemblyPath} is not of this kernel and compiler (eng/update-kernel saves it again); compiling the kernel");
-        if (!options.Precompile) return precompiled;
-        var precompilerOptions = (options.PrecompilerOptions ?? new KernelPrecompilerOptions()) with
+        bool smp = (options.Restore?.Cpus ?? options.Cpus) > 1;
+        string saved = KernelAssembly.GetPath(kernelPath);
+        // (a process that can load no assembly runs the kernel that is linked into it)
+        if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
         {
-            GuardedMemory = options.GuardedMemory,
-            KernelAssemblyPath = options.PrecompilerOptions?.KernelAssemblyPath ?? saved,
-        };
-        if (!build) return KernelPrecompiler.FindCached(module, precompilerOptions) ?? precompiled;
+            var linked = KernelHost.LinkedModule() ?? throw new PlatformNotSupportedException("this process can load no kernel (Native AOT), and none is linked into it");
+            return (!smp ? linked : KernelHost.LinkedSmpModule()
+                ?? throw new NotSupportedException("this application has its kernel linked in (Native AOT) and no SMP kernel beside it: it runs machines of one CPU"), null, false);
+        }
+        if (smp && KernelAssembly.GetSmpPath(kernelPath) is var smpAssembly && File.Exists(smpAssembly)) saved = smpAssembly;
+        bool precompile = options.Precompile;
+        if (precompile)
+        {
+            // (the saved assembly is asked about but not loaded: what it says is noted where the images are)
+            KernelAssembly.Prime(saved, Path.Combine(KernelPrecompiler.CacheRoot(options.PrecompilerOptions), "kernels"));
+            if (KernelPrecompiler.FindCached(saved, options.PrecompilerOptions) is { } image)
+            {
+                try
+                {
+                    return (KernelHost.OpenModule(image), saved, precompile);
+                }
+                catch (InvalidDataException ex)
+                {
+                    options.Log?.Invoke($"[host] the precompiled kernel cannot be used ({ex.Message}); running {saved}");
+                    precompile = false;
+                }
+            }
+        }
+        return (KernelHost.OpenModule(saved), saved, precompile);
+    }
+
+    /// <summary>
+    /// The assembly a machine of these options runs its kernel from: the kernel's saved one, or with
+    /// <paramref name="precompile"/> the precompiled image of it, which is built first when it is not cached and
+    /// <paramref name="build"/> says so. Null where the kernel is linked into the application, which the host finds itself.
+    /// </summary>
+    private static async Task<string?> ChooseKernelAssemblyAsync(string? saved, bool precompile, LinuxMachineOptions options, bool build, CancellationToken cancellationToken)
+    {
+        if (saved is null || !precompile) return saved;
+        if (!build) return KernelPrecompiler.FindCached(saved, options.PrecompilerOptions) ?? saved;
         try
         {
-            return await KernelPrecompiler.PrecompileAsync(module, precompilerOptions, cancellationToken).ConfigureAwait(false);
+            return await KernelPrecompiler.PrecompileAsync(saved, options.PrecompilerOptions, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            options.Log?.Invoke($"[host] the kernel cannot be precompiled ({ex.Message}); {(precompiled is null ? "compiling it at start-up" : $"running {precompiled}")}");
-            return precompiled;
+            options.Log?.Invoke($"[host] the kernel cannot be precompiled ({ex.Message}); running {saved}");
+            return saved;
         }
     }
 
     /// <summary>
     /// Loads the kernel that a machine of these options will run, ahead of the machine's start and on other threads:
-    /// the kernel file is parsed, and its saved assembly, or with <see cref="LinuxMachineOptions.Precompile"/> its
-    /// precompiled image when that is in the cache (it is not built here), is loaded. The first machine of the
+    /// its saved assembly, or with <see cref="LinuxMachineOptions.Precompile"/> the precompiled image of it when that is
+    /// in the cache (it is not built here), is loaded. The first machine of the
     /// process with these options then starts with all of that done, a tenth of a second sooner in a new process.
     /// For a process that knows it will run a machine and has something else to do first; a machine that is
     /// disposed leaves its kernel for the next anyway, and nothing is loaded then. What cannot be loaded here is left
@@ -628,13 +610,13 @@ public sealed class LinuxMachine : IAsyncDisposable
             try
             {
                 if ((options.KernelPath ?? FindKernel()) is not { } path || !IsKernelThere(path)) return;
-                var kernel = ParsedKernel.For(path, options);
-                StartTrace.Mark("machine: kernel parsed ahead");
-                if (await ChooseKernelAssemblyAsync(kernel.Module, path, kernel.Patched, options, build: false, CancellationToken.None).ConfigureAwait(false) is { } assembly)
-                    await KernelHost.PreloadAsync(kernel.Module, assembly).ConfigureAwait(false);
+                var (module, saved, precompile) = OpenKernel(path, options);
+                StartTrace.Mark("machine: kernel opened ahead");
+                if (await ChooseKernelAssemblyAsync(saved, precompile, options, build: false, CancellationToken.None).ConfigureAwait(false) is { } assembly)
+                    await KernelHost.PreloadAsync(module, assembly).ConfigureAwait(false);
                 StartTrace.Mark("machine: kernel loaded ahead");
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or BadImageFormatException or Rulidot.Runtime.Wasm.WasmFormatException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException or WasmFormatException)
             {
             }
         });
@@ -720,201 +702,6 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// the next machine (<see cref="KernelHost.ReuseStatistics"/>).
     /// </summary>
     public static KernelReuseStatistics KernelReuse => KernelHost.ReuseStatistics;
-
-    /// <summary>
-    /// A kernel file as machines run it, parsed once per process: the file's own kernel or the SMP kernel it carries
-    /// (<see cref="LinuxMachineOptions.Cpus"/>, or a restored snapshot's CPUs). A machine's compiled kernel is
-    /// bound to the module it was parsed into, and kept for the next machine of the same module, so machines share
-    /// the module as well as the time and the memory its parse takes. A file that changes is parsed again.
-    /// </summary>
-    private sealed record ParsedKernel(WasmModule Module, bool Patched, string[] Traces, string[] Logs)
-    {
-        private const int Kept = 4;
-        private static readonly Lock s_lock = new();
-        private static readonly List<(string Key, ParsedKernel Kernel)> s_parsed = [];
-
-        public static ParsedKernel For(string path, LinuxMachineOptions options)
-        {
-            bool smp = (options.Restore?.Cpus ?? options.Cpus) > 1;
-            // An application with the kernel linked in (Native AOT) runs a machine of more than one CPU on the SMP
-            // kernel linked beside it (eng/update-kernel saves the two of one kernel file): where the kernel file, or
-            // the lack of one, is the linked kernel's, as the UP kernel's parse tells
-            if (smp && !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported && KernelHost.LinkedModule() is { } linked)
-            {
-                var up = For(path, options, smp: false);
-                if (!ReferenceEquals(up.Module, linked)
-                    && Rulidot.Runtime.Compilation.WasmCompiler.GetIdentity(up.Module).PieceDigests != Rulidot.Runtime.Compilation.WasmCompiler.GetIdentity(linked).PieceDigests)
-                    throw new InvalidDataException($"{path} is not the kernel that is linked into this application, which runs that kernel only");
-                return new ParsedKernel(KernelHost.LinkedSmpModule()
-                    ?? throw new NotSupportedException("this application has its kernel linked in (Native AOT) and no SMP kernel beside it: it runs machines of one CPU"), true, [], []);
-            }
-            return For(path, options, smp);
-        }
-
-        private static ParsedKernel For(string path, LinuxMachineOptions options, bool smp)
-        {
-            // What identifies the file's kernel is noted where the precompiled kernels are, for a process that was
-            // asked for one of those or that runs the kernel linked into it: the others compile or load for longer
-            // than hashing the file takes, and keep nothing where nobody asked them to
-            string? notes = options.Precompile || !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported
-                ? Path.Combine(KernelPrecompiler.CacheRoot(options.PrecompilerOptions), "kernels") : null;
-            lock (s_lock)
-            {
-                for (bool again = false; ; again = true)
-                {
-                    var file = new FileInfo(path);
-                    // (without a kernel file the kernel is its saved assembly's, or the one linked in: FromAssemblyAlone)
-                    var named = file.Exists ? file : new FileInfo(smp && File.Exists(KernelAssembly.GetSmpPath(path)) ? KernelAssembly.GetSmpPath(path) : KernelAssembly.GetPath(path));
-                    string key = named.Exists ? $"{named.FullName}|{named.Length}|{named.LastWriteTimeUtc.Ticks}|smp={smp}" : $"{file.FullName}|linked|smp={smp}";
-                    if (s_parsed.FindIndex(p => p.Key == key) is var found and >= 0)
-                    {
-                        // (an assembly alone serves only some options, and these can be others than the first machine's)
-                        if (!file.Exists && KernelHost.LinkedModule() is null) _ = AssemblyAlone(file.FullName, smp, options);
-                        return s_parsed[found].Kernel;
-                    }
-                    ParsedKernel kernel;
-                    // Linked and precompiled kernels have their own metadata notes.
-                    var reader = notes is null && options.UseKernelAssembly && file.Exists && Environment.ProcessorCount > 1
-                        ? KernelAssembly.ReadAhead(smp ? KernelAssembly.GetSmpPath(file.FullName) : KernelAssembly.GetPath(file.FullName))
-                        : null;
-                    try
-                    {
-                        kernel = Parse(file, smp, key, notes, options);
-                    }
-                    catch (IOException) when (!again && new FileInfo(path) is { Exists: true } now && (now.Length != file.Length || now.LastWriteTimeUtc != file.LastWriteTimeUtc))
-                    {
-                        // (the file was replaced between its being found and its being read: the one that is there now)
-                        continue;
-                    }
-                    finally { reader?.Join(); }
-                    if (s_parsed.Count == Kept) s_parsed.RemoveAt(0);
-                    s_parsed.Add((key, kernel));
-                    return kernel;
-                }
-            }
-        }
-
-        // The file's own kernel is opened: what a start takes of it is read and parsed (the sections that say what
-        // the module is, its data, the initramfs when the host asks for it), and its code and its names stay in the
-        // file until a compiler or a trace asks for them, which a process that has the kernel compiled never does
-        // (WasmModule.OpenFile; 12 MB read and 14,000 functions parsed took 9 ms of every process's first start).
-        // The SMP kernel is the file's kernel patched, which takes all of the file.
-        private static ParsedKernel Parse(FileInfo file, bool smp, string key, string? notes, LinuxMachineOptions options)
-        {
-            bool patched = false;
-            List<string> traces = [];
-            WasmModule module;
-            if (!file.Exists) return FromAssemblyAlone(file.FullName, smp, options);
-            // The kernel's assembly keeps its module: when the file is noted as the kernel that the assembly a
-            // start would load was saved from, nothing of the file is read (and the assembly is loaded by then)
-            if (notes is not null && KernelFile.Noted(key, notes) is { } noted)
-            {
-                if (KernelHost.LinkedModule(file.Length, noted.Digests) is { } linked && !smp) return new ParsedKernel(linked, false, [], []);
-                if (noted.CompilationId is { } id && System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
-                {
-                    foreach (bool smpAssembly in (ReadOnlySpan<bool>)(smp ? [true, false] : [false]))
-                    {
-                        if (KernelToLoad(id, file.FullName, smpAssembly, options) is not { } assembly || KernelHost.KeptModule(assembly) is not { } kept
-                            || Rulidot.Runtime.Compilation.WasmCompiler.GetIdentity(kept).PieceDigests != noted.Digests) continue;
-                        bool isSmp = smp && IsSmpKernel(kept);
-                        return new ParsedKernel(kept, isSmp, smp && !isSmp ? [$"[host] {file.FullName} carries no SMP kernel"] : [], []);
-                    }
-                }
-            }
-            if (smp)
-            {
-                // The SMP kernel of the bundle: its kernel patched, with the bundle's initramfs, command line and data disk
-                byte[] kernel = ReadWhole(file.FullName);
-                if (KernelPatch.SmpKernelFromBundle(kernel) is { } patchedKernel)
-                {
-                    kernel = patchedKernel;
-                    patched = true;
-                }
-                else traces.Add($"[host] {file.FullName} carries no SMP kernel");
-                module = WasmModule.Open(kernel);
-            }
-            else module = WasmModule.OpenFile(file.FullName, file.Length, file.LastWriteTimeUtc);
-            if (notes is not null) KernelFile.Identify(module, key, notes);
-            return new ParsedKernel(module, patched, [.. traces], []);
-        }
-
-        private static bool IsSmpKernel(WasmModule kernel) => kernel.Imports.Any(i => i.Module == "unkernel" && i.Name == "wasm_cpu_start");
-
-        // No kernel file: the kernel that is linked into the application, or the saved assembly beside where the
-        // file would be, each with the module it keeps. What there is to compile is not there: the assembly is to
-        // be this build's, for the memory and the functions that were asked for.
-        private static ParsedKernel FromAssemblyAlone(string kernelPath, bool smp, LinuxMachineOptions options)
-        {
-            if (KernelHost.LinkedModule() is { } linked) return new ParsedKernel(linked, false, [], []);
-            var (saved, id, assembly) = AssemblyAlone(kernelPath, smp, options);
-            // (what was compiled for another build of Rulidot.Runtime is not bound to its module)
-            var kept = KernelHost.KeptModule(assembly) is { } module && Rulidot.Runtime.Compilation.WasmCompiler.GetCompilationId(module) == id ? module
-                : throw new InvalidDataException($"the kernel's saved assembly {saved} is of other sources of Rulidot.Runtime than this build (eng/update-kernel saves it again), and there is no WebAssembly file {kernelPath} to compile instead");
-            bool isSmp = smp && IsSmpKernel(kept);
-            return new ParsedKernel(kept, isSmp, smp && !isSmp ? [$"[host] {saved} is no SMP kernel"] : [], []);
-        }
-
-        // The saved assembly beside where the kernel file would be, the kernel it says it is, and what a start of
-        // these options loads of that kernel
-        private static (string Saved, string Id, string ToLoad) AssemblyAlone(string kernelPath, bool smp, LinuxMachineOptions options)
-        {
-            bool smpAssembly = smp && File.Exists(KernelAssembly.GetSmpPath(kernelPath));
-            string saved = smpAssembly ? KernelAssembly.GetSmpPath(kernelPath) : KernelAssembly.GetPath(kernelPath);
-            if (!File.Exists(saved))
-                throw new FileNotFoundException($"the kernel was not found: neither {kernelPath} nor its saved assembly {saved}", kernelPath);
-            if (options.Precompile && options.UseKernelAssembly)
-                KernelAssembly.Prime(saved, Path.Combine(KernelPrecompiler.CacheRoot(options.PrecompilerOptions), "kernels"));
-            string id = KernelAssembly.CompilationIdOf(saved)
-                ?? throw new InvalidDataException($"{kernelPath} is not there, and {saved} is no saved kernel assembly");
-            if (KernelToLoad(id, kernelPath, smpAssembly, options) is not { } assembly)
-                throw new NotSupportedException($"the kernel's saved assembly {saved} is not what these options run (it needs a guarded memory, and the use of saved assemblies), and there is no WebAssembly file {kernelPath} to compile instead");
-            return (saved, id, assembly);
-        }
-
-        // What a start of these options loads of the kernel of a compilation ID without building anything (as
-        // ChooseKernelAssemblyAsync finds it), where that needs nothing of the kernel's code: null where the
-        // code would be compiled, when the machine starts or for an image that is not built yet.
-        private static string? KernelToLoad(string id, string kernelPath, bool smpAssembly, LinuxMachineOptions options)
-        {
-            string assemblyPath = smpAssembly ? KernelAssembly.GetSmpPath(kernelPath) : KernelAssembly.GetPath(kernelPath);
-            if (options.Precompile && options.UseKernelAssembly)
-                KernelAssembly.Prime(assemblyPath, Path.Combine(KernelPrecompiler.CacheRoot(options.PrecompilerOptions), "kernels"));
-            string? saved = options.UseKernelAssembly && KernelAssembly.Check(id, assemblyPath, options.GuardedMemory) == KernelAssemblyStatus.Current ? assemblyPath : null;
-            string? loadable = saved is not null && (options.SplitKernelFunctions || !KernelAssembly.IsSplit(saved)) ? saved : null;
-            if (!options.Precompile) return loadable;
-            var precompilerOptions = (options.PrecompilerOptions ?? new KernelPrecompilerOptions()) with
-            {
-                GuardedMemory = options.GuardedMemory,
-                KernelAssemblyPath = options.PrecompilerOptions?.KernelAssemblyPath ?? saved,
-            };
-            if (KernelPrecompiler.FindCached(id, precompilerOptions) is { } image) return image;
-            return KernelPrecompiler.FromSaved(id, precompilerOptions) is not null ? loadable : null;
-        }
-
-        // The file into a new array, a share of it on each of a few threads: most of reading 12 MB that the system
-        // has in its cache is the array's memory being given its pages, which threads are given side by side
-        // (6 ms on one thread, 2 on four; every process that runs a machine reads its kernel once)
-        private static byte[] ReadWhole(string path)
-        {
-            using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            long length = RandomAccess.GetLength(file);
-            byte[] bytes = GC.AllocateUninitializedArray<byte>(checked((int)length));
-            const int Least = 2 << 20;
-            int shares = (int)Math.Clamp(length / Least, 1, Math.Min(Environment.ProcessorCount, 4));
-            int each = (int)((length + shares - 1) / shares);
-            Shares.Run(shares, share =>
-            {
-                int from = share * each, to = (int)Math.Min(length, from + (long)each);
-                while (from < to)
-                {
-                    int read = RandomAccess.Read(file, bytes.AsSpan(from, to - from), from);
-                    if (read == 0) throw new EndOfStreamException($"{path} is shorter than it was");
-                    from += read;
-                }
-            });
-            return bytes;
-        }
-    }
 
     // ---- Guest programs ----
 

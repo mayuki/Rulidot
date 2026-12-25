@@ -4,7 +4,7 @@ using System.Text;
 
 namespace Rulidot.Runtime.Wasm;
 
-/// <summary>Reads the Wasm binary format (LEB128 and friends).</summary>
+/// <summary>Reads WebAssembly's binary format (LEB128 and friends), which a compiled module's description is in (<see cref="WasmModule"/>).</summary>
 public ref struct WasmReader
 {
     private readonly ReadOnlySpan<byte> _data;
@@ -22,21 +22,13 @@ public ref struct WasmReader
         set => _pos = value;
     }
 
-    public readonly int Length => _data.Length;
     public readonly bool EndOfData => _pos >= _data.Length;
-    public readonly ReadOnlySpan<byte> Data => _data;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public byte ReadByte()
     {
         if ((uint)_pos >= (uint)_data.Length) ThrowEof();
         return _data[_pos++];
-    }
-
-    public readonly byte PeekByte()
-    {
-        if ((uint)_pos >= (uint)_data.Length) ThrowEof();
-        return _data[_pos];
     }
 
     public uint ReadU32()
@@ -97,22 +89,6 @@ public ref struct WasmReader
             shift += 7;
         } while ((b & 0x80) != 0 && shift < 70);
         if ((b & 0x80) != 0) throw new WasmFormatException("LEB128 s64 too long", _pos);
-        if (shift < 64 && (b & 0x40) != 0) result |= -1L << shift;
-        return result;
-    }
-
-    /// <summary>A block type (s33). Negative values are value types or empty.</summary>
-    public long ReadS33()
-    {
-        long result = 0;
-        int shift = 0;
-        byte b;
-        do
-        {
-            b = ReadByte();
-            result |= (long)(b & 0x7F) << shift;
-            shift += 7;
-        } while ((b & 0x80) != 0 && shift < 42);
         if (shift < 64 && (b & 0x40) != 0) result |= -1L << shift;
         return result;
     }

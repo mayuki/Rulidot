@@ -2165,9 +2165,9 @@ in the interpreter before their blocks were made as CIL, and all of them in the 
 to CIL) and `Rulidot.Runtime.Native` (the spike that compiled them to x64), their options and tests; on the
 kernel's side `KernelCpuHooks` and every path of `KernelCpu` that called kwemu's run loop; and the six patches to
 kwemu in `kernel/patches`. A kernel that has kwemu in it (upstream's own) is refused by the host, which says why.
-Of the compiler (`Rulidot.Runtime`), what was for kwemu's modules alone is gone too: modules linked to another
-module's memory and table, locals that mirror memory and address bases. Tail calls, SIMD and dispatch loops, which
-are WebAssembly's own or serve any module, stay with their tests.
+Of the compiler (`Rulidot.Runtime`), what was for kwemu's modules alone went too: modules linked to another
+module's memory and table, locals that mirror memory and address bases. (The rest of it went when Rilica came to
+build the kernel: [architecture.md](architecture.md), Upstream artifacts.)
 
 **Checks.** The script builds the same file twice, byte for byte. (While the script could still build the kernel
 with kwemu, it gave the kernel the repository had before but for 172 bytes: the revision of the patched linker in
@@ -2190,31 +2190,17 @@ leaves `fp asimd cpuid`.
 **One file with the kernel.** The kernel's saved assemblies (`kernel/unkernel.cil.dll`, and the SMP kernel's)
 hold the engine: `eng/update-kernel` compiles the kernel to CIL and then puts the engine's assembly, as the
 checkout builds it, into the same file (ILRepack, a tool of that script alone: `.config/dotnet-tools.json`). The
-host looks for the kernel side's type in the assembly that CPU 0's kernel is loaded from, and runs guest code by
-that one (`-v`: `the guest CPU engine, x64 code, in the kernel's own assembly`; `LinuxMachine.
-GuestCpuIsOfTheKernelsAssembly`).
+host runs guest code by the engine in the kernel's assembly, and has no other.
 
 - **Which sources.** The engine carries a hash of its sources (`KernelCpu.SourceHash`, made when it is built),
-  which stays with the type where it goes. `Rulidot.Kernel.Cpu.dll` is still built and laid beside the
-  application: where it is of other sources than the engine in the kernel's assembly, somebody is at work on
-  `kernel/cpu`. The kernel's assembly calls the engine it holds and no other, so it is left aside then. The
-  repository's kernel then does not start, and says why; `eng/update-kernel --no-profile` puts the two together
-  again, and the test `TheRepositorysKernelAssembliesHoldTheKernelsCpu` is skipped with that advice until then. A
-  kernel given as WebAssembly is compiled when the machine starts, and the assembly beside the application runs.
+  which stays with the type where it goes, and the host is built with the hash of the sources beside it
+  (`KernelSources`). Where the two differ, somebody is at work on `kernel/cpu`: the repository's kernel then does not
+  start, and says why; `eng/update-kernel --no-profile` puts the two together
+  again, and the test `TheRepositorysKernelAssembliesAreCurrent` is skipped with that advice until then.
 - **Precompiled, too.** An image precompiled to native code (`--precompile`) is made of the saved assembly where
   that holds the engine, and so has the engine in it, compiled ahead with the kernel, and the calls between them.
-  Before the saved assembly had the engine it was made of the kernel's module again, with every function whole, which crossgen2 compiles best,
-  and the saved assembly has the huge ones split; in the fork, pipe and yes loops of the checks the two took the
-  same (0.13 and 0.14 s, 0.33 and 0.31, 1.27 and 1.27).
-- **Where the two are not one.** A kernel that is compiled when the machine starts (another kernel file, a
-  saved assembly that is stale) has no engine in it: the assembly beside the application runs, by imports that
-  the host binds, as before. Without either the machine does not start, and says which is missing.
-- **An application without the engine's assembly.** `Rulidot.Kernel.Cpu.dll` beside the application is for
-  that case alone. Built with `-p:RulidotKernelCpuBeside=false`, an application has nothing of the kernel's
-  side in it but the kernel's own files (its assemblies), and runs them as they are:
-  one CPU and two, each engine, precompiled or not. What it cannot do is compile a kernel given as WebAssembly.
 - **The kernel's code calls the engine directly.** The saved UP and SMP kernels bind
-  `rulidot_cpu` to `KernelCpu` using `WasmCompilerOptions.StaticImports`. Each kernel instance
+  `rulidot_cpu` to `KernelCpu` when Rilica compiles them. Each kernel instance
   calls `KernelCpu.Open()` for its own `Seat`. The kernel then calls methods on that instance,
   such as `Seat.Run`. [The tool](kernel-modules.md) merges the two assemblies.
   What the CPUs of a machine share (new code announced to all, the lock of what no instruction of the host's
@@ -2229,19 +2215,15 @@ GuestCpuIsOfTheKernelsAssembly`).
   and `rulidot_cpu_close` for shutdown. The engine is created on first use.
 - **What the host knows of it.** No name of the engine's is in the host. It has a notion of a part of a kernel
   that the kernel's side brings and that answers one of the kernel's import modules (`KernelPart`), and finds
-  one by what the kernel's files say: a saved assembly names the type its imports of a module are calls of, and
-  that type is the part; else an assembly beside the application (`Rulidot.Kernel.*.dll`) names the module and
-  the type in its metadata (`Rulidot.ImportProvider`). It speaks with a part by the kernel's exports named
+  one by what the kernel's assembly says: it names the type its imports of a module are calls of, and
+  that type is the part. It speaks with a part by the kernel's exports named
   after the import module (`M_words`, `M_option`, `M_text`, `M_close`), and a kernel that has a part and not
   those exports does not start. What is left that it asks a part's type itself, by name, is what it must know
-  before it loads a kernel: whether the process can have the part, and a hash of its sources. For a part beside
-  the application it also does what it does for any import of a kernel compiled at start-up: it binds the
-  imports' functions and says where the instance's memory is (`Open`). An import module of the kernel that
+  before it instantiates a kernel: whether the process can have the part, and a hash of its sources. An import module of the kernel that
   neither the host nor a part answers stops the machine before it starts, with the module's name.
 
-Checked: the shell's workload with one CPU and two on each engine, by calls inside the assembly; an assembly
-saved for it and not put together is refused, and the kernel compiled; the compiler's tests with one for imports
-bound when a module is compiled (209 of 210), the kernel's (62 of 64, two skipped for what is not built here),
+Checked, when the two were put together: the shell's workload with one CPU and two on each engine, by calls inside the
+assembly; the compiler's tests (209 of 210), the kernel's (62 of 64, two skipped for what is not built here),
 the host's (92 of 98), the engine's and the containers'.
 
 ### The interpreter on a decoded form

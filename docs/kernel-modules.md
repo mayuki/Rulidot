@@ -19,9 +19,7 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 Expect `2`, `aarch64` and the Linux build number. Use `--cpus 1` for the uniprocessor kernel.
 Add `--cpu-engine interpreter` before `--exec` to disable translation of guest instructions into
-host code. The shipped assemblies already contain all thirteen modules. A kernel given as WebAssembly
-(`LinuxMachineOptions.KernelPath`) is compiled at startup and uses
-`Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll` beside the application.
+host code. The shipped assemblies already contain all thirteen modules.
 
 `eng/update-kernel.sh` and `eng/update-kernel.ps1` refresh the checked-in assemblies and
 Native AOT profile. To build a separate pair for local tests, run
@@ -576,11 +574,9 @@ can still translate AArch64 user code at runtime independently of .NET's JIT.
    Both open a fresh `KernelCpu.Seat` per CPU and attach its memory. The generated CIL calls
    methods such as `Seat.Run` directly. ILRepack combines the kernel and module implementations, and
    [KernelModule](../eng/kernel-modules/KernelModule.cs) checks the kernel's imports against the modules' signatures.
-4. A kernel given as WebAssembly is compiled at startup and uses the same `KernelCpu.Open()` and `Seat.Imports`. This
-   path needs both standalone assemblies.
 
-The assemblies carry the source hashes of the CPU's and the modules' assembly, and the host compares them with the ones
-beside the application. A module can be replaced when the kernel is compiled, without clang: of two providers of one import
+The assemblies carry the source hashes of the CPU's and the modules' assembly, and the host compares them with those
+of the sources it was built beside. A module can be replaced when the kernel is compiled, without clang: of two providers of one import
 module, Rilica takes the later. The kernel names what linked it (Rilica's commit, and a hash of the libraries it was given)
 in the custom section `rulidot.link`, and a snapshot is refused by a kernel that says another.
 
@@ -723,7 +719,7 @@ It calls Linux through delegates bound to the current kernel instance.
 
 Run `dotnet test --project tests/Rulidot.Kernel.Modules.Test -c Release` for registration
 and buffer checks. The [integration tests](../tests/Rulidot.Test/KernelModuleTests.cs) run the
-built-in modules from the saved assemblies, and from a WebAssembly kernel where `RULIDOT_KERNEL` names one. [Input tests](../tests/Rulidot.Test/InputTests.cs)
+built-in modules from the saved assemblies. [Input tests](../tests/Rulidot.Test/InputTests.cs)
 read real evdev records and exercise snapshot restore. Build the example above to enable the
 optional procfs tests. [Ethernet tests](../tests/Rulidot.Test/ManagedNetTests.cs)
 exercise interface restart and snapshot restore. [Vsock tests](../tests/Rulidot.Kernel.Modules.Test/RulidotVsockDriverTests.cs)

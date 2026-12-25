@@ -1,4 +1,29 @@
 <Project>
+  <!--
+    The hashes of the sources of the kernel's C# parts (cpu: its CPU for guest code; modules: its drivers): a SHA-256 of
+    the C# sources of the project and of its project file, with line endings normalized. Each part has its hash as a
+    constant, which stays with it in the kernel's saved assemblies (eng/update-kernel), and Rulidot.Host has both
+    (KernelSources), by which it tells an assembly that was made of other sources.
+  -->
+  <Target Name="HashKernelSources">
+    <PropertyGroup>
+      <_KernelCpuDirectory>$(MSBuildThisFileDirectory)cpu/</_KernelCpuDirectory>
+      <_KernelModulesDirectory>$(MSBuildThisFileDirectory)modules/</_KernelModulesDirectory>
+    </PropertyGroup>
+    <ItemGroup>
+      <_KernelCpuHashedSource Include="$(_KernelCpuDirectory)**/*.cs" Exclude="$(_KernelCpuDirectory)bin/**;$(_KernelCpuDirectory)obj/**" />
+      <_KernelCpuHashedSource Include="$(_KernelCpuDirectory)Rulidot.Kernel.Cpu.csproj" />
+      <_KernelModulesHashedSource Include="$(_KernelModulesDirectory)**/*.cs" Exclude="$(_KernelModulesDirectory)bin/**;$(_KernelModulesDirectory)obj/**" />
+      <_KernelModulesHashedSource Include="$(_KernelModulesDirectory)Rulidot.Kernel.Modules.csproj" />
+    </ItemGroup>
+    <ComputeRulidotSourceHash Root="$(_KernelCpuDirectory)" Files="@(_KernelCpuHashedSource)">
+      <Output TaskParameter="Hash" PropertyName="KernelCpuSourceHash" />
+    </ComputeRulidotSourceHash>
+    <ComputeRulidotSourceHash Root="$(_KernelModulesDirectory)" Files="@(_KernelModulesHashedSource)">
+      <Output TaskParameter="Hash" PropertyName="KernelModulesSourceHash" />
+    </ComputeRulidotSourceHash>
+  </Target>
+
   <UsingTask TaskName="ComputeRulidotSourceHash" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>
       <Root ParameterType="System.String" Required="true" />

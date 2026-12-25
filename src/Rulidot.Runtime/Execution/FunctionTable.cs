@@ -10,7 +10,7 @@ namespace Rulidot.Runtime.Execution;
 /// array to load or to check.
 /// </summary>
 /// <remarks>
-/// The table has a fixed length (the compiler has no table.grow), which compiled code checks an index against as a
+/// The table has a fixed length, which compiled code checks an index against as a
 /// constant. An entry point may be replaced while other threads call through the entry (a pointer-sized store).
 /// </remarks>
 public sealed unsafe class FunctionTable

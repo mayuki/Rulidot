@@ -1,5 +1,4 @@
 using System.Text;
-using Rulidot.Runtime.Compilation;
 using Rulidot.Runtime.Execution;
 using Rulidot.Runtime.Wasm;
 
@@ -26,7 +25,7 @@ internal sealed class SecondaryCpu
     private TaskSwitcher? _tasks;
     private List<KernelPart> _parts = [];
 
-    /// <summary>The parts of the kernel's side for this CPU's instance (<see cref="KernelHost.PartsFor"/>).</summary>
+    /// <summary>The parts of the kernel's side for this CPU's instance (<see cref="KernelHost.PartsOf"/>).</summary>
     public IReadOnlyList<KernelPart> Parts => Volatile.Read(ref _parts);
     private readonly KernelThreads _threads;
     // Its threads come from the process's that wait for work and go back there (TaskThreadPool)
@@ -47,12 +46,12 @@ internal sealed class SecondaryCpu
     public TaskSwitcher? Tasks => Volatile.Read(ref _tasks);
 
     /// <summary>
-    /// Starts the CPU's first thread, which instantiates <paramref name="kernel"/> (once it is compiled) and enters the
+    /// Starts the CPU's first thread, which instantiates <paramref name="kernel"/> and enters the
     /// kernel with the CPU's idle task. The kernel waits for the CPU to come online itself. The caller has counted the
     /// thread in (<see cref="KernelThreads.TryEnter"/>); it leaves when it ends.
     /// </summary>
     /// <param name="resume">The kernel was restored from a snapshot: the CPU's idle task goes on from where it was (kw_secondary_resume), without the bring-up.</param>
-    public void Start(Task<CompiledModule> kernel, long initFlag, bool resume = false)
+    public void Start(CompiledModule kernel, long initFlag, bool resume = false)
     {
         void Enter()
         {
@@ -77,28 +76,27 @@ internal sealed class SecondaryCpu
         }
     }
 
-    private void Run(Task<CompiledModule> kernel, long initFlag, bool resume)
+    private void Run(CompiledModule kernel, long initFlag, bool resume)
     {
         try
         {
-            var compiled = kernel.GetAwaiter().GetResult();
             // The start function initialises the data only while this reads 0: CPU 0's instance did that
             if (initFlag == 0 || _host.Memory.ReadU32((ulong)initFlag) != 2)
             {
                 _host.Fatal($"CPU {Number}: the data-segment flag at 0x{initFlag:x} is not 2: a new instance would initialise the memory again");
                 return;
             }
-            Volatile.Write(ref _parts, _host.PartsFor(compiled));
+            Volatile.Write(ref _parts, KernelHost.PartsOf(kernel));
             var imports = new WasmImports { Memory = _host.Memory };
             _wasi.RegisterSecondary(imports);
             RegisterUnkernelImports(imports, initFlag);
-            foreach (var import in compiled.Module.FunctionImports)
+            foreach (var import in kernel.Module.FunctionImports)
             {
                 if (imports.TryGetFunction(import.Module, import.Name, out _)) continue;
                 imports.AddTrap(import.Module, import.Name, $"unimplemented import {import.Module}.{import.Name} called on CPU {Number}, which only CPU 0's host serves");
             }
 
-            var instance = WasmInstance.Instantiate(compiled, imports);
+            var instance = WasmInstance.Instantiate(kernel, imports);
             _host.StartParts(_parts, instance, Number);
             Volatile.Write(ref _tasks, new TaskSwitcher(instance.GetFunction<Action<long, long>>("ret_from_fork"), _host.OnTrap, _host.Fatal,
                 _options.TaskStackSize, _options.PlaceTasks, threads: _threads, shareThreads: _shareThreads));
@@ -135,7 +133,6 @@ internal sealed class SecondaryCpu
         // A task started on a fresh stack on another CPU: its old one here never runs again
         imports.AddFunction(M, "wasm_stack_drop", new Action<long>(task => _tasks!.DropStack(task)));
         imports.AddFunction(M, "wasm_dump_stacktrace", new Action<long, long>(_host.DumpStackTrace));
-        foreach (KernelPart part in _parts) part.AddImports(imports);
     }
 
     public void Stop()

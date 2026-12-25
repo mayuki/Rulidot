@@ -1,17 +1,17 @@
 namespace Rulidot.Runtime.Execution;
 
 /// <summary>
-/// What instantiating a compiled module, and a host's calls of the instance, ask of the generated code, done by code
-/// that the compiler generates with it (<c>Wasm.Binding</c> of the generated assembly): the state's fields set and
-/// read, the imports bound, the function table filled, the exports made delegates. Nothing of the generated types is
-/// looked up by name for it. Done by reflection it was most of a kernel's instantiation, compiled ahead of time above
-/// all: a field found among a hundred by its name, a value set through it, a method invoked, each tens of
-/// microseconds.
+/// What instantiating a compiled module, and a host's calls of the instance, ask of the compiled code, done by code
+/// that Rilica generates with it (<c>Wasm.Binding</c> of a saved assembly, which derives from this class): the state's
+/// fields set and read, the imports bound, the function table filled, the exports made delegates. Nothing of the
+/// assembly's types is looked up by name for it. Done by reflection it was most of a kernel's instantiation, compiled
+/// ahead of time above all: a field found among a hundred by its name, a value set through it, a method invoked, each
+/// tens of microseconds. Rilica overrides each of these methods, so they change with it only.
 /// </summary>
 /// <remarks>
 /// The <c>state</c> of each method is the instance's state object (<see cref="NewState"/>), which the code takes as
-/// its last argument (<see cref="Compilation.WasmStateMode.Argument"/>); where the state is static fields
-/// (<see cref="Compilation.WasmStateMode.Static"/>) it is null and the fields are the type's.
+/// its last argument (<see cref="CompiledModule.HasStateObject"/>); where the state is static fields it is null and
+/// the fields are the type's.
 /// </remarks>
 public abstract unsafe class WasmBinding
 {
@@ -20,7 +20,7 @@ public abstract unsafe class WasmBinding
 
     /// <summary>
     /// The memory: its first byte, its size, the highest addresses that accesses of 1, 2, 4 and 8 bytes may start at,
-    /// and the mask of a memory64 index on a guarded memory (<see cref="LinearMemory.AddressMask"/>).
+    /// and the mask of an address (<see cref="LinearMemory.AddressMask"/>).
     /// </summary>
     public abstract void SetMemory(object? state, byte* memory, ulong size, ulong limit1, ulong limit2, ulong limit4, ulong limit8, ulong addressMask);
 

@@ -1,7 +1,7 @@
 namespace Rulidot.Test;
 
 /// <summary>
-/// A machine booted to the shell prompt. Compiling and booting takes seconds, so a test class shares one.
+/// A machine booted to the shell prompt. A boot takes a second or more, so a test class shares one.
 /// Tests are skipped when there is no kernel (outside the repository, which carries it in kernel/).
 /// </summary>
 public sealed class BootedMachine : IAsyncLifetime
@@ -18,8 +18,6 @@ public sealed class BootedMachine : IAsyncLifetime
     {
         var options = new LinuxMachineOptions { KernelPath = TestKernels.FindOrSkip(), MemoryMiB = 128 };
         options = configure?.Invoke(options) ?? options;
-        // (a kernel that is to be compiled when it starts)
-        if (!options.UseKernelAssembly || !options.GuardedMemory) TestKernels.WasmOrSkip();
         return LinuxMachine.Create(options);
     }
 

@@ -185,11 +185,11 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 
 | Category | Feature | Status | Details |
 |---|---|---|---|
-| **Kernel & CPU** | Linux 7.4 as CIL (`memory64`) | ✅ Supported | Bundled .NET assemblies of the kernel (`unkernel.cil.dll`, for several CPUs `unkernel.smp.cil.dll`), compiled from LLVM bitcode by [Rilica](https://github.com/mayuki/Rilica), and ReadyToRun precompilation (`--precompile`). Kernels as WebAssembly (`vmlinux`, or `vmlinux32.wasm` up to 4 GiB) are compiled at start-up |
+| **Kernel & CPU** | Linux 7.4 as CIL (`memory64`) | ✅ Supported | Bundled .NET assemblies of the kernel (`unkernel.cil.dll`, for several CPUs `unkernel.smp.cil.dll`), compiled from LLVM bitcode by [Rilica](https://github.com/mayuki/Rilica), and ReadyToRun precompilation (`--precompile`) |
 | | More than 4 GiB of guest memory | ✅ Supported | `--mem` / `MemoryMiB` up to 1 TiB; the host hypervisor modes are limited by the host's physical address width |
 | | Guest AArch64 CPU engine | ✅ Supported | Direct AArch64→x64 (Linux, Windows) and AArch64→ARM64 (Linux, Windows, macOS) JIT, CIL backend, and interpreter |
 | | Optional host hypervisor (`--hypervisor`) | ✅ Supported | Off by default; opt-in Windows x64 WHP, Linux x64 KVM, and, with unchanged AArch64 guest code, Windows Arm64 WHP and macOS Apple silicon Hypervisor.framework, with `latency` / `efficiency` modes |
-| | Multi-CPU (SMP) | ✅ Supported | Up to 16 guest CPUs (`--cpus N`) via the bundled SMP kernel patch |
+| | Multi-CPU (SMP) | ✅ Supported | Up to 16 guest CPUs (`--cpus N`) via the bundled SMP kernel |
 | | Free page reporting (`virtio_balloon`) | ✅ Supported | Reclaims freed guest memory back to the host OS (`madvise` / `DiscardVirtualMemory`), enabled by default |
 | | Snapshots & restore | ⚠️ Partial | Preserves memory (excluding free pages), processes, and 9P mounts with disk generation checks, plus reusable `PlaceholderBlockDevice` templates (restore in ~25–34 ms); active `--exec` sessions, port forwards, live TCP sockets, GPU, and managed devices are not preserved |
 | **Host & Devices** | Console & guest processes (`kwtty`) | ⚠️ Partial | Interactive/scripted console and `ExecuteAsync`/`SpawnAsync` stdio + exit status; PTY sessions over vsock are not supported yet |
@@ -220,7 +220,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | `Rulidot` | `LinuxMachine` public API (depends on `Rulidot.Kernel`) | MIT |
 | `Rulidot.Kernel` | Linux kernel (CIL assemblies) and AArch64 CPU engine | GPL-2.0 |
 | `Rulidot.Host` | Kernel host: WASI, task switcher, devices (block, vsock, 9P, net, gpu, balloon, rlcdev, sound) | MIT |
-| `Rulidot.Runtime` | WebAssembly-to-CIL compiler and linear memory runtime | MIT |
+| `Rulidot.Runtime` | Runs the kernel's CIL: loads and instantiates its assemblies, guarded linear memory | MIT |
 | `Rulidot.Audio` | The host's speakers and microphone for the guest's sound card (WASAPI, AudioQueue, PulseAudio, ALSA) | MIT |
 | `Rulidot.Containers` | OCI container engine: images, registries, shared erofs layers, sandboxes, volumes, networks | MIT |
 | `Rulidot.Containers.DockerApi` | Docker Engine API 1.48 server (with Testcontainers Ryuk emulation) | MIT |
@@ -245,7 +245,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 
 | Document | Topic |
 |---|---|
-| [Architecture & Design Decisions](docs/architecture.md) | The kernel as CIL, the Wasm-to-CIL compiler, task switching, host devices, SMP, snapshots, and Wayland desktop |
+| [Architecture & Design Decisions](docs/architecture.md) | The kernel as CIL, its assembly and guarded memory, task switching, host devices, SMP, snapshots, and Wayland desktop |
 | [Guest CPU Engine](docs/guest-cpu-engine.md) | The AArch64-to-x64/ARM64/CIL engine (`kernel/cpu`), interpreter, benchmarks, and macOS/Windows notes |
 | [Guest Interpreter Performance](docs/interpreter-performance.md) | Decoded dispatch and code pages, allocation measurements, JIT and Native AOT workloads, and database benchmarks |
 | [Containers: Research & Design](docs/containers.md) | Micro-VM-per-container design, erofs layers, guest agent, networking, and Engine API |

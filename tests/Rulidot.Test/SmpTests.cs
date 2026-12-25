@@ -16,18 +16,14 @@ public class SmpTests
     {
         string kernel = TestKernels.FindOrSkip();
         var up = TestKernels.Module(kernel);
-        // Where it is a patch of the kernel's file, applying it checks the result against the hash the patch carries
         var module = TestKernels.SmpModuleOrSkip(kernel);
         // An SMP kernel: it starts CPUs, and its memory is one that several threads may use
         Assert.Contains(module.Imports, i => i.Module == "unkernel" && i.Name == "wasm_cpu_start");
         Assert.True(module.Imports.Single(i => i.Memory is not null).Memory!.Limits.Shared);
         Assert.DoesNotContain(up.Imports, i => i.Module == "unkernel" && i.Name == "wasm_cpu_start");
         Assert.Contains(module.Exports, e => e.Name == "kw_secondary_entry");
-        // Its CPUs are instances of one compiled module, whose code takes each one's state as an object; the UP
-        // kernel has one instance, and its code keeps the state in static fields
         Assert.True(KernelHost.IsSmpKernel(module));
-        Assert.Equal(Runtime.Compilation.WasmStateMode.Argument, KernelHost.StateModeOf(module));
-        Assert.Equal(Runtime.Compilation.WasmStateMode.Static, KernelHost.StateModeOf(up));
+        Assert.False(KernelHost.IsSmpKernel(up));
         // It boots as the UP kernel does: the initramfs and the command line are the same
         Assert.Equal(KernelHost.GetBundledBoot(up).CommandLine, KernelHost.GetBundledBoot(module).CommandLine);
         Assert.Equal(KernelHost.GetBundledBoot(up).Initrd, KernelHost.GetBundledBoot(module).Initrd);

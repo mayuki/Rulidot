@@ -5,17 +5,22 @@
     <!--
       Precompiled kernels are cached per build of this assembly (its MVID, see KernelPrecompiler.GetImagePath).
       Without the commit (in the informational version and the Source Link data of the PDB, which the assembly
-      references), the same source builds the same assembly, so a commit that leaves the compiler alone does not
+      references), the same source builds the same assembly, so a commit that leaves this project alone does not
       invalidate the cached images.
     -->
     <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rulidot.Runtime.Test" />
+  </ItemGroup>
+
   <!--
-    The compiler's source hash (WasmCompiler.CompilerSourceHash): a SHA-256 of this project's C# sources (outside bin/ and obj/) and of this
-    file, with line endings normalized, so that it is the same on every machine and checkout (unlike the MVID, which
-    depends on the compiler, the paths and the line endings). Saved kernel assemblies are identified by it, which lets
-    the repository carry one (kernel/) that any build of the same source can load.
+    The source hash (SavedAssembly.RuntimeSourceHash): a SHA-256 of this project's C# sources (outside bin/ and obj/) and
+    of this file, with line endings normalized, so that it is the same on every machine and checkout (unlike the MVID,
+    which depends on the compiler, the paths and the line endings). Rilica writes it into the kernel's saved assemblies,
+    which lets the repository carry them (kernel/) and any build of the same source load them. It reads it of the built
+    assembly by the metadata key below, which so keeps its name.
   -->
   <UsingTask TaskName="ComputeRulidotSourceHash" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>
@@ -60,12 +65,12 @@
       <_RulidotHashedSource Include="$(MSBuildProjectFullPath)" />
     </ItemGroup>
     <ComputeRulidotSourceHash Root="$(MSBuildProjectDirectory)" Files="@(_RulidotHashedSource)">
-      <Output TaskParameter="Hash" PropertyName="RulidotCompilerSourceHash" />
+      <Output TaskParameter="Hash" PropertyName="RulidotRuntimeSourceHash" />
     </ComputeRulidotSourceHash>
     <ItemGroup>
       <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
         <_Parameter1>Rulidot.CompilerSourceHash</_Parameter1>
-        <_Parameter2>$(RulidotCompilerSourceHash)</_Parameter2>
+        <_Parameter2>$(RulidotRuntimeSourceHash)</_Parameter2>
       </AssemblyAttribute>
     </ItemGroup>
   </Target>

@@ -5,7 +5,7 @@
     <AssemblyName>rulic</AssemblyName>
     <RootNamespace>Rulidot.Containers.Cli</RootNamespace>
     <ServerGarbageCollection>false</ServerGarbageCollection>
-    <!-- As the main CLI: no dynamic PGO for the kernel's interpreter (docs/architecture.md, Huge functions) -->
+    <!-- As the main CLI: no dynamic PGO for the kernel's interpreter (docs/architecture.md, The precompiled kernel) -->
     <TieredPGO>false</TieredPGO>
     <ToolCommandName>rulic</ToolCommandName>
     <PackageId>rulic</PackageId>

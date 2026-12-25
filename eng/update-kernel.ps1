@@ -8,9 +8,8 @@
 #
 # Run it after eng/build-kernel.sh (on Linux), and after a change to src/Rulidot.Runtime, kernel/cpu or kernel/modules:
 # the host runs the kernel from these assemblies alone, and refuses them where they are of other sources than it is
-# (the integration tests TheRepositorysKernelAssemblyIsCurrent, TheRepositorysSmpKernelAssemblyIsCurrent and
-# TheRepositorysKernelAssembliesHoldTheKernelsCpu report stale ones). It refuses a kernel file that is not the one
-# upstream/manifest.json names (kernel.sha256). Then it makes the profile of the Native AOT executables again
+# (the integration test TheRepositorysKernelAssembliesAreCurrent reports stale ones). It refuses a kernel file that is
+# not the one upstream/manifest.json names (kernel.sha256). Then it makes the profile of the Native AOT executables again
 # (eng/aot-pgo.mibc, by eng/aot-pgo.cs: about a minute), which is of the code it was counted on and so of these
 # assemblies. -NoProfile leaves that out, for a kernel to try a change with: run it in full before a commit. Commit
 # kernel/, eng/aot-pgo.mibc and upstream/manifest.json together.

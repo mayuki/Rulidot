@@ -17,7 +17,7 @@ public class KernelModuleTests
         Assert.SkipUnless(LinearMemory.IsGuardSupported, "The saved kernels need guarded memory");
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            string stock = Path.Combine(dir.FullName, "kernel", "unkernel.wasm");
+            string stock = Path.Combine(dir.FullName, "kernel", "unkernel");
             if (!File.Exists(KernelAssembly.GetPath(stock))) continue;
             string extra = Path.Combine(dir.FullName, "artifacts", "kernel-modules", "unkernel");
             Assert.SkipUnless(!proc || File.Exists(KernelAssembly.GetPath(extra)),
@@ -31,12 +31,10 @@ public class KernelModuleTests
     private static void CheckBindings(string path, int cpus, bool proc)
     {
         string assembly = cpus == 1 ? KernelAssembly.GetPath(path) : KernelAssembly.GetSmpPath(path);
-        string? modules = KernelAssembly.ModuleSources(Path.Combine(AppContext.BaseDirectory, "Rulidot.Kernel.Modules.dll"));
-        Assert.NotNull(modules);
+        string? modules = KernelSources.Modules;
         Assert.Equal(modules, KernelAssembly.ModuleSources(assembly));
-        Assert.NotEqual(modules, KernelAssembly.CpuSources(assembly));
-        var kernel = KernelHost.KeptModule(assembly);
-        Assert.NotNull(kernel);
+        Assert.Equal(KernelSources.Cpu, KernelAssembly.CpuSources(assembly));
+        var kernel = KernelHost.OpenModule(assembly);
         Assert.DoesNotContain(kernel.FunctionImports, f => f.Module == "kw_emu");
         Assert.DoesNotContain(kernel.Exports, e => e.Name.StartsWith("kw_emu_", StringComparison.Ordinal));
         Assert.DoesNotContain(kernel.FunctionNames.Values, n => n.StartsWith("kw_emu_", StringComparison.Ordinal));
@@ -172,19 +170,16 @@ public class KernelModuleTests
     }
 
     [Theory]
-    [InlineData(1, true)]
-    [InlineData(2, true)]
-    [InlineData(1, false)]
-    [InlineData(2, false)]
-    public async Task CpuModuleRunsWithoutProcfsModule(int cpus, bool saved)
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task CpuModuleRunsWithoutProcfsModule(int cpus)
     {
         var (_, stock) = KernelsOrSkip(proc: false);
-        if (!saved) stock = TestKernels.WasmOrSkip();
-        if (saved) CheckBindings(stock, cpus, proc: false);
+        CheckBindings(stock, cpus, proc: false);
         using var network = new NetStack();
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions
         {
-            KernelPath = stock, UseKernelAssembly = saved, MemoryMiB = 128, Cpus = cpus, CpuEngine = GuestCpuEngine.Interpreter,
+            KernelPath = stock, MemoryMiB = 128, Cpus = cpus, CpuEngine = GuestCpuEngine.Interpreter,
             Hypervisor = GuestCpuHypervisor.Off, Network = network, SerialPorts = 1,
         });
         await machine.StartAsync(Token);
@@ -198,7 +193,6 @@ public class KernelModuleTests
         byte[] line = new byte[6];
         await machine.SerialPorts[0].Stream.ReadExactlyAsync(line, Token);
         Assert.Equal("serial"u8, line);
-        Assert.Equal(saved, machine.GuestCpuIsOfTheKernelsAssembly);
         await ReadAsync(machine, "ping -c 1 -W 3 10.0.2.2");
         Assert.True(network.Statistics.FramesToGuest > 0);
         Assert.Null(machine.Input);
@@ -223,8 +217,6 @@ public class KernelModuleTests
         await using (var machine = LinuxMachine.Create(options))
         {
             await machine.StartAsync(Token);
-            Assert.True(machine.Timings!.Precompiled);
-            Assert.True(machine.GuestCpuIsOfTheKernelsAssembly);
             Assert.StartsWith("Linux version ", await ReadAsync(machine, "cat /proc/version"));
             Assert.Equal(cpus, machine.CpusStarted);
             Assert.Equal("1\n", await ReadAsync(machine, "dmesg | grep -Fc 'Rulidot C# example initialized'"));

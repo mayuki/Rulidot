@@ -27,13 +27,11 @@ public partial class ShmTests
     }
 
     [Theory]
-    [InlineData(1, true)]
-    [InlineData(2, true)]
-    [InlineData(1, false)]
-    [InlineData(2, false)]
-    public async Task TheHostReadsAndWritesFilesOfDevShmByName(int cpus, bool saved)
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task TheHostReadsAndWritesFilesOfDevShmByName(int cpus)
     {
-        await using var machine = BootedMachine.CreateOrSkip(o => o with { EnableShm = true, Cpus = cpus, UseKernelAssembly = saved });
+        await using var machine = BootedMachine.CreateOrSkip(o => o with { EnableShm = true, Cpus = cpus });
         await machine.StartAsync(Token);
         var shm = Assert.IsType<ShmDevice>(machine.Shm);
         await Sh(machine, "test -c /dev/kwshm && grep -q rulidot-shm /proc/interrupts");
@@ -144,13 +142,11 @@ public partial class ShmTests
     }
 
     [Theory]
-    [InlineData(1, true)]
-    [InlineData(2, true)]
-    [InlineData(1, false)]
-    [InlineData(2, false)]
-    public async Task TheHostReadsAndWritesWhatAGuestProgramExports(int cpus, bool saved)
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task TheHostReadsAndWritesWhatAGuestProgramExports(int cpus)
     {
-        await using var machine = BootedMachine.CreateOrSkip(o => o with { EnableShm = true, Cpus = cpus, UseKernelAssembly = saved });
+        await using var machine = BootedMachine.CreateOrSkip(o => o with { EnableShm = true, Cpus = cpus });
         await machine.StartAsync(Token);
         var shm = Assert.IsType<ShmDevice>(machine.Shm);
         var attached = new List<uint>();
@@ -302,15 +298,13 @@ public partial class ShmTests
     }
 
     /// <summary>
-    /// Pages past 4 GiB, which only a kernel whose memory is a memory64 one has: an export's page list names them
-    /// whole (upstream's driver lists 32-bit addresses, as its lowered kernel has).
+    /// Pages past 4 GiB: an export's page list names them whole (upstream's driver lists 32-bit addresses).
     /// </summary>
     [Fact]
     public async Task AnExportsPagesMayLiePast4GiB()
     {
         string kernel = TestKernels.FindOrSkip();
         Assert.SkipUnless(Environment.Is64BitProcess, "a 32-bit process cannot have the memory");
-        Assert.SkipUnless(TestKernels.Module(kernel).IsMemory64, "the kernel's memory is a 32-bit one");
         Assert.SkipUnless(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes >= 8L << 30, "the files may take more than 4 GiB of the host's memory");
         // 2 GiB of the memory is past 4 GiB (of a little more than 4 GiB, Linux's own tables take most of that part)
         await using var machine = BootedMachine.CreateOrSkip(o => o with { EnableShm = true, MemoryMiB = 6144 });

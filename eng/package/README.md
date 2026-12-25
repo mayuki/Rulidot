@@ -19,7 +19,7 @@ Rulidot runs the Linux kernel of [unkernel](https://github.com/pithings/unkernel
 | `Rulidot` | `LinuxMachine`: boot Linux, run guest processes, mount directories or C# file systems, forward ports, add host commands and `/dev/*` devices, snapshot/restore |
 | `Rulidot.Kernel` | Linux kernel (`kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll`) and C# CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial modules, copied beside your app on build/publish (GPL-2.0) |
 | `Rulidot.Host` | Kernel host: WASI, task switcher, devices (block, vsock, 9P, network, virtio-gpu, balloon, rlcdev, sound, USB, camera) |
-| `Rulidot.Runtime` | WebAssembly-to-CIL compiler and linear memory runtime |
+| `Rulidot.Runtime` | Runs the kernel's CIL: loads and instantiates its assemblies, guarded linear memory |
 | `Rulidot.Audio` | The host's speakers and microphone for the guest's sound card: WASAPI, AudioQueue, PulseAudio or ALSA |
 | `Rulidot.Containers` | OCI container engine: images, registries, shared erofs layers, micro-VM sandboxes, volumes, networks |
 | `Rulidot.Containers.DockerApi` | Docker Engine API 1.48 server over `Rulidot.Containers` (with Testcontainers Ryuk emulation) |

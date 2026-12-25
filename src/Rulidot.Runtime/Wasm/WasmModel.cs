@@ -61,7 +61,6 @@ public sealed record Export(string Name, ExternalKind Kind, int Index);
 /// <summary>A constant expression. Only the shape the kernel uses (one instruction + end) is supported.</summary>
 public readonly record struct ConstExpr(ConstExprKind Kind, long Value, int Index)
 {
-    public static ConstExpr I32(int v) => new(ConstExprKind.I32Const, v, -1);
     public override string ToString() => Kind switch
     {
         ConstExprKind.I32Const => $"i32.const {(int)Value}",
@@ -101,16 +100,6 @@ public sealed record DataSegment(SegmentMode Mode, int MemoryIndex, ConstExpr Of
 
 public sealed record CustomSection(string Name, ReadOnlyMemory<byte> Data);
 
-/// <summary>A function body: its local declarations and the range of its code.</summary>
-public sealed class FunctionBody
-{
-    public required ValType[] Locals { get; init; }
-    /// <summary>The code, including the final end.</summary>
-    public required ReadOnlyMemory<byte> Code { get; init; }
-    /// <summary>The offset of the code from the start of the module (for diagnostics).</summary>
-    public required int CodeOffset { get; init; }
-}
-
 public static class ValTypeExtensions
 {
     public static string ToShortName(this ValType type) => type switch
@@ -124,6 +113,4 @@ public static class ValTypeExtensions
         ValType.ExternRef => "externref",
         _ => $"0x{(byte)type:x2}",
     };
-
-    public static bool IsReference(this ValType type) => type is ValType.FuncRef or ValType.ExternRef;
 }

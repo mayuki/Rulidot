@@ -68,7 +68,7 @@ public class LifecycleTests
     [Fact]
     public async Task ADisposedMachineIsTakenApartAndTheNextOneTakesItsKernel()
     {
-        SkipUnlessTheKernelAssemblyIsCurrent();
+        TestKernels.FindOrSkip();
         var before = LinuxMachine.KernelReuse;
         for (int round = 1; round <= 2; round++)
         {
@@ -91,8 +91,7 @@ public class LifecycleTests
     [Fact]
     public async Task AKernelLoadedAheadIsTakenByTheNextMachine()
     {
-        SkipUnlessTheKernelAssemblyIsCurrent();
-        var options = new LinuxMachineOptions { KernelPath = LinuxMachine.FindKernel(), MemoryMiB = 128, ExtraCommandLine = "kw.root=base" };
+        var options = new LinuxMachineOptions { KernelPath = TestKernels.FindOrSkip(), MemoryMiB = 128, ExtraCommandLine = "kw.root=base" };
         var before = LinuxMachine.KernelReuse;
         await LinuxMachine.PreloadKernelAsync(options);
         // (loaded now, unless a machine of another test had handed one back: there is one waiting either way)
@@ -103,7 +102,7 @@ public class LifecycleTests
         Assert.Equal("ahead\n", result.StandardOutput);
         Assert.True(LinuxMachine.KernelReuse.Reuses > before.Reuses, $"{before} -> {LinuxMachine.KernelReuse}");
         // A kernel that is not there is nothing to load, and no error: the machine's start says what is wrong
-        await LinuxMachine.PreloadKernelAsync(new LinuxMachineOptions { KernelPath = Path.Combine(Path.GetTempPath(), "no-such-kernel.wasm") });
+        await LinuxMachine.PreloadKernelAsync(new LinuxMachineOptions { KernelPath = Path.Combine(Path.GetTempPath(), "no-such-kernel.cil.dll") });
     }
 
     /// <summary>
@@ -142,13 +141,6 @@ public class LifecycleTests
             var result = await stays.ExecuteAsync("sh", ["-c", "for i in 1 2 3 4 5 6 7 8; do (echo $i | sed s/^/x/) & done; wait"], cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal("x1 x2 x3 x4 x5 x6 x7 x8", string.Join(' ', result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries).Order()));
         }
-    }
-
-    private static void SkipUnlessTheKernelAssemblyIsCurrent()
-    {
-        string kernel = TestKernels.FindOrSkip();
-        var status = KernelAssembly.Check(TestKernels.Module(kernel), KernelAssembly.GetPath(kernel));
-        Assert.SkipWhen(status != KernelAssemblyStatus.Current, $"the saved kernel assembly is {status}: the kernel is compiled for each machine, and only loaded kernels are kept for the next one");
     }
 
     [Fact]

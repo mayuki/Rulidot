@@ -27,6 +27,7 @@ static class NetworkBench
         bool aot = s.Spec.Executable == "aot";
         var args = new List<string> { aot ? "publish" : "build", "NetworkBench.csproj", "-c", "Release",
             "-p:RulidotKernelFiles=false", "-o", Output(s) };
+        // (RulidotKernelCpuBeside is for revisions that still laid the kernel's parts beside the application)
         if (aot) args.AddRange(["-r", context.Host.Rid, "-p:RulidotAot=true", "-p:RulidotKernelCpuBeside=false"]);
         await Builds.DotnetAsync(context, dir, cancel, [.. args]);
     }

@@ -3,7 +3,7 @@
 # upstream/manifest.json, release) and verifies it. Usage: eng/fetch-unkernel.sh [DEST] (default:
 # artifacts/upstream/unkernel.wasm). This is upstream's own kernel, not the repository's (kernel/unkernel.link, built
 # by eng/build-kernel.sh, which takes the base initramfs, the command line and the data disk template from this
-# file); --kernel runs it for a comparison.
+# file). Rulidot does not run it; upstream's own CLI does, for a comparison.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dest="${1:-$root/artifacts/upstream/unkernel.wasm}"
