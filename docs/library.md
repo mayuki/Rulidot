@@ -6,7 +6,7 @@ Install the `Rulidot` NuGet package:
 dotnet add package Rulidot
 ```
 
-`Rulidot` depends on `Rulidot.Kernel`, which automatically places the Linux kernel (`kernel/unkernel.wasm`, saved CIL assemblies, `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll`) beside your application on build and publish so `LinuxMachine.FindKernel()` locates it automatically.
+`Rulidot` depends on `Rulidot.Kernel`, which automatically places the Linux kernel (`kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll`, `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll`) beside your application on build and publish so `LinuxMachine.FindKernel()` locates it automatically.
 
 ## Quick Example
 
@@ -188,9 +188,9 @@ Set `Camera = CameraSources.TestPattern()`, or an `ICameraSource` of the applica
 
 | Setting | Default | Notes |
 |---|---|---|
-| `UseKernelAssembly` | `true` | Uses the pre-saved CIL assembly (`unkernel.cil.dll` / `unkernel.smp.cil.dll`) beside the kernel when current; set `false` to always compile at startup |
+| `UseKernelAssembly` | `true` | Uses the kernel's CIL assembly (`unkernel.cil.dll` / `unkernel.smp.cil.dll`) beside the kernel when current; set `false` to always compile at startup, which needs a WebAssembly kernel (`KernelPath`) |
 | `Precompile` | `false` | Compiles the kernel to native ReadyToRun code with `crossgen2` once and caches it (`KernelPrecompiler.PrecompileAsync` pre-builds ahead of time). Faster boot and execution |
-| `GuardedMemory` | `true` | Reserves 8 GiB of inaccessible guard address space behind guest memory to eliminate bounds checks. Set `false` for checked memory (traps instead of process access violation on bugs) |
+| `GuardedMemory` | `true` | Reserves 8 GiB of inaccessible guard address space behind guest memory to eliminate bounds checks. Set `false` for checked memory (traps instead of process access violation on bugs), which needs a WebAssembly kernel (`KernelPath`); the bundled kernel runs on a guarded memory only |
 | `FreePageReporting` | `true` | Enables `virtio_balloon` free page reporting so freed guest memory returns to the host OS (`madvise` / `DiscardVirtualMemory`) |
 | `Cpus` | `1` | Number of guest CPUs (1–16). Values > 1 use the bundled SMP kernel |
 | `CpuEngine` | Best available | `GuestCpuEngine`: `Default`, `Jit`, `Il`, or `Interpreter` |

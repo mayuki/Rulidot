@@ -1,35 +1,38 @@
 // SPDX-License-Identifier: GPL-2.0-only
-using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Rulidot.GuestCpu;
 using Rulidot.Host;
 using Rulidot.Kernel.Modules.Input;
 using Rulidot.Kernel.Samples;
 using Rulidot.Runtime.Compilation;
-using Rulidot.Runtime.Wasm;
 
-// Source builds generate the ABI declarations before the Linux link and add the host
-// control exports afterwards. Saving a pinned kernel needs neither clang nor Linux sources.
-if (args is ["--emit-cpu", var header, var c])
+// The kernel's build (eng/build-kernel.sh) takes three things from here: the CPU's functions and the modules' control
+// exports as C for Linux's link, Rilica for that link, and the file that keeps what was linked. Compiling the
+// repository's kernel from that file needs neither clang nor Linux's sources.
+if (args is ["--emit-glue", var header, var c])
 {
     CpuContract.Generate(header, c);
     return;
 }
-if (args is ["--link-builtins", var wasm, var destination])
+if (args is ["--pack", var directory, var link])
 {
-    var raw = WasmModule.Parse(File.ReadAllBytes(wasm));
-    var builtins = KernelModule.Builtins;
-    var linker = new KernelLinker(raw, MessagePage(raw), builtins);
-    byte[] linked = linker.Finish([]);
-    var built = WasmModule.Parse(linked);
-    foreach (var module in builtins) module.Validate(built);
-    File.WriteAllBytes(destination, linked);
+    KernelLink.Pack(directory, link);
+    return;
+}
+
+const string Link = "kernel/unkernel.link";
+using var manifest = JsonDocument.Parse(File.ReadAllBytes("upstream/manifest.json"));
+if (args is ["--rilica"])
+{
+    // (its sources, for the scripts that a kernel's build runs, then the tool)
+    var prepared = Rilica.Prepare(Environment.CurrentDirectory, manifest.RootElement);
+    Console.WriteLine(prepared.Directory);
+    Console.WriteLine(prepared.Tool);
+    Console.WriteLine(prepared.Version);
     return;
 }
 
@@ -48,135 +51,78 @@ catch (Exception e) when (e is ArgumentException or InvalidDataException or IOEx
     Environment.ExitCode = 1;
     return;
 }
-Directory.CreateDirectory(output);
-byte[] bundle = File.ReadAllBytes("kernel/unkernel.wasm");
-using var manifest = JsonDocument.Parse(File.ReadAllBytes("upstream/manifest.json"));
 var pinned = manifest.RootElement.GetProperty("kernel");
-if (Convert.ToHexStringLower(SHA256.HashData(bundle)) != pinned.GetProperty("sha256").GetString())
-    throw new InvalidDataException("The linker requires the kernel pinned by upstream/manifest.json");
-var build = Regex.Match(pinned.GetProperty("linuxBanner").GetString()!, @"#[a-f0-9]{12} ");
-if (!build.Success) throw new InvalidDataException("Missing kernel build number");
-byte[] original = Encoding.ASCII.GetBytes(build.Value);
-var up = WasmModule.Parse(bundle);
-var implementations = new List<string> { typeof(KernelCpu).Assembly.Location, typeof(InputProvider).Assembly.Location };
-implementations.AddRange(libraries.Select(library => library.Location));
-using var identity = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-foreach (string path in implementations) identity.AppendData(SHA256.HashData(File.ReadAllBytes(path)));
-byte[] hash = identity.GetHashAndReset();
-// Finish both builds before replacing either kernel. ILRepack names the assembly after its
-// output without the final extension, so keep the .cil.dll portion before .tmp.
+if (Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Link))) != pinned.GetProperty("sha256").GetString())
+    throw new InvalidDataException($"{Link} is not the kernel that upstream/manifest.json names: build it with eng/build-kernel.sh, which records its hash, or restore the file");
+if (pinned.GetProperty("kwAbiVersion").GetInt32() != KernelCpu.AbiVersion || pinned.GetProperty("rulidotAbiVersion").GetInt32() != KernelCpu.RulidotAbiVersion)
+    throw new InvalidDataException("The engine and the kernel use different CPU ABIs");
+
+var rilica = Rilica.Prepare(Environment.CurrentDirectory, manifest.RootElement);
+Directory.CreateDirectory(output);
+// Finish both kernels before replacing either
 var stage = Directory.CreateDirectory(Path.Combine(output, Guid.NewGuid().ToString("N")));
 try
 {
-    string factory = Path.Combine(stage.FullName, "Rulidot.Kernel.Hooks.dll");
-    var hooks = catalog is { Entries.Count: > 0 } ? catalog.EmitProvider(factory) : null;
-    var input = KernelModule.Input;
-    if (catalog?.InputDriver is not null)
-    {
-        string inputFactory = Path.Combine(stage.FullName, "Rulidot.Kernel.InputFactory.dll");
-        input = catalog.EmitInputProvider(inputFactory);
-        implementations.Add(inputFactory);
-    }
-    KernelModule[] modules = [.. KernelModule.Builtins.Select(m => m == KernelModule.Input ? input : m)];
-    if (hooks is not null) modules = [.. modules, hooks];
-    var providers = modules.ToDictionary(m => m.Name, m => m.Provider);
-    // The factory is derived from the inputs. Its generated MVID must not change snapshot identity.
-    if (hooks is not null) implementations.Add(factory);
-    Build("unkernel", up);
-    var smp = KernelPatch.SmpKernelFromBundle(bundle) ?? throw new InvalidDataException("Missing SMP kernel");
-    Build("unkernel.smp", WasmModule.Parse(smp));
-    foreach (string file in new[] { "unkernel.cil.dll", "unkernel.smp.cil.dll" })
-        File.Move(Path.Combine(stage.FullName, file + ".tmp"), Path.Combine(output, file), overwrite: true);
+    KernelLink.Unpack(Link, stage.FullName);
 
-    void Build(string name, WasmModule kernel)
+    // A later provider of an import module takes the place of an earlier one
+    var modules = KernelModule.Builtins.ToDictionary(m => m.Name);
+    var providers = new List<string> { typeof(KernelCpu).Assembly.Location, typeof(InputProvider).Assembly.Location };
+    if (catalog is { Entries.Count: > 0 }) Replace("Rulidot.Kernel.Hooks.dll", catalog.EmitProvider);
+    if (catalog?.InputDriver is not null) Replace("Rulidot.Kernel.InputFactory.dll", catalog.EmitInputProvider);
+    void Replace(string name, Func<string, KernelModule> emit)
     {
-        Console.WriteLine($"Linking {name}.cil.dll...");
-        long words = MessagePage(kernel);
-        if (catalog is not null)
-        {
-            var linker = new KernelLinker(kernel, words, hooks is null ? [] : [hooks]);
-            if (hooks is not null) HookLinker.Link(linker, kernel, hooks.Name, catalog.Entries);
-            kernel = WithBuildNumber(linker.Finish(hash));
-        }
-        foreach (var module in modules) module.Validate(kernel);
-
         string path = Path.Combine(stage.FullName, name);
-        string temp = path + ".cil.dll.tmp";
-        string saved = path + ".input.dll";
-        using (var stream = File.Create(saved))
-            WasmCompiler.Save(kernel, stream, new WasmCompilerOptions
-            {
-                AssemblyName = "Rulidot.Kernel",
-                GuardedMemory = true,
-                SplitFunctions = FunctionSplitOptions.OutsideLoops,
-                // UP needs no state argument on each call. Both modes open fresh module objects.
-                StateMode = KernelHost.StateModeOf(kernel),
-                UnusedLowMemory = KernelHost.UnusedLowMemoryOf(kernel),
-                Multiply128Function = KernelHost.Multiply128FunctionOf(kernel),
-                OpenImportProviders = true,
-                KeepModule = true,
-                KeepCustomSection = static name => name != KernelPatch.SmpPatchSection,
-                StaticImports = providers,
-            });
-        var start = new ProcessStartInfo("dotnet")
-        {
-            ArgumentList =
-            {
-                "tool", "run", "ilrepack", $"/out:{temp}", $"/lib:{RuntimeEnvironment.GetRuntimeDirectory()}",
-                $"/lib:{AppContext.BaseDirectory}", saved,
-            },
-        };
-        foreach (string pathToMerge in implementations) start.ArgumentList.Add(pathToMerge);
-        using var merge = Process.Start(start)!;
-        merge.WaitForExit();
-        if (merge.ExitCode != 0) throw new InvalidOperationException("ILRepack failed. Run dotnet tool restore first.");
+        var module = emit(path);
+        modules[module.Name] = module;
+        providers.Add(path);
+    }
+
+    var options = new List<string> { "--rulidot-runtime", typeof(WasmCompiler).Assembly.Location };
+    foreach (string provider in providers) options.AddRange(["--provider", provider]);
+    foreach (string section in KernelLink.Sections)
+        options.AddRange(["--custom-section", $"unkernel.{section}={Path.Combine(stage.FullName, section)}"]);
+    // A snapshot has the addresses that the link gave, and the numbers of the libraries' hooks. The host matches it
+    // by this and the kernel's banner
+    string linkedBy = $"Rilica {rilica.Version}";
+    if (libraries.Count != 0)
+    {
+        using var identity = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var library in libraries) identity.AppendData(SHA256.HashData(File.ReadAllBytes(library.Location)));
+        linkedBy += $", libraries {Convert.ToHexStringLower(identity.GetHashAndReset())[..12]}";
+    }
+    string linkSection = Path.Combine(stage.FullName, "link");
+    File.WriteAllText(linkSection, linkedBy);
+    options.AddRange(["--custom-section", $"{KernelHost.LinkSection}={linkSection}"]);
+
+    await Task.WhenAll(KernelLink.Kernels.Select(name => Task.Run(() => Build(name))));
+    foreach (string name in KernelLink.Kernels)
+        File.Move(Path.Combine(stage.FullName, name + ".cil.dll.tmp"), Path.Combine(output, name + ".cil.dll"), overwrite: true);
+
+    void Build(string name)
+    {
+        Console.WriteLine($"Compiling {name}.cil.dll...");
+        string input = Path.Combine(stage.FullName, name + ".input.dll");
+        // Every CPU of the SMP kernel is an instance of its code. UP needs no state argument on each call.
+        rilica.Compile(Path.Combine(stage.FullName, name), input,
+            ["--assembly-name", name + ".cil", "--state", name == "unkernel" ? "static" : "instance", .. options]);
+
+        // ILRepack names the assembly after its output without the final extension, so keep .cil.dll before .tmp.
+        string merged = Path.Combine(stage.FullName, name + ".cil.dll.tmp");
+        Processes.Run("dotnet",
+        [
+            "tool", "run", "ilrepack", "/ndebug", $"/out:{merged}", $"/lib:{RuntimeEnvironment.GetRuntimeDirectory()}", $"/lib:{AppContext.BaseDirectory}",
+            .. libraries.Select(library => $"/lib:{Path.GetDirectoryName(library.Location)}"),
+            input, rilica.Runtime, .. providers, .. libraries.Select(library => library.Location),
+        ]);
+        var kernel = WasmCompiler.OpenKeptModule(Assembly.Load(File.ReadAllBytes(merged)))
+            ?? throw new InvalidDataException($"{name}.cil.dll does not keep its module");
+        foreach (var module in modules.Values) module.Validate(kernel);
     }
 }
 finally
 {
     stage.Delete(recursive: true);
-}
-
-WasmModule WithBuildNumber(byte[] linked)
-{
-    // A snapshot is checked against linux_banner. Give the new kernel its own build number
-    // everywhere Linux stores it (including uname), keeping every data address unchanged.
-    var kernel = WasmModule.Parse(linked);
-    string version = Convert.ToHexStringLower(SHA256.HashData(linked))[..12];
-    int changes = 0;
-    foreach (var data in kernel.Data)
-    {
-        if (!linked.AsSpan().Overlaps(data.Data.Span, out int offset)) continue;
-        var bytes = linked.AsSpan(offset, data.Data.Length);
-        while (bytes.IndexOf(original) is int at && at >= 0)
-        {
-            Encoding.ASCII.GetBytes(version, bytes[(at + 1)..]);
-            bytes = bytes[(at + original.Length)..];
-            changes++;
-        }
-    }
-    if (changes == 0) throw new InvalidDataException("Kernel build number not found in the data segments");
-    return kernel;
-}
-
-static long MessagePage(WasmModule input)
-{
-    if (Constant(input, "kw_abi_version", 0x41) != KernelCpu.AbiVersion)
-        throw new InvalidDataException("The engine and the kernel use different CPU ABIs");
-    long words = Constant(input, KernelCpu.ImportModule + "_words", 0x42);
-    int end = input.Exports.Single(e => e.Name == "_end" && e.Kind == ExternalKind.Global).Index;
-    if (words <= 0 || words > input.Globals[end - input.ImportedGlobalCount].Init.Value - 4096)
-        throw new InvalidDataException("Unexpected kernel module message page");
-    return words;
-}
-
-static long Constant(WasmModule kernel, string name, byte opcode)
-{
-    var export = kernel.Exports.Single(e => e.Name == name && e.Kind == ExternalKind.Function);
-    var code = new InstructionReader(kernel.Bodies[export.Index - kernel.ImportedFunctionCount].Code.Span);
-    if (!code.Read(out var value) || value.Opcode != opcode || !code.Read(out var end) || end.Opcode != 0x0b || !code.EndOfCode)
-        throw new InvalidDataException($"Expected a constant export {name}");
-    return value.Imm;
 }
 
 static (string Output, List<Assembly> Libraries) ReadOptions(string[] args)

@@ -28,7 +28,11 @@ public enum LinuxMachineState
 
 public sealed record LinuxMachineOptions
 {
-    /// <summary>The kernel (unkernel.wasm, vmlinux, or vmlinux32.wasm of at most 4 GiB of memory). When null, <see cref="LinuxMachine.FindKernel"/> looks for one.</summary>
+    /// <summary>
+    /// The kernel: a path whose extension is replaced for its saved assemblies (<see cref="KernelAssembly.GetPath"/>:
+    /// <c>kernel/unkernel.wasm</c> or <c>kernel/unkernel</c> for <c>kernel/unkernel.cil.dll</c>), or a WebAssembly file
+    /// to compile (vmlinux, or vmlinux32.wasm of at most 4 GiB of memory). When null, <see cref="LinuxMachine.FindKernel"/> looks for one.
+    /// </summary>
     public string? KernelPath { get; init; }
     /// <summary>
     /// Guest memory in MiB: up to 1 TiB with the bundled kernel, whose memory is a memory64 one, and 4 GiB with a
@@ -410,22 +414,22 @@ public sealed class LinuxMachine : IAsyncDisposable
     {
         options ??= new LinuxMachineOptions();
         string path = options.KernelPath ?? FindKernel()
-            ?? throw new FileNotFoundException("unkernel.wasm was not found: set LinuxMachineOptions.KernelPath or RULIDOT_KERNEL, reference the Rulidot.Kernel package (kernel/unkernel.wasm beside the application), or run from the repository (kernel/unkernel.wasm)");
+            ?? throw new FileNotFoundException("the kernel was not found: set LinuxMachineOptions.KernelPath or RULIDOT_KERNEL, reference the Rulidot.Kernel package (kernel/unkernel.cil.dll beside the application), or run from the repository (kernel/unkernel.cil.dll)");
         return new LinuxMachine(path, options);
     }
 
     /// <summary>
-    /// Finds the default kernel: the RULIDOT_KERNEL environment variable, then kernel/unkernel.wasm (the
-    /// repository's, or the one the Rulidot.Kernel package lays beside the application) or artifacts/unkernel.wasm in
-    /// the current directory or the application directory or any of their parents. Where there is no kernel file but
-    /// the kernel's saved assembly (unkernel.cil.dll, which keeps the kernel's module), the kernel file's name
-    /// beside it: a machine of that path runs with the assembly alone (<see cref="IsKernelThere"/>). Where there is
+    /// Finds the default kernel: the RULIDOT_KERNEL environment variable, then kernel/unkernel.cil.dll (the
+    /// repository's, or the one the Rulidot.Kernel package lays beside the application) or artifacts/unkernel.cil.dll in
+    /// the current directory or the application directory or any of their parents. What is returned is the name of a
+    /// WebAssembly file beside it, unkernel.wasm, which need not be there: a machine of that path runs the assembly
+    /// (<see cref="IsKernelThere"/>), which keeps the kernel's module. Such a file is preferred where there is one. Where there is
     /// neither and the process has the kernel linked into it with its module (Native AOT), where the file would be
     /// beside the application: a machine of that path runs the linked kernel as it is.
     /// </summary>
     public static string? FindKernel()
     {
-        if (Environment.GetEnvironmentVariable("RULIDOT_KERNEL") is { Length: > 0 } env && File.Exists(env)) return env;
+        if (Environment.GetEnvironmentVariable("RULIDOT_KERNEL") is { Length: > 0 } env && (File.Exists(env) || File.Exists(KernelAssembly.GetPath(env)))) return env;
         string? alone = null;
         foreach (var baseDir in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
         {
@@ -762,7 +766,12 @@ public sealed class LinuxMachine : IAsyncDisposable
                     // (without a kernel file the kernel is its saved assembly's, or the one linked in: FromAssemblyAlone)
                     var named = file.Exists ? file : new FileInfo(smp && File.Exists(KernelAssembly.GetSmpPath(path)) ? KernelAssembly.GetSmpPath(path) : KernelAssembly.GetPath(path));
                     string key = named.Exists ? $"{named.FullName}|{named.Length}|{named.LastWriteTimeUtc.Ticks}|smp={smp}" : $"{file.FullName}|linked|smp={smp}";
-                    if (s_parsed.FindIndex(p => p.Key == key) is var found and >= 0) return s_parsed[found].Kernel;
+                    if (s_parsed.FindIndex(p => p.Key == key) is var found and >= 0)
+                    {
+                        // (an assembly alone serves only some options, and these can be others than the first machine's)
+                        if (!file.Exists && KernelHost.LinkedModule() is null) _ = AssemblyAlone(file.FullName, smp, options);
+                        return s_parsed[found].Kernel;
+                    }
                     ParsedKernel kernel;
                     // Linked and precompiled kernels have their own metadata notes.
                     var reader = notes is null && options.UseKernelAssembly && file.Exists && Environment.ProcessorCount > 1
@@ -837,6 +846,18 @@ public sealed class LinuxMachine : IAsyncDisposable
         private static ParsedKernel FromAssemblyAlone(string kernelPath, bool smp, LinuxMachineOptions options)
         {
             if (KernelHost.LinkedModule() is { } linked) return new ParsedKernel(linked, false, [], []);
+            var (saved, id, assembly) = AssemblyAlone(kernelPath, smp, options);
+            // (what was compiled for another build of Rulidot.Runtime is not bound to its module)
+            var kept = KernelHost.KeptModule(assembly) is { } module && Rulidot.Runtime.Compilation.WasmCompiler.GetCompilationId(module) == id ? module
+                : throw new InvalidDataException($"the kernel's saved assembly {saved} is of other sources of Rulidot.Runtime than this build (eng/update-kernel saves it again), and there is no WebAssembly file {kernelPath} to compile instead");
+            bool isSmp = smp && IsSmpKernel(kept);
+            return new ParsedKernel(kept, isSmp, smp && !isSmp ? [$"[host] {saved} is no SMP kernel"] : [], []);
+        }
+
+        // The saved assembly beside where the kernel file would be, the kernel it says it is, and what a start of
+        // these options loads of that kernel
+        private static (string Saved, string Id, string ToLoad) AssemblyAlone(string kernelPath, bool smp, LinuxMachineOptions options)
+        {
             bool smpAssembly = smp && File.Exists(KernelAssembly.GetSmpPath(kernelPath));
             string saved = smpAssembly ? KernelAssembly.GetSmpPath(kernelPath) : KernelAssembly.GetPath(kernelPath);
             if (!File.Exists(saved))
@@ -846,11 +867,8 @@ public sealed class LinuxMachine : IAsyncDisposable
             string id = KernelAssembly.CompilationIdOf(saved)
                 ?? throw new InvalidDataException($"{kernelPath} is not there, and {saved} is no saved kernel assembly");
             if (KernelToLoad(id, kernelPath, smpAssembly, options) is not { } assembly)
-                throw new FileNotFoundException($"{kernelPath} is not there, and its saved assembly {saved} is not what these options run (the memory, the functions' split or the use of it): the kernel's code would have to be compiled", kernelPath);
-            var kept = KernelHost.KeptModule(assembly)
-                ?? throw new FileNotFoundException($"{kernelPath} is not there, and its saved assembly {saved} keeps no module of this build's (eng/update-kernel saves it with one)", kernelPath);
-            bool isSmp = smp && IsSmpKernel(kept);
-            return new ParsedKernel(kept, isSmp, smp && !isSmp ? [$"[host] {saved} is no SMP kernel"] : [], []);
+                throw new NotSupportedException($"the kernel's saved assembly {saved} is not what these options run (it needs a guarded memory, and the use of saved assemblies), and there is no WebAssembly file {kernelPath} to compile instead");
+            return (saved, id, assembly);
         }
 
         // What a start of these options loads of the kernel of a compilation ID without building anything (as

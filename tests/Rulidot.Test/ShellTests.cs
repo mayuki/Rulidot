@@ -6,7 +6,7 @@ public class ShellTests(BootedMachine booted) : IClassFixture<BootedMachine>
     [Fact]
     public void KernelBannerIsAvailable()
     {
-        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "artifacts/unkernel.wasm was not found");
+        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
         Assert.Equal(LinuxMachineState.Running, booted.Machine.State);
         Assert.StartsWith("Linux version 7.", booted.Machine.Banner);
         Assert.Contains("Run /init as init process", booted.Machine.ConsoleText);
@@ -15,7 +15,7 @@ public class ShellTests(BootedMachine booted) : IClassFixture<BootedMachine>
     [Fact]
     public async Task GuestInitSetsUpMountsAndStandardDescriptors()
     {
-        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "unkernel.wasm was not found");
+        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
         var result = await booted.Machine.ExecuteAsync("sh", ["-ec", BootedMachine.Script("""
             for dir in /dev /proc /sys /run /sys/fs/cgroup /dev/pts /dev/shm; do
                 mountpoint -q "$dir"
@@ -63,7 +63,7 @@ public class ShellTests(BootedMachine booted) : IClassFixture<BootedMachine>
     [Fact]
     public async Task CtrlCInterruptsAForegroundProcess()
     {
-        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "artifacts/unkernel.wasm was not found");
+        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
         var machine = booted.Machine;
         machine.SkipConsoleOutput();
         machine.SendConsoleInput("sleep 1000\r");

@@ -185,7 +185,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 
 | Category | Feature | Status | Details |
 |---|---|---|---|
-| **Kernel & CPU** | Linux 7.4 Wasm kernel (`memory64`) | ✅ Supported | Bundled `unkernel.wasm` (wasm64: 64-bit linear memory and table), saved CIL assemblies (`unkernel.cil.dll`), and ReadyToRun precompilation (`--precompile`); kernels lowered to a 32-bit memory (`vmlinux32.wasm`) still run, up to 4 GiB |
+| **Kernel & CPU** | Linux 7.4 as CIL (`memory64`) | ✅ Supported | Bundled .NET assemblies of the kernel (`unkernel.cil.dll`, for several CPUs `unkernel.smp.cil.dll`), compiled from LLVM bitcode by [Rilica](https://github.com/mayuki/Rilica), and ReadyToRun precompilation (`--precompile`). Kernels as WebAssembly (`vmlinux`, or `vmlinux32.wasm` up to 4 GiB) are compiled at start-up |
 | | More than 4 GiB of guest memory | ✅ Supported | `--mem` / `MemoryMiB` up to 1 TiB; the host hypervisor modes are limited by the host's physical address width |
 | | Guest AArch64 CPU engine | ✅ Supported | Direct AArch64→x64 (Linux, Windows) and AArch64→ARM64 (Linux, Windows, macOS) JIT, CIL backend, and interpreter |
 | | Optional host hypervisor (`--hypervisor`) | ✅ Supported | Off by default; opt-in Windows x64 WHP, Linux x64 KVM, and, with unchanged AArch64 guest code, Windows Arm64 WHP and macOS Apple silicon Hypervisor.framework, with `latency` / `efficiency` modes |
@@ -218,7 +218,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | Package | Description | License |
 |---|---|---|
 | `Rulidot` | `LinuxMachine` public API (depends on `Rulidot.Kernel`) | MIT |
-| `Rulidot.Kernel` | Linux kernel (`unkernel.wasm`, saved CIL assemblies) and AArch64 CPU engine | GPL-2.0 |
+| `Rulidot.Kernel` | Linux kernel (CIL assemblies) and AArch64 CPU engine | GPL-2.0 |
 | `Rulidot.Host` | Kernel host: WASI, task switcher, devices (block, vsock, 9P, net, gpu, balloon, rlcdev, sound) | MIT |
 | `Rulidot.Runtime` | WebAssembly-to-CIL compiler and linear memory runtime | MIT |
 | `Rulidot.Audio` | The host's speakers and microphone for the guest's sound card (WASAPI, AudioQueue, PulseAudio, ALSA) | MIT |
@@ -269,7 +269,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 Rulidot's own code is licensed under the [MIT License](LICENSE). Third-party components retain their upstream licenses (see [THIRD-PARTY.md](THIRD-PARTY.md)):
 
 - Parts of the host are ports of upstream `unkernel`'s JavaScript SDK (MIT, © Pooya Parsa).
-- The Linux kernel and base initramfs in `kernel/` (`unkernel.wasm`, `unkernel.cil.dll`, `unkernel.smp.cil.dll`) are **GPL-2.0-only**, and the guest CPU engine in `kernel/cpu/` is **GPL-2.0-or-later** (see [kernel/SOURCE.md](kernel/SOURCE.md) and [kernel/COPYING](kernel/COPYING)).
+- The Linux kernel and base initramfs in `kernel/` (`unkernel.link`, `unkernel.cil.dll`, `unkernel.smp.cil.dll`) are **GPL-2.0-only**, and the guest CPU engine in `kernel/cpu/` is **GPL-2.0-or-later** (see [kernel/SOURCE.md](kernel/SOURCE.md) and [kernel/COPYING](kernel/COPYING)).
 - Distro images, `crossgen2`, and `virglrenderer` are downloaded on demand under their own licenses and are not included in this repository.
 
 ### Does GPL affect my application?

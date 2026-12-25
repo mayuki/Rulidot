@@ -33,7 +33,7 @@ public sealed class DockerApiFixture : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
-        if (LinuxMachine.FindKernel() is null) SkipReason = "unkernel.wasm was not found (kernel/unkernel.wasm, or run eng/fetch-unkernel)";
+        if (LinuxMachine.FindKernel() is null) SkipReason = "the kernel was not found (the repository's kernel/unkernel.cil.dll)";
         else if (!File.Exists(TestImage.Helper.FileName)) SkipReason = $"{TestImage.Helper.FileName} was not built";
         if (SkipReason is not null) return;
         (await TestImage.BuildAsync()).Push(_registry, "test/busybox", "1");

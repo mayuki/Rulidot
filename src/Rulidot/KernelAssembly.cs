@@ -20,11 +20,13 @@ public enum KernelAssemblyStatus
 }
 
 /// <summary>
-/// The kernel compiled to CIL and saved as an assembly, which spares the compilation at start-up (about two seconds).
-/// The repository carries one next to its kernel (<c>kernel/unkernel.wasm</c> and <c>kernel/unkernel.cil.dll</c>,
-/// rebuilt by <c>eng/update-kernel</c>); <see cref="LinuxMachine"/> runs it when it is current and compiles the kernel
-/// otherwise. The SMP kernel that a kernel file carries as a patch (<see cref="LinuxMachineOptions.Cpus"/>) is
-/// another module and has an assembly of its own beside it (<c>kernel/unkernel.smp.cil.dll</c>). Its code takes
+/// The kernel compiled to CIL and saved as an assembly. The repository's kernel is one: <c>kernel/unkernel.cil.dll</c>,
+/// which Rilica compiles from LLVM bitcode (<c>eng/update-kernel</c>), and which keeps all that a start takes of a
+/// kernel beside its code (<see cref="Host.KernelHost.KeptModule"/>). Beside a kernel's WebAssembly file, an assembly
+/// saved from it (<see cref="SaveAsync"/>) spares the compilation at start-up (about two seconds):
+/// <see cref="LinuxMachine"/> runs it when it is current and compiles the kernel otherwise. The kernel for several
+/// CPUs (<see cref="LinuxMachineOptions.Cpus"/>) is another module and has an assembly of its own
+/// (<c>kernel/unkernel.smp.cil.dll</c>; a WebAssembly file carries its module as a patch). Its code takes
 /// its instance's state as an object (<see cref="Host.KernelHost.StateModeOf"/>): every CPU is an instance of the
 /// kernel, and all of a machine's CPUs run the one load of the assembly.
 /// </summary>
@@ -32,12 +34,14 @@ public enum KernelAssemblyStatus
 /// <para>
 /// The assembly is identified by <see cref="WasmCompiler.GetCompilationId"/>: the kernel and the source of
 /// Rulidot.Runtime, the compiler and the helpers the generated code calls. Any change to that source makes the
-/// assembly stale until it is saved again; until then the kernel is compiled at start-up as without it.
+/// assembly stale until it is saved again; until then a kernel that has its WebAssembly file is compiled at start-up
+/// as without it, and one that is an assembly alone does not start.
 /// </para>
 /// <para>
 /// It is the CIL only, portable across operating systems, architectures and runtime versions; the native code of
 /// <see cref="KernelPrecompiler"/> is built from it on the machine that runs it. It is compiled for a guarded memory
-/// (the default, <see cref="LinuxMachineOptions.GuardedMemory"/>); with checked memory the kernel is compiled.
+/// (the default, <see cref="LinuxMachineOptions.GuardedMemory"/>); with checked memory the kernel is compiled from its
+/// WebAssembly file.
 /// </para>
 /// <para>
 /// The assembly is a translation of the kernel (Linux, the base initramfs): it is under the kernel's license,
