@@ -308,10 +308,9 @@ public partial class ShmTests
     [Fact]
     public async Task AnExportsPagesMayLiePast4GiB()
     {
-        string? kernel = LinuxMachine.FindKernel();
-        Assert.SkipWhen(kernel is null, "unkernel.wasm was not found (the repository's kernel/unkernel.wasm)");
+        string kernel = TestKernels.FindOrSkip();
         Assert.SkipUnless(Environment.Is64BitProcess, "a 32-bit process cannot have the memory");
-        Assert.SkipUnless(WasmModule.OpenWithoutCode(File.ReadAllBytes(kernel)).IsMemory64, "the kernel's memory is a 32-bit one");
+        Assert.SkipUnless(TestKernels.Module(kernel).IsMemory64, "the kernel's memory is a 32-bit one");
         Assert.SkipUnless(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes >= 8L << 30, "the files may take more than 4 GiB of the host's memory");
         // 2 GiB of the memory is past 4 GiB (of a little more than 4 GiB, Linux's own tables take most of that part)
         await using var machine = BootedMachine.CreateOrSkip(o => o with { EnableShm = true, MemoryMiB = 6144 });

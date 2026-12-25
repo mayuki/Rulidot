@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 using System.Reflection;
 using Rulidot.GuestCpu;
+using Rulidot.Kernel.Modules;
 using Rulidot.Kernel.Modules.Blk;
 using Rulidot.Kernel.Modules.Bt;
 using Rulidot.Kernel.Modules.Cam;
@@ -34,7 +35,8 @@ internal sealed record KernelModule(string Name, Type Provider)
     public static readonly KernelModule Cam = new(CamProvider.ImportModule, typeof(CamProvider));
     public static readonly KernelModule Blk = new(BlkProvider.ImportModule, typeof(BlkProvider));
     public static readonly KernelModule Serial = new(SerialProvider.ImportModule, typeof(SerialProvider));
-    public static readonly KernelModule[] Builtins = [Cpu, Input, Net, Vsock, Virtio, Sound, Shm, Fb, Usb, Bt, Cam, Blk, Serial];
+    public static readonly KernelModule Modules = new(ModulesProvider.ImportModule, typeof(ModulesProvider));
+    public static readonly KernelModule[] Builtins = [Cpu, Input, Net, Vsock, Virtio, Sound, Shm, Fb, Usb, Bt, Cam, Blk, Serial, Modules];
 
     public IReadOnlyDictionary<string, FuncType> Signatures { get; } =
         Provider.GetMethod("Open", BindingFlags.Public | BindingFlags.Static, Type.EmptyTypes)!.ReturnType

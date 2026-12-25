@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 00:00:00 +0000
+Subject: [PATCH] kernel: managed modules
+
+Rulidot's change to unkernel's Linux patches, for the kernel Rulidot
+carries.
+
+A patch at the end of the series: arch/wasm/kernel/rulidot_modules.c asks
+the import module rulidot_modules at boot for the hooks of the C#
+libraries that are linked into the kernel (docs/kernel-modules.md in
+Rulidot), runs those of the initialization and makes the files of procfs.
+Rulidot's module linker wrote those calls into the WebAssembly module of a
+kernel with libraries until now. The kernel is now the same for all of
+them, and for none.
+---
+ kernel/patches/linux/series                   |  1 +
+ .../patches/linux/wasm-managed-modules.patch  | 96 +++++++++++++++++++
+ 2 files changed, 97 insertions(+)
+ create mode 100644 kernel/patches/linux/wasm-managed-modules.patch
+
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+index ac87351..6591ec6 100644
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -71,3 +71,4 @@ wasm-CRC-32C-by-the-kernel-s-CPU.patch
+ wasm-barriers-that-the-lowering-to-a-32-bit-memory-k.patch
+ wasm-relay-host-vsock-streams-to-loopback-TCP.patch
+ wasm-fork-children-start-on-the-idlest-CPU-again.patch
++wasm-managed-modules.patch
+diff --git a/kernel/patches/linux/wasm-managed-modules.patch b/kernel/patches/linux/wasm-managed-modules.patch
+new file mode 100644
+index 0000000..1f90c23
+--- /dev/null
++++ b/kernel/patches/linux/wasm-managed-modules.patch
+@@ -0,0 +1,96 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Fri, 25 Dec 2026 00:00:00 +0000
++Subject: [PATCH] wasm: the hooks of C# libraries that are linked into the
++ kernel
++
++A library of C# that is linked into Rulidot's kernel can have methods that
++run once when the kernel initializes and methods that are read-only files
++at the root of procfs. arch/wasm/kernel/rulidot_modules.c asks the import
++module rulidot_modules at boot how many there are and what the files are
++called, and calls them by their numbers. The kernel is the same for all
++libraries, and a kernel without any is told there are none.
++---
++ arch/wasm/kernel/Makefile          |  1 +
++ arch/wasm/kernel/rulidot_modules.c | 62 ++++++++++++++++++++++++++++++
++ 2 files changed, 63 insertions(+)
++ create mode 100644 arch/wasm/kernel/rulidot_modules.c
++
++diff --git a/arch/wasm/kernel/Makefile b/arch/wasm/kernel/Makefile
++--- a/arch/wasm/kernel/Makefile
+++++ b/arch/wasm/kernel/Makefile
++@@ -13,6 +13,7 @@ obj-y += prof.o
++ obj-y += ptrace.o
++ obj-y += random.o
++ obj-y += reboot.o
+++obj-$(CONFIG_PROC_FS) += rulidot_modules.o
++ obj-y += setup.o
++ obj-$(CONFIG_SMP) += smp.o wait.o
++ obj-y += signal.o
++diff --git a/arch/wasm/kernel/rulidot_modules.c b/arch/wasm/kernel/rulidot_modules.c
++new file mode 100644
++--- /dev/null
+++++ b/arch/wasm/kernel/rulidot_modules.c
++@@ -0,0 +1,62 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * The hooks of the C# libraries that are linked into the kernel: methods that
+++ * run once when it initializes, and methods that are read-only files at the
+++ * root of procfs. The kernel knows a hook by its number and asks for the rest
+++ * at boot, so it is the same kernel whatever the libraries are, and with none.
+++ */
+++#include <linux/init.h>
+++#include <linux/ktime.h>
+++#include <linux/printk.h>
+++#include <linux/proc_fs.h>
+++#include <linux/seq_file.h>
+++
+++#define MANAGED(name) __attribute__((import_module("rulidot_modules"), import_name(#name)))
+++
+++/* What a hook writes at most, a name with its zero included */
+++#define HOOK_CAPACITY 512
+++
+++int managed_modules_count(void) MANAGED(Count);
+++/* The length of a file's name, 0 for a hook of the initialization */
+++int managed_modules_name(int hook, char *name) MANAGED(Name);
+++/* The length of what the hook wrote, or an error. With a zero after it if the
+++ * hook is one of the initialization. */
+++int managed_modules_invoke(int hook, char *buffer, s64 time) MANAGED(Invoke);
+++
+++static int hook_show(struct seq_file *m, void *v)
+++{
+++	char buffer[HOOK_CAPACITY];
+++	int count = managed_modules_invoke((long)m->private, buffer, ktime_get());
+++
+++	if (count > 0)
+++		seq_write(m, buffer, count);
+++	return min(count, 0);
+++}
+++
+++/* Synchronous, so after the kernel's own files of procfs (fs_initcall), and
+++ * before the initramfs is unpacked. The hooks of the initialization run in the
+++ * order of their numbers, then the files are made. One that fails ends this,
+++ * and the kernel boots on. */
+++static int __init rulidot_modules_init(void)
+++{
+++	int hooks = managed_modules_count(), i, count;
+++	char buffer[HOOK_CAPACITY];
+++
+++	for (i = 0; i < hooks; i++) {
+++		if (managed_modules_name(i, buffer) > 0)
+++			continue;
+++		count = managed_modules_invoke(i, buffer, ktime_get());
+++		if (count < 0)
+++			return count;
+++		if (count > 0)
+++			pr_notice("%s\n", buffer);
+++	}
+++	for (i = 0; i < hooks; i++) {
+++		if (managed_modules_name(i, buffer) <= 0)
+++			continue;
+++		if (!proc_create_single_data(buffer, 0444, NULL, hook_show, (void *)(long)i))
+++			return -ENOMEM;
+++	}
+++	return 0;
+++}
+++fs_initcall_sync(rulidot_modules_init);

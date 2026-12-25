@@ -6,12 +6,15 @@ This document describes the implementation of milestones M0–M7 (and the precom
 ## Overview
 
 ```text
-unkernel.wasm (kernel/unkernel.wasm: upstream's kernel, built without kwemu and with kernel/patches)
-  │  WasmModule.Parse              … sections, names, custom sections
+clang                              … Linux, upstream's, without kwemu and with kernel/patches, as LLVM bitcode (eng/build-kernel.sh)
+  │  rilica ld                     … kernel/unkernel.link: the bitcode of the UP and the SMP kernel, linked
   ▼
-WasmCompiler.Compile               … every function to CIL with Reflection.Emit (about 2 s), or
-KernelPrecompiler                  … once per kernel: WasmCompiler.Save to an assembly, crossgen2 to native code (ReadyToRun),
-  │                                   cached; each start loads the image into a load context of its own (WasmCompiler.Load)
+rilica compile                     … to CIL (eng/update-kernel): kernel/unkernel.cil.dll and unkernel.smp.cil.dll, which keep
+  │                                   the kernel's module without its code; what a checkout and the packages have
+  ▼
+WasmCompiler.Load                  … into a load context of its own at each start, or
+KernelPrecompiler                  … once per kernel: crossgen2 to native code (ReadyToRun), cached; each start loads that image
+  │                                   (a kernel given as WebAssembly: WasmModule.Parse and WasmCompiler.Compile, about 2 s)
   ▼
 WasmInstance.Instantiate           … host-allocated memory, imports, table, data
   │
@@ -28,42 +31,47 @@ LinuxMachine / Rulidot.Cli       … lifecycle, console, guest programs (kwtty),
 
 ## Upstream artifacts
 
-`upstream/manifest.json` pins two things, with their SHA-256: the upstream commit the kernel is built from
-(`kernel.commit`, `5c62e13`), and the upstream release whose base initramfs, command line and data disk template the
+`upstream/manifest.json` pins the upstream commit the kernel is built from
+(`kernel.commit`, `5c62e13`), the commit of [Rilica](https://github.com/mayuki/Rilica) that links and compiles it
+(`rilica.commit`), and the upstream release whose base initramfs, command line and data disk template the
 kernel file carries and whose distro images go with them (`release`: the npm package
 `unkernel@0.3.0-261207-8a09fc1`, upstream commit `8a09fc1`, an earlier one: the kernel is newer than the release).
-The repository carries the kernel as `kernel/unkernel.wasm`, with its CIL (see
-[The saved kernel assembly](#the-saved-kernel-assembly)). `eng/build-kernel.sh` builds it with upstream's own
+The repository carries the kernel twice: as its two assemblies, which are all that a machine needs (see
+[The saved kernel assembly](#the-saved-kernel-assembly)), and as `kernel/unkernel.link`, the linked LLVM bitcode
+that they are compiled from. `eng/build-kernel.sh` builds the latter with upstream's own
 `kernel/build.sh` from that commit, without kwemu, the emulator of the guest's CPU that upstream links into its
-kernel. [The module linker](kernel-modules.md) generates imports of `rulidot_cpu` for the CPU
+kernel. [The kernel's tool](kernel-modules.md) generates imports of `rulidot_cpu` for the CPU
 of `kernel/cpu` ([guest-cpu-engine.md](guest-cpu-engine.md)). `kernel/patches/` has the one change of upstream that this needs: a CPU's block in the kernel's memory, which
 kwemu fills with its tables (9 MiB), is one page. What this document says of kwemu (its interpreter, the kernel's
 functions that were too large because of it, its JIT) was written and measured when the kernel had kwemu in it and
 the host served its JIT: Performance and Next steps above all, which are left as they were measured. `kernel/SOURCE.md` says where the GPL source is and how
-the file is built. It has the layout of upstream's `dist/unkernel.wasm`, but where upstream's has the UP
-`vmlinux32.wasm` (the kernel lowered to a 32-bit memory and table, i64 pointers in the code) it has the UP `vmlinux`
-as upstream builds it, a wasm64 module of a memory64 and a table64, which can be given more than 4 GiB (up to 1 TiB,
-`kernel/patches/0016`; see Guarded memory for what its addresses cost), with these custom sections:
+the file is built.
+
+The kernel is one of LLVM's target `wasm64`, and the module that an assembly keeps is a WebAssembly module without its
+code: a memory64 and a table64, which can be given more than 4 GiB (up to 1 TiB; see Guarded memory for what its
+addresses cost). It has these custom sections, the first three as upstream's bundle of the release has them:
 
 | Custom section | Contents |
 |---|---|
 | `unkernel.initrd` | The release's base initramfs (BusyBox) with Rulidot's X.Org input identifiers, rebuilt `kwbox` and updated `/init` and `rc` |
 | `unkernel.cmdline` | The kernel command line, the release's |
 | `unkernel.datadisk` | The data disk template (a gzipped kwsparse image), the release's |
-| `unkernel.kernel.smp.kwpatch` | The patch to the SMP kernel of the same build (applied for more than one CPU: see Several CPUs) |
+| `rulidot.link` | What linked the kernel: the build of Rilica, which chose the addresses of its data, and the C# libraries whose hooks it has. A snapshot fits only a kernel of the same link and the same banner |
 
-The release's bundle has the same four. Its patch fits only the kernel it was made from, so the repository's kernel
-carries one of its own: `eng/build-kernel.sh` builds the SMP kernel from the same patched tree, and upstream's
-bundler (`kernel/tools/bundle.mjs`) makes the patch from the two. Upstream's own bundle, whose kernel has kwemu in
+Until Rilica built it, the kernel was a WebAssembly file, `kernel/unkernel.wasm`: linked by upstream's patched
+`wasm-ld`, optimized by `wasm-opt -O2` and compiled to CIL by this repository's `WasmCompiler`, with the SMP kernel as
+a patch in it (`unkernel.kernel.smp.kwpatch`). The host still runs a kernel of that kind which is given to it
+(`RULIDOT_KERNEL`, `--kernel`, `LinuxMachineOptions.KernelPath`): it compiles it at start-up or runs an assembly saved
+from it. Upstream's own bundle, whose kernel has kwemu in
 it, does not run on this host (`eng/fetch-unkernel` downloads it for the parts of it that the build takes).
 
-`Rulidot.Tools.Inspect` reports 15,398 defined functions, 83 imported functions plus the memory, 369 types, a table of 8,615 elements and 7.0 MB of code.
+Of an early file of that kind, `Rulidot.Tools.Inspect` reported 15,398 defined functions, 83 imported functions plus the memory, 369 types, a table of 8,615 elements and 7.0 MB of code.
 The code uses the MVP instructions, sign extension, non-trapping float-to-int conversions and bulk memory (`memory.copy` / `memory.fill`).
 It uses no SIMD, no atomics, no multi-value functions and no block types given by type index (`target_features` declares multivalue and
 reference-types, but the code does not use them). The largest functions belong to kwemu: `.La64.decode.exec` (47 KB),
 `.La64.jit.emit.emitOp` (46 KB) and `.La64.jit.vec.emit` (35 KB). In upstream's own build, where the Wasm optimizer
 inlines kwemu's single-caller functions, they are `emitOp` (123 KB), `decode.exec` (61 KB) and the interpreter's
-`kw_run` (36 KB); see `kernel/SOURCE.md` for the difference.
+`kw_run` (36 KB).
 
 ## Wasm-to-CIL compiler (a departure from the plan)
 
@@ -377,26 +385,41 @@ forward):
 
 ### The saved kernel assembly
 
-The CIL `WasmCompiler.Save` writes depends only on the kernel and on the source of `Rulidot.Runtime`, not on the
-machine, so the repository carries it: `kernel/unkernel.cil.dll`, saved by `eng/update-kernel` (CLI
-`--save-assembly`) for a guarded memory. `LinuxMachine` loads it like a precompiled image (`KernelAssembly`) and the
-runtime JIT-compiles its methods as it would a dynamic assembly's, without the 2 s of compilation at start-up.
-It holds the kernel as the JIT needs it, with the huge functions split, and says so in a literal field
-(`SavedAssemblyInfo.SplitFunctions`, `KernelAssembly.IsSplit`): the precompiler does not take such an assembly for
-its input, and a machine asked for whole functions (`SplitKernelFunctions = false`) compiles the kernel instead.
+The kernel's CIL does not depend on the machine it runs on, so the repository carries it, for a guarded memory:
+`kernel/unkernel.cil.dll`, and `kernel/unkernel.smp.cil.dll` for several CPUs. `eng/update-kernel` makes them of
+`kernel/unkernel.link` with [Rilica](https://github.com/mayuki/Rilica), which optimizes the kernel's LLVM bitcode as one
+module and compiles it to CIL directly. What it writes is what `WasmCompiler.Save` writes of a WebAssembly file: the same
+state, imports, table and memory accesses, marked with the same literal fields (`WasmCompiler.ReadSavedAssemblyInfo`),
+bound to this build of `Rulidot.Runtime`. `LinuxMachine` loads it like a precompiled image (`KernelAssembly`), and the
+runtime JIT-compiles its methods as it would a dynamic assembly's.
 
-The assembly keeps the kernel's module too, without its code (`WasmCompilerOptions.KeepModule`,
+A kernel's functions have to stay within what CoreCLR's JIT optimizes. `WasmCompiler` splits the huge ones, and says so in
+a literal field (`SavedAssemblyInfo.SplitFunctions`, `KernelAssembly.IsSplit`): the precompiler does not take such an
+assembly for its input unless it holds the kernel's CPU, and a machine asked for whole functions
+(`SplitKernelFunctions = false`) compiles its WebAssembly file instead. Rilica's assemblies hold every function whole, and
+none is past the JIT's limits, so they serve both.
+
+An assembly keeps the kernel's module, without its code (`WasmCompilerOptions.KeepModule`,
 `WasmModule.WithoutCode`: a manifest resource, `Wasm.Module`): the types, imports, exports, elements, data and
-custom sections, which are what running the compiled code takes of the kernel file, with the length of the file it
+custom sections, which are what running the compiled code takes of a kernel, with the length of the module it
 was saved from, the digests of its mebibytes and the compiler's source hash in literal fields.
 `WasmCompiler.OpenKeptModule` opens it where the assembly has it (the mapped file, or the application the assembly
 is linked into: nothing is read or copied) and knows it for the module it was saved from, so that `WasmCompiler.Load`
 takes it as that module; its ID is the assembly's own where this build of the compiler saved it, and nothing is
-hashed for it. The SMP kernel's patch is left out (`KernelPatch.SmpPatchSection`: 2 MB that only the making of the
-SMP kernel reads, from the file). The UP assembly is 15.6 MB with it where it was 12.1.
+hashed for it. (Saved from a WebAssembly file, it leaves the SMP kernel's patch out, `KernelPatch.SmpPatchSection`: only
+the making of the SMP kernel reads it, from the file.)
 
-A machine takes the kept module in place of the kernel file's in two cases (`LinuxMachine`'s `ParsedKernel`):
+A machine takes the kept module in two cases (`LinuxMachine`'s `ParsedKernel`):
 
+- **There is no kernel file**, as with the repository's kernel and the packages'. `LinuxMachine.FindKernel` gives the
+  name a WebAssembly file would have (`kernel/unkernel.wasm`; a file is preferred, wherever one is found),
+  `LinuxMachine.IsKernelThere` says whether a machine can be made of a path, and a machine of a path without a file runs
+  with the assembly beside it alone (`FromAssemblyAlone`; `unkernel.smp.cil.dll` for more CPUs than one), or with the
+  kernel that is linked into the application, which then needs no file anywhere. What cannot be without a file is
+  whatever compiles the kernel's code at start-up: an assembly of another build of `Rulidot.Runtime` or of other sources
+  of the CPU and the modules (`eng/update-kernel` saves it again), a checked memory (`GuardedMemory = false`, or a
+  process that cannot reserve the address space), a machine without `UseKernelAssembly`. Such a machine is refused with
+  the reason (`AMachineRunsWithItsSavedAssemblyAloneWhereThereIsNoKernelFile`).
 - **The kernel file is noted as the one the assembly was saved from** (Start-up, The kernel file is not read): a
   process that has the kernel linked into it, and one that runs the precompiled kernel (`Precompile`), which keep
   such notes. The assembly a start would load without building anything is found by the kernel's compilation ID
@@ -404,23 +427,15 @@ A machine takes the kept module in place of the kernel file's in two cases (`Lin
   (`KernelLoadContext.KeptModuleOf`, which keeps it for the start as a load ahead of it does), and its module
   taken when its digests are the note's. The SMP kernel is found the same way, by its own assembly, and the
   kernel file is neither read nor patched for it.
-- **There is no kernel file.** `LinuxMachine.FindKernel` gives the kernel file's name where only its saved
-  assembly is there (a file is preferred, wherever one is found), `LinuxMachine.IsKernelThere` says whether a
-  machine can be made of a path, and a machine of a path without a file runs with the assembly beside it alone
-  (`FromAssemblyAlone`; `unkernel.smp.cil.dll` for more CPUs than one), or with the kernel that is linked into
-  the application, which then needs no file anywhere. What cannot be without the file is whatever compiles the
-  kernel's code: an assembly of another build of the compiler, a kernel with its functions whole where the
-  assembly has them split, a machine without `UseKernelAssembly`. Such a machine's start says that the kernel file
-  is needed (`AMachineRunsWithItsSavedAssemblyAloneWhereThereIsNoKernelFile`).
 
 A process that neither precompiles nor has the kernel linked in keeps no notes, and opens the kernel file when
 there is one. When it can use a saved assembly and has at least two host processors, it reads the
 candidate assembly's metadata alongside the first parse of the Wasm file. The start checks the
 file key again and validates the compilation ID and memory mode before using the assembly.
 
-The SMP kernel that the kernel file carries as a patch (see Several CPUs) is another module, so it has an assembly
+The SMP kernel (see Several CPUs) is another module, so it has an assembly
 of its own beside the UP kernel's: `kernel/unkernel.smp.cil.dll` (`KernelAssembly.GetSmpPath`; `eng/update-kernel`
-saves both, the CLI with `--cpus 2 --save-assembly`). The SMP kernel's code takes its state as an object
+makes both; of a WebAssembly file the CLI saves them, with `--save-assembly` and `--cpus 2 --save-assembly`). The SMP kernel's code takes its state as an object
 (`WasmStateMode.Argument`, see Several CPUs), so the file is loaded once and every CPU runs that load. (While
 every CPU ran a copy of the kernel, each a load of the file in a load context of its own, booting to the shell's
 prompt and off again took 2.6 s on two CPUs where it took 5.0 s without the file, and 4.1 s on four where it took
@@ -429,16 +444,17 @@ prompt and off again took 2.6 s on two CPUs where it took 5.0 s without the file
 - The compilation ID hashes `WasmCompiler.CompilerSourceHash`, a SHA-256 of `Rulidot.Runtime`'s C# sources and
   project file computed by its build (an inline MSBuild task, line endings normalized), rather than the assembly's
   MVID, which changes with the Roslyn version, the paths and the line endings of a checkout. Any change to the
-  runtime's source therefore makes the saved assembly stale, and the kernel is compiled at start-up as without it;
-  nothing can load generated code that calls helpers which have changed.
+  runtime's source therefore makes the saved assembly stale: a WebAssembly file beside it is compiled at start-up as
+  without it, and the repository's kernel does not start until `eng/update-kernel` has run. Nothing can load generated
+  code that calls helpers which have changed.
 - `KernelAssembly.Check` reads the ID and the memory kind from the file's metadata (`WasmCompiler.ReadSavedAssemblyInfo`)
   without loading it. With checked memory (`--checked-memory`, or where address space cannot be reserved) the
-  guarded assembly does not fit, and the kernel is compiled.
+  guarded assembly does not fit, and only a WebAssembly kernel can run, compiled at start-up.
 - Only the CIL is carried: native images depend on the runtime version and the platform and stay in the local cache.
-- It is saved again for releases and kernel updates, not for every change to the runtime: each version is about the
-  size of the kernel, and stays in the history. The integration test `TheRepositorysKernelAssemblyIsCurrent` reports a
+- It is saved again with a change that makes it stale, once for a branch and not for every commit: each version is about
+  the size of the kernel, and stays in the history. The integration test `TheRepositorysKernelAssemblyIsCurrent` reports a
   stale one as skipped.
-- It is the kernel translated, GPL-2.0 like `unkernel.wasm` (THIRD-PARTY.md).
+- It is the kernel translated, GPL-2.0 like Linux (THIRD-PARTY.md).
 
 Tiered compilation stays on. Hot precompiled methods are recompiled at tier 1 like any others (better code for small
 methods: statics and calls without indirections); for `kw_run` and the decoder that recompilation switches to MinOpts,
@@ -1002,18 +1018,16 @@ One CPU is the default, on the UP kernel. `LinuxMachineOptions.Cpus` (`KernelOpt
 at most 16) runs the SMP kernel instead: upstream's `CONFIG_SMP` build of the same tree, an instance of the module
 per CPU on one shared memory (upstream `.agents/kernel/smp.md`, `js/core/cpu.ts`).
 
-- **The kernel.** The kernel file carries the SMP kernel as a patch to its UP kernel (the custom section
-  `unkernel.kernel.smp.kwpatch`, format KWP1): tables that renumber the UP kernel's function, global and type
+- **The kernel.** The repository's is an assembly of its own, `kernel/unkernel.smp.cil.dll` (see The saved kernel
+  assembly). A WebAssembly file, as upstream bundles it and as this repository's was until Rilica built it, carries the
+  SMP kernel as a patch to its UP kernel (the custom section `unkernel.kernel.smp.kwpatch`, format KWP1): tables that renumber the UP kernel's function, global and type
   indices and its data addresses to the SMP kernel's, so that the two code sections are the same bytes wherever
   they do the same, then a byte difference in the manner of bsdiff. `KernelPatch` applies it (a port of upstream's
   `js/core/kpatch.ts` and `kremap.ts`; 0.14 s) and checks the SHA-256 of the base and of the result against the
-  patch's. The repository's file carries the SMP build of its own patched tree (`eng/build-kernel.sh`), with the
-  same changes to kwemu; kwemu's state, 32 MiB with them, is allocated per CPU.
-  The SMP kernel has 16,573 functions, imports its memory as a shared one, has four more imports
+  patch's.
+  The SMP kernel imports its memory as a shared one, has four more imports
   (`wasm_cpu_count`, `wasm_cpu_start`, `wasm_init_flag`, `wasm_stack_drop`) and exports `kw_secondary_entry`. It is
-  another module with another compilation ID, so it has a saved assembly of its own (`kernel/unkernel.smp.cil.dll`:
-  see The saved kernel assembly) and a precompiled image of its own; without either it is compiled at start-up, once
-  per CPU.
+  another module with another compilation ID, so it has a precompiled image of its own.
 - **Atomics.** The SMP kernel has some 14,000 atomic instructions (the threads proposal, prefix 0xFE): 2,940 loads,
   2,935 16-bit additions (a ticket lock's unlock), the read-modify-writes of `atomic_t` and the bit operations,
   820 compare-exchanges, eight `memory.atomic.wait32` and two `notify`. The compiler emits each as the address of a
@@ -1573,7 +1587,7 @@ API waits for the guest's kwtty server instead, which is up once the guest has b
   whose picture and flushed rectangle the host reads), and (explicit) the SDK creating, building and running an
   app. Guest OpenGL has no test that boots a guest (the image has no Mesa until it is installed on a data disk): the
   guest program's `gl` check and the apps above were run by hand.
-  It is skipped when the kernel (`kernel/unkernel.wasm`) is missing (the Alpine test also when the image cannot be downloaded).
+  It is skipped when the kernel (`kernel/unkernel.cil.dll`) is missing (the Alpine test also when the image cannot be downloaded).
 
 ## Start-up
 

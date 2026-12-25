@@ -383,7 +383,7 @@ public sealed class KernelHost : IDisposable
         if (module.FunctionImports.Any(f => f.Module == "unkernel" && f.Name.StartsWith("kw_host_jit_", StringComparison.Ordinal)))
         {
             throw new InvalidOperationException("this kernel has kwemu in it, upstream's emulator of the guest's CPU, with its JIT, which this host does not serve: "
-                + "it runs kernels whose CPU is outside their file, a part that the kernel's side brings (the repository's kernel/unkernel.wasm, built by eng/build-kernel.sh)");
+                + "it runs kernels whose CPU is outside their file, a part that the kernel's side brings (the repository's kernel/unkernel.cil.dll, built by eng/build-kernel.sh and eng/update-kernel)");
         }
         if (options.EnableVsock)
         {
@@ -619,6 +619,14 @@ public sealed class KernelHost : IDisposable
     public ExitResult? Result => Volatile.Read(ref _result);
     public BootTimings? Timings { get; private set; }
     public string? Banner { get; private set; }
+    /// <summary>
+    /// The custom section in which eng/kernel-modules says what linked a kernel: the build of Rilica, which gives
+    /// Linux's data and functions their addresses, and the libraries of C#, the numbers of whose hooks Linux keeps.
+    /// </summary>
+    internal const string LinkSection = "rulidot.link";
+    // What a snapshot is matched by: the memory in it is of one build of the sources and of one link
+    private string Fingerprint => _module.GetCustomSection(LinkSection) is { } link
+        ? $"{Banner} [{System.Text.Encoding.UTF8.GetString(link.Data.Span)}]" : Banner ?? "";
     public long TaskSwitches => (_tasks?.Switches ?? 0) + Secondaries.Sum(cpu => cpu.Tasks?.Switches ?? 0);
     /// <summary>The threads started for tasks; a dead task's thread runs the next new task.</summary>
     public int TaskThreads => (_tasks?.ThreadsStarted ?? 0) + Secondaries.Sum(cpu => cpu.Tasks?.ThreadsStarted ?? 0);
@@ -756,6 +764,7 @@ public sealed class KernelHost : IDisposable
         var parse = sw.Elapsed;
         StartTrace.Mark("kernel: memory allocated");
         CompiledModule? compiled = null;
+        string? unusable = null; // why the saved assembly given is not run
         if (LinkedKernel.IsTheOnlyWay)
         {
             // Nothing can be loaded or compiled in this process: the kernel is the one linked into the application
@@ -783,24 +792,25 @@ public sealed class KernelHost : IDisposable
                     // (its code calls the part that is in it, which is not the one somebody has built since)
                     KernelLoadContext.Return(compiled, precompiledKernelPath);
                     compiled = null;
-                    Log($"[host] {precompiledKernelPath} holds the kernel's part for \"{older.Key}\" as of other sources than the assembly beside the application has it (eng/update-kernel puts the two together again); compiling the kernel instead");
+                    unusable = $"{precompiledKernelPath} holds the kernel's part for \"{older.Key}\" as of other sources than the assembly beside the application has it (eng/update-kernel puts the two together again)";
                 }
                 else if (compiled.GuardedMemory && !_memory.IsGuarded)
                 {
                     KernelLoadContext.Return(compiled, precompiledKernelPath); // never instantiated: as good as new for the next machine
                     compiled = null;
-                    Log($"[host] the precompiled kernel {precompiledKernelPath} needs a guarded memory; compiling the kernel instead");
+                    unusable = $"the precompiled kernel {precompiledKernelPath} needs a guarded memory";
                 }
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or BadImageFormatException or UnauthorizedAccessException)
             {
-                Log($"[host] the precompiled kernel {precompiledKernelPath} cannot be used ({ex.Message}); compiling the kernel instead");
+                unusable = $"the precompiled kernel {precompiledKernelPath} cannot be used ({ex.Message})";
             }
+            if (unusable is not null && _module.HasCode) Log($"[host] {unusable}; compiling the kernel instead");
         }
         bool precompiled = compiled is not null;
         // (a module that an assembly keeps has no code to compile: the kernel file has it, where there is one)
         if (!precompiled && !_module.HasCode)
-            throw new FileNotFoundException("the kernel's code would have to be compiled for this machine (its saved assembly is not what the machine's options run, or cannot be used), and the kernel's module is the one an assembly keeps, without its code: the kernel file is needed");
+            throw new InvalidOperationException($"the kernel cannot run: {unusable ?? "its saved assembly is not what the machine's options run"}. There is no WebAssembly file of it to compile instead");
         // The other CPUs' instances. An SMP kernel's code takes its state as an object (StateModeOf), and every
         // CPU runs CPU 0's compiled module. Code that keeps its state in static fields backs one instance (an
         // SMP kernel's assembly saved so, by another's hand): every CPU then needs its own copy, another load of
@@ -1244,7 +1254,7 @@ public sealed class KernelHost : IDisposable
         ReadOnlySpan<byte> free = freeMap != 0 && freeBits > 0 ? Memory.GetSpan((ulong)freeMap, (int)((freeBits + 7) / 8)) : default;
         var snapshot = new KernelSnapshot
         {
-            Fingerprint = Banner ?? "",
+            Fingerprint = Fingerprint,
             Cpus = Cpus,
             Memory64 = _module.IsMemory64,
             // (every task is parked here, each on a thread of its CPU's switcher; the idle tasks are on the CPUs' own)
@@ -1376,8 +1386,8 @@ public sealed class KernelHost : IDisposable
     /// </summary>
     private void LoadSnapshot(KernelSnapshot snapshot)
     {
-        if (snapshot.Fingerprint != Banner)
-            throw new SnapshotException($"snapshot: saved by another kernel build (\"{snapshot.Fingerprint}\", this one is \"{Banner}\")");
+        if (snapshot.Fingerprint != Fingerprint)
+            throw new SnapshotException($"snapshot: saved by another kernel build (\"{snapshot.Fingerprint}\", this one is \"{Fingerprint}\")");
         long end = _instance!.HasExport("_end") ? Convert.ToInt64(_instance.GetGlobal("_end")) : (long)_memory!.Size;
         var restored = snapshot.Memory;
         if (!restored.RestoreInto(_memory!, end))

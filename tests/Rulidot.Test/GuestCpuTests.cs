@@ -157,7 +157,7 @@ public class GuestCpuTests
     {
         string? kernel = LinuxMachine.FindKernel();
         string? apps = DebianDotNetMachine.FindGuestApps();
-        Assert.SkipWhen(kernel is null, "unkernel.wasm was not found");
+        Assert.SkipWhen(kernel is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
         Assert.SkipWhen(apps is null, "the guest programs were not built (artifacts/guest)");
         string debian;
         try

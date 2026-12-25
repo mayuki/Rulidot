@@ -16,15 +16,20 @@ if (opts is null) return usageExit;
 string? kernelPath = opts.KernelPath ?? LinuxMachine.FindKernel();
 if (kernelPath is null || !LinuxMachine.IsKernelThere(kernelPath))
 {
-    Console.Error.WriteLine("[host] kernel not found: pass --kernel PATH (unkernel.wasm, vmlinux or vmlinux32.wasm), set RULIDOT_KERNEL, or run from the repository (kernel/unkernel.wasm)");
+    Console.Error.WriteLine("[host] kernel not found: pass --kernel PATH, set RULIDOT_KERNEL, or run from the repository (kernel/unkernel.cil.dll)");
     return 2;
 }
 
-// --save-assembly PATH: compile the kernel to CIL, save it (the repository's kernel/unkernel.cil.dll) and exit. With
-// --cpus above 1: the SMP kernel that the kernel file carries (kernel/unkernel.smp.cil.dll)
+// --save-assembly PATH: compile a WebAssembly kernel to CIL, save it (KernelAssembly.GetPath is where it is looked for) and exit. With
+// --cpus above 1: the SMP kernel that the kernel file carries
 if (opts.SaveAssembly is not null)
 {
     var saveTime = Stopwatch.StartNew();
+    if (!File.Exists(kernelPath))
+    {
+        Console.Error.WriteLine($"[host] {kernelPath} is not there: an assembly is saved of a kernel's WebAssembly file (--kernel PATH)");
+        return 1;
+    }
     byte[] bytes = File.ReadAllBytes(kernelPath);
     if (opts.Cpus > 1 && Rulidot.Host.KernelPatch.SmpKernelFromBundle(bytes) is { } smp) bytes = smp;
     var kernel = Rulidot.Runtime.Wasm.WasmModule.Parse(bytes);
@@ -247,7 +252,7 @@ catch (IOException) { }
 if (restore is not null)
     Console.Error.WriteLine($"[host] restoring {opts.Restore} ({restore.Memory.Size / 1048576} MiB{(restore.Cpus > 1 ? $", {restore.Cpus} CPUs" : "")})");
 var sw = Stopwatch.StartNew();
-await using var machine = LinuxMachine.Create(new LinuxMachineOptions
+var machineOptions = new LinuxMachineOptions
 {
     KernelPath = kernelPath,
     MemoryMiB = opts.MemoryMiB,
@@ -289,7 +294,19 @@ await using var machine = LinuxMachine.Create(new LinuxMachineOptions
     ConsoleCaptureLimit = 0,
     Log = msg => Console.Error.WriteLine(msg),
     Trace = opts.Verbose ? msg => Console.Error.WriteLine(msg) : null,
-});
+};
+LinuxMachine created;
+try
+{
+    created = LinuxMachine.Create(machineOptions);
+}
+catch (Exception ex) when (ex is NotSupportedException or InvalidDataException)
+{
+    // (the kernel is an assembly that these options, or this build of Rulidot, cannot run)
+    Console.Error.WriteLine($"[host] {ex.Message}");
+    return ExitResult.CodeFatal;
+}
+await using var machine = created;
 
 try
 {
@@ -550,8 +567,9 @@ internal sealed record CliOptions
 
     public const string Usage = """
         usage: rulidot [options]
-          --kernel PATH      unkernel.wasm (bundle), vmlinux or vmlinux32.wasm (default: RULIDOT_KERNEL,
-                             else kernel/unkernel.wasm beside the tool or in the repository)
+          --kernel PATH      the kernel: PATH without an extension for PATH.cil.dll, or a WebAssembly file, which is
+                             compiled at the start (default: RULIDOT_KERNEL, else kernel/unkernel beside the tool
+                             or in the repository)
           --mem MiB          guest memory (default 256; up to 1 TiB, 4 GiB with a vmlinux32.wasm)
           --append "ARGS"    kernel command line (default: the bundled one)
           --initrd FILE|none initramfs (default: the bundled one)

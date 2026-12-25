@@ -60,7 +60,7 @@ public class SnapshotTests
             Assert.Equal(ExitKind.Stopped, exit.Kind);
             Assert.Equal("stopped after a snapshot", exit.Reason);
             Assert.Equal(LinuxMachineState.Stopped, m.State);
-            Assert.Equal(m.Banner, snapshot.Fingerprint);
+            Assert.StartsWith(m.Banner!, snapshot.Fingerprint);
         }
         Assert.Equal(128L << 20, snapshot.Memory.Size);
         Assert.True(snapshot.FreeBytes > 0, "the kernel reported no free pages");
@@ -292,9 +292,7 @@ public class SnapshotTests
     [Fact]
     public async Task ASnapshotOfSeveralCpusResumesOnAsMany()
     {
-        string? kernel = LinuxMachine.FindKernel();
-        Assert.SkipWhen(kernel is null, "unkernel.wasm was not found");
-        Assert.SkipWhen(KernelPatch.SmpKernelFromBundle(File.ReadAllBytes(kernel)) is null, "this kernel file carries no SMP kernel");
+        TestKernels.SmpModuleOrSkip(TestKernels.FindOrSkip());
 
         KernelSnapshot snapshot;
         await using (var m = await StartWithShellAsync(o => o with { Cpus = 2 }))

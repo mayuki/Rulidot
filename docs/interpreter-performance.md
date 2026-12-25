@@ -619,13 +619,14 @@ The processes shared host resources. Load and clock frequency could change when 
 
 For example, to run the Node.js workload once from a checkout, set `NODE_ARM64` to the directory
 containing the unpacked Linux arm64 distribution and have the Debian image available locally.
-The separate Wasm copy keeps the JIT run from picking up a saved assembly beside it.
+The kernel was a WebAssembly file then, which the repository's history has, and the separate copy keeps the JIT run
+from picking up a saved assembly beside it.
 
 ```sh
 export DOTNET_PROCESSOR_COUNT=4
 dotnet build src/Rulidot.Cli -c Release
 work=$(mktemp -d)
-cp kernel/unkernel.wasm "$work/guest.wasm"
+git show c973603:kernel/unkernel.wasm > "$work/guest.wasm"
 RULIDOT_PROFILE=1 RULIDOT_CPU_TIMES=1 taskset -c 1 \
   dotnet src/Rulidot.Cli/bin/Release/net10.0/Rulidot.Cli.dll \
   --cpu-engine interpreter --kernel "$work/guest.wasm" --no-net -v \

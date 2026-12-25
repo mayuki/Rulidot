@@ -214,7 +214,8 @@ public class SerialTests
                 """);
             await Until(() => port.IsOpen && port.Settings.BaudRate == 38400, "the guest did not open the port");
             await port.Stream.WriteAsync("before"u8.ToArray(), Token);
-            await Until(machine, "cat /tmp/got", s => s == "before");
+            // (the reader's shell makes the file after it has set the line up)
+            await Until(machine, "cat /tmp/got 2> /dev/null || true", s => s == "before");
             await Run(machine, "test ! -e /tmp/done");
             snapshot = await machine.SnapshotAsync(new SnapshotOptions { Stop = true }, Token);
             Assert.Equal(0, await port.Stream.ReadAsync(new byte[1], Token));
