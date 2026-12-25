@@ -5,8 +5,9 @@ using Rulidot.GuestCpu;
 using Seat = Rulidot.GuestCpu.KernelCpu.Seat;
 
 /// <summary>
-/// Generate the archive required by Linux's link from the patched header. Clang checks the
-/// prototypes. After lowering to wasm32 the linker checks the actual Wasm types against Seat.
+/// Generate the archive required by Linux's link: the CPU's functions from the patched header, whose
+/// prototypes Clang checks, and the control exports of every module. Rilica checks the imports'
+/// types against the modules, and <see cref="KernelModule.Validate"/> the exports'.
 /// </summary>
 internal static class CpuContract
 {
@@ -59,6 +60,30 @@ internal static class CpuContract
             code.AppendLine($"    {(result == "void" ? "" : "return ")}{import}({arguments}{(init ? ", KW_ABI_VERSION, KW_RULIDOT_ABI_VERSION" : "")});");
             code.AppendLine("}");
         }
+        foreach (var builtin in KernelModule.Builtins) Control(code, builtin.Name, words: module);
         File.WriteAllText(output, code.ToString().ReplaceLineEndings("\n"));
+    }
+
+    // How the host speaks with a module (KernelPart): through a page of the kernel's memory, which the modules share
+    private static void Control(StringBuilder code, string module, string words)
+    {
+        if (module != words) code.AppendLine($$"""
+            __attribute__((export_name("{{module}}_words"), used))
+            char *{{module}}_words(void) { return words; }
+            """);
+        code.AppendLine($$"""
+            __attribute__((import_module("{{module}}"), import_name("Option")))
+            int32_t {{module}}_Option(uint64_t words, uint64_t size);
+            __attribute__((export_name("{{module}}_option"), used))
+            int32_t {{module}}_option(void) { return {{module}}_Option((uint64_t)words, sizeof(words)); }
+            __attribute__((import_module("{{module}}"), import_name("Text")))
+            int32_t {{module}}_Text(int32_t kind, int32_t index, uint64_t words, uint64_t size);
+            __attribute__((export_name("{{module}}_text"), used))
+            int32_t {{module}}_text(int32_t kind, int32_t index) { return {{module}}_Text(kind, index, (uint64_t)words, sizeof(words)); }
+            __attribute__((import_module("{{module}}"), import_name("Close")))
+            void {{module}}_Close(void);
+            __attribute__((export_name("{{module}}_close"), used))
+            void {{module}}_close(void) { {{module}}_Close(); }
+            """);
     }
 }

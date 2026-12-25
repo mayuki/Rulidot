@@ -19,8 +19,8 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 Expect `2`, `aarch64` and the Linux build number. Use `--cpus 1` for the uniprocessor kernel.
 Add `--cpu-engine interpreter` before `--exec` to disable translation of guest instructions into
-host code. The shipped assemblies already contain all thirteen modules. Setting
-`LinuxMachineOptions.UseKernelAssembly = false` compiles Wasm at startup and uses
+host code. The shipped assemblies already contain all thirteen modules. A kernel given as WebAssembly
+(`LinuxMachineOptions.KernelPath`) is compiled at startup and uses
 `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll` beside the application.
 
 `eng/update-kernel.sh` and `eng/update-kernel.ps1` refresh the checked-in assemblies and
@@ -517,8 +517,8 @@ The [example](../kernel/samples/Example.cs) also logs `Rulidot C# example initia
 per boot. Read it with `dmesg` in the guest. The argument to `--kernel` is the base path. Its
 saved assemblies, `unkernel.cil.dll` and `unkernel.smp.cil.dll`, each contain the kernel,
 selected modules and base initramfs. Use the
-default guarded memory and kernel function splitting. Rebuild after changes to the runtime,
-kernel, linker, CPU or modules. The files under `kernel/` stay unchanged.
+default guarded memory. Rebuild after changes to the runtime,
+kernel, CPU or modules. The files under `kernel/` stay unchanged.
 
 The CLI build property `RulidotKernelModules` skips the stock kernel package and both standalone
 providers. On CoreCLR the path selects the kernel, so an ordinary CLI build
@@ -557,39 +557,38 @@ can still translate AArch64 user code at runtime independently of .NET's JIT.
 
 ## How the CPU is linked
 
-1. [The Linux build](../eng/build-kernel.sh) runs the module linker with `--emit-cpu`.
+1. [The Linux build](../eng/build-kernel.sh) runs `eng/kernel-modules` with `--emit-glue`.
    [CpuContract](../eng/kernel-modules/CpuContract.cs) reads the patched `include/kw_emu.h`
-   and generates an archive input for the twelve Linux CPU operations. Clang checks the C
+   and generates C for the twelve Linux CPU operations. Clang checks the
    declarations. For example, the kernel's `kw_run` calls `rulidot_cpu.Run`.
    The Linux layouts, the ABI version check, the profiler stub and a 4 KiB message page remain.
-   The upstream build variables `KWEMU` and `KWEMU_SMP` select the generated archives.
-2. After `wasm-opt -O2` has optimized each `vmlinux` (the memory64 kernel, which is not lowered to a 32-bit memory),
-   `--link-builtins` runs [KernelLinker](../eng/kernel-modules/KernelLinker.cs) on each kernel. It keeps the
-   kernel's memory64 and table64 (a lowered kernel's 32-bit memory and table too). It adds three control calls per built-in module and generates the exports for options,
-   reporting and shutdown. [KernelPart](../src/Rulidot.Host/KernelPart.cs) uses these and the
+   The same file has three control functions per built-in module, which Linux exports to the host for options, reporting
+   and shutdown. [KernelPart](../src/Rulidot.Host/KernelPart.cs) uses these and the
    page address exported by Linux. It serializes access to the page across CPUs and modules.
-   The upstream bundler then computes the SMP patch.
-3. When saving the kernel, [KernelModule](../eng/kernel-modules/KernelModule.cs) checks
-   the Wasm signatures against the public instance methods returned by `Open()`.
-   `WasmCompiler.Save` binds the methods via `StaticImports`. UP keeps its state in static
-   fields to avoid an extra argument on every kernel call. SMP passes one state object per CPU.
-   With `OpenImportProviders` both modes open a fresh `KernelCpu.Seat` per CPU and attach its
-   memory. The generated CIL calls
-   methods such as `Seat.Run` directly. ILRepack combines the kernel and module implementations.
-4. Compiling the Wasm at startup uses the same `KernelCpu.Open()` and `Seat.Imports`. This
-   path needs both standalone assemblies. Old Wasm files importing `kw_emu` need relinking.
+   The upstream build variables `KWEMU` and `KWEMU_SMP` select the archives of it.
+2. Clang leaves LLVM bitcode for Linux and for this file, and [Rilica](https://github.com/mayuki/Rilica) links them:
+   `rilica ld` for each kernel, UP and SMP. `kernel/unkernel.link` has the two links.
+3. `eng/update-kernel` runs `rilica compile` on each link, with `Rulidot.Runtime.dll` and the assemblies of the CPU and the
+   modules as import providers. An assembly names its providers by its metadata
+   (`[assembly: AssemblyMetadata("Rulidot.ImportProvider", "rulidot_cpu=Rulidot.Kernel.Cpu.KernelCpu")]`).
+   Rilica binds each import of the kernel to a public instance method of what the provider's `Open()` returns. UP keeps its
+   state in static fields to avoid an extra argument on every kernel call. SMP passes one state object per CPU.
+   Both open a fresh `KernelCpu.Seat` per CPU and attach its memory. The generated CIL calls
+   methods such as `Seat.Run` directly. ILRepack combines the kernel and module implementations, and
+   [KernelModule](../eng/kernel-modules/KernelModule.cs) checks the kernel's imports against the modules' signatures.
+4. A kernel given as WebAssembly is compiled at startup and uses the same `KernelCpu.Open()` and `Seat.Imports`. This
+   path needs both standalone assemblies.
 
-The standard assemblies keep the pinned kernel's identity and the source hashes of both assemblies. Adding
-callback imports shifts Wasm function indices while preserving the original table slots. The custom
-kernel identity includes the selected assemblies' hashes. Its Linux build number changes so that
-a snapshot from another build cannot silently reuse a different callback table. Recheck symbols
-and Wasm layout after a kernel update.
+The assemblies carry the source hashes of the CPU's and the modules' assembly, and the host compares them with the ones
+beside the application. A module can be replaced when the kernel is compiled, without clang: of two providers of one import
+module, Rilica takes the later. The kernel names what linked it (Rilica's commit, and a hash of the libraries it was given)
+in the custom section `rulidot.link`, and a snapshot is refused by a kernel that says another.
 
 ## Link your own library
 
 Create a .NET 10 class library. Reference
 [`Rulidot.Kernel.Modules.csproj`](../kernel/modules/Rulidot.Kernel.Modules.csproj). The library
-needs no reference to the linker, CPU, host or Linux headers. For example, from the repository root
+needs no reference to the tool, CPU, host or Linux headers. For example, from the repository root
 on Linux, create a library in a temporary directory.
 
 ```sh
@@ -622,7 +621,7 @@ public static class GuestInfoHooks
 }
 ```
 
-Build the library and pass its DLL to the linker. With explicit `--module` arguments only the
+Build the library and pass its DLL to `eng/kernel-modules`. With explicit `--module` arguments only the
 listed libraries supply optional hooks. The standard input driver stays in use unless a library
 declares a replacement. Repeat the argument to combine libraries.
 Use a distinct output directory for each configuration.
@@ -639,17 +638,17 @@ dotnet run --project src/Rulidot.Cli -c Release -- \
 
 For the experimental Native AOT command above, use the default output directory by omitting
 `--output`. This replaces the example kernels in `artifacts/kernel-modules`. Rebuild the
-example before running its integration tests. The linker merges the module libraries and the
+example before running its integration tests. The tool merges the module libraries and the
 shared API. Keep module dependencies to the API and .NET framework libraries. Rebuild the
 kernels after changing a library.
 
 ### Callback contract
 
-- Use one attribute per public static method on a public, non-generic type. The linker checks
+- Use one attribute per public static method on a public, non-generic type. The tool checks
   the signature shown above. The time is the guest kernel's `ktime_get()` in nanoseconds.
 - Write UTF-8 into the supplied span and return the byte count or a negative Linux errno.
   The bridge clears the buffer before every call. Exceptions and invalid counts become `-EIO`.
-- `[KernelInit]` runs during Linux boot after `proc_version_init`, once per machine. It does
+- `[KernelInit]` runs during Linux boot after the initcalls of `/proc`, once per machine. It does
   not run again on snapshot restore. Up to 511 bytes become one kernel log message. Omit the
   final newline and embedded NUL bytes. Zero produces no message. A negative return ends the
   initcall before any module files are registered. Linux can continue booting after an error.
@@ -663,10 +662,11 @@ kernels after changing a library.
 
 [ModuleCatalog](../eng/kernel-modules/ModuleCatalog.cs) discovers hooks in library order, then
 by type name and method metadata order. It generates a provider with direct references to the
-callbacks. [HookLinker](../eng/kernel-modules/HookLinker.cs) wraps the original initcall,
-runs the init hooks and registers the files with `proc_create_single_data`. A fixed format
-string passes init messages to `_printk`. Each procfs callback gets a Linux table slot and uses
-`seq_write` for the returned bytes. Module code never needs the layout of a Linux structure.
+callbacks, which takes the place of the standard kernel's (`ModulesProvider`, without hooks). Linux's side is
+`arch/wasm/kernel/rulidot_modules.c` (patch `0029`). At boot it asks how many hooks there are and for each one's name,
+runs the init hooks and registers the files with `proc_create_single_data`. It prints an init hook's message with
+`pr_notice` and gives what a file's callback returned to `seq_write`. Module code never needs
+the layout of a Linux structure.
 
 ### Replace the input driver
 
@@ -702,7 +702,7 @@ public sealed class MyInput : IInputDriver
 }
 ```
 
-The linker selects one driver for both UP and SMP. [RulidotInputDriver](../kernel/modules/Input/RulidotInputDriver.cs)
+The tool selects one driver for both UP and SMP. [RulidotInputDriver](../kernel/modules/Input/RulidotInputDriver.cs)
 is the standard implementation. It keeps the device IDs, capabilities and event codes of
 unkernel's `kwinput.c` by Pooya Parsa. Linux patch `0014` selects `CONFIG_INPUT_RULIDOT`
 and builds `rulidot_input.c`, which owns Linux objects, routes calls to CPU 0 and exports typed operations.
@@ -723,7 +723,7 @@ It calls Linux through delegates bound to the current kernel instance.
 
 Run `dotnet test --project tests/Rulidot.Kernel.Modules.Test -c Release` for registration
 and buffer checks. The [integration tests](../tests/Rulidot.Test/KernelModuleTests.cs) run the
-built-in modules from both the saved assemblies and Wasm. [Input tests](../tests/Rulidot.Test/InputTests.cs)
+built-in modules from the saved assemblies, and from a WebAssembly kernel where `RULIDOT_KERNEL` names one. [Input tests](../tests/Rulidot.Test/InputTests.cs)
 read real evdev records and exercise snapshot restore. Build the example above to enable the
 optional procfs tests. [Ethernet tests](../tests/Rulidot.Test/ManagedNetTests.cs)
 exercise interface restart and snapshot restore. [Vsock tests](../tests/Rulidot.Kernel.Modules.Test/RulidotVsockDriverTests.cs)

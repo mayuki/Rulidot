@@ -1,15 +1,40 @@
 // SPDX-License-Identifier: GPL-2.0-only
 using System.Text;
 
+[assembly: System.Reflection.AssemblyMetadata("Rulidot.ImportProvider", "rulidot_modules=Rulidot.Kernel.Modules.ModulesProvider")]
+
 namespace Rulidot.Kernel.Modules;
 
-/// <summary>One instance per CPU. The module linker supplies the calls and the lifecycle exports.</summary>
+/// <summary>The provider of a kernel without libraries. eng/kernel-modules generates one for the libraries it links.</summary>
+public static class ModulesProvider
+{
+    public const string SourceHash = ModuleSources.SourceHash;
+    public const string ImportModule = "rulidot_modules";
+    public static bool IsSupported => true;
+    public static string Unsupported => "";
+    public static ModuleImports Open() => new([], []);
+}
+
+/// <summary>
+/// The hooks of the libraries linked into the kernel, one instance per CPU. Linux (arch/wasm/kernel/rulidot_modules.c)
+/// knows a hook by its index. It asks at boot how many there are and for the files' names.
+/// </summary>
 public sealed unsafe class ModuleImports(string?[] names, KernelCallback[] callbacks)
 {
     public const int Capacity = 512;
 
     private byte* _memory;
     private ulong _size;
+
+    public IReadOnlyDictionary<string, Delegate> Imports => new Dictionary<string, Delegate>
+    {
+        [nameof(Count)] = new Func<int>(Count),
+        [nameof(Name)] = new Func<int, long, int>(Name),
+        [nameof(Invoke)] = new Func<int, long, long, int>(Invoke),
+        [nameof(Option)] = new Func<long, long, int>(Option),
+        [nameof(Text)] = new Func<int, int, long, long, int>(Text),
+        [nameof(Close)] = new Action(Close),
+    };
 
     public void Attach(nint memory, ulong size)
     {
@@ -28,7 +53,7 @@ public sealed unsafe class ModuleImports(string?[] names, KernelCallback[] callb
 
     public int Text(int kind, int index, long address, long size)
     {
-        if (kind != 0 || index != 0) return -1;
+        if (kind != 0 || index != 0 || names.Length == 0) return -1;
         ReadOnlySpan<byte> description = "C# kernel modules\0"u8;
         description.CopyTo(Buffer(address));
         return description.Length - 1;
@@ -36,11 +61,15 @@ public sealed unsafe class ModuleImports(string?[] names, KernelCallback[] callb
 
     public void Close() => Attach(0, 0);
 
-    public void Name(int index, long address)
+    public int Count() => names.Length;
+
+    /// <summary>Writes the name of a file and returns its length, or 0 for a hook of the initialization.</summary>
+    public int Name(int index, long address)
     {
         var buffer = Buffer(address);
-        int length = Encoding.UTF8.GetBytes(names[index]!, buffer);
+        int length = Encoding.UTF8.GetBytes(names[index] ?? "", buffer[..^1]);
         buffer[length] = 0;
+        return length;
     }
 
     public int Invoke(int index, long address, long time)

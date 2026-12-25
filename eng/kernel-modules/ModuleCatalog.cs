@@ -83,7 +83,7 @@ internal sealed class ModuleCatalog
             il.Emit(OpCodes.Newobj, typeof(InputImports).GetConstructor([typeof(IInputDriver)])!);
         });
 
-    public KernelModule EmitProvider(string path) => Emit(path, "Hooks", "rulidot_modules", typeof(ModuleImports), EmitHooks);
+    public KernelModule EmitProvider(string path) => Emit(path, "Hooks", ModulesProvider.ImportModule, typeof(ModuleImports), EmitHooks);
 
     private void EmitHooks(ILGenerator il)
     {
@@ -118,9 +118,11 @@ internal sealed class ModuleCatalog
         var assembly = new PersistedAssemblyBuilder(new AssemblyName("Rulidot.Kernel." + name), typeof(object).Assembly);
         var type = assembly.DefineDynamicModule(name).DefineType(provider,
             TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
-        if (module == InputProvider.ImportModule)
-            type.DefineField("SourceHash", typeof(string), FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal)
-                .SetConstant(InputProvider.SourceHash);
+        // Rilica finds the provider by this
+        assembly.SetCustomAttribute(new CustomAttributeBuilder(typeof(AssemblyMetadataAttribute).GetConstructor([typeof(string), typeof(string)])!,
+            ["Rulidot.ImportProvider", $"{module}={provider}"]));
+        type.DefineField("SourceHash", typeof(string), FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal)
+            .SetConstant(InputProvider.SourceHash);
         const MethodAttributes flags = MethodAttributes.Public | MethodAttributes.Static;
         var supported = Getter("IsSupported", typeof(bool));
         supported.Emit(OpCodes.Ldc_I4_1);

@@ -15,7 +15,7 @@
 # artifacts/browser-bench/logs: NAME-rN.log, escapes stripped in NAME-rN.clean.log); DISTRO (default debian, a name
 # or an image file, for both hosts); MEM (default 2048); CPUS (default 1).
 # RULIDOT_OPTIONS: more options for the CLI of rulidot and engine hosts (-v for the engine's counters).
-# Example: run.sh branch=rulidot main=rulidot:../nk-main node=node node6=node:kernel/unkernel.wasm
+# Example: run.sh branch=rulidot main=rulidot:../nk-main node=node node6=node:upstream/unkernel.wasm
 #          run.sh kwemu=rulidot engine=engine
 set -u
 here=$(cd "$(dirname "$0")" && pwd)

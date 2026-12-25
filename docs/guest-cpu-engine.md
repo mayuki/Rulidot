@@ -2108,7 +2108,7 @@ nothing that can be measured: a session of process starts and pipes has 3,830 fl
 with the rewritten functions returning after the engine's flush.) To have no kwemu, the kernel had to be built
 without it.
 
-**The kernel's end.** [The module linker](kernel-modules.md) generates calls from the Linux
+**The kernel's end.** [The kernel's tool](kernel-modules.md) generates calls from the Linux
 contract (`include/kw_emu.h`) to `rulidot_cpu`. The kernel passes the size of the CPU block to
 `kw_cpu_init`, and the generated call adds two versions for `CpuInit` to check: that of upstream's
 contract (`KW_ABI_VERSION`) and that of what Rulidot's CPU adds to it (`KW_RULIDOT_ABI_VERSION`,
@@ -2188,7 +2188,7 @@ SWP are SIGILL where they were SIGBUS for their address, while LDAR, LDXR and ST
 leaves `fp asimd cpuid`.
 
 **One file with the kernel.** The kernel's saved assemblies (`kernel/unkernel.cil.dll`, and the SMP kernel's)
-hold the engine: `eng/update-kernel` saves the kernel's CIL as before and then puts the engine's assembly, as the
+hold the engine: `eng/update-kernel` compiles the kernel to CIL and then puts the engine's assembly, as the
 checkout builds it, into the same file (ILRepack, a tool of that script alone: `.config/dotnet-tools.json`). The
 host looks for the kernel side's type in the assembly that CPU 0's kernel is loaded from, and runs guest code by
 that one (`-v`: `the guest CPU engine, x64 code, in the kernel's own assembly`; `LinuxMachine.
@@ -2197,13 +2197,13 @@ GuestCpuIsOfTheKernelsAssembly`).
 - **Which sources.** The engine carries a hash of its sources (`KernelCpu.SourceHash`, made when it is built),
   which stays with the type where it goes. `Rulidot.Kernel.Cpu.dll` is still built and laid beside the
   application: where it is of other sources than the engine in the kernel's assembly, somebody is at work on
-  `kernel/cpu`. The kernel's assembly calls the engine it holds and no other, so it is left aside then: the
-  kernel is compiled when the machine starts and the assembly beside the application runs, with a line in the
-  log that says so; `eng/update-kernel` puts the two together again, and the test
-  `TheRepositorysKernelAssembliesHoldTheKernelsCpu` is skipped with that advice until then.
+  `kernel/cpu`. The kernel's assembly calls the engine it holds and no other, so it is left aside then. The
+  repository's kernel then does not start, and says why; `eng/update-kernel --no-profile` puts the two together
+  again, and the test `TheRepositorysKernelAssembliesHoldTheKernelsCpu` is skipped with that advice until then. A
+  kernel given as WebAssembly is compiled when the machine starts, and the assembly beside the application runs.
 - **Precompiled, too.** An image precompiled to native code (`--precompile`) is made of the saved assembly where
   that holds the engine, and so has the engine in it, compiled ahead with the kernel, and the calls between them.
-  Until then it was made of the kernel's module again, with every function whole, which crossgen2 compiles best,
+  Before the saved assembly had the engine it was made of the kernel's module again, with every function whole, which crossgen2 compiles best,
   and the saved assembly has the huge ones split; in the fork, pipe and yes loops of the checks the two took the
   same (0.13 and 0.14 s, 0.33 and 0.31, 1.27 and 1.27).
 - **Where the two are not one.** A kernel that is compiled when the machine starts (another kernel file, a
@@ -2211,13 +2211,12 @@ GuestCpuIsOfTheKernelsAssembly`).
   the host binds, as before. Without either the machine does not start, and says which is missing.
 - **An application without the engine's assembly.** `Rulidot.Kernel.Cpu.dll` beside the application is for
   that case alone. Built with `-p:RulidotKernelCpuBeside=false`, an application has nothing of the kernel's
-  side in it but the kernel's own files (`unkernel.wasm` and its saved assemblies), and runs them as they are:
-  one CPU and two, each engine, precompiled or not. What it cannot do is compile a kernel that has no saved
-  assembly.
+  side in it but the kernel's own files (its assemblies), and runs them as they are:
+  one CPU and two, each engine, precompiled or not. What it cannot do is compile a kernel given as WebAssembly.
 - **The kernel's code calls the engine directly.** The saved UP and SMP kernels bind
   `rulidot_cpu` to `KernelCpu` using `WasmCompilerOptions.StaticImports`. Each kernel instance
   calls `KernelCpu.Open()` for its own `Seat`. The kernel then calls methods on that instance,
-  such as `Seat.Run`. [The linker](kernel-modules.md) merges the two assemblies.
+  such as `Seat.Run`. [The tool](kernel-modules.md) merges the two assemblies.
   What the CPUs of a machine share (new code announced to all, the lock of what no instruction of the host's
   makes atomic) is made of the runtime's own types, since one load's types are not another's, and the engines
   find it themselves: the first engine of a machine keeps it for the process under the address of the kernel's

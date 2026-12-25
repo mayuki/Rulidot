@@ -40,7 +40,7 @@ public sealed class ResidentAgentTests(ResidentAgentMachine machine) : IClassFix
     {
         get
         {
-            Assert.SkipWhen(machine.Sandbox is null, "unkernel.wasm was not found (kernel/unkernel.wasm, or run eng/fetch-unkernel)");
+            Assert.SkipWhen(machine.Sandbox is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
             return machine.Sandbox!.Machine;
         }
     }
@@ -169,7 +169,7 @@ public sealed class ResidentAgentFallbackTests
     [Fact]
     public async Task ASandboxWhoseAgentDoesNotAnswerAsksKwtty()
     {
-        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "unkernel.wasm was not found (kernel/unkernel.wasm, or run eng/fetch-unkernel)");
+        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
         string disk = Path.Combine(Path.GetTempPath(), "rulidot-serve-" + Guid.NewGuid().ToString("N") + ".img");
         try
         {

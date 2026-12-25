@@ -14,13 +14,6 @@ public class KernelAssemblyTests
 
     private const string Workload = "seq 1 3000 | awk '{ s += $1 * $1 } END { print s }'; uname -m";
 
-    private static string KernelOrSkip()
-    {
-        string? kernel = LinuxMachine.FindKernel();
-        Assert.SkipWhen(kernel is null, "unkernel.wasm was not found (the repository's kernel/unkernel.wasm)");
-        return kernel;
-    }
-
     [Fact]
     public async Task ASavedAssemblyBootsInsteadOfCompiling()
     {
@@ -29,7 +22,7 @@ public class KernelAssemblyTests
         try
         {
             string kernelPath = Path.Combine(dir, "unkernel.wasm");
-            File.Copy(KernelOrSkip(), kernelPath);
+            File.Copy(TestKernels.WasmOrSkip(), kernelPath);
             var kernel = WasmModule.Parse(File.ReadAllBytes(kernelPath));
             string assembly = KernelAssembly.GetPath(kernelPath);
             Assert.Equal(KernelAssemblyStatus.Missing, KernelAssembly.Check(kernel, assembly));
@@ -121,7 +114,7 @@ public class KernelAssemblyTests
         try
         {
             string kernelPath = Path.Combine(dir, "unkernel.wasm");
-            File.Copy(KernelOrSkip(), kernelPath);
+            File.Copy(TestKernels.WasmOrSkip(), kernelPath);
             byte[] bundle = File.ReadAllBytes(kernelPath);
             byte[]? patched = KernelPatch.SmpKernelFromBundle(bundle);
             Assert.SkipWhen(patched is null, "this kernel file carries no SMP kernel");
@@ -181,7 +174,7 @@ public class KernelAssemblyTests
     [Fact]
     public void AFileThatIsNotAnAssemblyIsInvalid()
     {
-        var kernel = WasmModule.Parse(File.ReadAllBytes(KernelOrSkip()));
+        var kernel = TestKernels.Module(TestKernels.FindOrSkip());
         string bogus = Path.Combine(Path.GetTempPath(), $"rulidot-test-{Guid.NewGuid():N}.cil.dll");
         File.WriteAllText(bogus, "not an assembly");
         try
@@ -197,22 +190,21 @@ public class KernelAssemblyTests
     [Fact]
     public async Task StartupRechecksAnAssemblyReplacedAfterTheMetadataRead()
     {
-        string repository = RepositoryKernelOrSkip();
-        string saved = KernelAssembly.GetPath(repository);
-        var kernel = WasmModule.Parse(File.ReadAllBytes(repository));
-        Assert.SkipUnless(KernelAssembly.Check(kernel, saved) == KernelAssemblyStatus.Current, "Requires a current saved kernel");
+        string wasm = TestKernels.WasmOrSkip();
+        var kernel = WasmModule.Parse(File.ReadAllBytes(wasm));
         string dir = CreateDirectory();
         try
         {
+            string saved = Path.Combine(dir, "saved.cil.dll");
+            await KernelAssembly.SaveAsync(kernel, saved, cancellationToken: Token);
             string path = Path.Combine(dir, "unkernel.wasm");
-            File.Copy(repository, path);
+            File.Copy(wasm, path);
             string candidate = KernelAssembly.GetPath(path);
             File.WriteAllText(candidate, "incomplete");
             await using var machine = LinuxMachine.Create(new LinuxMachineOptions { KernelPath = path, MemoryMiB = 128 });
             File.Copy(saved, candidate, overwrite: true);
             await machine.StartAsync(Token);
             Assert.True(machine.Timings!.Precompiled);
-            Assert.True(machine.GuestCpuIsOfTheKernelsAssembly);
         }
         finally
         {
@@ -226,58 +218,47 @@ public class KernelAssemblyTests
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null && kernelPath is null; dir = dir.Parent)
         {
             string candidate = Path.Combine(dir.FullName, "kernel", "unkernel.wasm");
-            if (File.Exists(candidate)) kernelPath = candidate;
+            if (File.Exists(KernelAssembly.GetPath(candidate))) kernelPath = candidate;
         }
-        Assert.SkipWhen(kernelPath is null, "the repository's kernel/unkernel.wasm was not found");
+        Assert.SkipWhen(kernelPath is null, "the repository's kernel/unkernel.cil.dll was not found");
         return kernelPath;
     }
 
     /// <summary>
-    /// The repository's kernel/unkernel.cil.dll goes stale with any change to Rulidot.Runtime: then the kernel is
-    /// compiled at start-up, as without it, until eng/update-kernel saves it again. Reported as a skip, not a failure.
+    /// The repository's kernel/unkernel.cil.dll goes stale with any change to Rulidot.Runtime: then there is no
+    /// kernel to run until eng/update-kernel saves it again. Reported as a skip, not a failure.
     /// </summary>
     [Fact]
     public void TheRepositorysKernelAssemblyIsCurrent()
     {
         string kernelPath = RepositoryKernelOrSkip();
-        var status = KernelAssembly.Check(WasmModule.Parse(File.ReadAllBytes(kernelPath)), KernelAssembly.GetPath(kernelPath));
+        var status = KernelAssembly.Check(TestKernels.Module(kernelPath), KernelAssembly.GetPath(kernelPath));
         Assert.SkipWhen(status == KernelAssemblyStatus.Stale,
             $"kernel/unkernel.cil.dll is stale (Rulidot.Runtime changed, compiler source {WasmCompiler.CompilerSourceHash[..12]}): run eng/update-kernel to save it again");
         Assert.Equal(KernelAssemblyStatus.Current, status);
     }
 
     /// <summary>
-    /// The repository's saved kernel assembly keeps the kernel's module (eng/update-kernel), so that a process
-    /// that has the assembly linked into it starts without reading the kernel file: the kept module is known for
-    /// the file's, has the initramfs, the command line and the data, and not the SMP kernel's patch. Skipped
-    /// where the assembly is stale, as <see cref="TheRepositorysKernelAssemblyIsCurrent"/> is.
+    /// The repository's saved kernel assemblies keep the kernels' modules (eng/update-kernel), which is all that a
+    /// start takes of a kernel beside its code: the initramfs, the command line, the data disk's template and the
+    /// data, and what linked it, by which its snapshots are matched.
     /// </summary>
     [Fact]
     public void TheRepositorysKernelAssemblyKeepsTheKernelsModule()
     {
         string kernelPath = RepositoryKernelOrSkip();
-        string saved = KernelAssembly.GetPath(kernelPath);
-        var kernel = WasmModule.Parse(File.ReadAllBytes(kernelPath));
-        Assert.SkipWhen(KernelAssembly.Check(kernel, saved) != KernelAssemblyStatus.Current, "kernel/unkernel.cil.dll is not current: run eng/update-kernel to save it again");
-        var context = new System.Runtime.Loader.AssemblyLoadContext("kept kernel module", isCollectible: true);
-        try
+        var up = TestKernels.Module(kernelPath);
+        foreach (var kept in new[] { up, TestKernels.SmpModuleOrSkip(kernelPath) })
         {
-            var kept = WasmCompiler.OpenKeptModule(context.LoadFromAssemblyPath(saved), out int savedFrom);
-            Assert.SkipWhen(kept is null, "kernel/unkernel.cil.dll keeps no module: run eng/update-kernel to save it again");
-            Assert.Equal(kernel.Length, savedFrom);
-            Assert.Equal(WasmCompiler.GetIdentity(kernel), WasmCompiler.GetIdentity(kept!));
-            Assert.False(kept!.HasCode);
-            Assert.Equal(KernelHost.GetBundledBoot(kernel).CommandLine, KernelHost.GetBundledBoot(kept).CommandLine);
-            Assert.True(KernelHost.GetBundledBoot(kernel).Initrd.AsSpan().SequenceEqual(KernelHost.GetBundledBoot(kept).Initrd));
-            Assert.Equal(kernel.Data.Count, kept.Data.Count);
-            for (int i = 0; i < kernel.Data.Count; i++) Assert.True(kernel.Data[i].Data.Span.SequenceEqual(kept.Data[i].Data.Span));
-            Assert.NotNull(kernel.GetCustomSection(KernelPatch.SmpPatchSection));
-            Assert.Null(kept.GetCustomSection(KernelPatch.SmpPatchSection));
-            Assert.True(new FileInfo(saved).Length < new FileInfo(kernelPath).Length * 3 / 2);
-        }
-        finally
-        {
-            context.Unload();
+            Assert.False(kept.HasCode);
+            // (the kernel is linked at 64 KiB, which makes its accesses of a structure's fields cheaper)
+            Assert.All(kept.Data.Where(segment => segment.Mode == SegmentMode.Active), segment => Assert.True((ulong)segment.Offset.Value >= 65536));
+            Assert.Equal("console=hvc0 rdinit=/init", KernelHost.GetBundledBoot(kept).CommandLine);
+            Assert.True(KernelHost.GetBundledBoot(kept).Initrd is { Length: > 0 });
+            Assert.Equal(KernelHost.GetBundledBoot(up).Initrd, KernelHost.GetBundledBoot(kept).Initrd);
+            Assert.True(KernelHost.GetBundledDataDiskTemplate(kept) is { Length: > 0 });
+            Assert.Contains(kept.Data, segment => segment.Data.Span.IndexOf("Linux version "u8) >= 0);
+            Assert.StartsWith("Rilica ", System.Text.Encoding.UTF8.GetString(kept.GetCustomSection(KernelHost.LinkSection)!.Data.Span));
         }
     }
 
@@ -291,8 +272,7 @@ public class KernelAssemblyTests
     public async Task AMachineRunsWithItsSavedAssemblyAloneWhereThereIsNoKernelFile()
     {
         string repository = RepositoryKernelOrSkip();
-        var kernel = WasmModule.Parse(File.ReadAllBytes(repository));
-        Assert.SkipWhen(KernelAssembly.Check(kernel, KernelAssembly.GetPath(repository)) != KernelAssemblyStatus.Current, "kernel/unkernel.cil.dll is not current: run eng/update-kernel to save it again");
+        Assert.SkipWhen(KernelAssembly.Check(TestKernels.Module(repository), KernelAssembly.GetPath(repository)) != KernelAssemblyStatus.Current, "kernel/unkernel.cil.dll is not current: run eng/update-kernel to save it again");
         Assert.SkipUnless(System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported, "a process that loads assemblies");
         string dir = CreateDirectory();
         try
@@ -312,13 +292,12 @@ public class KernelAssemblyTests
                 Assert.Equal(0, r.ExitCode);
                 Assert.Equal("1\n9004500500\naarch64\n", r.StandardOutput);
             }
-            // (a kernel whose functions are whole is not what the assembly holds, and there is nothing to compile it of)
-            await using (var whole = LinuxMachine.Create(new LinuxMachineOptions { KernelPath = kernelPath, MemoryMiB = 128, SplitKernelFunctions = false }))
-                await Assert.ThrowsAsync<FileNotFoundException>(() => whole.StartAsync(Token));
+            // (the assembly's code is for a guarded memory, and there is nothing to compile other code of)
+            var refused = Assert.Throws<NotSupportedException>(() => LinuxMachine.Create(new LinuxMachineOptions { KernelPath = kernelPath, MemoryMiB = 128, GuardedMemory = false }));
+            Assert.Contains("needs a guarded memory", refused.Message);
 
             string smp = KernelAssembly.GetSmpPath(repository);
-            if (File.Exists(smp) && KernelPatch.SmpKernelFromBundle(File.ReadAllBytes(repository)) is { } patched
-                && KernelAssembly.Check(WasmModule.Parse(patched), smp) == KernelAssemblyStatus.Current)
+            if (File.Exists(smp) && KernelAssembly.Check(TestKernels.SmpModuleOrSkip(repository), smp) == KernelAssemblyStatus.Current)
             {
                 File.Copy(smp, KernelAssembly.GetSmpPath(kernelPath));
                 await using var two = LinuxMachine.Create(new LinuxMachineOptions { KernelPath = kernelPath, MemoryMiB = 128, Cpus = 2 });
@@ -345,7 +324,7 @@ public class KernelAssemblyTests
         string kernelPath = RepositoryKernelOrSkip();
         string saved = KernelAssembly.GetPath(kernelPath);
         Assert.SkipWhen(!File.Exists(saved), $"{saved} is missing");
-        var kernel = WasmModule.Parse(File.ReadAllBytes(kernelPath));
+        var kernel = TestKernels.Module(kernelPath);
         var expected = KernelAssembly.Check(kernel, saved);
         var directory = Directory.CreateTempSubdirectory("rulidot-notes-");
         try
@@ -411,7 +390,7 @@ public class KernelAssemblyTests
     [Fact]
     public void WhatAKernelFileIsIsNotedForTheNextProcess()
     {
-        string kernelPath = RepositoryKernelOrSkip();
+        string kernelPath = TestKernels.WasmOrSkip();
         byte[] bytes = File.ReadAllBytes(kernelPath);
         string expected = WasmCompiler.GetCompilationId(WasmModule.Parse(bytes));
         var directory = Directory.CreateTempSubdirectory("rulidot-notes-");
@@ -503,7 +482,7 @@ public class KernelAssemblyTests
     [Fact]
     public void TheKernelsFunctionsAreFoundByTheNamesTheirMethodsHave()
     {
-        string kernelPath = RepositoryKernelOrSkip();
+        string kernelPath = TestKernels.WasmOrSkip();
         byte[] bytes = File.ReadAllBytes(kernelPath);
         var parsed = WasmModule.Parse(bytes);
         var table = new FunctionNames(parsed);
@@ -542,10 +521,10 @@ public class KernelAssemblyTests
             Assert.True(held is not null, $"{Path.GetFileName(assembly)} does not hold the kernel's CPU: run eng/update-kernel");
             Assert.SkipWhen(held != sources, $"{Path.GetFileName(assembly)} holds the kernel's CPU as of other sources (kernel/cpu changed): run eng/update-kernel to put the two together again");
         }
-        var status = KernelAssembly.Check(WasmModule.Parse(File.ReadAllBytes(kernelPath)), KernelAssembly.GetPath(kernelPath));
+        var status = KernelAssembly.Check(TestKernels.Module(kernelPath), KernelAssembly.GetPath(kernelPath));
         Assert.SkipWhen(status != KernelAssemblyStatus.Current, "kernel/unkernel.cil.dll is not current: run eng/update-kernel");
 
-        await using var machine = BootedMachine.CreateOrSkip(o => o);
+        await using var machine = BootedMachine.CreateOrSkip(o => o with { KernelPath = kernelPath });
         await machine.StartAsync(TestContext.Current.CancellationToken);
         var result = await machine.ExecuteAsync("sh", ["-c", "echo $((6 * 7))"], new GuestProcessOptions { Timeout = TimeSpan.FromMinutes(2) }, TestContext.Current.CancellationToken);
         Assert.Equal("42", result.StandardOutput.Trim());
@@ -560,13 +539,12 @@ public class KernelAssemblyTests
     [Fact]
     public void TheKernelsLeaveTheirFirst64KiBUnused()
     {
-        string kernelPath = RepositoryKernelOrSkip();
-        byte[] bundle = File.ReadAllBytes(kernelPath);
+        byte[] bundle = File.ReadAllBytes(TestKernels.WasmOrSkip());
         var kernel = WasmModule.Parse(bundle);
         Assert.Equal(65536ul, kernel.GetLowestDataAddress());
         Assert.Equal(65536, KernelHost.UnusedLowMemoryOf(kernel));
         byte[]? smp = KernelPatch.SmpKernelFromBundle(bundle);
-        Assert.SkipWhen(smp is null, "the repository's kernel carries no SMP kernel");
+        Assert.SkipWhen(smp is null, "this kernel file carries no SMP kernel");
         var smpKernel = WasmModule.Parse(smp);
         Assert.DoesNotContain(smpKernel.Data, d => d.Mode == SegmentMode.Active);
         Assert.Equal(65536, KernelHost.UnusedLowMemoryOf(smpKernel));
@@ -580,8 +558,7 @@ public class KernelAssemblyTests
     [Fact]
     public void TheKernelsNameTheirMultiplicationInto128Bits()
     {
-        string kernelPath = RepositoryKernelOrSkip();
-        byte[] bundle = File.ReadAllBytes(kernelPath);
+        byte[] bundle = File.ReadAllBytes(TestKernels.WasmOrSkip());
         foreach (byte[]? file in new[] { bundle, KernelPatch.SmpKernelFromBundle(bundle) })
         {
             if (file is null) continue;
@@ -605,15 +582,12 @@ public class KernelAssemblyTests
         }
     }
 
-    /// <summary>The same for kernel/unkernel.smp.cil.dll, the assembly of the SMP kernel that the kernel file carries.</summary>
+    /// <summary>The same as <see cref="TheRepositorysKernelAssemblyIsCurrent"/> for kernel/unkernel.smp.cil.dll, the SMP kernel's.</summary>
     [Fact]
     public void TheRepositorysSmpKernelAssemblyIsCurrent()
     {
         string kernelPath = RepositoryKernelOrSkip();
-        byte[]? smp = KernelPatch.SmpKernelFromBundle(File.ReadAllBytes(kernelPath));
-        Assert.SkipWhen(smp is null, "the repository's kernel carries no SMP kernel");
-        var status = KernelAssembly.Check(WasmModule.Parse(smp), KernelAssembly.GetSmpPath(kernelPath));
-        Assert.SkipWhen(status == KernelAssemblyStatus.Missing, "kernel/unkernel.smp.cil.dll has not been saved: run eng/update-kernel");
+        var status = KernelAssembly.Check(TestKernels.SmpModuleOrSkip(kernelPath), KernelAssembly.GetSmpPath(kernelPath));
         Assert.SkipWhen(status == KernelAssemblyStatus.Stale,
             $"kernel/unkernel.smp.cil.dll is stale (Rulidot.Runtime changed, compiler source {WasmCompiler.CompilerSourceHash[..12]}): run eng/update-kernel to save it again");
         Assert.Equal(KernelAssemblyStatus.Current, status);

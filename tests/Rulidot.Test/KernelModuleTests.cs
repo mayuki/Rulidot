@@ -18,7 +18,7 @@ public class KernelModuleTests
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
             string stock = Path.Combine(dir.FullName, "kernel", "unkernel.wasm");
-            if (!File.Exists(stock)) continue;
+            if (!File.Exists(KernelAssembly.GetPath(stock))) continue;
             string extra = Path.Combine(dir.FullName, "artifacts", "kernel-modules", "unkernel");
             Assert.SkipUnless(!proc || File.Exists(KernelAssembly.GetPath(extra)),
                 "Build the procfs module with dotnet run --project eng/kernel-modules -c Release");
@@ -107,8 +107,9 @@ public class KernelModuleTests
         }
         Assert.True(initrd.AsSpan().IndexOf("platform-rulidot-cam-video-index"u8) >= 0, "Missing the camera's udev entry");
         Assert.True(initrd.AsSpan().IndexOf("platform-kwcam"u8) < 0, "The rc script names upstream's camera");
-        Assert.Equal(proc, kernel.FunctionImports.Any(f => f.Module == "rulidot_modules"));
-        foreach (string module in new[] { "rulidot_cpu", "rulidot_input", "rulidot_net", "rulidot_vsock", "rulidot_virtio", "rulidot_snd", "rulidot_shm", "rulidot_bt", "rulidot_cam", "rulidot_blk", "rulidot_serial" })
+        foreach (string call in new[] { "Count", "Name", "Invoke" })
+            Assert.Contains(kernel.FunctionImports, f => f.Module == "rulidot_modules" && f.Name == call);
+        foreach (string module in new[] { "rulidot_modules", "rulidot_cpu", "rulidot_input", "rulidot_net", "rulidot_vsock", "rulidot_virtio", "rulidot_snd", "rulidot_shm", "rulidot_bt", "rulidot_cam", "rulidot_blk", "rulidot_serial" })
         foreach (string suffix in new[] { "words", "option", "text", "close" })
             Assert.Contains(kernel.Exports, e => e.Name == $"{module}_{suffix}");
 
@@ -178,6 +179,7 @@ public class KernelModuleTests
     public async Task CpuModuleRunsWithoutProcfsModule(int cpus, bool saved)
     {
         var (_, stock) = KernelsOrSkip(proc: false);
+        if (!saved) stock = TestKernels.WasmOrSkip();
         if (saved) CheckBindings(stock, cpus, proc: false);
         using var network = new NetStack();
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions
@@ -241,7 +243,7 @@ public class KernelModuleTests
             Assert.Equal(hello, await ReadAsync(restored, "cat /proc/rulidot_hello"));
         }
 
-        // Its Linux function table has more entries. The stock kernel must reject this snapshot.
+        // Linux has the numbers of the module's hooks in its memory. The stock kernel must reject this snapshot.
         await using var stock = LinuxMachine.Create(options with { KernelPath = stockKernel, Restore = snapshot });
         var error = await Assert.ThrowsAsync<SnapshotException>(() => stock.StartAsync(Token));
         Assert.Contains("another kernel build", error.Message);

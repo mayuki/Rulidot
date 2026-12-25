@@ -24,7 +24,7 @@ def checkout(directory):
     # assemblies, from where it is run)
     d = os.path.abspath(directory)
     while d != os.path.dirname(d):
-        if os.path.exists(os.path.join(d, 'kernel', 'unkernel.wasm')): return d
+        if os.path.exists(os.path.join(d, 'kernel', 'unkernel.cil.dll')): return d
         d = os.path.dirname(d)
     return None
 # A build that is in no checkout would take the kernel of the directory this is run in, which may be another
@@ -32,7 +32,7 @@ def checkout(directory):
 checkouts = {name: checkout(dll) for name, dll in builds}
 if '--kernel' not in extra:
     lost = [f'{name} ({dll})' for name, dll in builds if checkouts[name] is None]
-    if lost: sys.exit(f'ab.py: no checkout with kernel/unkernel.wasm above {", ".join(lost)}: name the kernel (-- --kernel FILE)')
+    if lost: sys.exit(f'ab.py: no checkout with kernel/unkernel.cil.dll above {", ".join(lost)}: name the kernel (-- --kernel FILE)')
 def run(name, dll, round):
     args = ['dotnet', dll + '/Rulidot.Cli.dll', '--no-net', '--mount', bench + ':/b:ro'] + extra + ['--exec', command]
     if not any(a == '--distro' for a in extra): args[2:2] = ['--distro', 'none']

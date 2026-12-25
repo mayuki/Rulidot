@@ -26,7 +26,7 @@ public sealed class KernelSnapshot
 
     private const string Magic = "KWSNAP1\n";
 
-    /// <summary>The kernel build it came from (its <c>linux_banner</c>); a restore refuses another.</summary>
+    /// <summary>The kernel build it came from (its <c>linux_banner</c>, and what linked it); a restore refuses another.</summary>
     public required string Fingerprint { get; init; }
 
     /// <summary>The CPUs the machine had. A restore needs as many: each task is held on its CPU.</summary>

@@ -2,13 +2,13 @@
 
 | File | What | License |
 |---|---|---|
-| `unkernel.wasm` | Linux with the `rulidot_cpu`, `rulidot_input`, `rulidot_net`, `rulidot_vsock`, `rulidot_virtio`, `rulidot_snd`, `rulidot_shm`, `rulidot_fb`, `rulidot_usb`, `rulidot_bt`, `rulidot_cam`, `rulidot_blk` and `rulidot_serial` imports, base initramfs, command line, disk template and SMP patch. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
-| `unkernel.cil.dll` | `unkernel.wasm` compiled to CIL by Rulidot's compiler (`eng/kernel-modules`, for a guarded memory, the functions too large for the JIT split), with the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
-| `unkernel.smp.cil.dll` | The SMP kernel that `unkernel.wasm` carries as a patch (its custom section `unkernel.kernel.smp.kwpatch`, applied by `KernelPatch`), compiled to CIL the same way | GPL-2.0-only |
-| `cpu/` | The AArch64 CPU engine built into both saved kernels and available as `Rulidot.Kernel.Cpu.dll` for startup compilation. | GPL-2.0-or-later |
+| `unkernel.link` | The UP and the SMP kernel as LLVM bitcode, linked by [Rilica](https://github.com/mayuki/Rilica): Linux with the `rulidot_cpu`, `rulidot_input`, `rulidot_net`, `rulidot_vsock`, `rulidot_virtio`, `rulidot_snd`, `rulidot_shm`, `rulidot_fb`, `rulidot_usb`, `rulidot_bt`, `rulidot_cam`, `rulidot_blk`, `rulidot_serial` and `rulidot_modules` imports; the base initramfs, command line and disk template. `eng/update-kernel` compiles it; a machine does not read it. See [the manifest](../upstream/manifest.json) and the build provenance below. | GPL-2.0-only |
+| `unkernel.cil.dll` | The UP kernel compiled to CIL by Rilica (`eng/kernel-modules`, for a guarded memory), which is all that a machine of one CPU needs, with the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial modules in the same assembly (`eng/update-kernel`) | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
+| `unkernel.smp.cil.dll` | The SMP kernel, for several CPUs, compiled to CIL the same way | GPL-2.0-only (the CPU's part GPL-2.0-or-later) |
+| `cpu/` | The AArch64 CPU engine built into both saved kernels and available as `Rulidot.Kernel.Cpu.dll` for a WebAssembly kernel that is compiled at startup. | GPL-2.0-or-later |
 | `guest/` | Guest patches and kwbox init helpers for the pinned release's initramfs | GPL-2.0-or-later |
-| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock, virtio, sound, shared memory, the framebuffer, USB, Bluetooth, the camera, block devices, serial ports, where a fork's child starts) | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
-| `modules/`, `samples/` | Standard evdev, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial drivers, C# module API and example library for Linux initialization and procfs, linked by [the module linker](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
+| `patches/` | Rulidot's changes to unkernel's sources, as patches to the pinned commit: the contract with the kernel's CPU (the size of a CPU's block, and what the kernel and its CPU tell each other of code and of the clock), and patches added to unkernel's Linux series (rlcdev, free page reporting, the vDSO, the TCP relay, input, Ethernet, vsock, virtio, sound, shared memory, the framebuffer, USB, Bluetooth, the camera, block devices, serial ports, where a fork's child starts, the hooks of C# libraries), and one that lets upstream's build take Rilica's tools | GPL-2.0-or-later, as the file of unkernel it changes; a patch for Linux GPL-2.0-only, as Linux |
+| `modules/`, `samples/` | Standard evdev, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial drivers, C# module API and example library for Linux initialization and procfs, put into the kernels by [the kernel's tool](../eng/kernel-modules/) ([instructions](../docs/kernel-modules.md)) | GPL-2.0-only |
 | `COPYING` | The text of the GNU General Public License, version 2 | |
 
 The binaries are covered by the GNU General Public License, version 2 ([COPYING](COPYING)). See
@@ -21,17 +21,17 @@ AArch64 guest code to the host's machine code or CIL and has its own interpreter
 from the architecture specification and the upstream interface. It contains no upstream kwemu code.
 See [the engine documentation](../docs/guest-cpu-engine.md).
 
-[The module linker](../eng/kernel-modules/) connects Linux to `rulidot_cpu`. Both saved kernels
+[The kernel's tool](../eng/kernel-modules/) connects Linux to `rulidot_cpu`. Both saved kernels
 call `KernelCpu.Seat` directly. Each CPU has its own instance and attaches the machine's memory.
 The host sends options and receives reports through a shared page. The exports are
 `rulidot_cpu_words`, `rulidot_cpu_option`, `rulidot_cpu_text` and `rulidot_cpu_close`.
-The host can also compile the Wasm at startup using the same module beside the application.
+The host uses the same module beside the application for a WebAssembly kernel, which it compiles at startup.
 
 ## Input (`modules/Input/`)
 
 [RulidotInputDriver](modules/Input/RulidotInputDriver.cs) provides the keyboard, relative mouse and absolute pointer.
 [InputImports](modules/Input/InputImports.cs) connects the managed driver to Linux. The saved
-assemblies include both. Startup compilation uses `Rulidot.Kernel.Modules.dll`.
+assemblies include both. A WebAssembly kernel uses `Rulidot.Kernel.Modules.dll`.
 See [the module API](../docs/kernel-modules.md) for device configuration and replacement.
 
 ## Ethernet (`modules/Net/`)
@@ -102,26 +102,31 @@ provides per-CPU access to the `hci_dev`, skbs and work items.
 formats, runs the stream and fills the frames. [Linux](modules/Cam/Linux.cs) provides per-CPU access to
 the video device, its buffers and the stream's timer. [CamHost](modules/Cam/CamHost.cs) binds the
 machine's camera on CPU 0. [CamState](modules/Cam/CamState.cs) is the driver's record in Linux memory.
+
 ## Block devices (`modules/Blk/`)
 
 [RulidotBlkDriver](modules/Blk/RulidotBlkDriver.cs) registers the machine's disks, submits their
 requests and ends them. [Linux](modules/Blk/Linux.cs) binds calls to the current CPU's Linux instance.
 [BlkHost](modules/Blk/BlkHost.cs) binds the machine's disks on CPU 0.
-All twelve drivers ship in `Rulidot.Kernel.Modules.dll` for startup compilation.
+All twelve drivers ship in `Rulidot.Kernel.Modules.dll` too, for a WebAssembly kernel.
 
-## Provenance of build 2d938f8e58bf
+## Hooks of C# libraries (`modules/ModuleImports.cs`)
 
-Both kernels were built from Linux 7.4 by `eng/build-kernel.sh` from Rulidot commit `77ef52ec7656`,
-which is commit `5ae3f5b264ab` with the kernel's sources on upstream unkernel `5c62e135ccf8` in place of
-`8a09fc177abc`, and patch `0027` (see the patches below). Both include the in-kernel TCP relay.
-The compiler was clang 22.1.8 as apt.llvm.org packages it for Ubuntu 24.04, and the linker the wasm-ld
-that upstream's `kernel/build.sh` builds from LLVM 22.1.8 with its patches.
-The Linux link used the generated CPU archives for UP and SMP.
-The module linker added CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial control exports to each memory64 kernel before the upstream
-bundler computed the SMP patch. The initramfs, command line and disk template came
+[ModuleImports](modules/ModuleImports.cs) has the hooks of the libraries that
+[`eng/kernel-modules`](../docs/kernel-modules.md#link-your-own-library) puts into a kernel: functions that run while
+Linux boots, and files under `/proc`. Linux asks for them at boot (patch `0029`), so the kernel is the same with
+any libraries. The repository's has none.
+
+## Provenance
+
+Both kernels were built from Linux 7.4 by `eng/build-kernel.sh`. The Linux banner in
+[the manifest](../upstream/manifest.json) names the commit of this repository, the compiler and the build's number. The
+commit is of the branch that moved the kernel's build to Rilica: its sources are those of commit `c973603`, whose kernel
+was linked by `wasm-ld`, with patches `0028` and `0029`. Both include the in-kernel TCP relay.
+The compiler was clang 22.1.8 as apt.llvm.org packages it for Ubuntu 24.04, and Rilica brings LLVM 22.1.8 of its own.
+The initramfs, command line and disk template came
 from the pinned upstream release bundle. Rulidot adjusted the X.Org identifiers and the camera's
-names in `rc`, rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below. The saved kernel assemblies
-and Native AOT profile were regenerated with this kernel.
+names in `rc`, rebuilt the guest's `kwbox`, and updated `/init` and `rc` as described below.
 
 ## What is changed of upstream (`patches/`)
 
@@ -197,14 +202,15 @@ measured computes them much ([../docs/guest-cpu-engine.md](../docs/guest-cpu-eng
 
 And `0012` gives the kernel its memory barriers again, by a patch added to unkernel's Linux series. They were
 `__atomic_thread_fence()`, which is `atomic.fence` in Wasm, and upstream's build lowers the kernel to a 32-bit
-memory with `wasm-opt -O2` (as this one optimizes the kernel with it, without the lowering), whose optimizer takes
+memory with `wasm-opt -O2`, whose optimizer takes
 every `atomic.fence` out: the kernel for several CPUs had 6,869
 before the lowering and none after it. `smp_mb()` then did nothing on any host, and on a host that does not order
 stores (arm64) `smp_wmb()` and `smp_rmb()` did nothing either, so a seqcount's reader could see new data under the
 old count: on four CPUs of a Mac a clock that the guest reads from the vDSO went back by a tick's 10 ms now and
 then. A barrier is now an atomic read-modify-write of a word of the stack, as x86's is a locked operation there:
-the optimizer keeps it, and it is a full barrier on every host (`Interlocked.Or` in the kernel's CIL). The kernel
-for one CPU is built without atomics and has nothing for it, as before.
+an optimizer keeps it, and it is a full barrier on every host (`Interlocked.Or` in the kernel's CIL). The kernel
+for one CPU is built without atomics and has nothing for it, as before. (Rilica, which builds the kernel now, takes
+no barrier out.)
 
 Rulidot's CPU answers version 9 of upstream's contract and version 3 of these additions
 (`KernelCpu.AbiVersion`, `KernelCpu.RulidotAbiVersion`): the kernel passes both to `kw_cpu_init`, and a CPU of
@@ -239,10 +245,12 @@ delegates for batch RX and scatter/gather TX. IRQ 2 is unchanged.
 
 `0016` lets the kernel have more than 16 GiB. The kernel as upstream builds it is a wasm64 module, whose memory
 is a memory64 (and whose table is a table64); upstream lowers it to a 32-bit memory and table for the engines
-without memory64, and this repository runs it as it is built, since only a memory64 can be larger than 4 GiB (see
-Building). Upstream's linker wrapper (`kernel/tools/fake-llvm`) gives a wasm64 module's memory a maximum of 16 GiB,
+without memory64, and this repository runs it as it is built, since only a memory64 can be larger than 4 GiB.
+Upstream's linker wrapper (`kernel/tools/fake-llvm`) gives a wasm64 module's memory a maximum of 16 GiB,
 the usual limit of a JavaScript engine; the patch makes it 1 TiB. The maximum is all it changes: the kernel takes the
-memory's size for its RAM, and Rulidot's host gives it the memory a machine is given.
+memory's size for its RAM, and Rulidot's host gives it the memory a machine is given. Rilica's tools take the place
+of that wrapper in this repository's build (`0028`) and give the memory the same maximum; the patch is for a kernel
+that is built with upstream's.
 
 `0017` replaces the upstream Linux patch for `kwvsock.c` by Pooya Parsa.
 The Wasm defconfig selects `CONFIG_RULIDOT_VSOCK` and builds `net/vmw_vsock/rulidot_vsock.c`.
@@ -336,6 +344,18 @@ and pipelines of two or three programs the same to a tenth less. So 0 is the def
 `kw_fork_local=1` or `2` on the kernel's command line, or written to
 `/sys/module/kernel/parameters/kw_fork_local`, chooses unkernel's placements.
 
+`0028` lets upstream's `kernel/build.sh` build with another toolchain than its own: `KW_TOOLCHAIN=DIR` names a
+directory of tools that Kbuild runs as they are, in place of clang with the wrapper of upstream's patched `wasm-ld`.
+What they link is the build's `vmlinux`, and the script neither builds `wasm-ld` nor lowers the kernel to a 32-bit
+memory. `eng/build-kernel.sh` gives it the directory that Rilica's `eng/kbuild/setup-toolchain.sh` makes, so that
+clang leaves LLVM bitcode and `rilica ld` links it.
+
+`0029` adds the hooks of C# libraries to Linux, by a patch at the end of the Linux series
+(`arch/wasm/kernel/rulidot_modules.c`). At boot, after the initcalls that make `/proc`, Linux asks the host's side
+(`rulidot_modules`, [above](#hooks-of-c-libraries-modulesmoduleimportscs)) how many hooks there are and for the name
+of each. It runs those without a name, prints what they leave in the buffer, and makes a file under `/proc` of each
+of the others. Without a library there is one call, which answers 0.
+
 Until the kernel was built without kwemu, `patches/` held six changes to kwemu itself (a larger nursery and block
 table, a later compile threshold, the interpreter's loop apart from its cold paths, a larger exec TLB, the next
 block read ahead, shared data-TLB lookups in compiled code). They went with kwemu; the repository's history has
@@ -345,23 +365,24 @@ JIT of kwemu's.
 
 ## Corresponding source
 
-The complete corresponding source of `unkernel.wasm` is:
+The complete corresponding source of `unkernel.link` is:
 
 - **unkernel** at the commit `kernel.commit` of [../upstream/manifest.json](../upstream/manifest.json):
   <https://github.com/pithings/unkernel>. It holds unkernel's patches to Linux (`kernel/patches/linux`), the
-  contract with the kernel's CPU (`include/kw_emu.h`), the patched toolchain (`kernel/patches/llvm`,
-  `kernel/tools`) and the scripts that build the kernel (`kernel/build.sh`). (kwemu, in its `src/`, is no part of
-  this kernel.)
-- [Rulidot's patches](patches/), [the CPU ABI generator and module linker](../eng/kernel-modules/),
+  contract with the kernel's CPU (`include/kw_emu.h`) and the script that builds the kernel (`kernel/build.sh`).
+  (kwemu, in its `src/`, and the patches to `wasm-ld` are no part of this kernel.)
+- [Rulidot's patches](patches/), [the generator of the kernel's calls to its CPU and modules](../eng/kernel-modules/),
   [the CPU module](cpu/), [the input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial modules](modules/) and [the build script](../eng/build-kernel.sh).
+- **Rilica** at the commit `rilica.commit` of the manifest: <https://github.com/mayuki/Rilica>, the tools that link
+  the kernel. Nothing of them is in the links.
 - **Linux** 7.4, the release from <https://www.kernel.org/>, to which unkernel's patches apply.
 - For the base initramfs, command line and data disk template from `dist/unkernel.wasm`
-  of the pinned npm package `unkernel`, see **unkernel** at
+  (upstream's own bundle) of the pinned npm package `unkernel`, see **unkernel** at
   that release's commit (`release.commit`; the guest tools and the base initramfs are in `guest/`), and **BusyBox**
   1.37.0 as packaged by Alpine Linux (`busybox-static`, pinned in unkernel's `guest/base/pins.sh`):
   <https://busybox.net/> and Alpine's [aports](https://gitlab.alpinelinux.org/alpine/aports/-/tree/master/main/busybox).
 
-During bundling, `eng/build-kernel.sh` updates the three X.Org device identifiers
+Before it packs the file, `eng/build-kernel.sh` updates the three X.Org device identifiers
 in `kw/layer/etc/X11/xorg.conf.d/20-kw-input.conf` and replaces `kw/layer/usr/bin/kwbox`.
 [The guest build](../eng/build-kwbox.sh) uses the sources and build flags from `release.commit`
 with [a patch to kwtty](guest/kwtty.patch). On a two-CPU machine with a 5 ms idle threshold
@@ -369,46 +390,52 @@ with [a patch to kwtty](guest/kwtty.patch). On a two-CPU machine with a 5 ms idl
 the 25 ms interval.
 
 [The init applet](guest/init/kwinit.c) is linked into kwbox and registered by
-[kwbox.patch](guest/init/kwbox.patch). [The bundling step](../eng/guest-init/prepare.py)
+[kwbox.patch](guest/init/kwbox.patch). [The script for the initramfs](../eng/guest-init/prepare.py)
 applies [group.patch](guest/init/group.patch) and [fast.patch](guest/init/fast.patch)
 to the scripts in the release archive. The early mounts and common device setup run once
 per stage. One read per disk covers both ext4 and EROFS labels, in the original device order.
 The evdev paths, command line and data disk template are unchanged.
 
-The corresponding source of `unkernel.cil.dll` and `unkernel.smp.cil.dll` is the source of `unkernel.wasm` above
-together with this repository at the same commit: they are built from `unkernel.wasm` (the SMP kernel is the same
-source tree built with `CONFIG_SMP`, carried in the file as a patch) by `src/Rulidot.Runtime` and
-`src/Rulidot.Host` (`KernelPatch`) with `eng/update-kernel.sh` (or `eng/update-kernel.ps1`).
+The corresponding source of `unkernel.cil.dll` and `unkernel.smp.cil.dll` is the source of `unkernel.link` above
+together with this repository at the same commit and Rilica at `rilica.commit`: Rilica compiles the two links with
+`src/Rulidot.Runtime`, and `eng/kernel-modules` puts the CPU and the modules into each assembly
+(`eng/update-kernel.sh` or `eng/update-kernel.ps1`). Each assembly holds a part of Rilica's own runtime (what LLVM's
+operations become that CIL has no instruction for), which is under the [MIT License](../THIRD-PARTY.md).
 
 ## Building
 
-The Linux source build requires the .NET 10 SDK. `eng/build-kernel.sh` checks out
-`kernel.commit`, applies `patches/*.patch` and generates the Linux CPU imports from
-`include/kw_emu.h`. Clang compiles this code into UP and SMP archives. The upstream
-`KWEMU` and `KWEMU_SMP` variables select those archives for `kernel/build.sh kernel` and
-`kernel/build.sh smp`. The script takes the `vmlinux` of each build, the wasm64 module whose memory is a memory64
-and whose table is a table64, and optimizes it with Binaryen's `wasm-opt -g -O2` as upstream's lowering to a 32-bit
-memory and table does (`vmlinux32.wasm`, which upstream's script makes too and which is not used), without the
-lowering: the kernel can have more than 4 GiB of memory. The linker adds the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial control exports
-to both before upstream's `kernel/tools/bundle.mjs` generates the SMP patch. The script records the
-bundle hash and Linux banner in the manifest.
+The kernel is built in two steps, by two scripts.
 
-The other prerequisites are clang 21 or later, lld and the LLVM tools, cmake, ninja, gcc, make,
-flex, bison, bc, m4, perl, python3, git, curl, tar and Node.js. Rebuilding `kwbox` also needs
-Zig 0.16.0 (`zig` on PATH or the path to the executable in `ZIG`) to cross-compile the guest C
-code for AArch64 Linux with musl. Using the bundled kernel and running `eng/update-kernel.sh`
-require no Zig installation. Clang must
-have the AArch64 target as well as the WebAssembly one, and `ld.lld` beside it or on the path, for the vDSO
-(LLVM's release binaries and the distributions' packages do). The first run
-builds unkernel's patched wasm-ld, about 20 minutes on 4 cores; a run after that takes a few minutes.
+**`eng/build-kernel.sh`** makes `unkernel.link` of the sources of Linux. It checks out `kernel.commit`, applies
+`patches/*.patch`, and builds [Rilica](https://github.com/mayuki/Rilica) at `rilica.commit` (in `artifacts/rilica`).
+`eng/kernel-modules` writes the C by which the kernel calls its CPU, from `include/kw_emu.h`, and by which the host
+speaks with each module; clang compiles it into an archive for UP and one for SMP, which upstream's `KWEMU` and
+`KWEMU_SMP` variables select for `kernel/build.sh kernel` and `kernel/build.sh smp`. Clang leaves LLVM bitcode for
+every file of Linux, and `rilica ld` takes the place of the linker: the `vmlinux` of each build is an archive of the
+bitcode that the kernel has, with the linker script and the symbols. There is no WebAssembly of the kernel, and no
+Binaryen or `wasm-ld`. The script packs both links with the base initramfs, the command line and the disk template
+(a tar archive, compressed with Brotli) and records the file's hash and the Linux banner in the manifest.
 
-This build used Ubuntu clang 22.1.8 (apt.llvm.org), the patched wasm-ld built from the sources of
-LLD 22.1.8 and Binaryen 134. Different compiler or linker version strings change the Linux banner
-and bundle hash even when the kernel sources are the same.
+**`eng/update-kernel.sh`** (or `eng/update-kernel.ps1`) makes the two assemblies of `unkernel.link`. Rilica optimizes
+the bitcode as one module with LLVM and compiles it to CIL for this checkout's `src/Rulidot.Runtime`, bound to the
+methods of the C# modules; the CPU and the modules are then put into the same assembly. It takes half a minute, and
+a minute more for the profile of the Native AOT executables. It runs wherever Rilica does, which brings its own LLVM
+library: it needs neither clang nor the sources of Linux.
+
+Both need the .NET 10 SDK, git and the network at their first run, for Rilica (or `RILICA_DIR`, a checkout of it).
+The build from source runs on Linux and also needs clang, `ld.lld` and the LLVM tools of version 21 or 22 (not
+newer: Rilica reads their bitcode with LLVM 22), gcc, make, flex, bison, bc, perl, python3, curl and tar, and Zig 0.16.0
+(`zig` on PATH or the path to the executable in `ZIG`) to cross-compile the guest's `kwbox` for AArch64 Linux with
+musl. Clang must have the AArch64 target as well as the WebAssembly one, for the vDSO (LLVM's release binaries and the
+distributions' packages do). The first run fetches Linux and compiles it twice, 14 minutes on 4 cores.
+
+A different compiler version changes the Linux banner and the hash even when the kernel's sources are the same.
 
 Fresh builds derive a common build number for UP and SMP from the upstream commit,
-Rulidot patches, Linux patch series, wasm-ld patches, compiler version, generated imports,
-module linker sources and the C# sources under `modules/`.
+Rulidot patches, Linux patch series, compiler version, Rilica's commit and the generated C. Rilica gives the kernel's
+data its addresses when it compiles the links, so the same banner can stand for two layouts: a snapshot is also
+matched against the build of Rilica and the C# libraries of the kernel (the section `rulidot.link` of the
+assembly's module).
 
 The kernel's release (`uname -r`, and the banner's `Linux version ...`) names the commit of this repository the
 kernel was built from, where upstream's has a `+`: `7.4.0-rulidot-g<12 hex digits of the commit>`, with `-dirty`
@@ -431,13 +458,16 @@ build of the same sources at another commit of this repository differs from the 
    manifest (npm version, commit, hashes) and `DistroImages.DefaultReleaseUrl`, and update the versions above and in
    [../THIRD-PARTY.md](../THIRD-PARTY.md). Check `guest/kwtty.patch`, `guest/init/` and the tool list and build
    flags in `eng/build-kwbox.sh` against the new release's `guest/base/build.sh`.
-3. Run `eng/build-kernel.sh`, then `eng/update-kernel.sh` (or `eng/update-kernel.ps1`), which saves
+3. For a newer Rilica: set `rilica.commit`. A change to its compiler alone needs step 5 and not step 4.
+4. Run `eng/build-kernel.sh`.
+5. Run `eng/update-kernel.sh` (or `eng/update-kernel.ps1`), which saves
    `unkernel.cil.dll` and `unkernel.smp.cil.dll` again, and makes the profile of the Native AOT executables of
    them (`../eng/aot-pgo.mibc`) again.
-4. Commit `kernel/`, `eng/aot-pgo.mibc` and `upstream/manifest.json`.
+6. Commit `kernel/`, `eng/aot-pgo.mibc` and `upstream/manifest.json`.
 
 `unkernel.cil.dll` and `unkernel.smp.cil.dll` are tied to the source of `src/Rulidot.Runtime`: after any change to
-it, the files are stale and Rulidot compiles the kernel at start-up as it would without them (the integration tests
-`TheRepositorysKernelAssemblyIsCurrent` and `TheRepositorysSmpKernelAssemblyIsCurrent` report that as skipped). Save
-them again with `eng/update-kernel` when they should be current, typically for a release, rather than with every
-change: each version stays in the history.
+it, or to `cpu/` or `modules/`, the files are stale, and a machine does not start until they are saved again: there is
+no WebAssembly of the kernel to compile at start-up instead. `eng/update-kernel.sh --no-profile` does it in half a
+minute, without the profile, while you work. The integration tests `TheRepositorysKernelAssemblyIsCurrent` and
+`TheRepositorysSmpKernelAssemblyIsCurrent` report stale files as skipped. Commit the files with the change that made
+them stale, and once for a branch rather than with every commit: each version stays in the history.
