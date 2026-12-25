@@ -150,6 +150,12 @@ internal sealed unsafe class FuzzCases : IGuestPages, IDisposable
         x[31] = Pointer() & ~15UL;
         *(uint*)(Regs + OffNzcv) = (uint)_rng.Next(16) << 28;
         *(ulong*)(Regs + OffTpidr) = (ulong)_rng.NextInt64();
+        if (RandomTags)
+        {
+            _apart ??= new Random(977);
+            for (int i = _apart.Next(2) * 32; i < 32; i++) // (half the tests)
+                if (x[i] - DataBase < DataSize && _apart.Next(2) == 0) x[i] |= (ulong)_apart.Next(256) << 56;
+        }
         if (RandomFpcr && (_apart ??= new Random(977)).Next(4) != 0) *(uint*)(Regs + OffFpcr) = (uint)_apart.Next(32) << 22;
         int vstyle = _rng.Next(4);
         for (int i = 0; i < 32; i++)
@@ -456,6 +462,9 @@ internal sealed unsafe class FuzzCases : IGuestPages, IDisposable
     /// everything else, so that the tests are otherwise the ones they are without.)
     /// </summary>
     public bool RandomFpcr { get; init; }
+
+    /// <summary>Half the tests start with a tag in the top byte of some pointers, which data addresses do without.</summary>
+    public bool RandomTags { get; init; }
 
     private Random? _apart;
 

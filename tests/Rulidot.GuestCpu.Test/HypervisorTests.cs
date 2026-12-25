@@ -28,19 +28,22 @@ public unsafe class HypervisorTests
     /// RULIDOT_TEST_VM_TESTS: so many tests of each (where the machine is slow, as nested in an emulator).
     /// </summary>
     [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(false, false, true)]
-    [InlineData(true, false, false)]
-    [InlineData(true, false, true)]
+    [InlineData(false, false, false, false)]
+    [InlineData(false, false, true, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, false, true, false)]
     // A CPU among several: its atomic instructions are other code (locked)
-    [InlineData(false, true, false)]
-    [InlineData(false, true, true)]
-    public void EachRandomTestInAMachineComputesWhatItComputesOutsideOne(bool vectors, bool shared, bool spin)
+    [InlineData(false, true, false, false)]
+    [InlineData(false, true, true, false)]
+    // Pointers with a tag: from the first on, the machine's code takes them off
+    [InlineData(false, false, false, true)]
+    [InlineData(true, true, true, true)]
+    public void EachRandomTestInAMachineComputesWhatItComputesOutsideOne(bool vectors, bool shared, bool spin, bool tags)
     {
         SkipUnlessSupported();
         long count = long.TryParse(Environment.GetEnvironmentVariable("RULIDOT_TEST_VM_TESTS"), out long few) && few > 0 ? few : 100_000;
-        using var outside = new FuzzCases(1001, vectorsOnly: vectors, backend: CpuBackend.Native);
-        using var inside = new FuzzCases(1001, vectorsOnly: vectors, backend: CpuBackend.Native) { Hypervisor = true, HypervisorSpin = spin };
+        using var outside = new FuzzCases(1001, vectorsOnly: vectors, backend: CpuBackend.Native) { RandomTags = tags };
+        using var inside = new FuzzCases(1001, vectorsOnly: vectors, backend: CpuBackend.Native) { RandomTags = tags, Hypervisor = true, HypervisorSpin = spin };
         long done = 0, unknown = 0;
         while (done < count)
         {
@@ -105,7 +108,7 @@ public unsafe class HypervisorTests
         else
         {
             // (a pair's offset is at most 1,008 bytes from its base, a structure's address its base)
-            ulong at = o[(int)(w >> 5 & 31)], low = Math.Max(at > 1024 ? at - 1024 : 0, FuzzCases.DataBase), high = Math.Min(at + 1088, FuzzCases.DataBase + FuzzCases.DataSize);
+            ulong at = o[(int)(w >> 5 & 31)] & 0x00FF_FFFF_FFFF_FFFF, low = Math.Max(at > 1024 ? at - 1024 : 0, FuzzCases.DataBase), high = Math.Min(at + 1088, FuzzCases.DataBase + FuzzCases.DataSize);
             if (low < high) Buffer.MemoryCopy(outside.Memory + low, inside.Memory + low, high - low, high - low);
         }
         return true;
