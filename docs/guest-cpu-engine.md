@@ -295,7 +295,11 @@ extensions: AES (AES-NI), SHA-1 and SHA-256 (SHA-NI; without it, by the host's o
 Node.js, below), PMULL (PCLMULQDQ). SHA-512 has none on the hosts at hand
 and is rotations and sums in the scratch registers; SHA-3's four instructions are shifts of vectors.
 
-Not yet: the pairs of exclusives and CASP, the estimates (FRECPE and kin), CRC32 and CRC32C, TBX, the saturating
+CRC32C is the host's own instruction (SSE4.2), and CRC32, which x64 has none for, is Barrett's reduction by two
+carry-less multiplications (PCLMULQDQ; a host without it leaves CRC32 to the interpreter). A loop of 200 million of
+both took 0.47 s for 8.6 to 11.1 when they were the interpreter's.
+
+Not yet: the pairs of exclusives and CASP, the estimates (FRECPE and kin), TBX, the saturating
 instructions of 64-bit elements, MRS of the ID registers and of the counter. The interpreter is called for those
 and for what is handed back: 12,000 times in the SDK script (165 instructions), 16,000 times in Node's (1,500),
 133,000 times in a Speedometer run (98,000; before FCVTZS with a binary point, FADDP of a pair, SQRDMULH, TBL of
@@ -2796,6 +2800,31 @@ another page puts out, with the other engines measured beside the interpreter. I
 the AdvSIMD instructions that one decoded form computes on whole registers with `Vector128`, each
 instruction timed alone before and after, and why that form is the interpreter engine's alone.
 
+## Addresses with a tag
+
+Linux on arm64 has the processor ignore the top byte of a data address of a program's (Top Byte Ignore, TCR_EL1.TBI0),
+and programs keep a tag of their own there: Android's allocator does for every block of its heap, HWASan and
+some runtimes for what they point to. Without it the first access to such a block is a fault. So it is in every engine:
+
+- **With the software TLB** (machine code on any host, CIL, the interpreter) an address is looked up as it is, and an
+  entry is of a page with its tag: what is added to the address takes the tag off. An address without a tag costs
+  what it did, and a page that is used with several tags has an entry for each. A miss asks the guest's page tables
+  without the tag, a flush of a page takes its entries with every tag, and the kernel is told of a fault at the
+  address without it, as Linux on arm64 has it.
+- **Generated code in a virtual machine on x64** does not look into the engine's TLB, and to the processor an address
+  with a tag is no address. There the code takes the top byte off before the access, by an AND, but only once a
+  program has made an access with a tag: that one leaves the machine by a fault, the engine finds that there is a
+  page, and the code made so far is thrown away and made again with the AND. (Code without tags was 0 to 11% slower
+  with it, in short runs.) An access through SP has no AND; a tag in SP works by the interpreter, slowly.
+- **The guest's code unchanged** (Apple silicon, Windows on Arm) has the processor do it (TBI0, with TBID0).
+
+Bits 55 to 48 are a part of the address still, and so is the top byte of a pc: a branch to an address with a tag is a
+fault, where Linux on arm64 takes the tag off there too. There is no memory tagging (MTE), and no system call takes
+an address with a tag (`prctl(PR_SET_TAGGED_ADDR_CTRL)`). `TaggedAddressTests` has each of these on every way the
+engine runs, and the random tests beside Unicorn give half of their tests pointers with tags with `FUZZ_TAGS=1`
+(`eng/a64x`; on an x64 host the engine, CIL, the interpreter and the arm64 back end on an emulated CPU: 1.8 million
+tests, none different).
+
 ## The guest's clocks without a system call
 
 The kernel had no vDSO, so every `clock_gettime()`, `gettimeofday()` and `time()` of a C library was a system call:
@@ -2837,8 +2866,15 @@ time out of generated code and in again by way of the run loop. Where the counte
 - Other generated code leaves at the instruction with it retired (`ExitCounter`), the engine writes the register,
   and the next block is entered: arm64 code, x64 code on Windows and in a virtual machine, and blocks made as CIL.
   It is a block's end for them, as an SVC is.
-- The interpreter reads the clock itself, and so does the guest's code unchanged in a virtual machine, where the
-  read traps as it did.
+- The interpreter reads the clock itself.
+- The guest's code unchanged in a virtual machine leaves it for no read, where its machine can answer: a read traps
+  to the code at EL1, which computes the clock from the processor's own counter and goes back. On Apple silicon that
+  is so where the counter's ticks are the Stopwatch's; on Windows on Arm for a guest with one CPU, and there the
+  hypervisor does not say how the partition's counter relates to the host's clock, so the host finds it by reads
+  around calls and looks again every 16 ms (`Arm64Machine.cs`). What the guest reads is never behind the kernel's
+  clock. In the efficiency mode it was ahead in one read of forty, by 0.1 µs as a rule and 4 to 6 µs at the most; in
+  the latency mode it was not. A clock read was a quarter of all exits of an Android's boot on a Snapdragon X Elite,
+  25 µs each in the efficiency mode: the boot took 34 s for 40.5. Elsewhere the engine answers the trap as before.
 
 **Measured** (4 cores of a Xeon at 2.1 GHz, family 6 model 207, in a virtual machine; Ubuntu 24.04, .NET 11.0.1;
 a host that others share, so the least of five runs each; `eng/a64x/bench/os/clockbench.c`, a loop of a million
@@ -2890,7 +2926,7 @@ with threads against glibc on Debian and against musl on Alpine, the arm64 back 
 namespace. The engine's own tests have the counter as a clock on every back end, with NZCV kept across the read.
 Not run here, for want of the hosts: generated code in a virtual machine (KVM, the Windows Hypervisor Platform),
 Windows, an arm64 machine, and the guest's code unchanged on macOS and on Windows on Arm, where a read of the
-counter traps to the engine as it did and the engine answers with the clock.
+counter trapped to the engine then, and the engine answered with the clock.
 
 **A clock that went back, on arm64.** Run on a Mac with four CPUs, a clock read from the vDSO was now and then
 10 ms earlier than one read before it (in 9 of 20 runs). The vDSO's data is written under a sequence count with
@@ -3529,7 +3565,8 @@ says, `RULIDOT_HYPERVISOR` and `RULIDOT_HYPERVISOR_MODE`, which a container's he
 that starts it. The kernel's CPU is told them as "hypervisor" and "hypervisor_mode" (One file with the kernel,
 above), and a value it does not know is refused with why. The finer knobs stay in the environment, named for the
 platform (`RULIDOT_CPU_WHP_...` on Windows, `RULIDOT_CPU_KVM_...` on Linux): `_SPIN_US` (how long the host spins
-before it sleeps), `_AROUND` (the pages mapped after a page fault's), `_CORES` and `_PAUSE`; KVM's `_LANES` (below);
+before it sleeps), `_AROUND` (the pages mapped after a page fault's), `_SPACES` (the address spaces that keep their page
+tables in the machine, 64; 0: none), `_CORES` and `_PAUSE`; KVM's `_LANES` (below);
 and WHP's `_STRETCH` and `_STRETCH_CPUS` (the efficiency mode's stretches outside the machine, below).
 
 The platform's calls are `WhpProcessor`'s and `KvmProcessor`'s, which know nothing of x64 or of the engine: the
@@ -3551,10 +3588,9 @@ reading it to its caller.
   canonical addresses (the platform offers a partition no 5-level paging on the machine at hand, which would leave
   room for both).
 - The machine's page tables are filled as the TLB is: a page that the engine gives a TLB entry is mapped in the
-  machine too (the pages brought back at a change of address space as well), and the flushes, the changes of
-  address space and the pages that code is made from (never mapped writable) take mappings away. A page fault in
-  the machine is a miss of the TLB: the page is looked up as a miss would look it up, and the instruction runs
-  again. A fault costs microseconds where a fill costs a fraction of one, so the 15 pages after it are mapped with
+  machine too, and the flushes and the pages that code is made from (never mapped writable) take mappings away.
+  A page fault in the machine is a miss of the TLB: the page is looked up as a miss would look it up, and the
+  instruction runs again. A fault costs microseconds where a fill costs a fraction of one, so the 15 pages after it are mapped with
   it, and the page of a guest fault that the kernel has answered is mapped before the guest runs again. A page that
   the guest may not access so is the guest's fault: the translator notes, for each guest instruction's code, its
   pc, the instructions of its stretch to give back and whether NZCV is in the host's flags alone there, and the
@@ -3567,6 +3603,18 @@ reading it to its caller.
   the first part (a register loaded, a half stored: one x64 access after another), which the engine outside a
   machine never does; AArch64 leaves what such an instruction loads and stores UNKNOWN after its fault, and the
   kernel runs it again whole.
+- Each address space of the guest keeps its page tables in the machine while others have the CPU, up to 64 of them
+  (`_SPACES`), and a change of the address space hangs the one's in the place of the other's. The kernel does not say
+  what it changed in an address space that was not the CPU's, so each page that comes back is looked up in the
+  guest's page tables, 512 at a time (`Hypervisor.Recheck`): a fraction of what the page fault costs that it saves.
+  Pages that are not used any more would be looked up for nothing, so every 16th turn of an address space counts
+  them, by the bit that the processor sets of an entry it uses; one is let go the fourth time in a row, or the first
+  if it was mapped only as the neighbour of another. With this and CRC32 translated, Android 17's start to its
+  display in the efficiency mode of WHP took 244 and 226 s, where it had not come so far in 483. On KVM (nested, in
+  QEMU's emulator, so counts and no times) 1,500 round trips of two shells over pipes had 1,315 page faults for
+  2,470, and 3,700 pages mapped for 67,000. Where stretches run outside the machine too (the efficiency mode on
+  Windows), few turns enter the machine, and what this gives there has not been measured: none are kept unless
+  `RULIDOT_CPU_WHP_SPACES` says so.
 - Two ways back from the machine. *Exits* (`efficiency`): generated code runs at CPL 3; a way out of it returns to a
   trampoline whose `out` is an exit, and a page fault is an exception exit. *No exits* (`latency`): the virtual
   processor stays in the machine, at CPL 0, on a thread of its own. A loop there waits for a call in a page that
@@ -3789,8 +3837,6 @@ what the machine costs and brings on a host's own KVM is not measured yet.
 - Measure an exit once, when the machine is made: with exits, say in the log where it is dear (nested) that the
   machine is slower than none; without, spin as long as an exit and a wakeup cost before the host sleeps.
 - Measure what a call costs handed between the two threads, as the host's time with page faults is.
-- The machine's page tables for each address space, as the engine's TLB has its entries, and a change of the
-  address space a change of CR3: no emptying, no bringing back, and none of the page faults after it.
 - Fewer ways out with a machine: a linked jump into another page leaves again whenever its page's slot is empty
   after a change of the address space, and an indirect jump that the jump cache misses; both could be looked up
   in the machine.
@@ -3800,9 +3846,8 @@ what the machine costs and brings on a host's own KVM is not measured yet.
 **What it is not.** A sandbox: a guest address of 2^47 plus one of the engine's pages is that page, without
 a fault, and the engine's state and stack are writable there; without exits the code runs at CPL 0. A bound on
 the guest's addresses (two instructions an access) and the engine's state out of the machine's reach would close
-that. The machine's page tables are of one address space at a time, emptied at every change of the address space
-(what the engine brings back is mapped again). Without exits each CPU takes two of the host's threads while it
-runs, the machine's and the kernel's, which wait for each other by spinning.
+that. Without exits each CPU takes two of the host's threads while it runs, the machine's and the kernel's, which
+wait for each other by spinning.
 
 ## The guest's code unchanged on macOS
 
@@ -3878,7 +3923,8 @@ virtual machine, `auto` says why in the log and the engine runs as ever; `requir
   page table and the memory of one that had ended ran the other's code (a unit test does it 1,995 times in 1,999).
 - An SVC is the system call, and an abort is looked up in the guest's tables: a page for the machine's, or the guest's
   fault. Everything else is one instruction for the engine's interpreter: undefined instructions, BRK, exclusives that
-  are not aligned, the ID registers, and the guest's counter.
+  are not aligned, the ID registers, and the guest's counter where the code at EL1 cannot answer it (The guest's
+  clocks without a system call, above).
 
 **What differs from the engine's contract.** The budget of a run is in instructions, and nothing counts them here: a
 nanosecond is one. A slice of 200,000 is 200 microseconds, ended by the virtual timer. A budget under 256, such as a

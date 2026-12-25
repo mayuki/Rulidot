@@ -299,7 +299,7 @@ public sealed unsafe partial class CpuEngine
             long at = (long)(ea >> 8 & lap->Mask);
             ulong* e = (ulong*)((byte*)lap - SLap + STlbR + at);
             Second* table = (Second*)(head + 1);
-            Second* s = table + (int)((ea >> 12) * 0x9E3779B97F4A7C15 >> 40 & head->Mask);
+            Second* s = table + (int)((ea << 8 >> 20) * 0x9E3779B97F4A7C15 >> 40 & head->Mask);
             ulong was = e[0];
             if (s->Tag == tag && was != tag && was != ulong.MaxValue && (was != 0 || at == 0))
             {
@@ -308,7 +308,7 @@ public sealed unsafe partial class CpuEngine
                 ulong addend = s->Addend;
                 ushort age = *(ushort*)&s->Age;
                 s->Tag = ulong.MaxValue;
-                Second* to = table + (int)((was >> 12) * 0x9E3779B97F4A7C15 >> 40 & head->Mask);
+                Second* to = table + (int)((was << 8 >> 20) * 0x9E3779B97F4A7C15 >> 40 & head->Mask);
                 ushort* ages = (ushort*)head->ReadAges + (at >> 4);
                 to->Tag = was; to->Addend = e[1]; *(ushort*)&to->Age = *ages;
                 e[0] = tag; e[1] = addend; *ages = age;
@@ -330,14 +330,14 @@ public sealed unsafe partial class CpuEngine
             long at = (long)(ea >> 8 & lap->Mask);
             ulong* e = (ulong*)((byte*)lap - SLap + STlbW + at);
             Second* table = (Second*)(head + 1) + head->Mask + 1;
-            Second* s = table + (int)((ea >> 12) * 0x9E3779B97F4A7C15 >> 40 & head->Mask);
+            Second* s = table + (int)((ea << 8 >> 20) * 0x9E3779B97F4A7C15 >> 40 & head->Mask);
             ulong was = e[0];
             if (s->Tag == tag && was != tag && was != ulong.MaxValue && (was != 0 || at == 0))
             {
                 ulong addend = s->Addend;
                 ushort age = *(ushort*)&s->Age;
                 s->Tag = ulong.MaxValue;
-                Second* to = table + (int)((was >> 12) * 0x9E3779B97F4A7C15 >> 40 & head->Mask);
+                Second* to = table + (int)((was << 8 >> 20) * 0x9E3779B97F4A7C15 >> 40 & head->Mask);
                 ushort* ages = (ushort*)head->WriteAges + (at >> 4);
                 to->Tag = was; to->Addend = e[1]; *(ushort*)&to->Age = *ages;
                 e[0] = tag; e[1] = addend; *ages = age;

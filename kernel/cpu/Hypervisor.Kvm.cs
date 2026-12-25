@@ -97,6 +97,7 @@ internal sealed unsafe partial class KvmHypervisor : Hypervisor
     private KvmProcessor First => _allLanes[0].Cpu;
 
     public override ulong GpaOf(void* host) => First.GpaOf(host);
+    protected override (nint Start, nint End, ulong Gpa) RangeOf(void* host) => First.RangeOf(host);
     public override void Private(void* host, nuint bytes) => First.Private(host, bytes);
 
     public override uint Processor => First.Index;

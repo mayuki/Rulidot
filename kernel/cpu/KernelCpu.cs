@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Mayuki Sawatari
 using System.Diagnostics;
 using System.Globalization;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -969,6 +970,32 @@ public sealed unsafe partial class KernelCpu : IDisposable
             rights = page == null ? 0 : ((pte & PteR) != 0 ? PageRights.Read : 0)
                 | ((pte & (PteW | PteD)) == (PteW | PteD) ? PageRights.Write : 0) | ((pte & PteX) != 0 ? PageRights.Execute : 0);
             return page;
+        }
+
+        public void ResolveTable(ulong first, ReadOnlySpan<ulong> wanted, ulong* pages)
+        {
+            // (one walk to the last table, and its entries as Resolve takes them)
+            ulong table = _pgd;
+            bool there = true;
+            for (int level = 3; level > 0 && there; level--)
+            {
+                ulong at = _physBase + table + ((first >> (9 * level)) & 511) * 8, pte = at + 8 <= _memSize ? *(ulong*)(_mem + at) : 0;
+                there = (pte & (PteV | PteR | PteW | PteX)) == PteV;
+                table = ((pte >> 10) & PpnMask) << 12;
+            }
+            there = there && _physBase + table + 4096 <= _memSize;
+            ulong* entries = (ulong*)(_mem + _physBase + table);
+            for (int word = 0; word < 8; word++)
+            {
+                for (ulong left = wanted[word]; left != 0; left &= left - 1)
+                {
+                    int i = word << 6 | BitOperations.TrailingZeroCount(left);
+                    ulong pte = there ? entries[i] : 0, page = _physBase + (((pte >> 10) & PpnMask) << 12);
+                    bool any = (pte & (PteV | PteU | PteA)) == (PteV | PteU | PteA) && (pte & (PteR | PteX)) != 0 && (pte & (PteR | PteW)) != PteW && page + 4096 <= _memSize;
+                    pages[i] = !any ? 0 : (ulong)(_mem + page) | ((pte & PteR) != 0 ? (ulong)PageRights.Read : 0)
+                        | ((pte & (PteW | PteD)) == (PteW | PteD) ? (ulong)PageRights.Write : 0) | ((pte & PteX) != 0 ? (ulong)PageRights.Execute : 0);
+                }
+            }
         }
 
         public byte* ResolveExec(ulong vpage) => Walk(vpage, PteX | PteU | PteA);

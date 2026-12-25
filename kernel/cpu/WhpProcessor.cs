@@ -218,6 +218,15 @@ internal sealed unsafe partial class WhpProcessor : IDisposable
         }
     }
 
+    /// <summary>The range of the host's memory that holds a byte and is one range of the machine's too, and where that begins (<see cref="GpaOf"/>).</summary>
+    public (nint Start, nint End, ulong Gpa) RangeOf(void* host)
+    {
+        GpaOf(host);
+        foreach (var range in _known)
+            if ((nint)host >= range.Start && (nint)host < range.End) return (range.Start, range.End, range.Gpa);
+        throw new InvalidOperationException($"no range of the machine's memory at {(nint)host:x}");
+    }
+
     /// <summary>
     /// A reservation of this CPU's own (its code, its state, its stack): taken out of the partition when the
     /// processor goes, while the machine's other CPUs go on in it (and the host may use the address for something else).

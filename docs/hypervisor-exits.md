@@ -340,6 +340,8 @@ stretches on single-CPU machines only, or raise that limit to include larger mac
 
 Efficiency mode has stretches by default, for any number of CPUs, with the same two knobs as on Windows on Arm:
 `RULIDOT_CPU_WHP_STRETCH` (65,536 instructions by default, 0 for none) and `RULIDOT_CPU_WHP_STRETCH_CPUS`.
+`RULIDOT_CPU_WHP_SPACES=64` has the machine keep the page tables of so many address spaces besides, as it does where
+there are no stretches; not measured here, and off (0) by default.
 `kernel/cpu/CpuEngine.HypervisorStretches.cs` has what is x64's own.
 
 - **Two kinds of code.** On the other hosts the machine runs the guest's code and the engine its own; here the machine

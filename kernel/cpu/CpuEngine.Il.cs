@@ -566,7 +566,7 @@ public sealed unsafe partial class CpuEngine
     {
         ulong pageStart = address & ~0xFFFUL;
         ulong low = Math.Clamp(address - Math.Min(address - pageStart, (ulong)BounceBefore), pageStart, pageStart + 4096 - BounceBytes);
-        byte* first = address >> 48 == 0 ? _pages.ResolveData(address >> 12, write) : null;
+        byte* first = DataAddress(address) >> 48 == 0 ? _pages.ResolveData(DataAddress(address) >> 12, write) : null;
         if (first == null) return 0;
         PageCode? page = PageAt(pc >> 12);
         if (page is null) return 0;
@@ -722,7 +722,7 @@ public sealed unsafe partial class CpuEngine
                         _lastMissPc = ulong.MaxValue;
                         if (onePage && _noPage)
                         {
-                            FaultAddress = address;
+                            FaultAddress = DataAddress(address);
                             FaultWrite = write;
                             FaultExec = false;
                             _faults++;

@@ -173,6 +173,9 @@ internal unsafe sealed partial class Translator : ITranslator
                             if (((w >> 29) & 1) != 0) return Fc.Unknown;
                             uint opcode = (w >> 10) & 63;
                             if (((w >> 30) & 1) != 0) return ((w >> 16) & 31) == 0 && opcode <= 5 && (opcode != 3 || (w >> 31) != 0) ? Fc.Clob : Fc.Unknown;
+                            // CRC32B, H, W (of a W register), X (of an X register) and CRC32CB, H, W, X
+                            if (opcode is >= 16 and <= 23)
+                                return !_avx2 || (opcode & 3) == 3 != ((w >> 31) != 0) ? Fc.Unknown : opcode >= 20 ? Fc.None : _clmul ? Fc.Clob : Fc.Unknown;
                             return opcode is 2 or 3 or 8 or 9 or 10 or 11 ? Fc.Clob : Fc.Unknown;
                         }
                     case >= 8:
@@ -1195,6 +1198,13 @@ internal unsafe sealed partial class Translator : ITranslator
                     else a.Store(size, SrcZ(r, scratch), RAX, -1, at);
                 }
             }
+            bool untags = Untags(rn);
+            if (untags)
+            {
+                if (b != RAX || acc != 0) a.Lea(true, RAX, b, acc);
+                Untag();
+                b = RAX; acc = 0;
+            }
             if (load)
             {
                 int d1 = DstZ(rt, RCX), d2 = DstZ(rt2, RDX);
@@ -1214,7 +1224,7 @@ internal unsafe sealed partial class Translator : ITranslator
                 a.Store(size, SrcZ(rt, RCX), R15, b, acc);
                 a.Store(size, SrcZ(rt2, RDX), R15, b, acc + bytes);
             }
-            if (mode is 1 or 3) { a.Lea(true, b, b, disp); Commit(rn, b); }
+            if (mode is 1 or 3) { if (untags) b = Src(rn, RAX); a.Lea(true, b, b, disp); Commit(rn, b); }
             return;
         }
 
@@ -1264,9 +1274,16 @@ internal unsafe sealed partial class Translator : ITranslator
                 if (mode != 0) { int bb = Src(rn, RAX); a.Lea(true, bb, bb, disp); Commit(rn, bb); }
                 return;
             }
+            bool untags = Untags(rn);
+            if (untags)
+            {
+                if (b != RAX || acc != 0) a.Lea(true, RAX, b, acc);
+                Untag();
+                b = RAX; acc = 0;
+            }
             if (store) a.Store(size, SrcZ(rt, RCX), R15, b, acc);
             else { int d = DstZ(rt, RCX); a.Load(size, signed, to64, d, R15, b, acc); CommitZ(rt, d); }
-            if (mode != 0) { a.Lea(true, b, b, disp); Commit(rn, b); }
+            if (mode != 0) { if (untags) b = Src(rn, RAX); a.Lea(true, b, b, disp); Commit(rn, b); }
         }
     }
 
@@ -1494,6 +1511,7 @@ internal unsafe sealed partial class Translator : ITranslator
         int rm = (int)(w >> 16) & 31, opcode = (int)(w >> 10) & 63, rn = (int)(w >> 5) & 31, rd = (int)w & 31;
         if (rd == 31) return;
         int m = SrcZ(rm, RCX);
+        if (opcode is >= 16 and <= 23) { Crc(opcode & 3, opcode >= 20, rd, rn, m); return; }
         if (m != RCX) a.MovRR(true, RCX, m);
         if (opcode is 2 or 3)
         {
@@ -1523,6 +1541,40 @@ internal unsafe sealed partial class Translator : ITranslator
         int n = SrcZ(rn, RAX), d = Dst(rd, RAX);
         if (d != n) a.MovRR(sf, d, n);
         a.ShiftCl(opcode switch { 8 => SHL, 9 => SHR, 10 => SAR, _ => ROR }, sf, d);
+        Commit(rd, d);
+    }
+
+    /// <summary>
+    /// CRC32 and CRC32C of the low 1 &lt;&lt; size bytes of the host's register m. The interpreter has them too, but in
+    /// a virtual machine each way to it is an exit, and Android checks what it reads with them all the time.
+    /// CRC32C is the host's own instruction (SSE4.2, which a host with AVX2 has).
+    /// </summary>
+    private void Crc(int size, bool castagnoli, int rd, int rn, int m)
+    {
+        int crc = SrcZ(rn, RAX), bits = 8 << size;
+        if (castagnoli)
+        {
+            if (crc != RAX) a.MovRR(false, RAX, crc);
+            a.Crc32C(size, RAX, m);
+        }
+        else
+        {
+            // The CRC and the value's bits, added, are a polynomial to divide by CRC-32's: Barrett's reduction, by
+            // carry-less multiplications with floor(x^95 / P) and with P (each with its bits in reverse, as the CRC
+            // has them). A value shorter than the CRC leaves the rest of it (RDX) as it is, moved down.
+            a.MovRR(false, RAX, crc);
+            if (bits < 32) { a.MovRR(false, RDX, RAX); a.Shift(SHR, false, RDX, bits); }
+            a.Alu(XOR, true, RAX, m);
+            a.Shift(SHL, true, RAX, 64 - bits);
+            FromGpr(X0, RAX, w64: true);
+            int k = _e.Constant(0xB4E5B025_F7011641, 0x1_DB710640);
+            a.VMI(P66, M3A, 0x44, X0, X0, R13, -1, k, 0x00);  // vpclmulqdq: the low half by the first constant
+            a.VMI(P66, M3A, 0x44, X0, X0, R13, -1, k, 0x10);  // and the low half of that by the second
+            a.VI(P66, M3A, 0x16, X0, 0, RAX, 2);              // vpextrd eax, xmm0, 2
+            if (bits < 32) a.Alu(XOR, false, RAX, RDX);
+        }
+        int d = Dst(rd, RAX);
+        if (d != RAX) a.MovRR(false, d, RAX);
         Commit(rd, d);
     }
 
