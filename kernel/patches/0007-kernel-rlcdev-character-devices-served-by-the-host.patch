@@ -9,7 +9,7 @@ carries.
 Rulidot lets a .NET application serve character devices to the guest
 (ManagedDevices: /dev/NAME, whose file operations its C# code answers).
 The guest's side is a driver for a virtio device of a private ID on
-kwvirtio, the transport to the host: drivers/char/rlcdev.c, its wire
+rulidot-virtio, the transport to the host: drivers/char/rlcdev.c, its wire
 format in include/uapi/linux/virtio_rlcdev.h, and CONFIG_RLCDEV=y in
 kw_defconfig. The patch is the last of the series, after kw_defconfig.
 
@@ -96,10 +96,10 @@ index 0000000..e8dab79
 +index 0a82876ae..c27767196 100644
 +--- a/arch/wasm/configs/kw_defconfig
 ++++ b/arch/wasm/configs/kw_defconfig
-+@@ -180,6 +180,8 @@ CONFIG_USB_SERIAL_PL2303=y
++@@ -195,6 +195,8 @@ CONFIG_USB_SERIAL_PL2303=y
 + # offers them; no other virtio transport or device driver
 + CONFIG_VIRTIO_MENU=y
-+ CONFIG_KWVIRTIO=y
++ CONFIG_RULIDOT_VIRTIO=y
 ++# /dev nodes that the host serves (rlcdev), when it offers them
 ++CONFIG_RLCDEV=y
 + # CONFIG_VIRTIO_BALLOON is not set
@@ -115,7 +115,7 @@ index 0000000..e8dab79
 + 
 ++config RLCDEV
 ++	bool "Character devices of the unkernel host"
-++	depends on KWVIRTIO
+++	depends on RULIDOT_VIRTIO
 ++	help
 ++	  Character devices that the host of an unkernel instance serves
 ++	  (rlcdev, a virtio device of a private ID): each node the host

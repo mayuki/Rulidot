@@ -41,6 +41,7 @@ internal unsafe sealed partial class Translator : ITranslator
     private readonly CpuEngineOptions _opt;
     private readonly bool _soft;
     private readonly bool _shared; // other CPUs run on this memory
+    private readonly bool _inVm;   // the code runs in a virtual machine (the engine's side that this translator is of: CpuEngine.CodeSide)
     private readonly Dictionary<ulong, bool> _live = [];
     private readonly List<uint> _deps = [];
 
@@ -63,13 +64,13 @@ internal unsafe sealed partial class Translator : ITranslator
     /// </param>
     public Translator(CpuEngine e, bool everything = false)
     {
-        _e = e; a = e.A; _opt = e.Opt; _soft = !e.Direct; _shared = e.Opt.Peers is not null; _rb = e.BudgetReg;
+        _e = e; a = e.A; _opt = e.Opt; _soft = !e.Direct; _shared = e.Opt.Peers is not null; _rb = e.BudgetReg; _inVm = e.MakesForVm;
         _fma = everything || System.Runtime.Intrinsics.X86.Fma.IsSupported;
         _avx2 = everything || System.Runtime.Intrinsics.X86.Avx2.IsSupported;
         _bmi2 = everything || (System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported && Environment.GetEnvironmentVariable("RULIDOT_CPU_BMI2") != "0");
         _aes = everything || System.Runtime.Intrinsics.X86.Aes.IsSupported;
         _clmul = everything || System.Runtime.Intrinsics.X86.Pclmulqdq.IsSupported;
-        _sha = everything || (System.Runtime.Intrinsics.X86.X86Base.IsSupported && (System.Runtime.Intrinsics.X86.X86Base.CpuId(7, 0).Ebx & 1 << 29) != 0);
+        _sha = everything || (_opt.HostSha && System.Runtime.Intrinsics.X86.X86Base.IsSupported && (System.Runtime.Intrinsics.X86.X86Base.CpuId(7, 0).Ebx & 1 << 29) != 0);
     }
 
     /// <summary>An instruction of the block's page; elsewhere 0, which no reader takes for more than "unknown".</summary>
@@ -172,6 +173,9 @@ internal unsafe sealed partial class Translator : ITranslator
                             if (((w >> 29) & 1) != 0) return Fc.Unknown;
                             uint opcode = (w >> 10) & 63;
                             if (((w >> 30) & 1) != 0) return ((w >> 16) & 31) == 0 && opcode <= 5 && (opcode != 3 || (w >> 31) != 0) ? Fc.Clob : Fc.Unknown;
+                            // CRC32B, H, W (of a W register), X (of an X register) and CRC32CB, H, W, X
+                            if (opcode is >= 16 and <= 23)
+                                return !_avx2 || (opcode & 3) == 3 != ((w >> 31) != 0) ? Fc.Unknown : opcode >= 20 ? Fc.None : _clmul ? Fc.Clob : Fc.Unknown;
                             return opcode is 2 or 3 or 8 or 9 or 10 or 11 ? Fc.Clob : Fc.Unknown;
                         }
                     case >= 8:
@@ -454,7 +458,7 @@ internal unsafe sealed partial class Translator : ITranslator
             _index = i;
             _insnStart = a.P;
             // (in a virtual machine: where a guest page fault in this instruction's code leaves for, and what it gives back)
-            if (_e.InVm) _e.NoteInstruction(a.P, pc + (ulong)i * 4, _segmentEnd + 1 - i, _hostFlags && !a.FlagsDirty && !_memFlags, _m.Id);
+            if (_inVm) _e.NoteInstruction(a.P, pc + (ulong)i * 4, _segmentEnd + 1 - i, _hostFlags && !a.FlagsDirty && !_memFlags, _m.Id);
             // (what the instruction before left in RCX, if it was an access of a group: the next one may want the same)
             _rcxWas = _rcxGroup; _rcxGroup = -1;
             int made = Emit(_insn[i], pc + (ulong)i * 4, i);
@@ -607,7 +611,7 @@ internal unsafe sealed partial class Translator : ITranslator
     {
         uint pageId = 0;
         nint host = _opt.NoChain ? 0 : _e.EntryAcross(target, out pageId);
-        byte* guard = a.CmpMI32(R13, CpuEngine.SSlots + (int)((target >> 12) & (CpuEngine.SlotCount - 1)) * 4, (int)pageId);
+        byte* guard = a.CmpMI32(R13, _e.SlotsAt + (int)((target >> 12) & (CpuEngine.SlotCount - 1)) * 4, (int)pageId);
         byte* fail = a.Jcc(CcNE);
         byte* at = call ? a.Call() : a.Jmp();
         if (host != 0) Patch32(at, (byte*)host);
@@ -620,15 +624,15 @@ internal unsafe sealed partial class Translator : ITranslator
         if (_opt.NoChain) { a.JmpTo(_m.IndirectMiss); return; }
         a.LeaScaled(true, RCX, RAX, 3, 0);
         a.AluI(AND, false, RCX, (CpuEngine.JcSize - 1) * CpuEngine.JcEntry);
-        a.AluRMIdx(CMP, true, RAX, R13, RCX, 0, CpuEngine.SJc);
+        a.AluRMIdx(CMP, true, RAX, R13, RCX, 0, _e.JumpsAt);
         a.JccTo(CcNE, _m.IndirectMiss);
         a.MovRR(true, RDX, RAX);
         a.Shift(SHR, true, RDX, 12);
         a.AluI(AND, false, RDX, CpuEngine.SlotCount - 1);
-        a.MovRMIdx32(RDX, R13, RDX, 2, CpuEngine.SSlots);
-        a.AluRMIdx(CMP, false, RDX, R13, RCX, 0, CpuEngine.SJc + 16);
+        a.MovRMIdx32(RDX, R13, RDX, 2, _e.SlotsAt);
+        a.AluRMIdx(CMP, false, RDX, R13, RCX, 0, _e.JumpsAt + 16);
         a.JccTo(CcNE, _m.IndirectMiss);
-        a.JmpMemIdx(R13, RCX, 0, CpuEngine.SJc + 8);
+        a.JmpMemIdx(R13, RCX, 0, _e.JumpsAt + 8);
     }
 
     /// <summary>Translates the instruction at index i; returns how many instructions it covered.</summary>
@@ -649,7 +653,10 @@ internal unsafe sealed partial class Translator : ITranslator
                 }
             case 10 or 11: Branch(w, pc); return 1;
             case 4 or 6 or 12 or 14: LoadStore(w, pc); return 1;
-            case 7 or 15: Vector(w, pc, i, emit: true); return 1;
+            case 7 or 15:
+                if (Sha256Together(i)) return 2;
+                Vector(w, pc, i, emit: true);
+                return 1;
             default:
                 if (((w >> 28) & 1) == 0)
                 {
@@ -1191,6 +1198,13 @@ internal unsafe sealed partial class Translator : ITranslator
                     else a.Store(size, SrcZ(r, scratch), RAX, -1, at);
                 }
             }
+            bool untags = Untags(rn);
+            if (untags)
+            {
+                if (b != RAX || acc != 0) a.Lea(true, RAX, b, acc);
+                Untag();
+                b = RAX; acc = 0;
+            }
             if (load)
             {
                 int d1 = DstZ(rt, RCX), d2 = DstZ(rt2, RDX);
@@ -1210,7 +1224,7 @@ internal unsafe sealed partial class Translator : ITranslator
                 a.Store(size, SrcZ(rt, RCX), R15, b, acc);
                 a.Store(size, SrcZ(rt2, RDX), R15, b, acc + bytes);
             }
-            if (mode is 1 or 3) { a.Lea(true, b, b, disp); Commit(rn, b); }
+            if (mode is 1 or 3) { if (untags) b = Src(rn, RAX); a.Lea(true, b, b, disp); Commit(rn, b); }
             return;
         }
 
@@ -1260,9 +1274,16 @@ internal unsafe sealed partial class Translator : ITranslator
                 if (mode != 0) { int bb = Src(rn, RAX); a.Lea(true, bb, bb, disp); Commit(rn, bb); }
                 return;
             }
+            bool untags = Untags(rn);
+            if (untags)
+            {
+                if (b != RAX || acc != 0) a.Lea(true, RAX, b, acc);
+                Untag();
+                b = RAX; acc = 0;
+            }
             if (store) a.Store(size, SrcZ(rt, RCX), R15, b, acc);
             else { int d = DstZ(rt, RCX); a.Load(size, signed, to64, d, R15, b, acc); CommitZ(rt, d); }
-            if (mode != 0) { a.Lea(true, b, b, disp); Commit(rn, b); }
+            if (mode != 0) { if (untags) b = Src(rn, RAX); a.Lea(true, b, b, disp); Commit(rn, b); }
         }
     }
 
@@ -1490,6 +1511,7 @@ internal unsafe sealed partial class Translator : ITranslator
         int rm = (int)(w >> 16) & 31, opcode = (int)(w >> 10) & 63, rn = (int)(w >> 5) & 31, rd = (int)w & 31;
         if (rd == 31) return;
         int m = SrcZ(rm, RCX);
+        if (opcode is >= 16 and <= 23) { Crc(opcode & 3, opcode >= 20, rd, rn, m); return; }
         if (m != RCX) a.MovRR(true, RCX, m);
         if (opcode is 2 or 3)
         {
@@ -1519,6 +1541,40 @@ internal unsafe sealed partial class Translator : ITranslator
         int n = SrcZ(rn, RAX), d = Dst(rd, RAX);
         if (d != n) a.MovRR(sf, d, n);
         a.ShiftCl(opcode switch { 8 => SHL, 9 => SHR, 10 => SAR, _ => ROR }, sf, d);
+        Commit(rd, d);
+    }
+
+    /// <summary>
+    /// CRC32 and CRC32C of the low 1 &lt;&lt; size bytes of the host's register m. The interpreter has them too, but in
+    /// a virtual machine each way to it is an exit, and Android checks what it reads with them all the time.
+    /// CRC32C is the host's own instruction (SSE4.2, which a host with AVX2 has).
+    /// </summary>
+    private void Crc(int size, bool castagnoli, int rd, int rn, int m)
+    {
+        int crc = SrcZ(rn, RAX), bits = 8 << size;
+        if (castagnoli)
+        {
+            if (crc != RAX) a.MovRR(false, RAX, crc);
+            a.Crc32C(size, RAX, m);
+        }
+        else
+        {
+            // The CRC and the value's bits, added, are a polynomial to divide by CRC-32's: Barrett's reduction, by
+            // carry-less multiplications with floor(x^95 / P) and with P (each with its bits in reverse, as the CRC
+            // has them). A value shorter than the CRC leaves the rest of it (RDX) as it is, moved down.
+            a.MovRR(false, RAX, crc);
+            if (bits < 32) { a.MovRR(false, RDX, RAX); a.Shift(SHR, false, RDX, bits); }
+            a.Alu(XOR, true, RAX, m);
+            a.Shift(SHL, true, RAX, 64 - bits);
+            FromGpr(X0, RAX, w64: true);
+            int k = _e.Constant(0xB4E5B025_F7011641, 0x1_DB710640);
+            a.VMI(P66, M3A, 0x44, X0, X0, R13, -1, k, 0x00);  // vpclmulqdq: the low half by the first constant
+            a.VMI(P66, M3A, 0x44, X0, X0, R13, -1, k, 0x10);  // and the low half of that by the second
+            a.VI(P66, M3A, 0x16, X0, 0, RAX, 2);              // vpextrd eax, xmm0, 2
+            if (bits < 32) a.Alu(XOR, false, RAX, RDX);
+        }
+        int d = Dst(rd, RAX);
+        if (d != RAX) a.MovRR(false, d, RAX);
         Commit(rd, d);
     }
 

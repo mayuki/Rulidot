@@ -152,7 +152,7 @@ public sealed class VirtioGpuTests : IDisposable
         Assert.Equal(256, _host.QueueMax(0, 0));
         Assert.Equal(16, _host.QueueMax(0, 1));
         const ulong config = 0x800;
-        _host.Config(0, 0, (long)config, 16, 0);
+        _host.ReadConfig(0, 0, _memory.GetSpan(config, 16));
         Assert.Equal(0u, _memory.ReadU32(config));      // events_read
         Assert.Equal(1u, _memory.ReadU32(config + 8));  // num_scanouts
         Assert.Equal(0u, _memory.ReadU32(config + 12)); // num_capsets
@@ -339,13 +339,13 @@ public sealed class VirtioGpuTests : IDisposable
         Assert.Equal((1280, 720, 96), _gpu.DisplaySize);
         Assert.Equal(irqs + 1, _driver.IrqCount);
         Assert.Equal(2, _host.Interrupt(0) & 2); // a config change
-        _host.Config(0, 0, (long)config, 4, 0);
+        _host.ReadConfig(0, 0, _memory.GetSpan(config, 4));
         Assert.Equal(1u, _memory.ReadU32(config)); // VIRTIO_GPU_EVENT_DISPLAY
 
         // The driver clears the event and asks again
         _memory.WriteU32(config, 1);
-        _host.Config(0, 4, (long)config, 4, 1);
-        _host.Config(0, 0, (long)config, 4, 0);
+        _host.WriteConfig(0, 4, _memory.GetSpan(config, 4));
+        _host.ReadConfig(0, 0, _memory.GetSpan(config, 4));
         Assert.Equal(0u, _memory.ReadU32(config));
         info = _driver.Send(Command(VirtioGpu.CmdGetDisplayInfo));
         Assert.Equal((1280u, 720u), (U32(info, Header + 8), U32(info, Header + 12)));

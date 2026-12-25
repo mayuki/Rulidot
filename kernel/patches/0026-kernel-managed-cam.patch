@@ -1,0 +1,780 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 05:00:00 +0000
+Subject: [PATCH] kernel: link the Rulidot C# camera driver
+
+---
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -61,2 +61,2 @@
+-wasm-kwcam-a-V4L2-camera-fed-by-the-JavaScript-host.patch
++wasm-managed-cam.patch
+ wasm-managed-serial.patch
+diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+--- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
++++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+@@ -213,2 +213,2 @@
+-+# kwcam: /dev/video0, V4L2 capture when the host has a camera. It selects
+++# rulidot-cam: /dev/video0, V4L2 capture when the host has a camera. It selects
+ +# the V4L2 core and videobuf2-dma-contig; every media category of the
+@@ -223,2 +223,2 @@
+-+CONFIG_VIDEO_KWCAM=y
+++CONFIG_VIDEO_RULIDOT=y
+ +# kwusb: the host's USB devices (WebUSB in a browser) on a virtual host
+diff --git a/kernel/patches/linux/wasm-managed-cam.patch b/kernel/patches/linux/wasm-managed-cam.patch
+new file mode 100644
+--- /dev/null
++++ b/kernel/patches/linux/wasm-managed-cam.patch
+@@ -0,0 +1,751 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Thu, 24 Dec 2026 05:00:00 +0000
++Subject: [PATCH] wasm: bind a V4L2 camera to the rulidot-cam driver
++
++---
++diff --git a/drivers/media/Kconfig b/drivers/media/Kconfig
++--- a/drivers/media/Kconfig
+++++ b/drivers/media/Kconfig
++@@ -238,2 +238,12 @@ source "drivers/media/firewire/Kconfig"
++ 
+++config VIDEO_RULIDOT
+++	bool "Rulidot host camera"
+++	depends on WASM && HAS_DMA && (I2C || I2C=n)
+++	select VIDEO_DEV
+++	select VIDEOBUF2_DMA_CONTIG
+++	help
+++	  Provide the V4L2 capture bindings for the linked Rulidot camera
+++	  driver. The device is registered only when the host has a camera.
+++	  It selects the V4L2 core itself and needs no media controller.
+++
++ # Common driver options
++diff --git a/drivers/media/platform/Makefile b/drivers/media/platform/Makefile
++--- a/drivers/media/platform/Makefile
+++++ b/drivers/media/platform/Makefile
++@@ -44 +44,2 @@ obj-$(CONFIG_VIDEO_MEM2MEM_DEINTERLACE)	+= m2m-deinterlace.o
++ obj-$(CONFIG_VIDEO_MUX)			+= video-mux.o
+++obj-$(CONFIG_VIDEO_RULIDOT)		+= rulidot_cam.o
++diff --git a/drivers/media/platform/rulidot_cam.c b/drivers/media/platform/rulidot_cam.c
++new file mode 100644
++--- /dev/null
+++++ b/drivers/media/platform/rulidot_cam.c
++@@ -0,0 +1,667 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * Linux bindings for the Rulidot C# camera driver. Based on unkernel
+++ * drivers/media/platform/kwcam.c, Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>.
+++ *
+++ * Linux owns the V4L2 device, the videobuf2 queue and its buffers, the
+++ * stream's timer and the driver's record. The linked driver names the
+++ * device, negotiates formats, runs the stream and fills the frames. Its
+++ * record is opaque here and a snapshot keeps it with everything else.
+++ *
+++ * Buffers are videobuf2-dma-contig on a platform device with a 32-bit DMA
+++ * mask. dma-direct gives contiguous direct-mapped pages, which the driver
+++ * fills at their linear address. A writable mapping, through V4L2 mmap or
+++ * an exported dma-buf, marks its buffer for KWCAM_IOC_FRAME
+++ * (uapi/linux/kwcam.h). A read-only mapping loses VM_MAYWRITE.
+++ *
+++ * SMP: the host answers on CPU 0 alone. STREAMON and STREAMOFF reach the
+++ * driver through kw_host_call(), so the timer is pinned to CPU 0 and
+++ * every frame is filled there.
+++ */
+++#include <linux/dma-buf.h>
+++#include <linux/dma-mapping.h>
+++#include <linux/hrtimer.h>
+++#include <linux/init.h>
+++#include <linux/kwcam.h>
+++#include <linux/module.h>
+++#include <linux/platform_device.h>
+++#include <linux/slab.h>
+++#include <linux/string.h>
+++#include <media/v4l2-common.h>
+++#include <media/v4l2-ctrls.h>
+++#include <media/v4l2-device.h>
+++#include <media/v4l2-event.h>
+++#include <media/v4l2-fh.h>
+++#include <media/v4l2-ioctl.h>
+++#include <media/videobuf2-dma-contig.h>
+++#include <media/videobuf2-v4l2.h>
+++#include <asm/wasm.h>
+++
+++#define DRIVER(name) __attribute__((import_module("rulidot_cam"), import_name(#name)))
+++#define API(ret, name, ...) \
+++	ret rc_##name(__VA_ARGS__) __attribute__((export_name("rulidot_cam_" #name), used)); \
+++	ret rc_##name(__VA_ARGS__)
+++
+++#define STAGE_SETUP	1
+++#define STAGE_CONTROLS	2
+++
+++/* What the driver writes after allocate(). The first field also names the platform device. */
+++struct rc_identity {
+++	char driver[16], card[32], bus_info[32], name[32], about[96];
+++};
+++
+++struct rc_buffer {
+++	struct vb2_v4l2_buffer vb;
+++	struct list_head list;
+++	void *vaddr;		/* the plane's kernel address, from buf_prepare */
+++	u8 id[16];		/* the host's id of the frame in it, or zero */
+++};
+++
+++int rc_driver_init(u64 *, u32) DRIVER(Init);
+++int rc_driver_enum_format(u64 *, u32, u32 *) DRIVER(EnumFormat);
+++int rc_driver_try_format(u64 *, struct v4l2_pix_format *) DRIVER(TryFormat);
+++int rc_driver_set_format(u64 *, struct v4l2_pix_format *, int) DRIVER(SetFormat);
+++void rc_driver_get_format(u64 *, struct v4l2_pix_format *) DRIVER(GetFormat);
+++int rc_driver_frame_size(u64 *, u32, u32, struct v4l2_frmsize_discrete *) DRIVER(FrameSize);
+++int rc_driver_frame_interval(u64 *, u32, u32, u32, u32, struct v4l2_fract *) DRIVER(FrameInterval);
+++int rc_driver_parm(u64 *, struct v4l2_captureparm *, int, int) DRIVER(Parm);
+++int rc_driver_buffers(u64 *, u32, unsigned int *, u32, u32) DRIVER(Buffers);
+++int rc_driver_prepare(u64 *, unsigned long) DRIVER(Prepare);
+++void rc_driver_stream(u64 *, int) DRIVER(Stream);
+++s64 rc_driver_tick(u64 *) DRIVER(Tick);
+++int rc_driver_control(u64 *, int, int) DRIVER(Control);
+++int rc_driver_frame(u64 *, struct kwcam_frame *, u32, int, int, u32, u32, u8 *) DRIVER(Frame);
+++
+++/* The driver's record: zero until its Init, then its own. */
+++static u64 rc_state[32];
+++
+++static struct rc {
+++	struct rc_identity identity;
+++	struct platform_device *pdev;
+++	struct v4l2_device v4l2_dev;
+++	struct video_device vdev;
+++	struct vb2_queue queue;
+++	struct mutex lock;		/* ioctls and the queue */
+++	spinlock_t qlock;		/* buf_list */
+++	struct list_head buf_list;
+++	struct hrtimer timer;
+++	struct v4l2_ctrl_handler ctrls;
+++	struct v4l2_ctrl *ctrl[2];	/* bitrate, GOP size */
+++} *cam;
+++
+++/*
+++ * The planes' memory (videobuf2-dma-contig's buf_priv) and whether it is
+++ * mapped writable. A plane the table has no room for counts as writable.
+++ */
+++static struct rc_mem {
+++	void *priv;
+++	bool writable;
+++} mems[64];
+++static DEFINE_SPINLOCK(mem_lock);
+++static struct vb2_mem_ops memops;
+++/* videobuf2-dma-contig's dma-buf ops, and a copy with mmap wrapped, made at the first export. */
+++static const struct dma_buf_ops *dc_dmabuf_ops;
+++static struct dma_buf_ops dmabuf_ops;
+++
+++static struct rc_mem *mem_find(void *priv)
+++{
+++	u32 i;
+++
+++	for (i = 0; i < ARRAY_SIZE(mems); i++)
+++		if (mems[i].priv == priv)
+++			return &mems[i];
+++	return NULL;
+++}
+++
+++static bool mem_writable(void *priv)
+++{
+++	struct rc_mem *m;
+++	unsigned long flags;
+++	bool w;
+++
+++	spin_lock_irqsave(&mem_lock, flags);
+++	m = mem_find(priv);
+++	w = !m || m->writable;
+++	spin_unlock_irqrestore(&mem_lock, flags);
+++	return w;
+++}
+++
+++static void mem_mapped(void *priv, struct vm_area_struct *vma)
+++{
+++	struct rc_mem *m;
+++	unsigned long flags;
+++
+++	if (!(vma->vm_flags & VM_WRITE)) {
+++		vm_flags_clear(vma, VM_MAYWRITE);
+++		return;
+++	}
+++	spin_lock_irqsave(&mem_lock, flags);
+++	m = mem_find(priv);
+++	if (m)
+++		m->writable = true;
+++	spin_unlock_irqrestore(&mem_lock, flags);
+++}
+++
+++static void *mem_alloc(struct vb2_buffer *vb, struct device *dev, unsigned long size)
+++{
+++	void *priv = vb2_dma_contig_memops.alloc(vb, dev, size);
+++	struct rc_mem *m;
+++	unsigned long flags;
+++
+++	if (IS_ERR_OR_NULL(priv))
+++		return priv;
+++	spin_lock_irqsave(&mem_lock, flags);
+++	m = mem_find(NULL);
+++	if (m) {
+++		m->priv = priv;
+++		m->writable = false;
+++	}
+++	spin_unlock_irqrestore(&mem_lock, flags);
+++	return priv;
+++}
+++
+++static void mem_put(void *priv)
+++{
+++	struct rc_mem *m;
+++	unsigned long flags;
+++
+++	spin_lock_irqsave(&mem_lock, flags);
+++	m = mem_find(priv);
+++	if (m)
+++		m->priv = NULL;
+++	spin_unlock_irqrestore(&mem_lock, flags);
+++	vb2_dma_contig_memops.put(priv);
+++}
+++
+++static int mem_mmap(void *priv, struct vm_area_struct *vma)
+++{
+++	mem_mapped(priv, vma);
+++	return vb2_dma_contig_memops.mmap(priv, vma);
+++}
+++
+++static int dmabuf_mmap(struct dma_buf *dbuf, struct vm_area_struct *vma)
+++{
+++	mem_mapped(dbuf->priv, vma);
+++	return dc_dmabuf_ops->mmap(dbuf, vma);
+++}
+++
+++/* EXPBUF: the ops also tell KWCAM_IOC_FRAME which dma-bufs are this device's. */
+++static struct dma_buf *mem_get_dmabuf(struct vb2_buffer *vb, void *priv, unsigned long flags)
+++{
+++	struct dma_buf *dbuf = vb2_dma_contig_memops.get_dmabuf(vb, priv, flags);
+++	unsigned long irq;
+++
+++	if (IS_ERR_OR_NULL(dbuf))
+++		return dbuf;
+++	spin_lock_irqsave(&mem_lock, irq);
+++	if (!dc_dmabuf_ops) {
+++		dc_dmabuf_ops = dbuf->ops;
+++		dmabuf_ops = *dbuf->ops;
+++		dmabuf_ops.mmap = dmabuf_mmap;
+++	}
+++	spin_unlock_irqrestore(&mem_lock, irq);
+++	if (dbuf->ops == dc_dmabuf_ops)
+++		dbuf->ops = &dmabuf_ops;
+++	return dbuf;
+++}
+++
+++static enum hrtimer_restart tick(struct hrtimer *timer)
+++{
+++	s64 ns = rc_driver_tick(rc_state);
+++
+++	if (ns <= 0)
+++		return HRTIMER_NORESTART;
+++	hrtimer_forward_now(timer, ns_to_ktime(ns));
+++	return HRTIMER_RESTART;
+++}
+++
+++API(void, timer_start, u64 ns)
+++{
+++	hrtimer_start(&cam->timer, ns_to_ktime(ns), HRTIMER_MODE_REL_PINNED);
+++}
+++API(void, timer_cancel, void) { hrtimer_cancel(&cam->timer); }
+++API(u64, now, void) { return ktime_get_ns(); }
+++
+++/* The oldest queued buffer, or NULL. */
+++API(struct rc_buffer *, take, void)
+++{
+++	struct rc_buffer *buf = NULL;
+++	unsigned long flags;
+++
+++	spin_lock_irqsave(&cam->qlock, flags);
+++	if (!list_empty(&cam->buf_list)) {
+++		buf = list_first_entry(&cam->buf_list, struct rc_buffer, list);
+++		list_del(&buf->list);
+++	}
+++	spin_unlock_irqrestore(&cam->qlock, flags);
+++	return buf;
+++}
+++
+++/* Back to the head of the queue. */
+++API(void, requeue, struct rc_buffer *buf)
+++{
+++	unsigned long flags;
+++
+++	spin_lock_irqsave(&cam->qlock, flags);
+++	list_add(&buf->list, &cam->buf_list);
+++	spin_unlock_irqrestore(&cam->qlock, flags);
+++}
+++
+++API(void *, data, struct rc_buffer *buf) { return buf->vaddr; }
+++API(u8 *, id, struct rc_buffer *buf) { return buf->id; }
+++
+++API(void, done, struct rc_buffer *buf, u32 bytes, u64 timestamp, u32 sequence, u32 flags)
+++{
+++	const u32 kinds = V4L2_BUF_FLAG_KEYFRAME | V4L2_BUF_FLAG_PFRAME | V4L2_BUF_FLAG_BFRAME;
+++	struct vb2_buffer *vb = &buf->vb.vb2_buf;
+++
+++	vb2_set_plane_payload(vb, 0, bytes);
+++	vb->timestamp = timestamp;
+++	buf->vb.sequence = sequence;
+++	buf->vb.field = V4L2_FIELD_NONE;
+++	buf->vb.flags = (buf->vb.flags & ~kinds) | (flags & kinds);
+++	vb2_buffer_done(vb, VB2_BUF_STATE_DONE);
+++}
+++
+++static int queue_setup(struct vb2_queue *q, unsigned int *nbuffers,
+++		       unsigned int *nplanes, unsigned int sizes[],
+++		       struct device *alloc_devs[])
+++{
+++	int size = rc_driver_buffers(rc_state, vb2_get_num_buffers(q), nbuffers,
+++				     *nplanes, *nplanes ? sizes[0] : 0);
+++
+++	if (size < 0)
+++		return size;
+++	if (!*nplanes) {
+++		*nplanes = 1;
+++		sizes[0] = size;
+++	}
+++	return 0;
+++}
+++
+++static int buf_prepare(struct vb2_buffer *vb)
+++{
+++	struct rc_buffer *buf = container_of(to_vb2_v4l2_buffer(vb), struct rc_buffer, vb);
+++	int size = rc_driver_prepare(rc_state, vb2_plane_size(vb, 0));
+++
+++	if (size < 0)
+++		return size;
+++	/*
+++	 * Take the address in process context. The first vb2_plane_vaddr() of
+++	 * an imported dma-buf maps it under its reservation lock, which the
+++	 * timer could not take. An exporter that cannot map gives none.
+++	 */
+++	buf->vaddr = vb2_plane_vaddr(vb, 0);
+++	if (!buf->vaddr)
+++		return -EFAULT;
+++	vb2_set_plane_payload(vb, 0, size);
+++	return 0;
+++}
+++
+++static void buf_queue(struct vb2_buffer *vb)
+++{
+++	struct rc_buffer *buf = container_of(to_vb2_v4l2_buffer(vb), struct rc_buffer, vb);
+++	unsigned long flags;
+++
+++	spin_lock_irqsave(&cam->qlock, flags);
+++	list_add_tail(&buf->list, &cam->buf_list);
+++	spin_unlock_irqrestore(&cam->qlock, flags);
+++}
+++
+++static long host_stream(void *on)
+++{
+++	rc_driver_stream(rc_state, on != NULL);
+++	return 0;
+++}
+++
+++static void stream(bool on)
+++{
+++#ifdef CONFIG_SMP
+++	kw_host_call(host_stream, (void *)(unsigned long)on);
+++#else
+++	host_stream((void *)(unsigned long)on);
+++#endif
+++}
+++
+++static int start_streaming(struct vb2_queue *q, unsigned int count)
+++{
+++	stream(true);
+++	return 0;
+++}
+++
+++static void stop_streaming(struct vb2_queue *q)
+++{
+++	struct rc_buffer *buf, *n;
+++	unsigned long flags;
+++
+++	stream(false);	/* the timer has stopped when it returns */
+++	spin_lock_irqsave(&cam->qlock, flags);
+++	list_for_each_entry_safe(buf, n, &cam->buf_list, list) {
+++		list_del(&buf->list);
+++		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_ERROR);
+++	}
+++	spin_unlock_irqrestore(&cam->qlock, flags);
+++}
+++
+++static const struct vb2_ops qops = {
+++	.queue_setup		= queue_setup,
+++	.buf_prepare		= buf_prepare,
+++	.buf_queue		= buf_queue,
+++	.start_streaming	= start_streaming,
+++	.stop_streaming		= stop_streaming,
+++};
+++
+++static int querycap(struct file *file, void *priv, struct v4l2_capability *cap)
+++{
+++	strscpy(cap->driver, cam->identity.driver, sizeof(cap->driver));
+++	strscpy(cap->card, cam->identity.card, sizeof(cap->card));
+++	strscpy(cap->bus_info, cam->identity.bus_info, sizeof(cap->bus_info));
+++	return 0;
+++}
+++
+++/* The core adds the description and, for a compressed format, its flag. */
+++static int enum_fmt(struct file *file, void *priv, struct v4l2_fmtdesc *f)
+++{
+++	return rc_driver_enum_format(rc_state, f->index, &f->pixelformat);
+++}
+++
+++static int try_fmt(struct file *file, void *priv, struct v4l2_format *f)
+++{
+++	return rc_driver_try_format(rc_state, &f->fmt.pix);
+++}
+++
+++static int g_fmt(struct file *file, void *priv, struct v4l2_format *f)
+++{
+++	rc_driver_get_format(rc_state, &f->fmt.pix);
+++	return 0;
+++}
+++
+++static int s_fmt(struct file *file, void *priv, struct v4l2_format *f)
+++{
+++	return rc_driver_set_format(rc_state, &f->fmt.pix, vb2_is_busy(&cam->queue));
+++}
+++
+++static int enum_framesizes(struct file *file, void *priv, struct v4l2_frmsizeenum *fs)
+++{
+++	int err = rc_driver_frame_size(rc_state, fs->pixel_format, fs->index, &fs->discrete);
+++
+++	if (!err)
+++		fs->type = V4L2_FRMSIZE_TYPE_DISCRETE;
+++	return err;
+++}
+++
+++static int enum_frameintervals(struct file *file, void *priv, struct v4l2_frmivalenum *fi)
+++{
+++	int err = rc_driver_frame_interval(rc_state, fi->pixel_format, fi->width, fi->height,
+++					   fi->index, &fi->discrete);
+++
+++	if (!err)
+++		fi->type = V4L2_FRMIVAL_TYPE_DISCRETE;
+++	return err;
+++}
+++
+++static int g_parm(struct file *file, void *priv, struct v4l2_streamparm *a)
+++{
+++	if (a->type != V4L2_BUF_TYPE_VIDEO_CAPTURE)
+++		return -EINVAL;
+++	return rc_driver_parm(rc_state, &a->parm.capture, 0, 0);
+++}
+++
+++static int s_parm(struct file *file, void *priv, struct v4l2_streamparm *a)
+++{
+++	if (a->type != V4L2_BUF_TYPE_VIDEO_CAPTURE)
+++		return -EINVAL;
+++	return rc_driver_parm(rc_state, &a->parm.capture, 1, vb2_is_streaming(&cam->queue));
+++}
+++
+++static int enum_input(struct file *file, void *priv, struct v4l2_input *in)
+++{
+++	if (in->index)
+++		return -EINVAL;
+++	in->type = V4L2_INPUT_TYPE_CAMERA;
+++	strscpy(in->name, "Camera", sizeof(in->name));
+++	return 0;
+++}
+++
+++static int g_input(struct file *file, void *priv, unsigned int *i)
+++{
+++	*i = 0;
+++	return 0;
+++}
+++
+++static int s_input(struct file *file, void *priv, unsigned int i)
+++{
+++	return i ? -EINVAL : 0;
+++}
+++
+++/* KWCAM_IOC_FRAME: find the buffer a dma-buf of this device is. The driver describes its frame. */
+++static long ioctl_default(struct file *file, void *fh, bool valid_prio, unsigned int cmd, void *arg)
+++{
+++	struct kwcam_frame *fr = arg;
+++	struct dma_buf *dbuf;
+++	unsigned int i;
+++	long ret = -ENOENT;
+++
+++	if (cmd != KWCAM_IOC_FRAME)
+++		return -ENOTTY;
+++	dbuf = dma_buf_get(fr->fd);
+++	if (IS_ERR(dbuf))
+++		return PTR_ERR(dbuf);
+++	for (i = 0; dbuf->ops == &dmabuf_ops && i < cam->queue.max_num_buffers; i++) {
+++		struct vb2_buffer *vb = vb2_get_buffer(&cam->queue, i);
+++		struct rc_buffer *buf;
+++
+++		if (!vb || vb->memory != VB2_MEMORY_MMAP || vb->planes[0].mem_priv != dbuf->priv)
+++			continue;
+++		buf = container_of(to_vb2_v4l2_buffer(vb), struct rc_buffer, vb);
+++		ret = rc_driver_frame(rc_state, fr, vb->index, vb->state == VB2_BUF_STATE_DEQUEUED,
+++				      mem_writable(dbuf->priv), buf->vb.sequence,
+++				      vb2_get_plane_payload(vb, 0), buf->id);
+++		break;
+++	}
+++	dma_buf_put(dbuf);
+++	return ret;
+++}
+++
+++/* The event ioctls come with the controls. */
+++static struct v4l2_ioctl_ops ioctl_ops = {
+++	.vidioc_querycap		= querycap,
+++	.vidioc_enum_fmt_vid_cap	= enum_fmt,
+++	.vidioc_try_fmt_vid_cap		= try_fmt,
+++	.vidioc_s_fmt_vid_cap		= s_fmt,
+++	.vidioc_g_fmt_vid_cap		= g_fmt,
+++	.vidioc_enum_framesizes		= enum_framesizes,
+++	.vidioc_enum_frameintervals	= enum_frameintervals,
+++	.vidioc_g_parm			= g_parm,
+++	.vidioc_s_parm			= s_parm,
+++	.vidioc_enum_input		= enum_input,
+++	.vidioc_g_input			= g_input,
+++	.vidioc_s_input			= s_input,
+++	.vidioc_reqbufs			= vb2_ioctl_reqbufs,
+++	.vidioc_create_bufs		= vb2_ioctl_create_bufs,
+++	.vidioc_prepare_buf		= vb2_ioctl_prepare_buf,
+++	.vidioc_querybuf		= vb2_ioctl_querybuf,
+++	.vidioc_qbuf			= vb2_ioctl_qbuf,
+++	.vidioc_dqbuf			= vb2_ioctl_dqbuf,
+++	.vidioc_expbuf			= vb2_ioctl_expbuf,
+++	.vidioc_streamon		= vb2_ioctl_streamon,
+++	.vidioc_streamoff		= vb2_ioctl_streamoff,
+++	.vidioc_default			= ioctl_default,
+++};
+++
+++static const struct v4l2_file_operations fops = {
+++	.owner		= THIS_MODULE,
+++	.open		= v4l2_fh_open,
+++	.release	= vb2_fop_release,
+++	.unlocked_ioctl	= video_ioctl2,
+++	.read		= vb2_fop_read,
+++	.mmap		= vb2_fop_mmap,
+++	.poll		= vb2_fop_poll,
+++};
+++
+++static int s_ctrl(struct v4l2_ctrl *ctrl)
+++{
+++	int index = ctrl == cam->ctrl[0] ? 0 : ctrl == cam->ctrl[1] ? 1 : 2;
+++
+++	return rc_driver_control(rc_state, index, ctrl->val);
+++}
+++
+++static const struct v4l2_ctrl_ops ctrl_ops = {
+++	.s_ctrl = s_ctrl,
+++};
+++
+++API(struct rc_identity *, allocate, void)
+++{
+++	cam = kzalloc_obj(*cam);
+++	if (!cam)
+++		return NULL;
+++	mutex_init(&cam->lock);
+++	spin_lock_init(&cam->qlock);
+++	INIT_LIST_HEAD(&cam->buf_list);
+++	hrtimer_setup(&cam->timer, tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+++	return &cam->identity;
+++}
+++
+++/* The platform device, the V4L2 device and the queue. REQBUFS gives min_buffers at least. */
+++API(int, setup, unsigned int min_buffers)
+++{
+++	struct platform_device_info info = {
+++		.name = cam->identity.driver,
+++		.id = PLATFORM_DEVID_NONE,
+++		.dma_mask = DMA_BIT_MASK(32),
+++	};
+++	struct vb2_queue *q = &cam->queue;
+++	int err;
+++
+++	cam->pdev = platform_device_register_full(&info);
+++	if (IS_ERR(cam->pdev))
+++		return PTR_ERR(cam->pdev);
+++	err = v4l2_device_register(&cam->pdev->dev, &cam->v4l2_dev);
+++	if (err)
+++		goto err_pdev;
+++	memops = vb2_dma_contig_memops;
+++	memops.alloc = mem_alloc;
+++	memops.put = mem_put;
+++	memops.mmap = mem_mmap;
+++	memops.get_dmabuf = mem_get_dmabuf;
+++	q->type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+++	q->io_modes = VB2_MMAP | VB2_DMABUF | VB2_READ;
+++	q->dev = &cam->pdev->dev;
+++	q->buf_struct_size = sizeof(struct rc_buffer);
+++	q->ops = &qops;
+++	q->mem_ops = &memops;
+++	q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC | V4L2_BUF_FLAG_TSTAMP_SRC_EOF;
+++	q->lock = &cam->lock;
+++	q->min_reqbufs_allocation = min_buffers;
+++	err = vb2_queue_init(q);
+++	if (!err)
+++		return 0;
+++	v4l2_device_unregister(&cam->v4l2_dev);
+++err_pdev:
+++	platform_device_unregister(cam->pdev);
+++	return err;
+++}
+++
+++/* The codec class's bitrate, GOP size and key frame button. Their defaults reach the driver here. */
+++API(int, controls, int bitrate_min, int bitrate_max, int bitrate_def, int gop_max, int gop_def)
+++{
+++	struct v4l2_ctrl_handler *hdl = &cam->ctrls;
+++	int err;
+++
+++	v4l2_ctrl_handler_init(hdl, 4);
+++	cam->ctrl[0] = v4l2_ctrl_new_std(hdl, &ctrl_ops, V4L2_CID_MPEG_VIDEO_BITRATE,
+++					 bitrate_min, bitrate_max, 1, bitrate_def);
+++	cam->ctrl[1] = v4l2_ctrl_new_std(hdl, &ctrl_ops, V4L2_CID_MPEG_VIDEO_GOP_SIZE,
+++					 1, gop_max, 1, gop_def);
+++	v4l2_ctrl_new_std(hdl, &ctrl_ops, V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME, 0, 0, 0, 0);
+++	err = hdl->error;
+++	if (!err)
+++		err = v4l2_ctrl_handler_setup(hdl);
+++	if (err) {
+++		v4l2_ctrl_handler_free(hdl);
+++		return err;
+++	}
+++	cam->vdev.ctrl_handler = hdl;
+++	ioctl_ops.vidioc_subscribe_event = v4l2_ctrl_subscribe_event;
+++	ioctl_ops.vidioc_unsubscribe_event = v4l2_event_unsubscribe;
+++	return 0;
+++}
+++
+++API(void, set_control, unsigned int index, int value)
+++{
+++	if (index < ARRAY_SIZE(cam->ctrl) && cam->ctrl[index])
+++		v4l2_ctrl_s_ctrl(cam->ctrl[index], value);
+++}
+++
+++API(void, activate, int active)
+++{
+++	if (!cam->ctrl[0])
+++		return;
+++	/* Both controls are of one handler, whose lock v4l2_ctrl_activate() wants. */
+++	v4l2_ctrl_lock(cam->ctrl[0]);
+++	v4l2_ctrl_activate(cam->ctrl[0], active);
+++	v4l2_ctrl_activate(cam->ctrl[1], active);
+++	v4l2_ctrl_unlock(cam->ctrl[0]);
+++}
+++
+++API(int, publish, void)
+++{
+++	struct video_device *vdev = &cam->vdev;
+++	int err;
+++
+++	strscpy(vdev->name, cam->identity.name, sizeof(vdev->name));
+++	vdev->release = video_device_release_empty;
+++	vdev->fops = &fops;
+++	vdev->ioctl_ops = &ioctl_ops;
+++	vdev->device_caps = V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_READWRITE | V4L2_CAP_STREAMING;
+++	vdev->lock = &cam->lock;
+++	vdev->queue = &cam->queue;
+++	vdev->v4l2_dev = &cam->v4l2_dev;
+++	err = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
+++	if (!err)
+++		pr_info("rulidot-cam: %s, %s\n", video_device_node_name(vdev), cam->identity.about);
+++	return err;
+++}
+++
+++/* Undo the stages that completed before a failure. */
+++API(void, release, int stages)
+++{
+++	if (stages & STAGE_CONTROLS)
+++		v4l2_ctrl_handler_free(&cam->ctrls);
+++	if (stages & STAGE_SETUP) {
+++		v4l2_device_unregister(&cam->v4l2_dev);
+++		platform_device_unregister(cam->pdev);
+++	}
+++	kfree(cam);
+++	cam = NULL;
+++}
+++
+++static int __init rulidot_cam_init(void)
+++{
+++	int err;
+++
+++	/* The UAPI layouts and values the driver writes. */
+++	BUILD_BUG_ON(sizeof(struct rc_identity) != 208);
+++	BUILD_BUG_ON(sizeof(struct v4l2_pix_format) != 48);
+++	BUILD_BUG_ON(offsetof(struct v4l2_pix_format, xfer_func) != 44);
+++	BUILD_BUG_ON(sizeof(struct v4l2_frmsize_discrete) != 8 || sizeof(struct v4l2_fract) != 8);
+++	BUILD_BUG_ON(offsetof(struct v4l2_captureparm, timeperframe) != 8);
+++	BUILD_BUG_ON(offsetof(struct v4l2_captureparm, readbuffers) != 20);
+++	BUILD_BUG_ON(sizeof(struct kwcam_frame) != 64 || offsetof(struct kwcam_frame, id) != 48);
+++	BUILD_BUG_ON(V4L2_PIX_FMT_YUV420 != 0x32315559 || V4L2_PIX_FMT_NV12 != 0x3231564e);
+++	BUILD_BUG_ON(V4L2_PIX_FMT_YUYV != 0x56595559 || V4L2_PIX_FMT_H264 != 0x34363248);
+++	BUILD_BUG_ON(V4L2_FIELD_NONE != 1 || V4L2_COLORSPACE_SRGB != 8 || V4L2_YCBCR_ENC_601 != 1);
+++	BUILD_BUG_ON(V4L2_QUANTIZATION_LIM_RANGE != 2 || V4L2_XFER_FUNC_SRGB != 2);
+++	BUILD_BUG_ON(V4L2_CAP_TIMEPERFRAME != 0x1000);
+++	BUILD_BUG_ON(V4L2_BUF_FLAG_KEYFRAME != 0x8 || V4L2_BUF_FLAG_PFRAME != 0x10);
+++	BUILD_BUG_ON(KWCAM_FRAME_DEQUEUED != 1 || KWCAM_FRAME_WRITABLE != 2);
+++
+++	err = rc_driver_init(rc_state, sizeof(rc_state));
+++	if (err == -ENODEV) {
+++		pr_info("rulidot-cam: no host camera\n");
+++		return 0;
+++	}
+++	return err;
+++}
+++device_initcall(rulidot_cam_init);
+++MODULE_IMPORT_NS("DMA_BUF");
++diff --git a/include/uapi/linux/kwcam.h b/include/uapi/linux/kwcam.h
++new file mode 100644
++--- /dev/null
+++++ b/include/uapi/linux/kwcam.h
++@@ -0,0 +1,46 @@
+++/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
+++/*
+++ * The camera's frame ids, as unkernel's kwcam defined them. Rulidot's
+++ * camera (drivers/media/platform/rulidot_cam.c) answers the same ioctl.
+++ *
+++ * Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+++ *
+++ * Each frame the host writes into a buffer comes with the host's id of it
+++ * (128 random bits; zero for a black frame, when the host had none). A
+++ * consumer that the host also serves can name that frame to the host
+++ * instead of sending its pixels: KWCAM_IOC_FRAME, on the device, takes a
+++ * dma-buf exported from one of its buffers (VIDIOC_EXPBUF) and says which
+++ * buffer it is, whether user space holds it now (dequeued: then its pixels
+++ * are the frame `id` names, as the host wrote them), and whether the buffer
+++ * is mapped writable anywhere (then a program may have changed them). A
+++ * read-only mapping of a buffer (V4L2 mmap or the dma-buf's) cannot be made
+++ * writable later (mprotect).
+++ */
+++#ifndef _UAPI_LINUX_KWCAM_H
+++#define _UAPI_LINUX_KWCAM_H
+++
+++#include <linux/ioctl.h>
+++#include <linux/types.h>
+++
+++/* struct kwcam_frame flags. */
+++#define KWCAM_FRAME_DEQUEUED	(1U << 0)	/* user space holds the buffer */
+++#define KWCAM_FRAME_WRITABLE	(1U << 1)	/* the buffer is (or was) mapped writable */
+++
+++struct kwcam_frame {
+++	__s32 fd;		/* in: a dma-buf exported from a buffer of this device */
+++	__u32 index;		/* out: the buffer's index */
+++	__u32 flags;		/* out: KWCAM_FRAME_* */
+++	__u32 sequence;		/* out: the frame's sequence number (v4l2_buffer.sequence) */
+++	__u32 pixelformat;	/* out: the stream's format (V4L2_PIX_FMT_*), */
+++	__u32 width;		/*      size */
+++	__u32 height;
+++	__u32 bytesperline;	/*      and line pitch: the buffer's layout */
+++	__u32 bytesused;	/* out: bytes of the frame */
+++	__u32 reserved[3];
+++	__u8 id[16];		/* out: the host's id of the frame; all zero: none */
+++};
+++
+++/* VIDIOC_PRIVATE + 0 ('V', BASE_VIDIOC_PRIVATE 192) */
+++#define KWCAM_IOC_FRAME		_IOWR('V', 192, struct kwcam_frame)
+++
+++#endif /* _UAPI_LINUX_KWCAM_H */

@@ -27,6 +27,16 @@ internal sealed unsafe class TestMachine : IGuestPages, IDisposable
     public readonly byte* Regs; // struct kw_regs
     public readonly CpuEngine Engine;
 
+    // Tests that count VM faults or page-table fills must enter the VM even
+    // for a two-instruction slice. Both Windows and macOS can run it outside.
+    internal static TestMachine WithoutStretches(CpuEngineOptions options)
+    {
+        long saved = CpuEngine.StretchMost;
+        CpuEngine.StretchMost = 0;
+        try { return new TestMachine(options); }
+        finally { CpuEngine.StretchMost = saved; }
+    }
+
     /// <summary>One more CPU of a machine: its memory and mappings, registers and an engine of its own.</summary>
     public TestMachine(TestMachine first, CpuEngineOptions options)
     {

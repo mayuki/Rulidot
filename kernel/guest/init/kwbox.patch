@@ -1,0 +1,27 @@
+Subject: [PATCH] guest: register the init applet in kwbox
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Based on unkernel, Copyright (C) 2026 Pooya Parsa.
+
+--- a/guest/src/kwbox.c
++++ b/guest/src/kwbox.c
+@@ -50,5 +50,5 @@
+ 
+ typedef int tool_main(int argc, char **argv);
+-tool_main kwtty_main, kw9p_main, kwvsock_main, kwshm_main, kwwasi_main, kwcmd_main, kwhotplug_main, vtest_bridge_main;
++tool_main kwtty_main, kw9p_main, kwvsock_main, kwshm_main, kwwasi_main, kwcmd_main, kwhotplug_main, vtest_bridge_main, kwinit_main;
+ 
+ /* kwbox's name for each, and the program's own (argv[0], comm). */
+@@ -58,4 +58,5 @@
+ 	{ "wasi", "kwwasi", kwwasi_main }, { "cmd", "kwcmd", kwcmd_main },
+ 	{ "hotplug", "kwhotplug", kwhotplug_main },
++	{ "init", "kwinit", kwinit_main },
+ 	{ "vtest", "vtest-bridge", vtest_bridge_main },
+ };
+@@ -124,5 +125,5 @@
+ 	if (argc >= 2 && !strcmp(argv[1], "growfs"))
+ 		return growfs_main(argc - 1, argv + 1);
+-	fprintf(stderr, "usage: kwbox TOOL [ARG...], TOOL one of tty 9p vsock shm wasi cmd vtest growfs\n");
++	fprintf(stderr, "usage: kwbox TOOL [ARG...], TOOL one of tty 9p vsock shm wasi cmd vtest init growfs\n");
+ 	return 2;
+ }

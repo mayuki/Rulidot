@@ -6,7 +6,7 @@ using Rulidot.Host;
 namespace Rulidot.Devices;
 
 /// <summary>
-/// A device model behind kwvirtio (<see cref="VirtioHost"/>; upstream js/core/virtio.ts VirtioDeviceModel). The
+/// A device model behind rulidot-virtio (<see cref="VirtioHost"/>; upstream js/core/virtio.ts VirtioDeviceModel). The
 /// transport owns the status, the features and the queues; the model answers the config space and serves its queues.
 /// Everything here is called on a kernel thread, CPU 0's, one call at a time, and must not block.
 /// </summary>
@@ -199,20 +199,20 @@ internal sealed class Virtqueue
 internal readonly record struct VirtioStatistics(long Notifies, long Completions, long Interrupts);
 
 /// <summary>
-/// The host side of kwvirtio (drivers/virtio/kwvirtio.c; upstream js/core/virtio.ts): a virtio transport whose
-/// registers are host imports, and split virtqueues that the host reads and writes in kernel memory. The kernel runs
-/// in the direct map and the transport offers no VIRTIO_F_ACCESS_PLATFORM, so every address in a ring or a command is
-/// an offset into the kernel's memory.
+/// The host side of rulidot-virtio (kernel/modules/Virtio; upstream js/core/virtio.ts): a virtio transport whose
+/// registers are the host services of the kernel's C# driver (<see cref="RegisterServices"/>), and split virtqueues
+/// that the host reads and writes in kernel memory. The kernel runs in the direct map and the transport offers no
+/// VIRTIO_F_ACCESS_PLATFORM, so every address in a ring or a command is an offset into the kernel's memory.
 /// </summary>
 /// <remarks>
-/// Devices are numbered 0, 1, ... in the order they were added; <c>wasm_driver_virtio_init</c> answers each one's
-/// virtio device ID and 0 past the last, so a kernel whose host has no device registers nothing. No import blocks.
+/// Devices are numbered 0, 1, ... in the order they were added; <see cref="Init"/> answers each one's virtio device
+/// ID and 0 past the last, so a kernel whose host has no device registers nothing. No service blocks.
 /// Features: VIRTIO_F_VERSION_1 always, plus the model's; no indirect descriptors, no event index, no packed rings.
 /// <para>
-/// The kernel makes every import on CPU 0 (an SMP kernel sends the other CPUs' calls and notifications there), and
-/// the rings and the commands are read and written only inside the imports: a model that answers from another thread
-/// (<see cref="Virtqueue.Complete"/>) has its answer kept here, and <c>WASM_IRQ_VIRTIO</c> raised, until the kernel's
-/// handler asks for the interrupt status (<c>wasm_driver_virtio_interrupt</c>), which writes the answers and their
+/// The driver calls every service on CPU 0 (an SMP kernel sends the other CPUs' calls and notifications there), and
+/// the rings and the commands are read and written only inside the services: a model that answers from another
+/// thread (<see cref="Virtqueue.Complete"/>) has its answer kept here, and <c>WASM_IRQ_VIRTIO</c> raised, until the
+/// kernel's handler asks for the interrupt status (<see cref="Interrupt"/>), which writes the answers and their
 /// used-ring entries first. A UP kernel, which has no barriers of its own, so never sees a ring change under it.
 /// </para>
 /// </remarks>
@@ -257,7 +257,27 @@ internal sealed class VirtioHost
         _log = log;
     }
 
-    /// <summary>The kernel asked for device 0: it has kwvirtio.</summary>
+    private const string Module = "rulidot_virtio";
+
+    /// <summary>The services of the kernel's driver, which only its CPU 0 calls.</summary>
+    internal void RegisterServices(KernelHostServices services) => services.Register(Module, cpu: 0, Resolve);
+
+    private Delegate Resolve(string name) => name switch
+    {
+        nameof(Init) => new Func<int, int>(Init),
+        nameof(Features) => new Func<int, long>(Features),
+        nameof(SetFeatures) => new Func<int, long, int>(SetFeatures),
+        nameof(ReadConfig) => new Action<int, int, Span<byte>>(ReadConfig),
+        nameof(WriteConfig) => new Action<int, int, ReadOnlySpan<byte>>(WriteConfig),
+        nameof(Status) => new Action<int, int>(Status),
+        nameof(QueueMax) => new Func<int, int, int>(QueueMax),
+        nameof(QueueSet) => new Func<int, int, int, long, long, long, int>(QueueSet),
+        nameof(Notify) => new Action<int, int>(Notify),
+        nameof(Interrupt) => new Func<int, int>(Interrupt),
+        _ => throw new MissingMethodException($"Unknown {Module} host service: {name}"),
+    };
+
+    /// <summary>The kernel asked for device 0: it has rulidot-virtio.</summary>
     public bool Probed { get; private set; }
 
     public VirtioStatistics Statistics => new(Interlocked.Read(ref _notifies), Interlocked.Read(ref _completions), Interlocked.Read(ref _interrupts));
@@ -289,7 +309,7 @@ internal sealed class VirtioHost
     // An answer for the driver, from any thread: kept until a kernel thread writes it
     private void Complete(Slot d, Virtqueue queue, VirtqChain chain, byte[] response)
     {
-        // Inside the model's Notify the notify import writes it before it returns. From anywhere else the interrupt
+        // Inside the model's Notify the notification writes it before it returns. From anywhere else the interrupt
         // is what makes the kernel come for it: once for all the answers it will find
         bool raise = d.Notifying != Environment.CurrentManagedThreadId;
         lock (_lock)
@@ -396,17 +416,17 @@ internal sealed class VirtioHost
         lock (_lock) return _devices.Any(d => d.Answers.Count > 0) ? "virtio answers" : null;
     }
 
-    /// <summary>wasm_driver_virtio_init(index): the device's virtio ID, or 0 past the last device.</summary>
+    /// <summary>The device's virtio ID, or 0 past the last device.</summary>
     public int Init(int index)
     {
         Probed = true;
         return Device(index)?.Model.DeviceId ?? 0;
     }
 
-    /// <summary>wasm_driver_virtio_features(dev).</summary>
+    /// <summary>The features the device offers.</summary>
     public long Features(int dev) => Device(dev) is { } d ? (long)(d.Model.Features | FeatureVersion1) : 0;
 
-    /// <summary>wasm_driver_virtio_set_features(dev, features): the features the driver accepted; &lt; 0 refuses them.</summary>
+    /// <summary>The features the driver accepted; &lt; 0 refuses them.</summary>
     public int SetFeatures(int dev, long features)
     {
         if (Device(dev) is not { } d) return -ENODEV;
@@ -417,21 +437,20 @@ internal sealed class VirtioHost
         return 0;
     }
 
-    /// <summary>wasm_driver_virtio_config(dev, offset, buf, len, write): copies config space to or from kernel memory.</summary>
-    public void Config(int dev, int offset, long buffer, int length, int write)
+    /// <summary>Copies config space from <paramref name="offset"/> on into the driver's buffer, which borrows kernel memory for the call; what is past its end is 0.</summary>
+    public void ReadConfig(int dev, int offset, Span<byte> destination)
     {
-        if (Device(dev) is not { } d || offset < 0 || length <= 0) return;
-        var span = _memory().GetSpan((ulong)buffer, length);
-        if (write != 0)
-        {
-            d.Model.WriteConfig(offset, span);
-            return;
-        }
-        span.Clear();
-        d.Model.ReadConfig(offset, span);
+        destination.Clear();
+        if (Device(dev) is { } d && offset >= 0) d.Model.ReadConfig(offset, destination);
     }
 
-    /// <summary>wasm_driver_virtio_status(dev, status): the driver's status byte; 0 resets the device.</summary>
+    /// <summary>The driver wrote <paramref name="data"/>, which borrows kernel memory for the call, at <paramref name="offset"/> of the config space.</summary>
+    public void WriteConfig(int dev, int offset, ReadOnlySpan<byte> data)
+    {
+        if (Device(dev) is { } d && offset >= 0 && !data.IsEmpty) d.Model.WriteConfig(offset, data);
+    }
+
+    /// <summary>The driver's status byte; 0 resets the device.</summary>
     public void Status(int dev, int status)
     {
         if (Device(dev) is not { } d) return;
@@ -458,11 +477,11 @@ internal sealed class VirtioHost
         lock (_lock) d.Status = status | (d.Status & StatusNeedsReset);
     }
 
-    /// <summary>wasm_driver_virtio_queue_max(dev, queue): the queue's largest size; 0: the device has no such queue.</summary>
+    /// <summary>The queue's largest size; 0: the device has no such queue.</summary>
     public int QueueMax(int dev, int queue)
         => Device(dev) is { } d && (uint)queue < (uint)d.Queues.Length ? d.Model.QueueSizes[queue] : 0;
 
-    /// <summary>wasm_driver_virtio_queue_set(dev, queue, num, desc, avail, used): the queue's rings, or with num 0 the queue is no longer in use.</summary>
+    /// <summary>The queue's rings, or with num 0 the queue is no longer in use.</summary>
     public int QueueSet(int dev, int queue, int num, long desc, long avail, long used)
     {
         if (Device(dev) is not { } d || (uint)queue >= (uint)d.Queues.Length) return -ENOENT;
@@ -478,7 +497,7 @@ internal sealed class VirtioHost
         static bool Fits(ulong address, ulong length, ulong size) => address <= size && length <= size - address;
     }
 
-    /// <summary>wasm_driver_virtio_notify(dev, queue): the queue has new available chains. In atomic context.</summary>
+    /// <summary>The queue has new available chains. In atomic context.</summary>
     public void Notify(int dev, int queue)
     {
         Interlocked.Increment(ref _notifies);
@@ -507,7 +526,7 @@ internal sealed class VirtioHost
         _raiseIrq(Irq);
     }
 
-    /// <summary>wasm_driver_virtio_interrupt(dev): the device's interrupt status (bit 0 used buffers, bit 1 config change), cleared by the call.</summary>
+    /// <summary>The device's interrupt status (bit 0 used buffers, bit 1 config change), cleared by the call.</summary>
     public int Interrupt(int dev)
     {
         if (Device(dev) is not { } d) return 0;

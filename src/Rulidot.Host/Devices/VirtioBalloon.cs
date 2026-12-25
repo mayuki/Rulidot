@@ -40,7 +40,7 @@ internal sealed partial class VirtioBalloon(Func<LinearMemory> memory) : IVirtio
     public const int Id = 5;
     /// <summary>VIRTIO_BALLOON_F_REPORTING.</summary>
     public const ulong FeatureReporting = 1UL << 5;
-    // The queues the driver makes with VIRTIO_BALLOON_F_REPORTING alone: inflate (0), deflate (1) and reporting (kwvirtio
+    // The queues the driver makes with VIRTIO_BALLOON_F_REPORTING alone: inflate (0), deflate (1) and reporting (rulidot-virtio
     // numbers the ones it makes in order, without the stats and free page hint queues of features not negotiated)
     private const int ReportingQueue = 2;
     private const int ConfigSize = 16; // num_pages, actual, free_page_hint_cmd_id, poison_val

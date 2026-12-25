@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 00:00:00 +0000
+Subject: [PATCH] kernel: build.sh takes a toolchain of the caller's
+
+Rulidot's change to unkernel's kernel build, for the kernel Rulidot
+carries.
+
+Rulidot links the kernel with Rilica (eng/build-kernel.sh): clang leaves
+LLVM bitcode, and what the linker writes as vmlinux is the link of it,
+which Rilica compiles to CIL. No WebAssembly module is made. With
+KW_TOOLCHAIN=DIR the build runs the tools in DIR as they are: it neither
+builds unkernel's patched wasm-ld nor lowers vmlinux with wasm-opt. The
+Linux tree, its configuration and its stamps are made as before, and so
+is everything without the variable.
+---
+ kernel/build.sh | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/kernel/build.sh b/kernel/build.sh
+index 43d0361..13f54f3 100755
+--- a/kernel/build.sh
++++ b/kernel/build.sh
+@@ -101,6 +101,9 @@
+ #   KSRC=dir       kernel source tree, e.g. a git worktree (default: vendor/src/linux-wasm-kernel)
+ #   KOUT=dir       UP kernel build output (default: vendor/build/kernel)
+ #   KOUT_SMP=dir   SMP kernel build output (default: vendor/build/kernel-smp)
++#   KW_TOOLCHAIN=dir  the caller's tools (clang, wasm-ld, llvm-*) for `kernel` and `smp` instead of
++#                  vendor/toolchain/bin: they are used as they are, and vmlinux is what their
++#                  linker makes, which is not lowered
+ #   LINUX_REPO=url where a fresh kernel tree fetches $LINUX_BASE from (default: kernel.org)
+ #   WASM_OPT=path  wasm-opt for the 32-bit lowering (default: vendor/toolchain/binaryen,
+ #                  then PATH); `lower` redoes only that step on existing vmlinux files
+@@ -129,7 +132,7 @@ kout="${KOUT:-$build/kernel}"
+ base_out="$(realpath -m "${KW_BASE_OUT:-$build/initramfs}")"
+ distro_out="$(realpath -m "${KW_DISTRO_OUT:-$build/distro}")"
+ kout_smp="${KOUT_SMP:-$build/kernel-smp}"
+-toolchain="$vendor/toolchain/bin"
++toolchain="${KW_TOOLCHAIN:-$vendor/toolchain/bin}"
+ 
+ need_clang() {
+ 	local v
+@@ -360,7 +363,8 @@ build_kernel() {
+ 		out="$kout_smp"
+ 		frags+=(kw_smp.config)
+ 	fi
+-	[ -x "$toolchain/wasm-ld" ] && [ "$(cat "$toolchain/.llvm-patches" 2>/dev/null)" = "$(llvm_patches_sum)" ] ||
++	[ -n "${KW_TOOLCHAIN:-}" ] ||
++		{ [ -x "$toolchain/wasm-ld" ] && [ "$(cat "$toolchain/.llvm-patches" 2>/dev/null)" = "$(llvm_patches_sum)" ]; } ||
+ 		build_toolchain
+ 	prepare_kernel_tree
+ 	kernel_stamps
+@@ -382,7 +386,7 @@ build_kernel() {
+ 	fi
+ 	"${make_cmd[@]}" -j"$jobs" vmlinux
+ 	echo "kernel ($variant): $out/vmlinux"
+-	lower_kernel "$out"
++	[ -n "${KW_TOOLCHAIN:-}" ] || lower_kernel "$out"
+ }
+ 
+ # Binaryen release binaries (wasm-opt) into vendor/toolchain/binaryen.

@@ -6,10 +6,28 @@ public class ShellTests(BootedMachine booted) : IClassFixture<BootedMachine>
     [Fact]
     public void KernelBannerIsAvailable()
     {
-        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "artifacts/unkernel.wasm was not found");
+        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
         Assert.Equal(LinuxMachineState.Running, booted.Machine.State);
         Assert.StartsWith("Linux version 7.", booted.Machine.Banner);
         Assert.Contains("Run /init as init process", booted.Machine.ConsoleText);
+    }
+
+    [Fact]
+    public async Task GuestInitSetsUpMountsAndStandardDescriptors()
+    {
+        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
+        var result = await booted.Machine.ExecuteAsync("sh", ["-ec", BootedMachine.Script("""
+            for dir in /dev /proc /sys /run /sys/fs/cgroup /dev/pts /dev/shm; do
+                mountpoint -q "$dir"
+            done
+            test "$(stat -c %a /dev/shm)" = 1777
+            test "$(stat -c %a /run/lock)" = 1777
+            test "$(readlink /dev/fd)" = /proc/self/fd
+            test "$(readlink /dev/stdin)" = /proc/self/fd/0
+            test "$(readlink /dev/stdout)" = /proc/self/fd/1
+            test "$(readlink /dev/stderr)" = /proc/self/fd/2
+            """)], cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(result.ExitCode == 0, result.StandardError);
     }
 
     [Fact]
@@ -45,7 +63,7 @@ public class ShellTests(BootedMachine booted) : IClassFixture<BootedMachine>
     [Fact]
     public async Task CtrlCInterruptsAForegroundProcess()
     {
-        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "artifacts/unkernel.wasm was not found");
+        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
         var machine = booted.Machine;
         machine.SkipConsoleOutput();
         machine.SendConsoleInput("sleep 1000\r");

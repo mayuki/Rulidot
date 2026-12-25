@@ -107,10 +107,13 @@ public sealed unsafe partial class CpuEngine
         _own = _il is not null && Opt.IlInterpret && !Opt.FixedOffset;
         _whole = Opt.Complete && !Opt.FixedOffset;
         _tlbIndexMask = (long)(Opt.TlbEntries - 1) << 4;
+        StartSecondForForms();
         // (machine code: made the first time, or once code has been reached so often, CpuEngineOptions.NativeHot)
-        int nativeHot = !_managed && !Arm && _whole && _vm is null ? Opt.NativeHot : 0;
+        // (not a virtual machine's code, but the host's beside it: CpuEngine.HypervisorStretches.cs)
+        int nativeHot = !_managed && !Arm && _whole && (_vm is null || StretchesOnHost) ? Opt.NativeHot : 0;
         int hot = _il is not null ? Opt.IlHot : nativeHot;
-        _tiered = hot > 0;
+        foreach (CodeSide side in _sides) side.Tiered = hot > 0 && !side.InVm;
+        _tiered = _side.Tiered;
         // (a page's counts are four bits each up to 16 arrivals, a byte up to 256, the kernel's for blocks made as CIL, and two above)
         _heatBits = hot <= 16 ? 4 : hot <= 0x100 ? 8 : 16;
         _hotLess1 = Math.Clamp(hot, 1, _heatBits == 16 ? BlockThere - 1 : 1 << _heatBits) - 1;
@@ -343,7 +346,7 @@ public sealed unsafe partial class CpuEngine
         _noPage = false;
         if (!FillTlb(ea, write))
         {
-            FaultAddress = ea;
+            FaultAddress = DataAddress(ea);
             FaultWrite = write;
             FaultExec = false;
             _left = Left.Fault;
@@ -435,6 +438,7 @@ public sealed unsafe partial class CpuEngine
         lap.PcBias = lap.PagePc - ((nint)ops >> 2);
         lap.Current = ops + ((pc & 0xFFF) >> 2);
         lap.Mask = (ulong)_tlbIndexMask;
+        lap.Second = _secondHead;
         lap.Hot = (ushort)_hotLess1;
         lap.HeatBits = (byte)_heatBits;
         lap.Alone = _alone;
@@ -482,7 +486,7 @@ public sealed unsafe partial class CpuEngine
                 if (why == Why.Decode)
                 {
                     uint word = *(uint*)instruction;
-                    Decode(lap.Current, word, _threaded);
+                    Decode(lap.Current, word, _threaded, VecForms);
                     Decoded(page, lap.Source, instruction, word);
                     continue;
                 }
@@ -567,6 +571,8 @@ public sealed unsafe partial class CpuEngine
         public bool Jump;       // the instruction at Current has run, from its word, and branched to Target
         public bool Shared;     // the CPU is one of several: what is atomic among them is One's
         public bool IsaAll;     // the CPU runs every optional part of the instruction set (Kind.Crypto)
+        public ulong Miss;      // (the forms as methods) the address of a load or store that found no entry of the TLB: LeftMissR, LeftMissW
+        public SecondHead* Second; // the entries put out of the TLBs by another page, for the forms as methods to take back; or null
     }
 
     /// <summary>
@@ -719,8 +725,40 @@ public sealed unsafe partial class CpuEngine
                     f = lap->F;
                     break;
                 }
+
+            // ---- scalar floating point by the host's arithmetic (CpuEngine.Interpreter.FpForms.cs) ----
+            // One call for all of them here; each form as a method has its own code in the call's place
+            // (LoopSourceTests). What the host's arithmetic does not run is the Vector form's.
+            case Kind.FaddS:
+            case Kind.FsubS:
+            case Kind.FmulS:
+            case Kind.FaddD:
+            case Kind.FsubD:
+            case Kind.FmulD:
+            case Kind.Fdiv:
+            case Kind.FcmpS:
+            case Kind.FcmpD:
+            case Kind.FcmpZ:
+            case Kind.FmovImm:
+            case Kind.FpBits:
+            case Kind.Fcsel:
+            case Kind.FmovHiX:
+            case Kind.Fsqrt:
+            case Kind.Fmadd:
+            case Kind.UcvtfSS:
+            case Kind.CvtIF:
+            case Kind.Fcvtz:
+                {
+                    uint made = FpForm(op, x, f);
+                    if (made == FpNo) goto case Kind.Vector;
+                    f = made;
+                    break;
+                }
             case Kind.VecSame: ThreeSameWhole(x, (uint)op->Imm); break;
             case Kind.VecRev: Reversed(x, op->A, op->B, (ulong)op->Imm, op->C != 0); break;
+            case Kind.VecWhole:
+                if (!WholeRun(x, op)) goto case Kind.Vector;
+                break;
             case Kind.Crypto:
                 if (!lap->IsaAll) { why = Why.Slow; goto back; }
                 IlTranslator.CryptoOp((byte*)x, op->A, op->B, op->C, (int)op->Imm);

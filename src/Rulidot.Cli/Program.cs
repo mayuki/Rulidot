@@ -16,15 +16,20 @@ if (opts is null) return usageExit;
 string? kernelPath = opts.KernelPath ?? LinuxMachine.FindKernel();
 if (kernelPath is null || !LinuxMachine.IsKernelThere(kernelPath))
 {
-    Console.Error.WriteLine("[host] kernel not found: pass --kernel PATH (unkernel.wasm, vmlinux or vmlinux32.wasm), set RULIDOT_KERNEL, or run from the repository (kernel/unkernel.wasm)");
+    Console.Error.WriteLine("[host] kernel not found: pass --kernel PATH, set RULIDOT_KERNEL, or run from the repository (kernel/unkernel.cil.dll)");
     return 2;
 }
 
-// --save-assembly PATH: compile the kernel to CIL, save it (the repository's kernel/unkernel.cil.dll) and exit. With
-// --cpus above 1: the SMP kernel that the kernel file carries (kernel/unkernel.smp.cil.dll)
+// --save-assembly PATH: compile a WebAssembly kernel to CIL, save it (KernelAssembly.GetPath is where it is looked for) and exit. With
+// --cpus above 1: the SMP kernel that the kernel file carries
 if (opts.SaveAssembly is not null)
 {
     var saveTime = Stopwatch.StartNew();
+    if (!File.Exists(kernelPath))
+    {
+        Console.Error.WriteLine($"[host] {kernelPath} is not there: an assembly is saved of a kernel's WebAssembly file (--kernel PATH)");
+        return 1;
+    }
     byte[] bytes = File.ReadAllBytes(kernelPath);
     if (opts.Cpus > 1 && Rulidot.Host.KernelPatch.SmpKernelFromBundle(bytes) is { } smp) bytes = smp;
     var kernel = Rulidot.Runtime.Wasm.WasmModule.Parse(bytes);
@@ -168,7 +173,7 @@ using var network = opts.NoNet ? null : new NetStack(new NetStackOptions
     Log = opts.Verbose ? msg => Console.Error.WriteLine(msg) : null,
 });
 
-// The sound card (kwsnd, docs/sound.md): its playback to the host's default output (--sound), nowhere (--sound=null)
+// The sound card (rulidot-snd, docs/sound.md): its playback to the host's default output (--sound), nowhere (--sound=null)
 // or a WAV file (--sound-wav); its capture, if asked for, from the host's default input, a tone or a WAV file
 var audioOptions = new HostAudioOptions
 {
@@ -247,7 +252,7 @@ catch (IOException) { }
 if (restore is not null)
     Console.Error.WriteLine($"[host] restoring {opts.Restore} ({restore.Memory.Size / 1048576} MiB{(restore.Cpus > 1 ? $", {restore.Cpus} CPUs" : "")})");
 var sw = Stopwatch.StartNew();
-await using var machine = LinuxMachine.Create(new LinuxMachineOptions
+var machineOptions = new LinuxMachineOptions
 {
     KernelPath = kernelPath,
     MemoryMiB = opts.MemoryMiB,
@@ -282,13 +287,26 @@ await using var machine = LinuxMachine.Create(new LinuxMachineOptions
     GuardedMemory = !opts.CheckedMemory,
     Network = network,
     Sound = sound,
+    Camera = opts.Camera ? CameraSources.TestPattern() : null,
     Restore = restore,
     RestoreMounts = [.. restoreMounts.Select(m => m.Mount)],
     Commands = commands,
     ConsoleCaptureLimit = 0,
     Log = msg => Console.Error.WriteLine(msg),
     Trace = opts.Verbose ? msg => Console.Error.WriteLine(msg) : null,
-});
+};
+LinuxMachine created;
+try
+{
+    created = LinuxMachine.Create(machineOptions);
+}
+catch (Exception ex) when (ex is NotSupportedException or InvalidDataException)
+{
+    // (the kernel is an assembly that these options, or this build of Rulidot, cannot run)
+    Console.Error.WriteLine($"[host] {ex.Message}");
+    return ExitResult.CodeFatal;
+}
+await using var machine = created;
 
 try
 {
@@ -528,6 +546,7 @@ internal sealed record CliOptions
     public string? SoundWav { get; init; }
     public string? SoundIn { get; init; }
     public string? SoundInWav { get; init; }
+    public bool Camera { get; init; }
     public bool NoNet { get; init; }
     public bool NoFreePageReporting { get; init; }
     public GuestCpuEngine CpuEngine { get; init; }
@@ -548,8 +567,9 @@ internal sealed record CliOptions
 
     public const string Usage = """
         usage: rulidot [options]
-          --kernel PATH      unkernel.wasm (bundle), vmlinux or vmlinux32.wasm (default: RULIDOT_KERNEL,
-                             else kernel/unkernel.wasm beside the tool or in the repository)
+          --kernel PATH      the kernel: PATH without an extension for PATH.cil.dll, or a WebAssembly file, which is
+                             compiled at the start (default: RULIDOT_KERNEL, else kernel/unkernel beside the tool
+                             or in the repository)
           --mem MiB          guest memory (default 256; up to 1 TiB, 4 GiB with a vmlinux32.wasm)
           --append "ARGS"    kernel command line (default: the bundled one)
           --initrd FILE|none initramfs (default: the bundled one)
@@ -584,6 +604,8 @@ internal sealed record CliOptions
           --sound-in-wav FILE
                              capture on the card that records FILE (8 or 16 bit PCM WAV, mixed to mono, resampled to
                              the program's rate), once from the first recording on, then silence
+          --camera           offer a camera (V4L2 capture on /dev/video0: YUV420, NV12 or YUYV, 320x240 to 1280x720, up
+                             to 30 frames a second) that shows a test pattern: color bars with a moving marker
           --cpu-engine NAME  how the kernel's CPU engine runs guest code: interpreter (its interpreter alone), il
                              (the interpreter, and hot code as CIL for the runtime's JIT) or jit (machine code that
                              the engine writes itself, x64 or arm64, and the interpreter for the rest). Default: the
@@ -601,8 +623,8 @@ internal sealed record CliOptions
           --hypervisor-mode latency|efficiency
                              with a hypervisor: latency (no exits; a core beside the kernel's while the guest
                              runs) or efficiency (no core waits; microseconds for each exit, which on macOS and
-                             Windows on Arm the code between system calls has none of: it runs on the engine's
-                             own code).
+                             Windows the code between system calls that come close together has none of: it
+                             runs outside the virtual machine).
                              Default: RULIDOT_HYPERVISOR_MODE, else latency
           --cpus N           the guest's CPUs (default 1; at most 16). More than one run the bundle's SMP kernel, a
                              CPU on threads of its own each: guest programs run at the same time
@@ -636,7 +658,7 @@ internal sealed record CliOptions
                              it and stop)
           --restore FILE     resume a snapshot instead of booting: the same kernel, --disk and --data images (unchanged
                              since), devices (--no-net, --no-vsock, --shm, --no-free-page-reporting, a sound card
-                             with or without capture) and CPUs,
+                             with or without capture, --camera) and CPUs,
                              and a --mount for each of its mounts (the same guest path, :ro as it was); the distro
                              image is the one the snapshot names unless --distro is given; --mem, --initrd and
                              --append do not apply
@@ -691,6 +713,7 @@ internal sealed record CliOptions
                     "--sound-in" or "--sound-in=host" => o with { SoundIn = "host" },
                     "--sound-in=tone" => o with { SoundIn = "tone" },
                     "--sound-in-wav" => o with { SoundInWav = Next() },
+                    "--camera" => o with { Camera = true },
                     "--no-net" => o with { NoNet = true },
                     "--no-free-page-reporting" => o with { NoFreePageReporting = true },
                     "--cpu-engine" => o with

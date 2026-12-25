@@ -1,54 +1,44 @@
 #!/usr/bin/env bash
-# Builds the repository's kernel, kernel/unkernel.wasm, from source: upstream unkernel at the commit pinned in
+# Builds the repository's kernel, kernel/unkernel.link, from source: upstream unkernel at the commit pinned in
 # upstream/manifest.json (kernel.commit) with kernel/patches/*.patch applied, built by upstream's own
-# kernel/build.sh (the UP kernel and the SMP kernel: wasm64 modules, of a memory64 and a table64, which this
-# script optimizes as upstream's lowering to a 32-bit memory does, without the lowering), and bundled by
-# upstream's bundler with the base initramfs (X.Org labels updated), command line and data disk template of the
-# pinned release (release.bundle, fetched by eng/fetch-unkernel.sh) and the patch that turns the UP kernel into
-# the SMP one, which several CPUs run. It then records the file's SHA-256 and the kernel's banner in
-# upstream/manifest.json. Run eng/update-kernel.sh after it (kernel/unkernel.cil.dll and unkernel.smp.cil.dll) and
-# commit kernel/ and upstream/manifest.json.
+# kernel/build.sh (the UP kernel, and the SMP kernel that several CPUs run) with the tools of Rilica (rilica.commit),
+# which clang leaves LLVM bitcode for and which links it. The file has both links, and the base initramfs (kwbox
+# rebuilt, init and rc patched, X.Org labels updated), command line and data disk template of the pinned release
+# (release.bundle, fetched by eng/fetch-unkernel.sh). The script then records the file's SHA-256 and the kernel's
+# banner in upstream/manifest.json. Run eng/update-kernel.sh after it, which compiles the links to CIL
+# (kernel/unkernel.cil.dll and unkernel.smp.cil.dll), and commit kernel/ and upstream/manifest.json.
 #
-#   eng/build-kernel.sh --binder [WORK]    experimental UP kernel and linux.config in artifacts/android/kernel/
-#       (default WORK: artifacts/android/kernel-build). Leaves the release kernel and manifest alone.
+#   eng/build-kernel.sh --binder [WORK]    Build Rulidroid's pinned Linux 7.3 kernel separately (kernel/SOURCE.md)
 #   eng/build-kernel.sh [WORK]    WORK: where upstream is cloned and built (default: artifacts/kernel-build)
 #
-# The .NET 10 module linker generates the Linux ABI from the patched include/kw_emu.h, then adds
-# the CPU, input and network control exports to each kernel. Upstream's KWEMU and KWEMU_SMP select
-# those generated archives. No emulator or Zig build is needed.
+# eng/kernel-modules generates the C by which the kernel calls its CPU, from the patched include/kw_emu.h, and by which
+# the host speaks with the kernel's C# modules. Upstream's KWEMU and KWEMU_SMP select archives of it. Zig 0.16 is used
+# only as the C cross-compiler for the guest's kwbox.
 #
-# Linux only. It needs what upstream's ./setup.sh --check asks of a kernel build but Zig: clang >= 21 with clang++,
-# ld.lld and the llvm-* tools, cmake, ninja, gcc, make, flex, bison, bc, m4, perl, python3, git, curl, and Node.js
-# with TypeScript support for upstream's bundler. The same clang, with ld.lld, also builds the kernel's vDSO,
-# which is the guest's code and so AArch64 (kernel/patches, 0010). LLVM's release binaries and the distributions'
-# packages have that target.
-# Nothing is installed outside WORK. The first run builds upstream's patched wasm-ld (about 20 minutes on 4 cores)
-# and fetches Linux and Binaryen into WORK/unkernel/vendor; a run after that takes a few minutes (vendor may be a
-# link to another upstream checkout's, to share its toolchain). The same sources with the same toolchain give the
+# Linux only. It needs the .NET SDK, Zig 0.16 (zig on PATH or ZIG), tar, clang >= 21, ld.lld and the llvm-* tools, all of
+# one version of LLVM that Rilica reads (22 or older), gcc, make, flex, bison, bc, perl, python3, git and curl. The same
+# clang, with ld.lld, also builds the kernel's vDSO, which is the guest's code and so AArch64 (kernel/patches, 0010):
+# LLVM's release binaries and the distributions' packages have that target. Nothing is installed outside WORK and
+# artifacts/. The first run fetches Linux into WORK/unkernel/vendor (which may be a link to another upstream
+# checkout's) and compiles it twice, about 14 minutes on 4 cores. The same sources with the same toolchain give the
 # same kernel (upstream's kernel/build.sh, "Kernels are reproducible").
 #
-# The kernel's release (uname -r) carries the commit it was built from, e.g. 7.3.8-rulidot-g0904ee5f1a2b
+# The kernel's release (uname -r) carries the commit it was built from, e.g. 7.4.0-rulidot-g0904ee5f1a2b
 # (see LOCALVERSION below).
 #
 # Environment: UNKERNEL_REPO, where upstream is fetched from (default: the manifest's "upstream"; a local clone
-# works); LOCALVERSION, the suffix of the kernel's release (default: the commit); and what
-# upstream's kernel/build.sh reads (JOBS, LINUX_REPO, ...).
+# works); RILICA_DIR, a checkout of Rilica to use in place of the pinned commit; LOCALVERSION, the suffix of the
+# kernel's release (default: the commit); and what upstream's kernel/build.sh reads (JOBS, LINUX_REPO, ...).
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-manifest="$root/upstream/manifest.json"
-binder=0
-patches=("$root"/kernel/patches/*.patch)
-default_work="$root/artifacts/kernel-build"
-out="$root/kernel/unkernel.wasm"
 if [[ ${1:-} == --binder ]]; then
-  shift
-  binder=1
-  patches+=("$root"/kernel/patches/android/*.patch)
-  default_work="$root/artifacts/android/kernel-build"
-  out="$root/artifacts/android/kernel/unkernel.wasm"
+  # The Android guest still needs the earlier WebAssembly toolchain and CPU ABI.
+  exec "$root/src/Rulidroid/api34/kernel.sh" --build-linux "$(realpath -m "${2:-$root/artifacts/android/kernel-build}")"
 fi
-work="$(realpath -m "${1:-$default_work}")"
+manifest="$root/upstream/manifest.json"
+work="$(realpath -m "${1:-$root/artifacts/kernel-build}")"
 src="$work/unkernel"
+out="$root/kernel/unkernel.link"
 
 commit=$(sed -n '/^  "kernel": {/,/^  }/s/.*"commit": "\([0-9a-f]\{40\}\)".*/\1/p' "$manifest")
 repo="${UNKERNEL_REPO:-$(sed -n 's/.*"upstream": "\(.*\)".*/\1/p' "$manifest")}"
@@ -67,10 +57,20 @@ git -C "$src" -c advice.detachedHead=false checkout -q -f --detach "$commit"
 git -C "$src" clean -q -fd -e /vendor
 # (A patch that adds one of Linux's patches carries that patch's context lines, which git apply would call whitespace
 # errors.)
-for patch in "${patches[@]}"; do
+for patch in "$root"/kernel/patches/*.patch; do
   echo "applying ${patch#"$root"/}"
   git -C "$src" apply --whitespace=nowarn "$patch"
 done
+
+# Build the guest multicall binary from the same release as the initramfs.
+release=$(sed -n '/^  "release": {/,/^  }/s/.*"commit": "\([0-9a-f]\{40\}\)".*/\1/p' "$manifest")
+[[ -n "$release" ]] || { echo "upstream/manifest.json: missing release.commit" >&2; exit 1; }
+if ! git -C "$src" cat-file -e "$release^{commit}" 2>/dev/null; then
+  git -C "$src" fetch -q --depth 1 "$repo" "$release"
+fi
+parts="$work/release-parts"
+mkdir -p "$parts"
+"$root/eng/build-kwbox.sh" "$src" "$release" "$parts/kwbox"
 
 # Upstream's build applies its series to Linux once and keeps the tree (the branch kw-arm64-user). After a bump
 # that changes the series, or with a tree this script did not make, the branch is set aside so that the series is
@@ -85,98 +85,55 @@ if [[ -e "$ksrc/.git" ]] && git -C "$ksrc" rev-parse -q --verify kw-arm64-user >
   git -C "$ksrc" branch -q -M kw-arm64-user kw-arm64-user-old
 fi
 
-# The toolchain and the kernel tree when they are missing, then the UP kernel (vmlinux, and the vmlinux32.wasm that
-# upstream lowers it to, which is not used) and the SMP kernel of the same tree. No base initramfs is built here, so
-# upstream's script makes no bundle.
-# The module linker generates the CPU imports. Linux links archives twice, so use a library
-# for each variant and enable the features required by the SMP kernel's shared memory.
+# Rilica: the pinned commit, built, and the directory of tools that Kbuild runs (clang to bitcode, `rilica ld`)
 dotnet build "$root/eng/kernel-modules" -c Release
-linker=(dotnet "$root/eng/kernel-modules/bin/Release/net10.0/KernelModules.dll")
-abi="$work/cpu-module"
-mkdir -p "$abi/up" "$abi/smp"
-"${linker[@]}" --emit-cpu "$src/include/kw_emu.h" "$abi/imports.c"
-cc=(clang --target=wasm64-unknown-unknown -O2 -ffreestanding -fno-builtin -nostdlib -Wall -Werror -I "$src/include" -c "$abi/imports.c")
-"${cc[@]}" -o "$abi/up/imports.o"
-"${cc[@]}" -matomics -mbulk-memory -o "$abi/smp/imports.o"
+tool=(dotnet "$root/eng/kernel-modules/bin/Release/net10.0/KernelModules.dll")
+rilica=$(cd "$root" && "${tool[@]}" --rilica)
+{ read -r rilica_dir; read -r rilica_dll; read -r rilica_version; } <<< "$rilica"
+RILICA="dotnet $rilica_dll" "$rilica_dir/eng/kbuild/setup-toolchain.sh" "$work/toolchain"
+
+# What the kernel calls its CPU by, and its host the modules. Linux links archives twice, so use a library for each
+# variant, with the features required by the SMP kernel's shared memory.
+glue="$work/glue"
+mkdir -p "$glue/up" "$glue/smp"
+"${tool[@]}" --emit-glue "$src/include/kw_emu.h" "$glue/glue.c"
+cc=("$work/toolchain/clang" --target=wasm64-unknown-unknown -O2 -ffreestanding -fno-builtin -nostdlib -Wall -Werror -I "$src/include" -c "$glue/glue.c")
+"${cc[@]}" -o "$glue/up/glue.o"
+"${cc[@]}" -matomics -mbulk-memory -o "$glue/smp/glue.o"
 for variant in up smp; do
-  llvm-ar rcsD "$abi/$variant/libcpu.a" "$abi/$variant/imports.o"
+  rm -f "$glue/$variant/libglue.a"
+  "$work/toolchain/llvm-ar" rcsD "$glue/$variant/libglue.a" "$glue/$variant/glue.o"
 done
 # The build's number in the kernel's banner (#<12 hex digits>, which a snapshot is matched against). Upstream
 # makes it of the kernel tree and of kwemu's sources, which are not in this kernel: here it is made of upstream's
-# commit, Rulidot's patches to it, the Linux patch series, the wasm-ld patches, the compiler and the kernel's
-# end, so that it is another than that of a kernel with kwemu from the same commit, and the same for the same
-# sources
-build_id="${KBUILD_BUILD_VERSION:-$({
+# commit, Rulidot's patches to it, the Linux patch series, the compiler, Rilica and the generated C, so that it is
+# another than that of a kernel with kwemu from the same commit, and the same for the same sources
+export KBUILD_BUILD_VERSION="${KBUILD_BUILD_VERSION:-$({
   echo "unkernel $commit"
   echo "series $series"
-  cat "$src"/kernel/patches/llvm/*.patch | sha256sum
-  cat "${patches[@]}" | sha256sum
+  cat "$root"/kernel/patches/*.patch | sha256sum
   clang --version | head -1
-  sha256sum < "$abi/imports.c"
-  cat "$root"/eng/kernel-modules/*.cs | sha256sum
-  cat "$root"/kernel/modules/{*.cs,Input/*.cs,Net/*.cs,*.csproj} | sha256sum
+  echo "rilica $rilica_version"
+  sha256sum < "$glue/glue.c"
 } | sha256sum | cut -c1-12)}"
-if (( binder )); then
-  # Settings' DeviceInfoUtils expects uname -v to start with #<decimal> and
-  # finds the timestamp by its English weekday. Keep all 48 bits of the ID.
-  if [[ -z ${KBUILD_BUILD_VERSION:-} ]]; then
-    build_id=$((16#$build_id))
-  elif [[ $build_id == *[!0-9]* ]]; then
-    # Give custom labels such as binder02 a stable number too.
-    digest=$(printf '%s' "$build_id" | sha256sum | cut -c1-12)
-    build_id=$((16#$digest))
-  fi
-  # Without an override, upstream already formats the source date this way.
-  if [[ -n ${KBUILD_BUILD_TIMESTAMP:-} ]]; then
-    KBUILD_BUILD_TIMESTAMP=$(LC_ALL=C date -u -d "$KBUILD_BUILD_TIMESTAMP")
-    export KBUILD_BUILD_TIMESTAMP
-  fi
-fi
-export KBUILD_BUILD_VERSION="$build_id"
 # The kernel's release (uname -r, and the banner's "Linux version ...") names the commit of this repository it was
-# built from: 7.3.8-rulidot-g<12 hex digits of HEAD>, with -dirty when the kernel's sources here (kernel/patches,
+# built from: 7.4.0-rulidot-g<12 hex digits of HEAD>, with -dirty when the kernel's sources here (kernel/patches,
 # kernel/modules, eng/kernel-modules, this script) differ from HEAD. Not Rulidot's version: that is decided when a release is
 # made, after the kernel was built and committed, and a kernel goes into several releases unchanged. Linux appends
 # it to its version in place of the "+" it appends without one (CONFIG_LOCALVERSION_AUTO is off). LOCALVERSION in
-# the environment takes precedence, even empty (for 7.3.8 alone).
+# the environment takes precedence, even empty (for 7.4.0 alone).
 if [[ -z "${LOCALVERSION+set}" ]]; then
   LOCALVERSION="-rulidot-g$(git -C "$root" rev-parse --short=12 HEAD)"
   git -C "$root" diff --quiet HEAD -- kernel/patches kernel/modules eng/kernel-modules eng/build-kernel.sh || LOCALVERSION+="-dirty"
 fi
-if (( binder )); then LOCALVERSION+="-binder"; fi
 export LOCALVERSION
 echo "kernel release: <Linux version>$LOCALVERSION"
-(
-  cd "$src"
-  export KWEMU="$abi/up/libcpu.a" KWEMU_SMP="$abi/smp/libcpu.a"
-  kernel/build.sh kernel
-  if (( ! binder )); then kernel/build.sh smp; fi
-)
+# The kernel tree when it is missing, then both kernels of it. Upstream's script runs the tools given here as they are
+# (kernel/patches, 0028). No base initramfs is built here, so it makes no bundle.
+(cd "$src" && export KW_TOOLCHAIN="$work/toolchain" KOUT="$work/kernel" KOUT_SMP="$work/kernel-smp" \
+  KWEMU="$glue/up/libglue.a" KWEMU_SMP="$glue/smp/libglue.a" &&
+  kernel/build.sh kernel && kernel/build.sh smp)
 git -C "$ksrc" config rulidot.series "$series"
-
-# The kernels as upstream builds them, wasm64 modules whose memory is a memory64 (and whose table is a table64): only
-# a memory64 can be larger than 4 GiB. Upstream lowers each to a 32-bit memory and table for the engines without
-# memory64 (vmlinux32.wasm: wasm-opt --memory64-lowering --table64-lowering -O2); Rulidot's host runs a memory64 of
-# any size, its guarded memory masking an address where the lowered kernel wraps it to 32 bits (docs/architecture.md,
-# Guarded memory). The same wasm-opt optimizes them as the lowering does, the name section kept, without lowering
-# them (the pinned Binaryen that upstream's lowering fetched, or WASM_OPT), and the module linker links the built-in
-# modules into the optimized ones
-wasm_opt="${WASM_OPT:-$src/vendor/toolchain/binaryen/bin/wasm-opt}"
-[[ -x "$wasm_opt" ]] || { echo "no wasm-opt at $wasm_opt (upstream's kernel/build.sh binaryen fetches it; or set WASM_OPT)" >&2; exit 1; }
-"$wasm_opt" "$src/vendor/build/kernel/vmlinux" -g -O2 -o "$abi/up/vmlinux.wasm"
-vmlinux="$abi/up/kernel.wasm"
-"${linker[@]}" --link-builtins "$abi/up/vmlinux.wasm" "$vmlinux"
-if (( ! binder )); then
-  smp="$abi/smp/kernel.wasm"
-  "$wasm_opt" "$src/vendor/build/kernel-smp/vmlinux" -g -O2 -o "$abi/smp/vmlinux.wasm"
-  "${linker[@]}" --link-builtins "$abi/smp/vmlinux.wasm" "$smp"
-fi
-
-# Check the actual Linux banner before replacing an existing Android bundle.
-if (( binder )) && ! LC_ALL=C grep -aqE 'Linux version [ -~]+ #[0-9]+ [ -~]*(Sun|Mon|Tue|Wed|Thu|Fri|Sat)[ -~]+' "$vmlinux"; then
-  echo "$vmlinux: Android Settings needs a numeric kernel build number and an English weekday in the timestamp" >&2
-  exit 1
-fi
 
 # The pinned release's bundle, for the parts of it that go with the distro images of that release
 bundle="$work/upstream-unkernel.wasm"
@@ -186,73 +143,18 @@ if [[ ! -f "$bundle" ]] || [[ "$(sha256sum "$bundle" | cut -d' ' -f1)" != "$want
 fi
 
 # The release bundle's base initramfs, command line and data disk template, out of its custom sections
-parts="$work/release-parts"
-mkdir -p "$parts"
-python3 -I - "$bundle" "$parts" <<'EOF'
-import sys
+python3 -I "$root/eng/guest-init/prepare.py" "$bundle" "$parts/kwbox" "$parts"
 
-def leb(data, at):
-    value = shift = 0
-    while True:
-        byte = data[at]; at += 1
-        value |= (byte & 0x7F) << shift; shift += 7
-        if byte < 0x80: return value, at
+cp "$work/kernel/vmlinux" "$parts/unkernel"
+cp "$work/kernel-smp/vmlinux" "$parts/unkernel.smp"
+echo "packing ${out#"$root"/}"
+"${tool[@]}" --pack "$parts" "$out"
 
-def custom_sections(data):
-    """(name, contents) for each custom section of a module."""
-    if data[:8] != b"\0asm\1\0\0\0": sys.exit("not a WebAssembly module")
-    at = 8
-    while at < len(data):
-        kind = data[at]
-        size, at = leb(data, at + 1)
-        if kind == 0:
-            length, name_at = leb(data, at)
-            yield data[name_at:name_at + length].decode(), data[name_at + length:at + size]
-        at += size
-
-bundle, out = sys.argv[1:3]
-found = dict(custom_sections(open(bundle, "rb").read()))
-for name in ("initrd", "cmdline", "datadisk"):
-    if "unkernel." + name not in found: sys.exit(f"{bundle}: no unkernel.{name} section")
-    data = found["unkernel." + name]
-    if name == "initrd":
-        # The pinned initramfs is a newc archive. Keep the X.Org identifiers in sync with
-        # evdev without changing file sizes, archive offsets or the /dev/input/eventN paths.
-        path = b"kw/layer/etc/X11/xorg.conf.d/20-kw-input.conf\0"
-        pos = data.index(path)
-        header = data[pos - 110:pos]
-        if not header.startswith(b"070701"): sys.exit("unexpected X.Org config header in initramfs")
-        size = int(header[54:62], 16)  # c_filesize
-        start = (pos + len(path) + 3) & ~3
-        config = data[start:start + size]
-        for device in (b"keyboard", b"mouse", b"tablet"):
-            old = b'Identifier "kwinput ' + device + b'"'
-            if config.count(old) != 1: sys.exit(f"unexpected X.Org input configuration for {device!r}")
-            config = config.replace(old, b'Identifier "Rulidot ' + device + b'"')
-        if len(config) != size: sys.exit("X.Org input configuration changed size")
-        data = data[:start] + config + data[start + size:]
-    open(f"{out}/{name}", "wb").write(data)
-EOF
-
-# Upstream's bundler adds the patch that turns the UP kernel into the SMP kernel (unkernel.kernel.smp.kwpatch, which
-# Rulidot applies for several CPUs). It refuses kernels that are not the two builds of one tree. The release
-# bundle's own patch is left out: it fits only the kernel it was made from.
-smp_args=()
-if (( ! binder )); then smp_args=(--smp "$smp" --smp-patch "$abi/up.kwpatch"); fi
-mkdir -p "$(dirname "$out")"
-node "$src/kernel/tools/bundle.mjs" "$vmlinux" "$parts/initrd" -o "$out" --no-gzip --cmdline "$(cat "$parts/cmdline")" \
-  --datadisk "$parts/datadisk" "${smp_args[@]}"
-if (( binder )); then
-  # Rulidroid supplies this exact configuration to Android 17 as /proc/config.gz.
-  cp "$src/vendor/build/kernel/.config" "$(dirname "$out")/linux.config"
-  echo "built $out and linux.config (Binder, one CPU)"
-  exit 0
-fi
-
+# The banner as init/version-timestamp.c makes it
+define() { sed -n "s/^#define $1[[:space:]]*\"\(.*\)\"\$/\1/p" "$work/kernel/include/generated/$2.h"; }
+banner="Linux version $(define UTS_RELEASE utsrelease) ($(define LINUX_COMPILE_BY compile)@$(define LINUX_COMPILE_HOST compile)) ($(define LINUX_COMPILER compile)) $(define UTS_VERSION utsversion)"
 sha=$(sha256sum "$out" | cut -d' ' -f1)
-banner=$(LC_ALL=C grep -a -o 'Linux version [ -~]*' "$vmlinux" | head -1)
-[[ -n "$banner" ]] || { echo "$vmlinux: no Linux banner" >&2; exit 1; }
-escaped=$(printf '%s' "$banner" | sed 's/[&|\\]/\\&/g')
+escaped=$(printf '%s' "$banner" | sed 's/[&|\]/\\&/g')
 sed -i "/^  \"kernel\": {/,/^  }/{s|\"sha256\": \".*\"|\"sha256\": \"$sha\"|;s|\"linuxBanner\": \".*\"|\"linuxBanner\": \"$escaped\"|}" "$manifest"
 echo "built ${out#"$root"/}: $(stat -c %s "$out") bytes, SHA-256 $sha"
 echo "  $banner"

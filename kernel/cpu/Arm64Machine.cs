@@ -75,8 +75,10 @@ internal sealed unsafe partial class Arm64Machine : IDisposable
     private const ulong SctlrValue = 0x3050_0800UL | 1 | 1 << 2 | 1 << 3 | 1 << 12 | 1 << 14 | 1 << 15 | 1 << 23 | 1 << 26;
     private const ulong SctlrUci = 1 << 26, SctlrUct = 1 << 15;
     // TCR_EL1: 48 bits of addresses in either half, 4 KiB pages, walks of inner shareable write-back memory, ASIDs of 16
-    // bits out of TTBR0_EL1, 40 bits of physical addresses
-    private const ulong TcrValue = 16UL | 1UL << 8 | 1UL << 10 | 3UL << 12 | 16UL << 16 | 1UL << 24 | 1UL << 26 | 3UL << 28 | 2UL << 30 | 2UL << 32 | 1UL << 36;
+    // bits out of TTBR0_EL1, 40 bits of physical addresses. Android tags data pointers: with TBI0 and TBID0 a data
+    // access of EL0's ignores the top byte of its address (the shim takes it off FAR_EL1, abort_address), a pc's stays.
+    private const ulong Tbi0 = 1UL << 37, Tbid0 = 1UL << 51;
+    private const ulong TcrValue = 16UL | 1UL << 8 | 1UL << 10 | 3UL << 12 | 16UL << 16 | 1UL << 24 | 1UL << 26 | 3UL << 28 | 2UL << 30 | 2UL << 32 | 1UL << 36 | Tbi0 | Tbid0;
     private const ulong El1 = 0x3C5;                                // PSTATE: EL1 on SP_EL1, D, A, I and F masked
 
     // This processor's own memory: the shim, the box, the tables of the physical map, the map of what stage 2 has, the
@@ -298,6 +300,170 @@ internal sealed unsafe partial class Arm64Machine : IDisposable
         long frequency = (long)Word(Frequency);                     // (of CNTVCT_EL0, in a second)
         if (frequency <= 0) throw new InvalidOperationException("the virtual machine's counter says no frequency");
         Word(Tick) = (ulong)(_tick * frequency / 1_000_000);
+        // (the counter's ticks as nanoseconds, in lowest terms: 625 for 12 at 19.2 MHz)
+        long common = (long)System.Numerics.BigInteger.GreatestCommonDivisor(frequency, 1_000_000_000);
+        Word(ClockDenominator) = (ulong)(frequency / common);
+        Word(ClockNumerator) = (ulong)(1_000_000_000 / common);
+    }
+
+    // ---- the guest's counter where it is a clock: read in the machine ----
+
+    // The box's words for it (Arm64Shim.asm, B_CLOCK*)
+    private const int Clock = 0x2C0, ClockBias = 0x2C8, ClockDenominator = 0x2D0, ClockNumerator = 0x2D8, ClockRaw = 0x2E0, ClockReads = 0x2E8, ClockLast = 0x2F0;
+    private const long AskCounter = 3 << 8;                         // (go_asked: the processor's counter, and none of the guest's code)
+    private const int ClockSamples = 64;                            // at most, where the bias is found anew
+    private const long ClockLook = 16, ClockGap = 1000;             // ms: how often the bias is looked at, and a time without a call after which it is found anew
+    private const int ClockSoon = 16;                               // looks at the calls after that, in the latency mode
+
+    private GuestClock? _clock;
+    private bool _clockOn;
+    private long _clockSeen, _leftAt, _clockFound, _clockLooks, _clockNearer;
+    private int _clockSoon;
+
+    /// <summary>
+    /// The clock that the guest's counter is (CpuEngine.Clock: the kernel's, by the host's Stopwatch), which the guest
+    /// reads all the time (the vDSO, at every clock_gettime); null: none, or one that the engine alone answers. A read
+    /// left the machine for the engine, 25 to 40 µs in the efficiency mode, and a quarter of all that Android's start
+    /// left it for. The shim answers it now, by the processor's own counter: the hardware's, as the host's Stopwatch
+    /// is, less what the hypervisor takes off for the partition. What that is the host cannot ask, so it is found
+    /// before the next call (<see cref="LookAtClock(long, long)"/>).
+    /// </summary>
+    public void SetClock(GuestClock? clock)
+    {
+        _clock = clock;
+        _clockOn = clock is not null;
+        Word(Clock) = 0;
+        // (a clock that is set again may read less than before: a snapshot restored)
+        Word(ClockLast) = 0;
+        _clockSeen = 0;
+        _clockSoon = 0;
+    }
+
+    /// <summary>Reads of the guest's counter that the shim answered.</summary>
+    public long ClockReadsInMachine => (long)Word(ClockReads);
+
+    /// <summary>
+    /// Before a call: a look at what the shim has of the clock, every 16 ms of the system's ticks (which cost a read of
+    /// memory), and at each of the first calls after it was found anew in the latency mode.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void LookAtClock()
+    {
+        long now = Environment.TickCount64, since = now - _clockSeen;
+        if (since >= ClockLook || _clockSoon != 0) LookAtClock(now, since);
+    }
+
+    /// <summary>
+    /// What the clock reads where the processor's counter is zero (the bias), found or looked at again. The shim reads
+    /// its counter and comes back at once (<see cref="SampleClock"/>), and the host has read its clock before and reads
+    /// it after: the true bias lies between the two differences, which are as far apart as the read took. The shim is
+    /// given the upper one, the least that was seen of it: the clock that it tells is then never behind the host's,
+    /// which is the kernel's, and ahead by no more than the way back from the machine takes. Measured against the
+    /// host's clock when a call came back: not ahead of that in the latency mode; in the efficiency mode ahead of it
+    /// in one read of forty, by 0.1 µs as a rule and by 4 to 6 µs at the most. It must not be behind: the kernel's
+    /// vDSO has the guest subtract what the kernel last read from what the guest reads.
+    /// <para>
+    /// A look is one more read: a lesser upper difference is taken, and a lower one above what the shim has says that
+    /// the counter is not where it was by the host's clock, so the bias is found anew. So it is after a second
+    /// without a call: the host may have slept meanwhile (the system's tick count goes on then, and the hypervisor is
+    /// not known to have the partition's counter do so). The reads after a rest take a hundred times as long as
+    /// others, for milliseconds (the threads' cores have to wake): those go on until one is as quick as a call is.
+    /// What they leave, the next calls bring nearer: looks at each of them in the latency mode, where a look is
+    /// half a microsecond, and <see cref="ClockLeft"/> in the efficiency mode.
+    /// </para>
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void LookAtClock(long now, long since)
+    {
+        _clockSeen = now;
+        GuestClock clock = _clock!.Value;
+        if (since < ClockGap && Word(Clock) != 0)
+        {
+            if (_clockSoon != 0) _clockSoon--;
+            _clockLooks++;
+            (long least, long most) = SampleClock(clock);
+            long has = (long)Word(ClockBias);
+            if (least <= has)
+            {
+                if (most + ClockTick < has) Word(ClockBias) = (ulong)(most + ClockTick);
+                return;
+            }
+        }
+        long found = long.MaxValue, quick = _stays ? 2_000 : 60_000;
+        for (int i = 0; i < ClockSamples; i++)
+        {
+            (long least, long most) = SampleClock(clock);
+            found = Math.Min(found, most);
+            if (i >= 3 && most - least <= quick) break;
+        }
+        Word(ClockBias) = (ulong)(found + ClockTick);
+        Volatile.Write(ref Word(Clock), 1);
+        _clockSoon = _stays ? ClockSoon : 0;
+        _clockFound++;
+    }
+
+    // (the host's clock reads the start of its tick, of 100 ns on Windows: a tick more, and the shim's is not behind)
+    private static readonly long ClockTick = GuestClock.Nanoseconds(1) + 1;
+
+    /// <summary>The clock less the processor's counter as nanoseconds, by the host's clock before the counter was read and after.</summary>
+    private (long Least, long Most) SampleClock(GuestClock clock)
+    {
+        long before = Stopwatch.GetTimestamp(), after;
+        if (_stays)
+        {
+            Ask(Go | AskCounter, null);
+            after = Stopwatch.GetTimestamp();
+        }
+        else
+        {
+            Enter(Go | AskCounter);
+            after = _leftAt;
+        }
+        long counted = Counted(Word(ClockRaw));
+        return (GuestClock.Nanoseconds(before - clock.Start) + clock.Offset - counted, GuestClock.Nanoseconds(after - clock.Start) + clock.Offset - counted);
+    }
+
+    /// <summary>
+    /// The efficiency mode, after every call: the host's clock as the machine was left (56 ns to read, where leaving
+    /// takes 25 µs and more) against the counter that the shim read last, for the guest or for a look. That read was
+    /// before, so the difference is an upper one too, and a lesser one is taken: a call that comes back just after the
+    /// guest has read its clock is as near as can be told, and nearer than a look, whose exit takes up to 8 µs longer
+    /// than one after the guest's code (measured). With these the clock that the guest has read is not ahead of the
+    /// host's once the host runs again, which is when the kernel reads its own. (The latency mode has no clock read
+    /// for a call: a look there is as near as a call.)
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ClockLeft()
+    {
+        if (Word(Clock) == 0) return;
+        GuestClock clock = _clock.GetValueOrDefault();
+        long most = GuestClock.Nanoseconds(_leftAt - clock.Start) + clock.Offset - Counted(Word(ClockRaw)) + ClockTick;
+        if (most < (long)Word(ClockBias))
+        {
+            Word(ClockBias) = (ulong)most;
+            _clockNearer++;
+        }
+    }
+
+    /// <summary>The counter's ticks as nanoseconds, as the shim computes them.</summary>
+    private long Counted(ulong counter)
+    {
+        ulong denominator = Word(ClockDenominator), numerator = Word(ClockNumerator);
+        (ulong whole, ulong rest) = Math.DivRem(counter, denominator);
+        return (long)(whole * numerator + rest * numerator / denominator);
+    }
+
+    /// <summary>
+    /// What the engine reads of the clock (a stretch on its own code, the interpreter), given the host's: no less than
+    /// that, and more than the last read in the machine, which may be ahead of it (<see cref="LookAtClock(long, long)"/>).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ulong Later(long clock)
+    {
+        if (!_clockOn) return (ulong)clock;
+        ulong last = Word(ClockLast) + 1, value = (ulong)clock > last ? (ulong)clock : last;
+        Word(ClockLast) = value;
+        return value;
     }
 
     private ref ulong Word(int at) => ref *(ulong*)(_box + at);
@@ -426,6 +592,7 @@ internal sealed unsafe partial class Arm64Machine : IDisposable
     public Reason Run(ulong* regs, uint* pending, long budget, out long ran)
     {
         _entries++;
+        if (_clockOn) LookAtClock();
         if (regs != _regsAsked)
         {
             _regsAsked = regs;
@@ -455,6 +622,7 @@ internal sealed unsafe partial class Arm64Machine : IDisposable
             _used = true;
             _calls++;
             long done = _stays ? Ask(go, pending) : Enter(go);
+            if (_clockOn && !_stays) ClockLeft();
             var reason = (Reason)(done >> 8 & 0xFF);
             long ticks = done >> 16;
             if (ticks != 0)
@@ -606,6 +774,7 @@ internal sealed unsafe partial class Arm64Machine : IDisposable
         while (true)
         {
             byte* exit = _cpu.Run();
+            if (_clockOn) _leftAt = Stopwatch.GetTimestamp();       // (for the clock, before anything else takes time)
             // (a store into a page that the engine has made code of: Arm64Machine.Watch.cs)
             if (*(uint*)exit is 0x80000000 or 0x80000001 && Written(exit, ref strays)) continue;
             ulong call = Call(exit);
@@ -653,7 +822,8 @@ internal sealed unsafe partial class Arm64Machine : IDisposable
         $"{_syscalls:N0} system calls, {_faults:N0} faults of the kernel's, {_slices:N0} ends of slices, {_others:N0} other exceptions, {_populated:N0} times 64 KiB given to stage 2, {_tablesFull:N0} times no room for tables; " +
         $"in the machine {Word(Fills):N0} faults answered, {Word(Around):N0} pages mapped beside them, {Word(TablesMade):N0} tables, {Word(TicksSeen):N0} ticks; " +
         $"{_spaces:N0} address spaces taken, {_flushes:N0} flushes of {_flushedPages:N0} pages; {_kicks:N0} calls back, {(_placement is null ? "" : _placement + ", ")}{_parks:N0} times out of the machine for want of calls, {_hostSleeps:N0} sleeps of the kernel's thread; " +
-        $"{_cpu.Runs:N0} runs of the platform's";
+        $"{_cpu.Runs:N0} runs of the platform's" +
+        (_clockOn ? $"; {Word(ClockReads):N0} reads of the clock answered in the machine, by what the counter is to the host's clock, found {_clockFound:N0} times, looked at {_clockLooks:N0} times and brought nearer {_clockNearer:N0} times as the machine was left" : "");
 
     public void Dispose()
     {

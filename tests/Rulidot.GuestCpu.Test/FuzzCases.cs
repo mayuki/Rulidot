@@ -55,7 +55,7 @@ internal sealed unsafe class FuzzCases : IGuestPages, IDisposable
     {
         NoChain = true, AlwaysSaveFlags = !lazyFlags, Mapped = mapped, HostArchitecture = _host,
         Peers = shared ? new CpuEnginePeers() : null, Backend = _backend, DecodedPages = DecodedPages ?? new CpuEngineOptions().DecodedPages,
-        Hypervisor = Hypervisor, HypervisorEfficiency = !HypervisorSpin,
+        Hypervisor = Hypervisor, HypervisorEfficiency = !HypervisorSpin, HostSha = HostSha ?? new CpuEngineOptions().HostSha,
         // (an engine that makes no blocks runs everything itself)
         Complete = _backend == CpuBackend.None, OwnJumps = OwnJumps ?? new CpuEngineOptions().OwnJumps, Threaded = Threaded ?? new CpuEngineOptions().Threaded,
     }, this);
@@ -63,6 +63,9 @@ internal sealed unsafe class FuzzCases : IGuestPages, IDisposable
     /// <summary>The engines' <see cref="CpuEngineOptions.OwnJumps"/> and <see cref="CpuEngineOptions.Threaded"/> (which loop an engine that makes no blocks interprets by); null: the default.</summary>
     public bool? OwnJumps { get; init; }
     public bool? Threaded { get; init; }
+
+    /// <summary>The engines' <see cref="CpuEngineOptions.HostSha"/> (false: x64 code as on a host without the SHA extension); null: the default.</summary>
+    public bool? HostSha { get; init; }
 
     /// <summary>The engines' <see cref="CpuEngineOptions.DecodedPages"/>; null: the default.</summary>
     public int? DecodedPages { get; init; }
@@ -147,6 +150,12 @@ internal sealed unsafe class FuzzCases : IGuestPages, IDisposable
         x[31] = Pointer() & ~15UL;
         *(uint*)(Regs + OffNzcv) = (uint)_rng.Next(16) << 28;
         *(ulong*)(Regs + OffTpidr) = (ulong)_rng.NextInt64();
+        if (RandomTags)
+        {
+            _apart ??= new Random(977);
+            for (int i = _apart.Next(2) * 32; i < 32; i++) // (half the tests)
+                if (x[i] - DataBase < DataSize && _apart.Next(2) == 0) x[i] |= (ulong)_apart.Next(256) << 56;
+        }
         if (RandomFpcr && (_apart ??= new Random(977)).Next(4) != 0) *(uint*)(Regs + OffFpcr) = (uint)_apart.Next(32) << 22;
         int vstyle = _rng.Next(4);
         for (int i = 0; i < 32; i++)
@@ -453,6 +462,9 @@ internal sealed unsafe class FuzzCases : IGuestPages, IDisposable
     /// everything else, so that the tests are otherwise the ones they are without.)
     /// </summary>
     public bool RandomFpcr { get; init; }
+
+    /// <summary>Half the tests start with a tag in the top byte of some pointers, which data addresses do without.</summary>
+    public bool RandomTags { get; init; }
 
     private Random? _apart;
 

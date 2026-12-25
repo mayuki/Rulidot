@@ -9,8 +9,8 @@ without the guest user-space relay. The Wasm export kw_tcp_relay_v1
 identifies kernels with this service.
 ---
  kernel/patches/linux/series                        |   1 +
- ...-relay-host-vsock-streams-to-loopback-TCP.patch | 487 +++++++++++++++++++++
- 2 files changed, 488 insertions(+)
+ ...-relay-host-vsock-streams-to-loopback-TCP.patch | 466 +++++++++++++++++++++
+ 2 files changed, 467 insertions(+)
 
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 index d28e776..0946fb5 100644
@@ -23,10 +23,10 @@ index d28e776..0946fb5 100644
 +wasm-relay-host-vsock-streams-to-loopback-TCP.patch
 diff --git a/kernel/patches/linux/wasm-relay-host-vsock-streams-to-loopback-TCP.patch b/kernel/patches/linux/wasm-relay-host-vsock-streams-to-loopback-TCP.patch
 new file mode 100644
-index 0000000..a3fee5c
+index 0000000..cc34b85
 --- /dev/null
 +++ b/kernel/patches/linux/wasm-relay-host-vsock-streams-to-loopback-TCP.patch
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,466 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: Codex <codex@localhost>
 +Date: Sat, 19 Dec 2026 16:47:00 +0000
@@ -34,7 +34,7 @@ index 0000000..a3fee5c
 +
 +Let a host forward a TCP connection without starting a guest process
 +or making it shuttle the bytes through user memory. Listen on vsock
-+port 1017 when kwvsock has a host, only accept that host's CID and
++port 1017 when rulidot-vsock has a host, only accept that host's CID and
 +only connect to 127.0.0.1 in the initial network namespace.
 +
 +One work item per stream pair runs on socket wakeups, including for
@@ -42,7 +42,7 @@ index 0000000..a3fee5c
 +guest's kwtty does for the same relay: a page at a time made every
 +loopback segment and every vsock packet 4 KiB. Either side may finish
 +sending while the other still has data. A restore
-+resets the vsocks through the existing kwvsock error notification.
++resets the vsocks through the existing rulidot-vsock error notification.
 +
 +The address of kw_tcp_relay_v1 is a Wasm export so the host can tell
 +before connecting whether this kernel knows the protocol.
@@ -53,8 +53,7 @@ index 0000000..a3fee5c
 + net/vmw_vsock/Makefile         |   1 +
 + net/vmw_vsock/kwrelay.c        | 365 +++++++++++++++++++++++++++++++++++++++++
 + net/vmw_vsock/kwrelay.h        |  11 ++
-+ net/vmw_vsock/kwvsock.c        |   3 +
-+ 7 files changed, 391 insertions(+)
++ 6 files changed, 388 insertions(+)
 +
 +diff --git a/arch/wasm/Makefile b/arch/wasm/Makefile
 +--- a/arch/wasm/Makefile
@@ -70,24 +69,24 @@ index 0000000..a3fee5c
 +diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
 +--- a/arch/wasm/configs/kw_defconfig
 ++++ b/arch/wasm/configs/kw_defconfig
-+@@ -87,6 +87,7 @@ CONFIG_VSOCKETS=y
++@@ -100,6 +100,7 @@ CONFIG_VSOCKETS=y
 + CONFIG_VSOCKETS_DIAG=y
 + # CONFIG_VSOCKETS_LOOPBACK is not set
-+ CONFIG_KWVSOCK=y
-++CONFIG_KWVSOCK_RELAY=y
++ CONFIG_RULIDOT_VSOCK=y
+++CONFIG_KWRELAY=y
 + # Bluetooth: hci0 while the host has a controller attached (kwbt); the
 + # core with LE and BR/EDR, no RFCOMM, BNEP, HIDP or vendor drivers
 + CONFIG_BT=y
 +diff --git a/net/vmw_vsock/Kconfig b/net/vmw_vsock/Kconfig
 +--- a/net/vmw_vsock/Kconfig
 ++++ b/net/vmw_vsock/Kconfig
-+@@ -51,6 +51,15 @@ config KWVSOCK
-+ 	  To compile this driver as a module, choose M here: the module
-+ 	  will be called kwvsock. If unsure, say N.
++@@ -46,6 +46,15 @@ config RULIDOT_VSOCK
++ 	  Provide the Linux virtio-vsock bindings for the linked Rulidot
++ 	  transport driver. The host can disable the device at boot.
 + 
-++config KWVSOCK_RELAY
-++	bool "Rulidot port forwarding over kwvsock"
-++	depends on KWVSOCK=y && INET
+++config KWRELAY
+++	bool "Rulidot port forwarding over rulidot-vsock"
+++	depends on RULIDOT_VSOCK && INET
 ++	help
 ++	  Allow the host to connect to TCP ports on 127.0.0.1 over a
 ++	  dedicated vsock port, without going through a guest process.
@@ -103,8 +102,8 @@ index 0000000..a3fee5c
 +@@ -7,6 +7,7 @@ obj-$(CONFIG_VIRTIO_VSOCKETS_COMMON) += vmw_vsock_virtio_transport_common.o
 + obj-$(CONFIG_HYPERV_VSOCKETS) += hv_sock.o
 + obj-$(CONFIG_VSOCKETS_LOOPBACK) += vsock_loopback.o
-+ obj-$(CONFIG_KWVSOCK) += kwvsock.o
-++obj-$(CONFIG_KWVSOCK_RELAY) += kwrelay.o
++ obj-$(CONFIG_RULIDOT_VSOCK) += rulidot_vsock.o
+++obj-$(CONFIG_KWRELAY) += kwrelay.o
 + 
 + vsock-y += af_vsock.o af_vsock_tap.o vsock_addr.o
 + vsock-$(CONFIG_BPF_SYSCALL) += vsock_bpf.o
@@ -121,7 +120,7 @@ index 0000000..a3fee5c
 ++ * u32 errno (positive), or zero for success followed by the byte stream.
 ++ *
 ++ * Each pair has one work item, queued by either socket's wakeups. As in
-++ * kwvsock, use CPU 0, where the host imports can answer directly. Nothing
+++ * rulidot-vsock, use CPU 0, where the host imports can answer directly. Nothing
 ++ * waits for a peer in a worker, including the connect to the TCP server.
 ++ */
 ++
@@ -452,7 +451,7 @@ index 0000000..a3fee5c
 ++	relay_queue(work);
 ++}
 ++
-++/* Built in only, like kwvsock in kw_defconfig. The listener, unlike
+++/* Built in only, like rulidot-vsock in kw_defconfig. The listener, unlike
 ++ * accepted sockets, survives a snapshot restore.
 ++ */
 ++void __init kwrelay_init(void)
@@ -487,30 +486,10 @@ index 0000000..a3fee5c
 ++#ifndef _KWRELAY_H
 ++#define _KWRELAY_H
 ++
-++#ifdef CONFIG_KWVSOCK_RELAY
+++#ifdef CONFIG_KWRELAY
 ++void __init kwrelay_init(void);
 ++#else
 ++static inline void kwrelay_init(void) {}
 ++#endif
 ++
 ++#endif
-+diff --git a/net/vmw_vsock/kwvsock.c b/net/vmw_vsock/kwvsock.c
-+--- a/net/vmw_vsock/kwvsock.c
-++++ b/net/vmw_vsock/kwvsock.c
-+@@ -56,6 +56,8 @@
-+ #include <asm/irq.h>
-+ #include <asm/wasm.h>
-+ 
-++#include "kwrelay.h"
-++
-+ /* The guest's CID (3, QEMU's usual first guest CID). The host is 2. */
-+ #define KWVSOCK_GUEST_CID	3
-+ 
-+@@ -346,6 +348,7 @@ static int __init kwvsock_init(void)
-+ 		goto err_irq;
-+ 	kw_park_register_restore_notifier(&kwvsock_restore_nb);
-+ 	pr_info("kwvsock: host vsock, guest CID %u\n", KWVSOCK_GUEST_CID);
-++	kwrelay_init();
-+ 	/* Packets may have been queued before the handler existed. */
-+ 	queue_delayed_work_on(KWVSOCK_CPU, system_percpu_wq, &kwvsock.rx_work, 0);
-+ 	return 0;

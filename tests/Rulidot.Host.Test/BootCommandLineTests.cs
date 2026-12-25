@@ -5,13 +5,13 @@ namespace Rulidot.Host.Test;
 public class BootCommandLineTests
 {
     [Theory]
-    [InlineData(true, 2, "kw.smp=5000000 console=hvc0 quiet")]
-    [InlineData(true, 1, "console=hvc0 quiet")]
-    [InlineData(false, 2, "console=hvc0 quiet")]
-    public void OnlyLinkedKernelsWithSeveralCpusGetTheShorterIdle(bool linked, int cpus, string expected)
+    [InlineData(2, "kw.smp=5000000 console=hvc0 quiet")]
+    [InlineData(4, "kw.smp=5000000 console=hvc0 quiet")]
+    [InlineData(1, "console=hvc0 quiet")]
+    public void OnlyKernelsWithSeveralCpusGetTheShorterIdle(int cpus, string expected)
     {
         var options = new KernelOptions { ExtraCommandLine = "quiet" };
-        Assert.Equal(expected, KernelHost.BootCommandLine(options, "console=hvc0", cpus, linked));
+        Assert.Equal(expected, KernelHost.BootCommandLine(options, "console=hvc0", cpus));
     }
 
     [Theory]
@@ -25,7 +25,7 @@ public class BootCommandLineTests
     public void TheEffectiveKernelArgumentsTakePrecedence(string? bundled, string? commandLine, string? extra, string expected)
     {
         var options = new KernelOptions { CommandLine = commandLine, ExtraCommandLine = extra };
-        Assert.Equal(expected, KernelHost.BootCommandLine(options, bundled, 2, linked: true));
+        Assert.Equal(expected, KernelHost.BootCommandLine(options, bundled, 2));
     }
 
     [Fact]
@@ -33,9 +33,9 @@ public class BootCommandLineTests
     {
         const string prefix = "kw.smp=5000000 ";
         string fits = new('x', 511 - prefix.Length);
-        Assert.Equal(prefix + fits, KernelHost.BootCommandLine(new(), fits, 2, linked: true));
+        Assert.Equal(prefix + fits, KernelHost.BootCommandLine(new(), fits, 2));
         string tooLong = fits[..^1] + "あ";
-        Assert.Equal(tooLong, KernelHost.BootCommandLine(new(), tooLong, 2, linked: true));
+        Assert.Equal(tooLong, KernelHost.BootCommandLine(new(), tooLong, 2));
     }
 
     [Fact]
@@ -43,6 +43,6 @@ public class BootCommandLineTests
     {
         using var memory = LinearMemory.Allocate(1);
         var snapshot = new KernelSnapshot { Fingerprint = "f", Cpus = 2, Memory = SnapshotMemory.Copy(memory, default, 0, out _) };
-        Assert.Equal("quiet", KernelHost.BootCommandLine(new() { Restore = snapshot }, "quiet", 2, linked: true));
+        Assert.Equal("quiet", KernelHost.BootCommandLine(new() { Restore = snapshot }, "quiet", 2));
     }
 }

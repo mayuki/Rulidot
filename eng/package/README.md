@@ -3,7 +3,7 @@
 **Run Linux — and Dockerless OCI containers — natively on .NET.**  
 No Docker. No WSL. No native runtime. No hypervisor required.
 
-Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/pithings/unkernel) to CIL on CoreCLR and runs AArch64 Linux user space (Alpine, Debian, BusyBox, or OCI container images) through a custom C# CPU engine (`kernel/cpu`) that translates AArch64 directly to x64/ARM64 machine code (or CIL).
+Rulidot runs the Linux kernel of [unkernel](https://github.com/pithings/unkernel) as CIL on CoreCLR, compiled straight from LLVM bitcode by [Rilica](https://github.com/mayuki/Rilica). AArch64 Linux user space (Alpine, Debian, BusyBox, or OCI container images) runs through a custom C# CPU engine (`kernel/cpu`) that translates AArch64 directly to x64/ARM64 machine code (or CIL).
 
 ## Highlights
 
@@ -17,8 +17,8 @@ Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/p
 | Package | Description |
 |---|---|
 | `Rulidot` | `LinuxMachine`: boot Linux, run guest processes, mount directories or C# file systems, forward ports, add host commands and `/dev/*` devices, snapshot/restore |
-| `Rulidot.Kernel` | Linux kernel (`kernel/unkernel.wasm`, saved CIL assemblies) and C# CPU, input and network modules, copied beside your app on build/publish (GPL-2.0) |
-| `Rulidot.Host` | Kernel host: WASI, task switcher, devices (block, vsock, 9P, network, virtio-gpu, balloon, rlcdev, sound) |
+| `Rulidot.Kernel` | Linux kernel (`kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll`) and C# CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial modules, copied beside your app on build/publish (GPL-2.0) |
+| `Rulidot.Host` | Kernel host: WASI, task switcher, devices (block, vsock, 9P, network, virtio-gpu, balloon, rlcdev, sound, USB, camera) |
 | `Rulidot.Runtime` | WebAssembly-to-CIL compiler and linear memory runtime |
 | `Rulidot.Audio` | The host's speakers and microphone for the guest's sound card: WASAPI, AudioQueue, PulseAudio or ALSA |
 | `Rulidot.Containers` | OCI container engine: images, registries, shared erofs layers, micro-VM sandboxes, volumes, networks |

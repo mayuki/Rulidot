@@ -146,9 +146,8 @@ public class LifecycleTests
 
     private static void SkipUnlessTheKernelAssemblyIsCurrent()
     {
-        string? kernel = LinuxMachine.FindKernel();
-        Assert.SkipWhen(kernel is null, "unkernel.wasm was not found (the repository's kernel/unkernel.wasm)");
-        var status = KernelAssembly.Check(Runtime.Wasm.WasmModule.Parse(File.ReadAllBytes(kernel)), KernelAssembly.GetPath(kernel));
+        string kernel = TestKernels.FindOrSkip();
+        var status = KernelAssembly.Check(TestKernels.Module(kernel), KernelAssembly.GetPath(kernel));
         Assert.SkipWhen(status != KernelAssemblyStatus.Current, $"the saved kernel assembly is {status}: the kernel is compiled for each machine, and only loaded kernels are kept for the next one");
     }
 

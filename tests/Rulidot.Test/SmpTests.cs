@@ -11,23 +11,13 @@ public class SmpTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    private static string KernelOrSkip()
-    {
-        string? kernel = LinuxMachine.FindKernel();
-        Assert.SkipWhen(kernel is null, "unkernel.wasm was not found (kernel/unkernel.wasm, or run eng/fetch-unkernel)");
-        return kernel;
-    }
-
     [Fact]
-    public void TheBundleCarriesTheSmpKernelAsAPatch()
+    public void TheKernelComesWithAnSmpKernel()
     {
-        byte[] bundle = File.ReadAllBytes(KernelOrSkip());
-        // Applying the patch checks the result against the hash the patch carries
-        byte[]? smp = KernelPatch.SmpKernelFromBundle(bundle);
-        Assert.SkipWhen(smp is null, "this kernel file carries no SMP kernel");
-
-        var up = WasmModule.Parse(bundle);
-        var module = WasmModule.Parse(smp);
+        string kernel = TestKernels.FindOrSkip();
+        var up = TestKernels.Module(kernel);
+        // Where it is a patch of the kernel's file, applying it checks the result against the hash the patch carries
+        var module = TestKernels.SmpModuleOrSkip(kernel);
         // An SMP kernel: it starts CPUs, and its memory is one that several threads may use
         Assert.Contains(module.Imports, i => i.Module == "unkernel" && i.Name == "wasm_cpu_start");
         Assert.True(module.Imports.Single(i => i.Memory is not null).Memory!.Limits.Shared);
@@ -38,7 +28,7 @@ public class SmpTests
         Assert.True(KernelHost.IsSmpKernel(module));
         Assert.Equal(Runtime.Compilation.WasmStateMode.Argument, KernelHost.StateModeOf(module));
         Assert.Equal(Runtime.Compilation.WasmStateMode.Static, KernelHost.StateModeOf(up));
-        // It boots as the bundle does: the initramfs and the command line come with it
+        // It boots as the UP kernel does: the initramfs and the command line are the same
         Assert.Equal(KernelHost.GetBundledBoot(up).CommandLine, KernelHost.GetBundledBoot(module).CommandLine);
         Assert.Equal(KernelHost.GetBundledBoot(up).Initrd, KernelHost.GetBundledBoot(module).Initrd);
 
@@ -63,7 +53,7 @@ public class SmpTests
     public async Task ProgramsRunOnEveryCpuAtTheSameTime(bool jit)
     {
         await using var m = BootedMachine.CreateOrSkip(o => o with { Cpus = 2, CpuEngine = jit ? GuestCpuEngine.Default : GuestCpuEngine.Interpreter });
-        Assert.SkipWhen(KernelPatch.SmpKernelFromBundle(File.ReadAllBytes(m.KernelPath)) is null, "this kernel file carries no SMP kernel");
+        TestKernels.SmpModuleOrSkip(m.KernelPath);
         await m.StartAsync(Token);
         var options = new GuestProcessOptions { Timeout = TimeSpan.FromMinutes(5) };
 
@@ -87,6 +77,20 @@ public class SmpTests
         // Code was made for the guest's code, or none: the kernel's CPU engine's blocks (none, too, where the guest's
         // code runs unchanged in a virtual machine, RULIDOT_HYPERVISOR on macOS and on Windows on Arm, but for stretches)
         Assert.Equal(jit && !BootedMachine.MakesNoBlocks(m.GuestCodeRunner), m.GuestCpuCounters!["blocks"] > 0);
+    }
+
+    // A boot on several CPUs gets the short idle (kw.smp=5000000) from the host. The first kwtty
+    // session must wait for every CPU to be active, including the last one.
+    [Theory]
+    [InlineData(2), InlineData(4)]
+    public async Task TheFirstProgramSeesEveryCpuWithTheShortIdle(int cpus)
+    {
+        await using var m = BootedMachine.CreateOrSkip(o => o with { Cpus = cpus });
+        TestKernels.SmpModuleOrSkip(m.KernelPath);
+        await m.StartAsync(Token);
+        var result = await m.ExecuteAsync("sh", ["-c", "nproc; cat /proc/cmdline"], cancellationToken: Token);
+        Assert.Equal(0, result.ExitCode);
+        Assert.StartsWith($"{cpus}\nkw.smp=5000000 ", result.StandardOutput);
     }
 
     [Fact]

@@ -7,6 +7,24 @@ sample=$PWD
 . ./target.properties
 cd ../../..
 out="$PWD/artifacts/android/kernel"
+# This Wasm kernel speaks CPU ABI 7. Keep its Linux toolchain, module sources
+# and CPU tests together while using today's Wasm compiler to save the CIL.
+pin=a20dbdfe4b98aa1f74ab577644b6b9a9924a601f
+sources="$PWD/artifacts/android/binder-sources"
+mkdir -p "$sources" "$out"
+if ! git cat-file -e "$pin^{commit}" 2>/dev/null; then
+    echo "Binder sources missing. Fetch commit $pin before rebuilding." >&2
+    exit 1
+fi
+if [[ ${1:-} == --build-linux ]]; then
+    git -c core.autocrlf=false archive "$pin" Directory.Build.props Directory.Build.targets Directory.Packages.props upstream/manifest.json \
+        eng/build-kernel.sh eng/fetch-unkernel.sh eng/kernel-modules src/Rulidot.Host src/Rulidot.Runtime \
+        kernel/SourceHash.targets kernel/cpu kernel/modules kernel/samples kernel/patches | tar -x -C "$sources"
+    LOCALVERSION="${LOCALVERSION--rulidot-g${pin:0:12}}" "$sources/eng/build-kernel.sh" --binder "$2"
+    cp "$sources"/artifacts/android/kernel/{unkernel.wasm,linux.config} "$out/"
+    exit 0
+fi
+git -c core.autocrlf=false archive "$pin" kernel/SourceHash.targets kernel/cpu kernel/modules tests/Rulidot.GuestCpu.Test | tar -x -C "$sources"
 # Re-saving after changing the .NET compiler or CPU does not require a
 # Linux build. Preserve a developer's explicitly rebuilt local kernel.
 if [[ ! -f "$out/unkernel.wasm" ]]; then
@@ -16,19 +34,19 @@ if [[ ! -f "$out/unkernel.wasm" ]]; then
 fi
 cpu="$PWD/artifacts/android/api$android_api-cpu"
 mkdir -p "$cpu"
-cp kernel/cpu/*.cs "$cpu/"
-cp kernel/SourceHash.targets "$cpu/../"
+cp "$sources"/kernel/cpu/*.cs "$cpu/"
+cp "$sources/kernel/SourceHash.targets" "$cpu/../"
 project=Rulidot.Kernel.Cpu.csproj
 legacy=0
 if LC_ALL=C grep -aqF kw_emu_words "$out/unkernel.wasm"; then
     legacy=1
     cp "$sample/KwEmu.cs.in" "$cpu/KwEmu.cs"
     sed 's/rulidot_cpu=Rulidot.GuestCpu.KernelCpu/kw_emu=Rulidot.GuestCpu.KwEmu/' \
-        "kernel/cpu/$project" > "$cpu/$project"
+        "$sources/kernel/cpu/$project" > "$cpu/$project"
     grep -qF 'kw_emu=Rulidot.GuestCpu.KwEmu' "$cpu/$project" || { echo "Missing kw_emu provider" >&2; exit 1; }
 elif LC_ALL=C grep -aqF rulidot_cpu_words "$out/unkernel.wasm"; then
     rm -f "$cpu/KwEmu.cs"
-    cp "kernel/cpu/$project" "$cpu/"
+    cp "$sources/kernel/cpu/$project" "$cpu/"
 else
     echo "$out/unkernel.wasm: unrecognized kernel CPU imports" >&2
     exit 1
@@ -47,7 +65,7 @@ trap 'rm -rf "${bin:?}"' EXIT
 dotnet build src/Rulidot.Cli -c Release -m:1 -o "$bin" -p:RulidotExternalKernel=true -p:RulidotKernelCpuBeside=false
 cp "$cpu/bin/Release/net10.0/Rulidot.Kernel.Cpu.dll" "$bin/"
 if (( ! legacy )); then
-    dotnet build kernel/modules -c Release -m:1 -o "$bin"
+    dotnet build "$sources/kernel/modules" -c Release -m:1 -o "$bin"
 fi
 dotnet tool restore
 # (the folder is in brackets, and may have spaces: C:\Program Files)

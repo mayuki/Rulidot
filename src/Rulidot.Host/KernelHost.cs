@@ -64,7 +64,8 @@ public enum GuestCpuHypervisorMode
     Latency,
     /// <summary>
     /// Every system call and fault leaves the virtual machine (an exit, of microseconds each), and no core waits: less
-    /// CPU time, and slower where the guest makes many system calls.
+    /// CPU time, and slower where the guest makes many system calls (on macOS and on Windows less so: the code between
+    /// system calls that come close together runs outside the virtual machine, with no exits).
     /// </summary>
     Efficiency,
 }
@@ -117,9 +118,9 @@ public sealed record KernelOptions
     /// was saved. On by default.
     /// </summary>
     public bool SplitKernelFunctions { get; init; } = true;
-    /// <summary>kwblk disks: /dev/wda, /dev/wdb, ... in this order (at most 16).</summary>
+    /// <summary>The disks of rulidot-blk: /dev/wda, /dev/wdb, ... in this order (at most 16).</summary>
     public IReadOnlyList<IBlockDevice> Disks { get; init; } = [];
-    /// <summary>Offer the kwvsock device (host CID 2, guest CID 3): needed to run guest programs from the host.</summary>
+    /// <summary>Offer the vsock device (host CID 2, guest CID 3) to run guest programs from the host.</summary>
     public bool EnableVsock { get; init; } = true;
     /// <summary>
     /// Offer kwshm (<see cref="ShmDevice"/>, /dev/kwshm in the guest): the host reads and writes guest shmem files in
@@ -129,13 +130,35 @@ public sealed record KernelOptions
     /// <summary>Offer a keyboard, relative mouse and absolute pointer through Linux evdev.</summary>
     public bool EnableInput { get; init; }
     /// <summary>
-    /// Offer a virtio-gpu device over kwvirtio (<see cref="VirtioGpu"/>; /dev/dri/card0 and renderD128 in the guest),
+    /// Offer a USB host controller with this many ports (at most <see cref="UsbController.MaxPorts"/>), for
+    /// <see cref="UsbDevice"/>s that the host attaches. Zero, the default, for none: the kernel then registers
+    /// nothing of USB.
+    /// </summary>
+    public int UsbPorts { get; init; }
+    /// <summary>
+    /// Offer a display as the guest's /dev/fb0 (<see cref="VirtualFramebuffer"/>), whose pixels the host reads in
+    /// place while a guest program has it open. Null, the default, for none, and the kernel registers no device.
+    /// </summary>
+    public FramebufferOptions? Framebuffer { get; init; }
+    /// <summary>
+    /// The serial ports to offer, 0 to 4: <c>/dev/ttyACM0</c> and up in the guest, each a <see cref="VirtualSerialPort"/>
+    /// of <see cref="KernelHost.SerialPorts"/>. None by default.
+    /// </summary>
+    public int SerialPorts { get; init; }
+
+    /// <summary>
+    /// Offer the Bluetooth transport (<see cref="BluetoothHost"/>): the guest has hci0 while a controller is
+    /// attached. Without it the kernel registers nothing of Bluetooth.
+    /// </summary>
+    public bool EnableBluetooth { get; init; }
+    /// <summary>
+    /// Offer a virtio-gpu device over rulidot-virtio (<see cref="VirtioGpu"/>; /dev/dri/card0 and renderD128 in the guest),
     /// with this display and, when asked for and the host can, 3D; null for none, and the kernel then registers
     /// nothing of virtio.
     /// </summary>
     public VirtioGpuOptions? Gpu { get; init; }
     /// <summary>
-    /// Offer rlcdev over kwvirtio (<see cref="ManagedDeviceCollection"/>; docs/managed-devices.md): character devices of
+    /// Offer rlcdev over rulidot-virtio (<see cref="ManagedDeviceCollection"/>; docs/managed-devices.md): character devices of
     /// the guest whose file operations <see cref="ManagedDevice"/>s answer. Null, the default, offers nothing. The
     /// kernel needs the rlcdev driver.
     /// </summary>
@@ -150,11 +173,16 @@ public sealed record KernelOptions
     /// <summary>The guest's Ethernet device (rulidot-net), e.g. a <see cref="NetStack"/>; null for no network.</summary>
     public INetworkDevice? Network { get; init; }
     /// <summary>
-    /// Offer a sound card (kwsnd, <see cref="SoundDevice"/>: ALSA card 0 and OSS /dev/dsp in the guest) whose playback
+    /// Offer a sound card (rulidot-snd, <see cref="SoundDevice"/>: ALSA card 0 and OSS /dev/dsp in the guest) whose playback
     /// goes to <see cref="SoundOptions.Output"/> and, with <see cref="SoundOptions.Input"/>, whose capture comes from
     /// it; null, the default, for none.
     /// </summary>
     public SoundOptions? Sound { get; init; }
+    /// <summary>
+    /// Offer a camera (rulidot-cam, <see cref="CameraDevice"/>: /dev/video0 in the guest) whose frames come from this
+    /// source; null, the default, for none.
+    /// </summary>
+    public ICameraSource? Camera { get; init; }
     /// <summary>
     /// What the kernel's CPU engine makes of the guest's code (docs/guest-cpu-engine.md; the kernel's side brings
     /// the engine: <see cref="KernelPart"/>). With an SMP kernel every CPU has an engine of its own.
@@ -202,7 +230,7 @@ public sealed record BootTimings(TimeSpan Parse, TimeSpan Compile, TimeSpan Inst
 /// One Linux kernel instance (the counterpart of Kernel in upstream js/core/kernel.ts).
 /// Compiles the kernel Wasm to CIL and runs it with the WASI and unkernel imports.
 /// </summary>
-public sealed class KernelHost : IDisposable
+public sealed partial class KernelHost : IDisposable
 {
     // Bits of wasm_host_irqs (asm/irq.h)
     public const int IrqConsole = 1;
@@ -243,10 +271,14 @@ public sealed class KernelHost : IDisposable
     private long _idles;
     private readonly BlockHost _block;
     private readonly VsockDevice _vsockDevice;
+    private readonly BluetoothHost _bluetooth;
     private readonly NetDevice _net;
+    private readonly SerialDevice _serial;
     private readonly ShmDevice _shm;
     private readonly VirtioHost _virtio;
     private readonly SoundDevice? _sound;
+    private readonly UsbController _usb;
+    private readonly CameraDevice _camera;
     private readonly VirtioBalloon? _balloon;
     private readonly int _balloonIndex, _gpuIndex;
     // The parts of the kernel that its side brings (KernelPart): CPU 0's instance's; every other CPU has its own
@@ -294,13 +326,31 @@ public sealed class KernelHost : IDisposable
         if (options.Restore is { } restore) PrepareRestore(restore, options.Hypervisor, options.TaskStackSize);
         if (options.ConsoleSize is { } cs) _consoleSize = (cs.Rows << 16) | (cs.Columns & 0xFFFF);
         _block = new BlockHost(options.Disks, () => Memory, RaiseIrq, Log);
-        _vsockDevice = new VsockDevice(options.EnableVsock, () => Memory, RaiseIrq);
+        _block.RegisterServices(_hostServices);
+        _vsockDevice = new VsockDevice(options.EnableVsock, RaiseIrq);
+        _vsockDevice.RegisterServices(_hostServices);
         _net = new NetDevice(options.Network, () => Memory, RaiseIrq);
         _net.RegisterServices(_hostServices);
         if (options.EnableInput) Input = new VirtualInput(() => Memory, RaiseIrq);
+        if (options.Framebuffer is { } framebuffer) Framebuffer = new VirtualFramebuffer(framebuffer, () => Memory, Log);
+        VirtualFramebuffer.RegisterServices(_hostServices, Framebuffer);
+        _usb = new UsbController(options.UsbPorts, () => Memory, RaiseIrq, Log);
+        _usb.RegisterServices(_hostServices);
+        _bluetooth = new BluetoothHost(options.EnableBluetooth, RaiseIrq, Log);
+        _bluetooth.RegisterServices(_hostServices);
+        _serial = new SerialDevice(options.SerialPorts, RaiseIrq);
+        _serial.RegisterServices(_hostServices);
         _shm = new ShmDevice(options.EnableShm, () => Memory, RaiseIrq);
-        if (options.Sound is { } sound) _sound = new SoundDevice(sound, () => Memory, Log);
+        _shm.RegisterServices(_hostServices, Cpus);
+        if (options.Sound is { } sound)
+        {
+            _sound = new SoundDevice(sound, Log);
+            _sound.RegisterServices(_hostServices);
+        }
+        _camera = new CameraDevice(options.Camera, Log);
+        _camera.RegisterServices(_hostServices);
         _virtio = new VirtioHost(() => Memory, RaiseIrq, Log);
+        _virtio.RegisterServices(_hostServices);
         if (options.Gpu is { } gpu)
         {
             Gpu = VirtioGpu.TryCreate(gpu, () => Memory, Log);
@@ -335,7 +385,7 @@ public sealed class KernelHost : IDisposable
         if (module.FunctionImports.Any(f => f.Module == "unkernel" && f.Name.StartsWith("kw_host_jit_", StringComparison.Ordinal)))
         {
             throw new InvalidOperationException("this kernel has kwemu in it, upstream's emulator of the guest's CPU, with its JIT, which this host does not serve: "
-                + "it runs kernels whose CPU is outside their file, a part that the kernel's side brings (the repository's kernel/unkernel.wasm, built by eng/build-kernel.sh)");
+                + "it runs kernels whose CPU is outside their file, a part that the kernel's side brings (the repository's kernel/unkernel.cil.dll, built by eng/build-kernel.sh and eng/update-kernel)");
         }
         if (options.EnableVsock)
         {
@@ -385,6 +435,25 @@ public sealed class KernelHost : IDisposable
     /// </summary>
     public static long UnusedLowMemoryOf(WasmModule kernel)
         => kernel.GetLowestDataAddress() is { } lowest and >= 4096 ? (long)Math.Min(lowest, 65536) : 0;
+
+    /// <summary>
+    /// The kernel's function that multiplies two 128-bit integers, for the compiler of its code
+    /// (<see cref="WasmCompilerOptions.Multiply128Function"/>): compiler-rt's <c>__multi3</c>, by its name and its
+    /// signature, which the kernel's compiler calls wherever the kernel multiplies into an <c>__int128</c>; -1
+    /// where the kernel has none. The scheduler does that for every task it picks, queues and takes off its queue
+    /// (the keys of its entities by their weights), so a switch between two tasks makes about a dozen calls.
+    /// </summary>
+    public static int Multiply128FunctionOf(WasmModule kernel)
+    {
+        var address = kernel.IsMemory64 ? ValType.I64 : ValType.I32;
+        foreach (var (index, name) in kernel.FunctionNames)
+        {
+            if (name != "__multi3" || index < kernel.ImportedFunctionCount || index >= kernel.TotalFunctionCount) continue;
+            var type = kernel.GetFunctionType(index);
+            if (type.Results.Length == 0 && type.Params.Length == 5 && type.Params[0] == address && !type.Params.AsSpan(1).ContainsAnyExcept(ValType.I64)) return index;
+        }
+        return -1;
+    }
 
     /// <summary>Whether the kernel's CPU for guest code is the one in the kernel's own assembly, and not of an assembly beside it (once the kernel has started).</summary>
     public bool GuestCpuIsOfTheKernelsAssembly => _parts.Count > 0 && _parts.All(p => p.InTheKernelsAssembly);
@@ -509,11 +578,25 @@ public sealed class KernelHost : IDisposable
     /// <summary>Virtual evdev input, or null when disabled.</summary>
     public VirtualInput? Input { get; }
 
+    /// <summary>The host's end of /dev/fb0, or null when the kernel is offered none (<see cref="KernelOptions.Framebuffer"/>).</summary>
+    public VirtualFramebuffer? Framebuffer { get; }
+    /// <summary>The host's ends of the guest's serial ports (<see cref="KernelOptions.SerialPorts"/>), by their numbers.</summary>
+    public IReadOnlyList<VirtualSerialPort> SerialPorts => _serial.Ports;
+
+    /// <summary>The Bluetooth transport's host end, or null unless <see cref="KernelOptions.EnableBluetooth"/> was set.</summary>
+    public BluetoothHost? Bluetooth => _options.EnableBluetooth ? _bluetooth : null;
+
     /// <summary>The virtio-gpu device, or null when the kernel is offered none (<see cref="KernelOptions.Gpu"/>).</summary>
     public VirtioGpu? Gpu { get; }
 
     /// <summary>The host's end of the sound card, or null when the kernel is offered none (<see cref="KernelOptions.Sound"/>).</summary>
     public SoundDevice? Sound => _sound;
+
+    /// <summary>The USB host controller's ports, or null when the kernel is offered none (<see cref="KernelOptions.UsbPorts"/>).</summary>
+    public UsbController? Usb => _usb.Ports > 0 ? _usb : null;
+
+    /// <summary>The host's end of the camera, or null when the kernel is offered none (<see cref="KernelOptions.Camera"/>).</summary>
+    public CameraDevice? Camera => _options.Camera is null ? null : _camera;
 
     /// <summary>The nodes of rlcdev, or null when the kernel is offered none (<see cref="KernelOptions.ManagedDevices"/>).</summary>
     public ManagedDeviceCollection? ManagedDevices { get; }
@@ -524,7 +607,7 @@ public sealed class KernelHost : IDisposable
     /// </summary>
     public FreePageReportingStatistics? FreePageReporting => _balloon?.Statistics;
 
-    /// <summary>The kernel has kwvirtio and asked for the host's virtio devices.</summary>
+    /// <summary>The kernel has rulidot-virtio and asked for the host's virtio devices.</summary>
     internal bool VirtioProbed => _virtio.Probed;
 
     /// <summary>Loads a kernel Wasm (unkernel.wasm, vmlinux, or the vmlinux32.wasm that upstream lowers it to).</summary>
@@ -538,6 +621,14 @@ public sealed class KernelHost : IDisposable
     public ExitResult? Result => Volatile.Read(ref _result);
     public BootTimings? Timings { get; private set; }
     public string? Banner { get; private set; }
+    /// <summary>
+    /// The custom section in which eng/kernel-modules says what linked a kernel: the build of Rilica, which gives
+    /// Linux's data and functions their addresses, and the libraries of C#, the numbers of whose hooks Linux keeps.
+    /// </summary>
+    internal const string LinkSection = "rulidot.link";
+    // What a snapshot is matched by: the memory in it is of one build of the sources and of one link
+    private string Fingerprint => _module.GetCustomSection(LinkSection) is { } link
+        ? $"{Banner} [{System.Text.Encoding.UTF8.GetString(link.Data.Span)}]" : Banner ?? "";
     public long TaskSwitches => (_tasks?.Switches ?? 0) + Secondaries.Sum(cpu => cpu.Tasks?.Switches ?? 0);
     /// <summary>The threads started for tasks; a dead task's thread runs the next new task.</summary>
     public int TaskThreads => (_tasks?.ThreadsStarted ?? 0) + Secondaries.Sum(cpu => cpu.Tasks?.ThreadsStarted ?? 0);
@@ -577,14 +668,15 @@ public sealed class KernelHost : IDisposable
     private static (ReadOnlyMemory<byte>? Initrd, string? CommandLine) BundledBootInPlace(WasmModule module)
         => (module.GetCustomSection("unkernel.initrd")?.Data, module.GetCustomSectionString("unkernel.cmdline"));
 
-    internal static string BootCommandLine(KernelOptions options, string? bundled, int cpus, bool linked)
+    internal static string BootCommandLine(KernelOptions options, string? bundled, int cpus)
     {
         string cmdline = options.CommandLine ?? bundled ?? "";
         if (!string.IsNullOrWhiteSpace(options.ExtraCommandLine)) cmdline = $"{cmdline} {options.ExtraCommandLine}".Trim();
-        if (!linked || cpus <= 1 || options.Restore is not null) return cmdline;
+        if (cpus <= 1 || options.Restore is not null) return cmdline;
 
-        // On Native AOT, short timers can keep CPU 0 below the kernel's 20 ms idle threshold
-        // for hundreds of ms while kwtty waits for the other CPUs. Try a 5 ms idle instead.
+        // Short timers (the kernel's 10 ms tick, kwtty's own poll) can keep CPU 0 below the kernel's
+        // 20 ms idle threshold for hundreds of ms while kwtty waits for the other CPUs, on CoreCLR
+        // as on Native AOT. Try a 5 ms idle instead.
         const string idle = "kw.smp=5000000";
         if (cmdline.Length == 0) return idle;
         // Leave room for the caller's entire line and its NUL (arch/wasm COMMAND_LINE_SIZE).
@@ -674,6 +766,7 @@ public sealed class KernelHost : IDisposable
         var parse = sw.Elapsed;
         StartTrace.Mark("kernel: memory allocated");
         CompiledModule? compiled = null;
+        string? unusable = null; // why the saved assembly given is not run
         if (LinkedKernel.IsTheOnlyWay)
         {
             // Nothing can be loaded or compiled in this process: the kernel is the one linked into the application
@@ -696,29 +789,33 @@ public sealed class KernelHost : IDisposable
             try
             {
                 compiled = KernelLoadContext.Load(_module, precompiledKernelPath);
-                if (compiled.StaticImports.FirstOrDefault(p => KernelPart.IsOlder(p.Key, p.Value)) is { Key: not null } older)
+                // The Binder kernel's ABI 7 providers cannot be replaced with
+                // the release kernel's ABI 9 providers beside the application.
+                if (!(UsesLegacyDrivers && KernelPart.HasDifferentCpuAbi(compiled.StaticImports)) &&
+                    compiled.StaticImports.FirstOrDefault(p => KernelPart.IsOlder(p.Key, p.Value)) is { Key: not null } older)
                 {
                     // (its code calls the part that is in it, which is not the one somebody has built since)
                     KernelLoadContext.Return(compiled, precompiledKernelPath);
                     compiled = null;
-                    Log($"[host] {precompiledKernelPath} holds the kernel's part for \"{older.Key}\" as of other sources than the assembly beside the application has it (eng/update-kernel puts the two together again); compiling the kernel instead");
+                    unusable = $"{precompiledKernelPath} holds the kernel's part for \"{older.Key}\" as of other sources than the assembly beside the application has it (eng/update-kernel puts the two together again)";
                 }
                 else if (compiled.GuardedMemory && !_memory.IsGuarded)
                 {
                     KernelLoadContext.Return(compiled, precompiledKernelPath); // never instantiated: as good as new for the next machine
                     compiled = null;
-                    Log($"[host] the precompiled kernel {precompiledKernelPath} needs a guarded memory; compiling the kernel instead");
+                    unusable = $"the precompiled kernel {precompiledKernelPath} needs a guarded memory";
                 }
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or BadImageFormatException or UnauthorizedAccessException)
             {
-                Log($"[host] the precompiled kernel {precompiledKernelPath} cannot be used ({ex.Message}); compiling the kernel instead");
+                unusable = $"the precompiled kernel {precompiledKernelPath} cannot be used ({ex.Message})";
             }
+            if (unusable is not null && _module.HasCode) Log($"[host] {unusable}; compiling the kernel instead");
         }
         bool precompiled = compiled is not null;
         // (a module that an assembly keeps has no code to compile: the kernel file has it, where there is one)
         if (!precompiled && !_module.HasCode)
-            throw new FileNotFoundException("the kernel's code would have to be compiled for this machine (its saved assembly is not what the machine's options run, or cannot be used), and the kernel's module is the one an assembly keeps, without its code: the kernel file is needed");
+            throw new InvalidOperationException($"the kernel cannot run: {unusable ?? "its saved assembly is not what the machine's options run"}. There is no WebAssembly file of it to compile instead");
         // The other CPUs' instances. An SMP kernel's code takes its state as an object (StateModeOf), and every
         // CPU runs CPU 0's compiled module. Code that keeps its state in static fields backs one instance (an
         // SMP kernel's assembly saved so, by another's hand): every CPU then needs its own copy, another load of
@@ -747,7 +844,7 @@ public sealed class KernelHost : IDisposable
             // keeps are data that the executable rehydrates at every start, before Main)
             if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
                 throw new PlatformNotSupportedException("this process can neither load nor compile a kernel (Native AOT): it runs the one linked into it");
-            var compilerOptions = (_options.CompilerOptions ?? new WasmCompilerOptions()) with { GuardedMemory = _memory.IsGuarded, StateMode = StateModeOf(_module), UnusedLowMemory = UnusedLowMemoryOf(_module) };
+            var compilerOptions = (_options.CompilerOptions ?? new WasmCompilerOptions()) with { GuardedMemory = _memory.IsGuarded, StateMode = StateModeOf(_module), UnusedLowMemory = UnusedLowMemoryOf(_module), Multiply128Function = Multiply128FunctionOf(_module) };
             if (_options.SplitKernelFunctions) compilerOptions = compilerOptions with { SplitFunctions = compilerOptions.SplitFunctions ?? FunctionSplitOptions.OutsideLoops };
             another = () => WasmCompiler.Compile(_module, compilerOptions);
             if (compilerOptions.StateMode == WasmStateMode.Argument)
@@ -763,7 +860,7 @@ public sealed class KernelHost : IDisposable
         var compile = sw.Elapsed - parse;
         StartTrace.Mark(precompiled ? "kernel: assembly loaded" : "kernel: compiled");
 
-        string cmdline = BootCommandLine(_options, bundled.CommandLine, Cpus, _linked);
+        string cmdline = BootCommandLine(_options, bundled.CommandLine, Cpus);
         var args = string.IsNullOrEmpty(cmdline) ? new[] { "vmlinux" } : ["vmlinux", cmdline];
         var files = new Dictionary<string, ReadOnlyMemory<byte>>();
         if (initrd is { } ramfs) files["initrd"] = ramfs;
@@ -858,8 +955,13 @@ public sealed class KernelHost : IDisposable
         ManagedDevices?.Stop(result.Reason);
         _net.Close();
         Input?.Close();
+        Framebuffer?.Close();
+        _serial.Close();
+        _bluetooth.Shutdown();
         _shm.Close();
         _sound?.Close();
+        _usb.Close();
+        _camera.Close();
         _wake.Set();
         HostProfile.Report();
         _exited.TrySetResult(result);
@@ -1165,7 +1267,7 @@ public sealed class KernelHost : IDisposable
         ReadOnlySpan<byte> free = freeMap != 0 && freeBits > 0 ? Memory.GetSpan((ulong)freeMap, (int)((freeBits + 7) / 8)) : default;
         var snapshot = new KernelSnapshot
         {
-            Fingerprint = Banner ?? "",
+            Fingerprint = Fingerprint,
             Cpus = Cpus,
             Memory64 = _module.IsMemory64,
             // (every task is parked here, each on a thread of its CPU's switcher; the idle tasks are on the CPUs' own)
@@ -1183,11 +1285,15 @@ public sealed class KernelHost : IDisposable
                     : null,
                 Network = _net.SaveState(),
                 Input = Input?.SaveState(),
+                Framebuffer = Framebuffer is not null,
+                Bluetooth = _bluetooth.SaveState(),
                 Shm = _shm.SaveState(),
                 Gpu = Gpu?.SaveState(_virtio.SaveState(_gpuIndex)),
                 Balloon = _balloon is not null ? new BalloonSnapshot(_virtio.SaveState(_balloonIndex), _balloon.Actual) : null,
+                Usb = _usb.SaveState(),
                 Sound = _sound?.SaveState(),
                 SoundIn = _sound?.SaveCaptureState(),
+                Camera = _camera.SaveState(),
             },
         };
         Trace($"[host] snapshot: {snapshot.Memory.StoredBytes / 1048576.0:F1} MiB of {snapshot.Memory.Size / 1048576} MiB kept ({freeBytes / 1048576.0:F1} MiB free left out), copied in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F0} ms");
@@ -1267,9 +1373,10 @@ public sealed class KernelHost : IDisposable
         if (DiskSnapshots.Mismatch(snapshot.Disks, _options.Disks) is { } disks) throw new SnapshotException($"snapshot: {disks}");
         var network = _options.Network;
         if (snapshot.Devices.Mismatch(_options.EnableVsock, network is not null, network is not null ? network.MacAddress : default, _options.EnableShm,
-            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true, input: Input is not null,
-            gpu: Gpu is not null) is { } devices)
+            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true, input: Input is not null, framebuffer: Framebuffer is not null,
+            bluetooth: _options.EnableBluetooth, camera: _options.Camera is not null, cameraEncodes: _options.Camera is ICameraEncoder, gpu: Gpu is not null) is { } devices)
             throw new SnapshotException($"snapshot: {devices}");
+        if (UsbSnapshot.Mismatch(snapshot.Devices.Usb, _usb.Ports) is { } usb) throw new SnapshotException($"snapshot: {usb}");
         if (snapshot.Devices.Gpu is { } graphics) Gpu!.CheckSnapshotMode(graphics);
         if (_options.ManagedDevices is not null) throw new SnapshotException("snapshot: the snapshot has no managed devices, but this machine is given some");
         if (!SupportsSnapshots) throw new SnapshotException("snapshot: this kernel cannot resume one (no kw_resume)");
@@ -1293,8 +1400,8 @@ public sealed class KernelHost : IDisposable
     /// </summary>
     private void LoadSnapshot(KernelSnapshot snapshot)
     {
-        if (snapshot.Fingerprint != Banner)
-            throw new SnapshotException($"snapshot: saved by another kernel build (\"{snapshot.Fingerprint}\", this one is \"{Banner}\")");
+        if (snapshot.Fingerprint != Fingerprint)
+            throw new SnapshotException($"snapshot: saved by another kernel build (\"{snapshot.Fingerprint}\", this one is \"{Fingerprint}\")");
         long end = _instance!.HasExport("_end") ? Convert.ToInt64(_instance.GetGlobal("_end")) : (long)_memory!.Size;
         var restored = snapshot.Memory;
         if (!restored.RestoreInto(_memory!, end))
@@ -1326,7 +1433,10 @@ public sealed class KernelHost : IDisposable
         }
         if (snapshot.Devices.Network is { } network) _net.RestoreState(network);
         if (snapshot.Devices.Input is { } input) Input!.RestoreState(input);
+        if (snapshot.Devices.Usb is { } usb) _usb.RestoreState(usb);
+        if (snapshot.Devices.Bluetooth is { } bluetooth) _bluetooth.RestoreState(bluetooth);
         _sound?.RestoreState(snapshot.Devices.Sound, snapshot.Devices.SoundIn);
+        _camera.RestoreState(snapshot.Devices.Camera);
         if (snapshot.Devices.Shm is { } shm) _shm.RestoreState(shm);
         if (snapshot.Devices.Gpu is { } gpu && Gpu is not null)
         {
@@ -1361,30 +1471,15 @@ public sealed class KernelHost : IDisposable
         imports.AddFunction(M, "wasm_cpu_start", new Func<int, long, int>(StartCpu));
         imports.AddFunction(M, "wasm_stack_drop", new Action<long>(task => _tasks!.DropStack(task)));
         imports.AddFunction(M, "wasm_driver_console_size", new Func<int>(() => Volatile.Read(ref _consoleSize)));
+        // The kernel says when a sync that its host asked for (IrqSync) begins and ends. This host asks for none.
+        imports.AddFunction(M, "wasm_sync_begin", new Action(static () => { }));
+        imports.AddFunction(M, "wasm_sync_end", new Action(static () => { }));
 
         // The kernel's CPU for guest code: the kernel calls it by imports of its own (KernelPart)
         foreach (KernelPart part in _parts) part.AddImports(imports);
 
-        // kwblk
-        imports.AddFunction(M, "wasm_driver_block_info", new Func<int, long, int>(_block.Info));
-        imports.AddFunction(M, "wasm_driver_block_submit", new Func<long, int>(_block.Submit));
-        imports.AddFunction(M, "wasm_driver_block_reap", new Func<long>(_block.Reap));
-
-        // kwvsock
-        imports.AddFunction(M, "wasm_driver_vsock_init", new Func<int, int, int>(_vsockDevice.Init));
-        imports.AddFunction(M, "wasm_driver_vsock_send", new Func<long, long, int, int>(_vsockDevice.Send));
-        imports.AddFunction(M, "wasm_driver_vsock_rx_len", new Func<int>(_vsockDevice.RxLength));
-        imports.AddFunction(M, "wasm_driver_vsock_recv", new Func<long, int, int>(_vsockDevice.Receive));
-        imports.AddFunction(M, "wasm_driver_vsock_keep", new Func<int, int, int>(_vsockDevice.Keep));
-
-        // Older local Binder kernels predate the linked rulidot_net module.
-        if (_module.FunctionImports.Any(f => f.Module == M && f.Name == "wasm_driver_net_init"))
-        {
-            imports.AddFunction(M, "wasm_driver_net_init", new Func<long, long>(_net.Init));
-            imports.AddFunction(M, "wasm_driver_net_send", new Func<long, long, long>(_net.Send));
-            imports.AddFunction(M, "wasm_driver_net_rx_len", new Func<long>(_net.RxLength));
-            imports.AddFunction(M, "wasm_driver_net_recv", new Func<long, long, long>(_net.Receive));
-        }
+        // The bundled Android Binder kernel still imports unkernel's device callbacks.
+        if (UsesLegacyDrivers) RegisterBinderImports(imports);
 
         // Only CPU 0 serves device imports. With no input, StubMissingImports supplies -ENODEV.
         if (Input is { } input)
@@ -1393,34 +1488,6 @@ public sealed class KernelHost : IDisposable
             imports.AddFunction(M, "wasm_driver_input_read", new Func<long, long, long>(input.Read));
             imports.AddFunction(M, "wasm_driver_input_state", new Action<int>(input.State));
         }
-
-        // kwshm
-        imports.AddFunction(M, "wasm_driver_shm_init", new Func<int, int>(_shm.Init));
-        imports.AddFunction(M, "wasm_driver_shm_request", new Func<long, int, int>(_shm.Request));
-        imports.AddFunction(M, "wasm_driver_shm_attach", new Action<int, int, int, long, long, int>(_shm.Attach));
-        imports.AddFunction(M, "wasm_driver_shm_detach", new Action<int>(_shm.Detach));
-        imports.AddFunction(M, "wasm_driver_shm_reply", new Action<int, int>(_shm.Reply));
-
-        // kwsnd: without a sound card the probe answers -ENODEV (a stub) and the kernel calls none of the others
-        if (_sound is { } sound)
-        {
-            imports.AddFunction(M, "wasm_driver_sound_init", new Func<long>(sound.Init));
-            imports.AddFunction(M, "wasm_driver_sound_event", new Action<int, int, int, int>(sound.PlaybackEvent));
-            imports.AddFunction(M, "wasm_driver_sound_capture_event", new Action<int, int, int, int>(sound.CaptureEvent));
-            imports.AddFunction(M, "wasm_driver_sound_write", new Func<long, long, long>(sound.Write));
-            imports.AddFunction(M, "wasm_driver_sound_read", new Func<long, long, long>(sound.Read));
-        }
-
-        // kwvirtio: with no device, init answers 0 and the kernel calls none of the others
-        imports.AddFunction(M, "wasm_driver_virtio_init", new Func<int, int>(_virtio.Init));
-        imports.AddFunction(M, "wasm_driver_virtio_features", new Func<int, long>(_virtio.Features));
-        imports.AddFunction(M, "wasm_driver_virtio_set_features", new Func<int, long, int>(_virtio.SetFeatures));
-        imports.AddFunction(M, "wasm_driver_virtio_config", new Action<int, int, long, int, int>(_virtio.Config));
-        imports.AddFunction(M, "wasm_driver_virtio_status", new Action<int, int>(_virtio.Status));
-        imports.AddFunction(M, "wasm_driver_virtio_queue_max", new Func<int, int, int>(_virtio.QueueMax));
-        imports.AddFunction(M, "wasm_driver_virtio_queue_set", new Func<int, int, int, long, long, long, int>(_virtio.QueueSet));
-        imports.AddFunction(M, "wasm_driver_virtio_notify", new Action<int, int>(_virtio.Notify));
-        imports.AddFunction(M, "wasm_driver_virtio_interrupt", new Func<int, int>(_virtio.Interrupt));
     }
 
     internal void DumpStackTrace(long buf, long max)

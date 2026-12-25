@@ -95,16 +95,16 @@ public class VsockHostTests
     }
 
     [Fact]
-    public async Task TheSendImportCopiesOnlyThePayloadAndReusesStorage()
+    public async Task TheSendServiceCopiesOnlyThePayloadAndReusesStorage()
     {
         var (guest, connection, hostPort) = await ConnectedAsync();
         using var memory = LinearMemory.Allocate(1);
-        var device = new VsockDevice(true, () => memory, _ => { }) { PacketFromGuest = guest.Host.Receive };
+        var device = new VsockDevice(true, _ => { }) { PacketFromGuest = guest.Host.Receive };
         var h = new VsockHeader(3, 2, GuestPort, hostPort, 0, VsockHeader.TypeStream, VsockHeader.OpRw, 0, 65536, 0);
         var payload = "forty-one bytes do not fill a pool bucket"u8.ToArray();
         memory.Write(0, h.Encode(payload).AsSpan(0, VsockHeader.Size));
         memory.Write(1024, payload);
-        device.Send(0, 1024, payload.Length);
+        device.Send(memory.GetSpan(0, VsockHeader.Size), memory.GetSpan(1024, payload.Length));
         memory.GetSpan(1024, payload.Length).Clear(); // the guest can immediately overwrite the source
         var buffer = new byte[128];
         var ct = TestContext.Current.CancellationToken;
@@ -117,7 +117,7 @@ public class VsockHostTests
         int read = 0;
         for (int i = 0; i < 512; i++)
         {
-            device.Send(0, 1024, payload.Length);
+            device.Send(memory.GetSpan(0, VsockHeader.Size), memory.GetSpan(1024, payload.Length));
             read += await connection.ReadAsync(buffer, ct);
         }
         long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
@@ -197,7 +197,8 @@ public class VsockHostTests
         guest.Send(hostPort, VsockHeader.OpRst);
         Assert.Equal(8, await connection.ReadAsync(buffer, ct));
         Assert.Equal("twothree", Encoding.ASCII.GetString(buffer, 0, 8));
-        var ex = await Assert.ThrowsAsync<VsockException>(() => connection.ReadAsync(buffer, ct).AsTask());
+        var failed = connection.ReadAsync(buffer, ct); // the reset is the read's result: the call itself does not throw
+        var ex = await Assert.ThrowsAsync<VsockException>(() => failed.AsTask());
         Assert.Equal("ECONNRESET", ex.Code);
     }
 
@@ -308,9 +309,39 @@ public class VsockHostTests
     }
 
     [Fact]
+    public void VsockServicesBelongToOneMachineAndItsPrimaryCpu()
+    {
+        var left = new KernelHostServices();
+        var right = new KernelHostServices();
+        var first = new VsockDevice(true, irq => Assert.Equal(VsockDevice.Irq, irq));
+        first.RegisterServices(left);
+        new VsockDevice(false, _ => { }).RegisterServices(right);
+        Assert.Null(left.For("rulidot_vsock", 1));
+        Assert.Null(left.For("rulidot_net", 0));
+        var a = left.For("rulidot_vsock", 0);
+        var b = right.For("rulidot_vsock", 0);
+        Assert.NotNull(a);
+        Assert.NotNull(b);
+        Assert.Throws<MissingMethodException>(() => a("Close"));
+        Assert.Equal(0, Assert.IsType<Func<int, int, int>>(a("Init"))(3, 8192));
+        Assert.Equal(-19, Assert.IsType<Func<int, int, int>>(b("Init"))(3, 8192));
+        first.Deliver([1, 2, 3]);
+        first.Deliver([4, 5]);
+        Assert.Equal(0, Assert.IsType<Func<int>>(b("RxLength"))());
+        Assert.Equal(3, Assert.IsType<Func<int>>(a("RxLength"))());
+        var receive = Assert.IsType<Func<Span<byte>, int>>(a("Receive"));
+        Assert.Equal(3, receive([]));
+        byte[] bytes = new byte[2];
+        Assert.Equal(2, receive(bytes));
+        Assert.Equal(new byte[] { 4, 5 }, bytes);
+        Assert.Equal(1, first.PacketsToGuest);
+        Assert.False(first.HasQueued);
+    }
+
+    [Fact]
     public void ARestoredKernelKeepsOnlyTheConnectionsTheHostTookOver()
     {
-        var device = new VsockDevice(true, () => throw new InvalidOperationException(), _ => { });
+        var device = new VsockDevice(true, _ => { });
         Assert.Equal(0, device.Keep(1725, 564));
         device.KeepConnections([(1725u, 564u)]);
         Assert.Equal(1, device.Keep(1725, 564));

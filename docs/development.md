@@ -3,11 +3,11 @@
 ## Prerequisites
 
 - **.NET 10 SDK** or later (`global.json` selects Microsoft.Testing.Platform / xUnit v3).
-- The repository already contains the compiled Linux kernel (`kernel/unkernel.wasm`) and its saved CIL assemblies (`kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll`), so you can build and run immediately without a C/LLVM toolchain.
+- The repository already contains the Linux kernel compiled to CIL (`kernel/unkernel.cil.dll`, and `kernel/unkernel.smp.cil.dll` for several CPUs), so you can build and run immediately without a C/LLVM toolchain.
 - Optional:
   - For experimental OpenGL 3D on Apple silicon, run `eng/build-virglrenderer-macos.sh`.
   - **OpenGL 3D on Windows:** run `eng/fetch-virglrenderer.ps1` (see [Linux GUI Apps](desktop.md#3d-acceleration-virglrenderer)).
-  - **Building the kernel from source (Linux):** clang 21+ (with the WebAssembly and AArch64 targets) with lld/LLVM tools, cmake, ninja, gcc, make, flex, bison, bc, m4, perl, python3, and Node.js (see [kernel/SOURCE.md](../kernel/SOURCE.md)).
+  - **Building the kernel from source (Linux):** clang 21 or 22 (with the WebAssembly and AArch64 targets) with lld/LLVM tools, gcc, make, flex, bison, bc, perl and python3 (see [kernel/SOURCE.md](../kernel/SOURCE.md)).
 
 ## Repository Layout
 
@@ -18,9 +18,9 @@
 | `src/Rulidot.Runtime` | WebAssembly parser, Wasm-to-CIL compiler (`Reflection.Emit`, dynamic or saved assemblies), linear memory, instantiation |
 | `src/Rulidot.Host` | Kernel host: WASI, `unkernel` imports, task switching, IRQs, console, devices (block, vsock, 9P, network, shm, virtio-gpu, virtio-balloon, rlcdev) |
 | `src/Rulidot` | Public API: `LinuxMachine`, guest processes, port forwarding, mounts, host commands, distro images, kernel precompiler |
-| `src/Rulidot.Kernel` | NuGet packaging project for `kernel/` (`unkernel.wasm`, saved CIL assemblies) and both standalone kernel providers (`buildTransitive`) |
+| `src/Rulidot.Kernel` | NuGet packaging project for `kernel/` (the kernel's CIL assemblies) and both standalone kernel providers (`buildTransitive`) |
 | `kernel/cpu` | Guest AArch64 CPU engine (`Rulidot.Kernel.Cpu.dll`, GPL-2.0-or-later) as the standard CPU module |
-| `kernel/modules` | Input and network drivers and public C# module API (`Rulidot.Kernel.Modules.dll`, GPL-2.0-only) |
+| `kernel/modules` | Input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial drivers and public C# module API (`Rulidot.Kernel.Modules.dll`, GPL-2.0-only) |
 | `src/Rulidot.Cli` | The `rulidot` console CLI |
 | `src/Rulidot.Containers` | OCI container engine: image references, registry client, erofs layer store, per-container sandboxes, guest agent, volumes, networks |
 | `src/Rulidot.Containers.Cli` | The `rulic` Docker-like CLI and daemon command |
@@ -51,8 +51,8 @@
 | `samples/Rulidot.Aspire.Sample` | Aspire AppHost using `UseRulidotContainers()` (not in solution; requires Aspire CLI) |
 | `samples/Rulidot.Containers.AspireCheck` | Self-checking Aspire AppHost against `rulic daemon` (not in solution; requires Aspire & Docker CLIs) |
 | `samples/Rulidot.Samples.FileSystems` | Managed file system examples (in-memory tree with live log, directory cache, inter-VM wormhole) |
-| `kernel/` | `unkernel.wasm`, saved CIL (`unkernel.cil.dll`, `unkernel.smp.cil.dll`), `cpu/`, `patches/`, `SOURCE.md`, `COPYING` |
-| `upstream/manifest.json` | Pinned upstream `unkernel` commit, release version, and SHA-256 hashes |
+| `kernel/` | The kernel's CIL (`unkernel.cil.dll`, `unkernel.smp.cil.dll`), the linked LLVM bitcode it is compiled from (`unkernel.link`), `cpu/`, `modules/`, `patches/`, `SOURCE.md`, `COPYING` |
+| `upstream/manifest.json` | Pinned upstream `unkernel` commit, Rilica commit, release version, and SHA-256 hashes |
 | `eng/` | Tool/packaging targets, `pack.sh`, `publish-binary.sh`, kernel build/update scripts, `build-docker-cli.sh`, `a64x` CPU harness, `cpu-bench` (BenchmarkDotNet micro-benchmarks of the CPU engine's own work), `start-bench.cs`, and `LinkedKernel.targets` (the kernel linked into the CLIs' Native AOT executables, compiled with the profile `aot-pgo.mibc`, which `aot-pgo.cs` makes), `pack-native-tool.sh` |
 
 ## Running Tests
@@ -76,7 +76,7 @@ Notes on test coverage and environment-dependent tests:
 
 ## Updating or Rebuilding the Kernel
 
-The saved CIL assemblies (`kernel/unkernel.cil.dll` and `kernel/unkernel.smp.cil.dll`) are keyed to the source hash of `src/Rulidot.Runtime`. After modifying the compiler, Rulidot automatically falls back to compiling at startup until you refresh the saved assemblies:
+The kernel's CIL (`kernel/unkernel.cil.dll` and `kernel/unkernel.smp.cil.dll`) is compiled for one state of `src/Rulidot.Runtime`, and holds the CPU engine and the modules (`kernel/cpu`, `kernel/modules`). After a change to any of the three, a machine does not start (it says that the assembly is of other sources) until you compile the kernel again:
 
 ```bash
 # POSIX
@@ -86,17 +86,23 @@ eng/update-kernel.sh
 eng/update-kernel.ps1
 ```
 
-The script saves them on the .NET runtime of the projects' `TargetFramework` (.NET 10), whose `System.Private.CoreLib` they reference, and checks it with `eng/kernel-runtime.cs`, a file-based app of that `TargetFramework` that `dotnet run` starts as it starts the CLI that saves them: before anything is saved, that it runs on that .NET, and once they are saved (into a temporary directory), that they reference its `System.Private.CoreLib`; nothing is put into `kernel/` otherwise. Install that runtime beside the SDK, whichever SDK it is. The script then makes the profile that the Native AOT executables (`-p:RulidotAot=true`: what a release builds of `rulidot` and `rulic`) are compiled with again (`eng/aot-pgo.mibc`, static PGO; see [Architecture](architecture.md), The profile of the linked kernel), about a minute more: it is of the code it was counted on, and so of the assemblies just saved. Commit it with them. It installs `dotnet-pgo` from the .NET team's public feed once, under `artifacts/aot-pgo` (tried on Linux x64). When only the host's code has changed much, make the profile alone:
+The script compiles `kernel/unkernel.link`, the kernel's linked LLVM bitcode, with [Rilica](https://github.com/mayuki/Rilica), and puts the CPU engine and the modules into the same assemblies. It needs neither clang nor the sources of Linux. The first run fetches Rilica at the commit that `upstream/manifest.json` pins and builds it under `artifacts/rilica` (`RILICA_DIR` names a checkout to use instead). It then makes the profile that the Native AOT executables (`-p:RulidotAot=true`: what a release builds of `rulidot` and `rulic`) are compiled with again (`eng/aot-pgo.mibc`, static PGO; see [Architecture](architecture.md), The profile of the linked kernel), about a minute more: it is of the code it was counted on, and so of the assemblies just saved. Commit it with them. It installs `dotnet-pgo` from the .NET team's public feed once, under `artifacts/aot-pgo` (tried on Linux x64).
+
+While you work on one of the three, `eng/update-kernel.sh --no-profile` (`-NoProfile`) leaves the profile out: half a minute on 4 cores. When only the host's code has changed much, make the profile alone:
 
 ```bash
 dotnet run --file eng/aot-pgo.cs -c Release
 ```
 
-To rebuild `kernel/unkernel.wasm` from upstream `unkernel` + `kernel/patches/` + `eng/kernel-modules` (Linux), run `eng/build-kernel.sh`. See [kernel/SOURCE.md](../kernel/SOURCE.md) for full details.
+To build `kernel/unkernel.link` from the sources of Linux, run `eng/build-kernel.sh` on Linux, and `eng/update-kernel.sh`
+after it. It applies `kernel/patches/` to the kernel sources and the changes under `kernel/guest/` to the guest tools and boot scripts.
+[Guest initialization benchmarks](../eng/guest-init/README.md) compare the scripts using one Native AOT build.
+Only the guest rebuild needs Zig 0.16.0
+as a C cross-compiler. See [kernel/SOURCE.md](../kernel/SOURCE.md) for the build prerequisites.
 
 ### Built-in C# kernel modules
 
-[Built-in C# kernel modules](kernel-modules.md) describes the CPU, input and network modules,
+[Built-in C# kernel modules](kernel-modules.md) describes the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial modules,
 how to link C# libraries with evdev, Linux initialization and procfs callbacks, and how to build UP and SMP kernels
 for CoreCLR and Native AOT.
 

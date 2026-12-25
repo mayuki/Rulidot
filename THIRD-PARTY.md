@@ -8,9 +8,9 @@ downloads, and under which license each is.
 |---|---|---|
 | `src/`, `tests/`, `eng/`, `docs/`, the build files | Rulidot's own code, except as below: the host, the runtime the kernel's CIL runs on, the tools | MIT ([LICENSE](LICENSE)) |
 | `src/Rulidot.Host`, `src/Rulidot` (the parts listed [below](#ports-of-unkernels-javascript-sdk)) | Ports of upstream unkernel's JavaScript SDK to C# | MIT: Rulidot's and unkernel's notices ([below](#ports-of-unkernels-javascript-sdk)) |
-| `kernel/unkernel.wasm` | The upstream unkernel kernel, built from source without its emulator of the guest's CPU (kwemu), with imports of the `rulidot_cpu`, `rulidot_input` and `rulidot_net` modules | GPL-2.0-only as a whole ([kernel/COPYING](kernel/COPYING)) |
-| `kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll` | `kernel/unkernel.wasm`, and the SMP kernel it carries as a patch, compiled to CIL by Rulidot's compiler, each with the CPU, input and network modules in the same assembly | GPL-2.0-only, as the kernels they are translated from (the CPU's part GPL-2.0-or-later) |
-| `eng/kernel-modules/`, `kernel/modules/`, `kernel/samples/` | Kernel module linker, C# callback API, evdev and Ethernet drivers and example module | GPL-2.0-only |
+| `kernel/unkernel.link` | The upstream unkernel kernel for one CPU and for several, built from source as LLVM bitcode without its emulator of the guest's CPU (kwemu), with imports of the `rulidot_cpu`, `rulidot_input`, `rulidot_net`, `rulidot_vsock`, `rulidot_virtio`, `rulidot_snd`, `rulidot_shm`, `rulidot_fb`, `rulidot_usb`, `rulidot_bt`, `rulidot_cam`, `rulidot_blk`, `rulidot_serial` and `rulidot_modules` modules | GPL-2.0-only as a whole ([kernel/COPYING](kernel/COPYING)) |
+| `kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll` | The two kernels of `kernel/unkernel.link`, compiled to CIL by [Rilica](https://github.com/mayuki/Rilica), each with the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial modules and the helpers of Rilica's runtime in the same assembly | GPL-2.0-only, as the kernels they are translated from (the CPU's part GPL-2.0-or-later, Rilica's runtime MIT, © Mayuki Sawatari) |
+| `eng/kernel-modules/`, `kernel/modules/`, `kernel/samples/` | The tool that compiles the kernel with its modules, C# callback API, built-in drivers and example module | GPL-2.0-only |
 | `kernel/patches/` | Rulidot's changes to unkernel's sources, as patches: the contract's header (`include/kw_emu.h`), and patches added to unkernel's Linux series ([kernel/SOURCE.md](kernel/SOURCE.md)) | GPL-2.0-or-later, as the file of unkernel it changes; the patches for Linux GPL-2.0-only, as Linux |
 | `kernel/cpu/` | The kernel's CPU for guest code: Rulidot's engine in kwemu's place (docs/guest-cpu-engine.md), built as `Rulidot.Kernel.Cpu.dll` and linked into the saved kernels | GPL-2.0-or-later ([kernel/COPYING](kernel/COPYING)): a part of the kernel, © Mayuki Sawatari |
 | `upstream/manifest.json` | The upstream commit and release the kernel is built from, and hashes | Facts about upstream; MIT as the rest |
@@ -27,11 +27,12 @@ their documentation comments:
   `js/core/kremap.ts`)
 - `src/Rulidot.Host/Devices/`: `BlockHost.cs` (`js/core/block.ts`), `VsockHost.cs`, `VsockDevice.cs`
   (`js/core/vsock.ts`), `P9Server.cs` (`js/core/9p.ts`), `P9FileSystem.cs` (the SDK's `node/nodefs.ts`),
-  `VirtualInput.cs` (`js/core/input.ts`), `KwsparseImage.cs` (upstream's kwsparse format), `ShmDevice.cs` (`js/core/shm.ts`), `VirtioHost.cs`
+  `VirtualInput.cs` (`js/core/input.ts`), `VirtualFramebuffer.cs` (`js/core/display.ts`), `VirtualSerialPort.cs` (`js/core/serial.ts`), `BluetoothHost.cs` (the transport of `js/core/bluetooth.ts`), `KwsparseImage.cs` (upstream's kwsparse format), `ShmDevice.cs` (`js/core/shm.ts`), `VirtioHost.cs`
   (`js/core/virtio.ts`), `VirtioGpu.cs` (`js/core/virtio-gpu.ts`; its 3D commands map to virglrenderer's calls as
   QEMU's `hw/display/virtio-gpu-virgl.c` maps them, with none of QEMU's code)
 - `src/Rulidot.Host/Networking/`: `NetStack.cs`, `INetworkBackend.cs`, `TcpConnection.cs`, `NetDevice.cs`
   (`js/core/net.ts`, `js/core/kernel.ts`), `SocketNetworkBackend.cs` (the SDK's `node/net.ts`)
+- `src/Rulidot.Host/Devices/Usb/UsbController.cs` (`js/core/usb.ts`: the driver's end of the controller; the devices are C# objects in place of upstream's WebUSB backends)
 - `src/Rulidot/GuestProcess.cs` (`js/core/tty.ts`), `DistroImages.cs` (upstream's distro release layout)
 - The CLI's options and exit codes follow upstream's CLI.
 
@@ -61,7 +62,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-The host communicates with the kernel's drivers (`arch/wasm`, `drivers/block/kwblk.c`, `drivers/net/rulidot_net.c`, ...)
+The host communicates with the kernel's drivers (`arch/wasm`, `drivers/block/rulidot_blk.c`, `drivers/net/rulidot_net.c`, ...)
 and the guest's tools (`guest/src/kwtty.c`) through the interfaces they define. Those components are GPL upstream.
 Rulidot implements the interfaces and copies none of their code.
 
@@ -84,36 +85,60 @@ Pooya Parsa) and the Wayland protocols, and copies no code of wland's compositor
 
 ## The kernel (`kernel/`)
 
-`kernel/unkernel.wasm` is upstream unkernel's kernel, built by `eng/build-kernel.sh` from unkernel's source at the
+`kernel/unkernel.link` is upstream unkernel's kernel, built by `eng/build-kernel.sh` from unkernel's source at the
 commit pinned in [upstream/manifest.json](upstream/manifest.json) with the patches in `kernel/patches/` applied, without kwemu (unkernel's emulator of the
-guest's CPU). The kernel imports the CPU through `rulidot_cpu`, input through `rulidot_input`
-and networking through `rulidot_net` ([kernel/SOURCE.md](kernel/SOURCE.md)). It is bundled with
-the base initramfs, command line and data disk template from `dist/unkernel.wasm` of the pinned
-npm package [`unkernel`](https://www.npmjs.com/package/unkernel) and, as a patch to the kernel, the SMP
-build of the same source. Rulidot updates the three input identifiers in the initramfs X.Org configuration
-(`20-kw-input.conf`, © 2026 Pooya Parsa, GPL-2.0-or-later). It holds, of what upstream's own THIRD-PARTY.md lists for
+guest's CPU). The kernel imports the CPU through `rulidot_cpu`, input through `rulidot_input`,
+Ethernet through `rulidot_net`, vsock through `rulidot_vsock`, virtio devices through `rulidot_virtio`, sound through `rulidot_snd`, shared memory through `rulidot_shm`, the framebuffer through `rulidot_fb`, USB through `rulidot_usb`, Bluetooth through `rulidot_bt`, the camera through `rulidot_cam`, block devices through `rulidot_blk`, serial ports through `rulidot_serial` and the hooks of C# libraries through `rulidot_modules` ([kernel/SOURCE.md](kernel/SOURCE.md)). The file has
+the UP and the SMP kernel of that source, and the base initramfs, command line and data disk template from `dist/unkernel.wasm` of the pinned
+npm package [`unkernel`](https://www.npmjs.com/package/unkernel). Rulidot updates the three input identifiers in the initramfs X.Org configuration
+(`20-kw-input.conf`, © 2026 Pooya Parsa, GPL-2.0-or-later) and the camera's names in its `rc` script. It holds, of what upstream's own THIRD-PARTY.md lists for
 its kernel:
 
-- **Linux** 7.3.8, GPL-2.0-only, with unkernel's patches (`kernel/patches/linux`, GPL-2.0-only; `arch/wasm` grew
+- **Linux** 7.4, GPL-2.0-only, with unkernel's patches (`kernel/patches/linux`, GPL-2.0-only; `arch/wasm` grew
   from [linux-wasm](https://github.com/joelseverin/linux-wasm) by Joel Severin) and Rulidot's (`kernel/patches/`):
   among them the guest's vDSO, AArch64 code built from Linux's own `lib/vdso` and from files after `arch/arm64`'s
   vDSO (© ARM Limited), which the kernel holds as data and maps into the guest's processes
-- **Linux input bindings and driver** in `kernel/patches/0013-kernel-managed-input.patch` and `kernel/modules/`,
+- **Linux input bindings and driver** in `kernel/patches/0014-kernel-managed-input.patch` and `kernel/modules/Input/`,
   GPL-2.0-only, based on unkernel's `drivers/input/kwinput.c` (© 2026 Pooya Parsa)
-- **Linux Ethernet bindings and driver** in `kernel/patches/0014-kernel-managed-net.patch` and `kernel/modules/Net/`,
+- **Linux Ethernet bindings and driver** in `kernel/patches/0015-kernel-managed-net.patch` and `kernel/modules/Net/`,
   GPL-2.0-only, based on unkernel's `drivers/net/kwnet.c` (© 2026 Pooya Parsa)
+- **Linux vsock bindings and driver** in `kernel/patches/0017-kernel-managed-vsock.patch` and `kernel/modules/Vsock/`,
+  GPL-2.0-only, based on unkernel's `net/vmw_vsock/kwvsock.c` (© 2026 Pooya Parsa)
+- **Linux virtio bindings and driver** in `kernel/patches/0018-kernel-managed-virtio.patch` and `kernel/modules/Virtio/`,
+  GPL-2.0-only, based on unkernel's `drivers/virtio/kwvirtio.c` (© 2026 Pooya Parsa)
+- **Linux sound bindings and driver** in `kernel/patches/0019-kernel-managed-snd.patch` and `kernel/modules/Sound/`,
+  GPL-2.0-only, based on unkernel's `sound/drivers/kwsnd.c` (© 2026 Pooya Parsa)
+- **Linux shared memory bindings and driver** in `kernel/patches/0020-kernel-managed-shm.patch` and `kernel/modules/Shm/`,
+  GPL-2.0-only, based on unkernel's `drivers/misc/kwshm.c` and `include/uapi/linux/kwshm.h` (© 2026 Pooya Parsa)
+- **Linux framebuffer bindings and driver** in `kernel/patches/0022-kernel-managed-fb.patch` and `kernel/modules/Fb/`,
+  GPL-2.0-only, based on unkernel's `drivers/video/fbdev/kwfb.c` (© 2026 Pooya Parsa)
+- **Linux serial bindings and driver** in `kernel/patches/0023-kernel-managed-serial.patch` and `kernel/modules/Serial/`,
+  GPL-2.0-only, based on unkernel's `drivers/tty/serial/kwserial.c` (© 2026 Pooya Parsa)
+- **Linux USB host controller bindings and driver** in `kernel/patches/0024-kernel-managed-usb.patch` and `kernel/modules/Usb/`,
+  GPL-2.0-only, based on unkernel's `drivers/usb/host/kwusb.c` (© 2026 Pooya Parsa)
+- **Linux Bluetooth bindings and driver** in `kernel/patches/0025-kernel-managed-bt.patch` and `kernel/modules/Bt/`,
+  GPL-2.0-only, based on unkernel's `drivers/bluetooth/kwbt.c` (© 2026 Pooya Parsa)
+- **Linux camera bindings and driver** in `kernel/patches/0026-kernel-managed-cam.patch` and `kernel/modules/Cam/`,
+  GPL-2.0-only, based on unkernel's `drivers/media/platform/kwcam.c` and `include/uapi/linux/kwcam.h`
+  (© 2026 Pooya Parsa)
+- **Linux block bindings and driver** in `kernel/patches/0021-kernel-managed-blk.patch` and `kernel/modules/Blk/`,
+  GPL-2.0-only, based on unkernel's `drivers/block/kwblk.c` (© 2026 Pooya Parsa)
+- **Linux bindings for the hooks of C# libraries** in `kernel/patches/0029-kernel-managed-modules.patch`, GPL-2.0-only
 - **Linux CPU bindings** generated by `eng/kernel-modules/CpuContract.cs`, GPL-2.0-or-later: the functions of unkernel's contract between the
   kernel and its CPU (`include/kw_emu.h`, GPL-2.0-or-later, whose declarations and constants it is compiled with)
   as calls of imports. (kwemu, unkernel's aarch64 user-mode emulator and its JIT, GPL-2.0-or-later, is in
   upstream's kernel; it is not in this file.)
 - the base initramfs: **BusyBox** 1.37.0 (Alpine Linux's `busybox-static`), GPL-2.0, and unkernel's own guest tools,
-  GPL-2.0-or-later
+  GPL-2.0-or-later. Rulidot rebuilds `kwbox` with [a patch](kernel/guest/kwtty.patch) to the CPU wait in
+  `guest/src/kwtty.c`. The [init helpers and patches](kernel/guest/init/) adapt unkernel's `guest/src/kwbox.c`,
+  `guest/base/initramfs/init` and `guest/base/rootfs/usr/lib/kw/rc` (© 2026 Pooya Parsa, GPL-2.0-or-later).
 - the kernel command line and the data disk template
 
-`kernel/unkernel.cil.dll` is that kernel compiled to CIL (a .NET assembly) by Rulidot's Wasm-to-CIL compiler
-(`src/Rulidot.Runtime`), so that it does not need to be compiled at every start, and `kernel/unkernel.smp.cil.dll`
-the SMP kernel the same way. A mechanical translation is still the same work: they are under the kernel's license,
-GPL-2.0-only, like `unkernel.wasm`.
+`kernel/unkernel.cil.dll` is that kernel for one CPU compiled to CIL (a .NET assembly) by
+[Rilica](https://github.com/mayuki/Rilica), and `kernel/unkernel.smp.cil.dll` the one for several CPUs. They are what a
+machine runs. A mechanical translation is still the same work: they are under the kernel's license, GPL-2.0-only, like
+`unkernel.link`. Each also holds Rilica's runtime (`Rilica.Runtime`), the helpers that the generated code calls: MIT,
+Copyright (c) 2026 Mayuki Sawatari, the same terms as [LICENSE](LICENSE).
 
 Where the corresponding source of all three is, and how to get it, is in [kernel/SOURCE.md](kernel/SOURCE.md).
 The GPL-2.0 text is [kernel/COPYING](kernel/COPYING).

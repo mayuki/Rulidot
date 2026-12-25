@@ -56,6 +56,8 @@ internal sealed unsafe partial class AppleProcessor
         foreach (nint from in toLeave) a.Patch((byte*)from, a.P);
         for (int r = 2; r < 30; r += 2) a.Stp(r, r + 1, Sp, r * 8);
         a.Str(3, 30, Sp, 240);
+        a.Mrs(1, s_esr);
+        byte* resume = ClockScale != default ? ReadCounter() : null;
         a.Mrs(2, s_spEl0);
         a.Mrs(3, s_elr);
         a.Stp(2, 3, Sp, RegsSp);
@@ -71,7 +73,6 @@ internal sealed unsafe partial class AppleProcessor
         for (int v = 0; v < 32; v += 2) a.StpQ(v, v + 1, Sp, RegsV + 16 * v);
         // and what there is to say, to the box
         a.Mrs(Box, s_tpidr1);
-        a.Mrs(1, s_esr);
         a.Mrs(2, s_far);
         a.Mrs(3, s_counter);
         a.Msr(s_timer, Zr);
@@ -167,6 +168,7 @@ internal sealed unsafe partial class AppleProcessor
         a.Str(3, 8, Box, BoxEnd);
         a.Msr(s_timerEnd, 9);
         a.Msr(s_timer, 10);
+        if (resume != null) a.Patch(resume, a.P);
         for (int r = 2; r < 30; r += 2) a.Ldp(r, r + 1, Sp, r * 8);
         a.Ldr(3, 30, Sp, 240);
         a.Ldp(0, 1, Sp, 0);
@@ -181,6 +183,51 @@ internal sealed unsafe partial class AppleProcessor
         a.B(wait);
         if (a.P - at > CodeBytes) throw new InvalidOperationException("the machine's code is longer than its page");
         return start;
+
+        // All integer registers have been saved. On a clock read, branch straight to
+        // their restore. Otherwise fall through with x0 (kind) and x1 (ESR) intact.
+        byte* ReadCounter()
+        {
+            // Only a synchronous MRS CNTVCT_EL0, with any Rt. Interrupts can have a stale ESR.
+            byte* interrupt = a.Branch(Arm64Asm.WordCbz(true, 0, nonzero: true));
+            a.AndI(false, 2, 1, 0xFFFFFC1F);
+            a.MovI(3, 0x6234F801);
+            a.CmpRR(false, 2, 3);
+            byte* other = a.Branch(Arm64Asm.WordBCond(Arm64Asm.Ne));
+            a.Mrs(4, s_tpidr1);
+            a.Ldp(2, 3, 4, BoxClock);
+            byte* countInstructions = a.Branch(Arm64Asm.WordCbz(true, 2));
+
+            // floor(ticks * numer / denom) + Offset - Start. Split off the remainder
+            // before multiplying so that even a long host uptime cannot wrap the product.
+            a.Mrs(4, s_counter);
+            a.MovI(5, ClockScale.Denominator);
+            a.MovI(6, ClockScale.Numerator);
+            a.Emit(0x9AC50887); // udiv x7, x4, x5
+            a.Emit(0x9B0590E4); // msub x4, x7, x5, x4
+            a.Emit(0x9B067C84); // mul  x4, x4, x6
+            a.Emit(0x9AC50884); // udiv x4, x4, x5
+            a.Emit(0x9B0610E4); // madd x4, x7, x6, x4
+            a.AddRR(true, 4, 4, 3);
+
+            // Write the saved Rt, except XZR (slot 31 holds SP). Return under the same
+            // slice timer, with EL0's flags, FP state and thread pointer still in place.
+            a.Ubfx(1, 1, 5, 5);
+            a.MovI(2, 31);
+            a.CmpRR(true, 1, 2);
+            byte* discard = a.Branch(Arm64Asm.WordBCond(Arm64Asm.Eq));
+            a.AddRR(true, 1, Zr, 1, 3);
+            a.StrRR(3, 4, Sp, 1);
+            a.Patch(discard, a.P);
+            a.Mrs(2, s_elr);
+            a.AddI(2, 2, 4);
+            a.Msr(s_elr, 2);
+            byte* back = a.Branch(Arm64Asm.WordB);
+            a.Patch(interrupt, a.P);
+            a.Patch(other, a.P);
+            a.Patch(countInstructions, a.P);
+            return back;
+        }
 
         // A TLBI for each of the operands in the box, as many as the operations' word says
         void Each(int shift, int width, int list, uint tlbi)

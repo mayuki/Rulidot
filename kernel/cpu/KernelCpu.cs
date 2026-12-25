@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Mayuki Sawatari
 using System.Diagnostics;
 using System.Globalization;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -59,6 +60,10 @@ public sealed unsafe partial class KernelCpu : IDisposable
     private const int AccessRead = 0, AccessWrite = 1, AccessExec = 2;
     // struct kw_cpu's public fields
     private const int CpuPhysBase = 0, CpuPgd = 8, CpuIrqPending = 16, CpuBudget = 24, CpuIcount = 32, CpuEvKind = 40, CpuEvAccess = 44, CpuEvAddr = 48, CpuEvInsn = 56;
+    // (and what kwemu's caches of code have of the block, which the kernel reads: this CPU has none there and says
+    // the whole block, so that the kernel has no reserve of a block to lend to the guest; cache_hold and cache_ask
+    // behind it, at 80 and 84, stay zero)
+    private const int CpuCacheSize = 72;
     private const int RegsNzcv = 264;
     // (blocks made as CIL: from 128 to 512 Node.js's session takes the same, a stretch being a tenth of a
     // microsecond of the engine's interpreter, and the JIT's threads a sixth less at 256 than at 128, a third at 512)
@@ -107,8 +112,8 @@ public sealed unsafe partial class KernelCpu : IDisposable
     /// while the guest runs; "efficiency", every way out of the engine's code and every page fault is an exit, of
     /// microseconds each, and no core waits (on macOS: a thread that runs the guest's code runs a virtual processor of
     /// its own, as far as the process has them, and each side sleeps while the other works where it has none; and, on
-    /// macOS and on Windows on Arm, the stretches between the kernel's calls run on the engine's own code, with no
-    /// exit at all, RULIDOT_CPU_HVF_STRETCH and RULIDOT_CPU_WHP_STRETCH).
+    /// macOS and on Windows, the stretches between the kernel's calls run on the engine's own code outside the machine,
+    /// with no exit at all, RULIDOT_CPU_HVF_STRETCH and RULIDOT_CPU_WHP_STRETCH).
     /// Null: what RULIDOT_HYPERVISOR_MODE says, or "latency".
     /// </param>
     public KernelCpu(bool severalCpus = false, string? engine = null, object? shared = null, int cpus = 1, string? hypervisor = null, string? hypervisorMode = null)
@@ -166,7 +171,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             AdaptRegisters = Env("RULIDOT_CPU_MAP") is null && Env("RULIDOT_CPU_ADAPT") != "0",
             Peers = severalCpus || shared is not null ? new CpuEnginePeers(shared) : null,
             PollInterrupts = severalCpus,
-            // (the contract's version 5: the kernel says which pages it has given other contents, kw_flush_icache,
+            // (Rulidot's version 1 of the contract: the kernel says which pages it has given other contents, kw_flush_icache,
             // and its flushes speak of mappings alone)
             FlushesTellContents = false,
             // Where the engine makes no machine code of its own, its blocks are CIL for the runtime's JIT; where the
@@ -212,13 +217,20 @@ public sealed unsafe partial class KernelCpu : IDisposable
     /// <summary>One engine per CPU in both the saved kernel and the runtime compiler.</summary>
     public static Seat Open() => new();
 
-    /// <summary>The version of the contract that this CPU answers (KW_ABI_VERSION of include/kw_emu.h).</summary>
-    public const int AbiVersion = 7;
+    /// <summary>The version of unkernel's contract that this CPU answers (KW_ABI_VERSION of include/kw_emu.h).</summary>
+    public const int AbiVersion = 9;
+
+    /// <summary>
+    /// The version of what this CPU answers beyond that contract (KW_RULIDOT_ABI_VERSION of include/kw_emu.h, which
+    /// kernel/patches count apart from unkernel's version, so that a later contract of unkernel's changes no number
+    /// of Rulidot's): 1 kw_flush_icache, 2 kw_counter_is_clock, 3 kw_crc32c.
+    /// </summary>
+    public const int RulidotAbiVersion = 3;
 
     /// <summary>
     /// The clock of the kernel's host, where the host has told it (<see cref="Seat.Option"/>, "clock"): the guest's
     /// counter (CNTVCT_EL0) is then that clock on every CPU, and the kernel is told so (kw_counter_is_clock, the
-    /// contract's version 6), which lets the guest compute the time from the counter, by the kernel's vDSO. Null:
+    /// contract, Rulidot's version 2), which lets the guest compute the time from the counter, by the kernel's vDSO. Null:
     /// the counter counts the guest's instructions, as kwemu's.
     /// </summary>
     public GuestClock? Clock
@@ -286,13 +298,15 @@ public sealed unsafe partial class KernelCpu : IDisposable
             + (_options.Hypervisor ? $" in a virtual machine of {GuestCpu.Hypervisor.PlatformName} ({HypervisorMode})" : ""),
     };
 
-    // (the efficiency mode on macOS and on Windows on Arm: the stretches between the kernel's calls on the engine's own code, CpuEngine.Unchanged.cs)
-    private string Stretches => CpuEngine.StretchMost > 0 && CpuEngine.CanStretch(_options) ? $", and stretches of up to {CpuEngine.StretchMost:N0} instructions on the engine's code" : "";
+    // (the efficiency mode on macOS and on Windows: the stretches between the kernel's calls on the engine's own code
+    // outside the machine, CpuEngine.Unchanged.cs and CpuEngine.HypervisorStretches.cs)
+    private string Stretches => CpuEngine.StretchMost > 0 && CpuEngine.CanStretch(_options)
+        ? $", and stretches of up to {CpuEngine.StretchMost:N0} instructions {(CpuEngine.UnchangedHost ? "on the engine's code" : "outside it")}" : "";
 
     /// <summary>How the engine and the virtual machine hand work to each other (the constructor's hypervisorMode).</summary>
     private string HypervisorMode => RunsUnchanged && AppleHypervisor.IsHost ? (_options.HypervisorEfficiency ? (AppleProcessor.LanesOn ? "efficiency: with exits, a virtual processor for each thread" : "efficiency: each side sleeps while the other works") + Stretches : "latency: without exits")
         : RunsUnchanged && Arm64Machine.IsHost ? (_options.HypervisorEfficiency ? "efficiency: with exits" + Stretches : "latency: without exits")
-        : _options.HypervisorEfficiency ? $"efficiency: with exits{(GuestCpu.Hypervisor.ProcessorPerThread ? ", a virtual processor for each thread" : "")}"
+        : _options.HypervisorEfficiency ? $"efficiency: with exits{(GuestCpu.Hypervisor.ProcessorPerThread ? ", a virtual processor for each thread" : "")}{Stretches}"
         : "latency: without exits";
 
     /// <summary>
@@ -393,7 +407,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         }
         lines.Add($"[host] cpu: {c.NativeInstructions:N0} instructions in blocks, {e.OwnInstructions:N0} interpreted ({100.0 * e.OwnInstructions / Math.Max(1, c.NativeInstructions + e.OwnInstructions):F2}%) in {e.OwnStretches:N0} stretches; {c.Runs:N0} runs, {e.NativeExits:N0} exits from blocks ({e.LinkExits:N0} to link, {e.IndirectMisses:N0} indirect, {e.TlbFills:N0} TLB fills, {e.Faults:N0} faults, {e.HandBacks:N0} handed back, {e.TwoPageAccesses:N0} accesses in two pages)");
         if (e.DecodedPages != 0)
-            lines.Add($"[host] cpu: the interpreter has the decoded form of {e.DecodedPages:N0} pages of code ({e.DecodedPages * 20:N0} KiB){(_cores.Any(core => core.Engine.InterpreterIsThreaded) ? ", and runs its forms as methods that jump to one another" : "")}");
+            lines.Add($"[host] cpu: the interpreter has the decoded form of {e.DecodedPages:N0} pages of code ({e.DecodedPages * (_cores.Max(core => core.Engine.DecodedPageBytes) >> 10):N0} KiB){(_cores.Any(core => core.Engine.InterpreterIsThreaded) ? ", and runs its forms as methods that jump to one another" : "")}");
         if (c.InRun > TimeSpan.Zero)
             lines.Add($"[host] cpu: {c.InRun.TotalMilliseconds:F0} ms in kw_run, of which {c.InEngine.TotalMilliseconds:F0} ms in the engine ({e.InBlocks.TotalMilliseconds:F0} in blocks made as CIL)");
         if (e.IlBytes > 0)
@@ -588,7 +602,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         /// </summary>
         public IReadOnlyDictionary<string, Delegate> Imports => new Dictionary<string, Delegate>
         {
-            [nameof(CpuInit)] = new Action<long, long, int>(CpuInit),
+            [nameof(CpuInit)] = new Action<long, long, int, int>(CpuInit),
             [nameof(Run)] = new Func<long, long, int>(Run),
             [nameof(SetPgd)] = new Action<long, long>(SetPgd),
             [nameof(FlushAll)] = new Action<long>(FlushAll),
@@ -626,7 +640,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
 
         /// <summary>
         /// kw_counter_is_clock: whether the counter that the guest reads (CNTVCT_EL0) is the kernel's monotonic clock,
-        /// in nanoseconds, the same on every CPU (the contract's version 6): it is where the kernel's host has told
+        /// in nanoseconds, the same on every CPU (the contract, Rulidot's version 2): it is where the kernel's host has told
         /// the CPU its clock (<see cref="Option"/>, "clock"). The kernel asks when its CPU is made, and again in a
         /// new instance of a snapshot.
         /// </summary>
@@ -634,7 +648,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
 
         /// <summary>
         /// kw_crc32c: the CRC-32C of bytes of the kernel's memory, continued from a value, for the kernel's own
-        /// checksums (the contract's version 7; <see cref="GuestCpu.Crc32c"/>). It asks nothing of the CPU's state and
+        /// checksums (Rulidot's version 3 of the contract; <see cref="GuestCpu.Crc32c"/>). It asks nothing of the CPU's state and
         /// may be called before the CPU is made, by any of the kernel's threads.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -652,17 +666,21 @@ public sealed unsafe partial class KernelCpu : IDisposable
 
         /// <summary>
         /// kw_cpu_init: the CPU's block is cleared and the CPU is as new, with every optional part of the
-        /// instruction set. The kernel says how large it has made the block and which version of the contract it
-        /// was built with (eng/kernel-modules/CpuContract.cs).
+        /// instruction set. The kernel says how large it has made the block (upstream's version 9 of the contract;
+        /// KW_CPU_SIZE, a page, in this kernel) and the generated import adds which versions the kernel was built
+        /// with, of unkernel's contract and of what this CPU answers beyond it (eng/kernel-modules/CpuContract.cs).
         /// </summary>
-        public void CpuInit(long cpu, long size, int abi)
+        public void CpuInit(long cpu, long size, int abi, int rulidotAbi)
         {
             if (abi != AbiVersion)
                 throw new InvalidOperationException($"the kernel was built with version {abi} of its contract with its CPU (include/kw_emu.h); this CPU answers version {AbiVersion}");
+            if (rulidotAbi != RulidotAbiVersion)
+                throw new InvalidOperationException($"the kernel was built with version {rulidotAbi} of what Rulidot's CPU adds to that contract (KW_RULIDOT_ABI_VERSION of include/kw_emu.h); this CPU answers version {RulidotAbiVersion}");
             Memory();
             if (size < Core.BlockUsed || (ulong)cpu > MemSize || (ulong)size > MemSize - (ulong)cpu)
                 throw new InvalidOperationException($"kw_cpu_init: a CPU's block of {size} bytes at {cpu:x}");
             NativeMemory.Clear(Mem + cpu, (nuint)size);
+            *(ulong*)(Mem + cpu + CpuCacheSize) = (ulong)size;
             ResetCore(cpu);
         }
 
@@ -954,6 +972,32 @@ public sealed unsafe partial class KernelCpu : IDisposable
             return page;
         }
 
+        public void ResolveTable(ulong first, ReadOnlySpan<ulong> wanted, ulong* pages)
+        {
+            // (one walk to the last table, and its entries as Resolve takes them)
+            ulong table = _pgd;
+            bool there = true;
+            for (int level = 3; level > 0 && there; level--)
+            {
+                ulong at = _physBase + table + ((first >> (9 * level)) & 511) * 8, pte = at + 8 <= _memSize ? *(ulong*)(_mem + at) : 0;
+                there = (pte & (PteV | PteR | PteW | PteX)) == PteV;
+                table = ((pte >> 10) & PpnMask) << 12;
+            }
+            there = there && _physBase + table + 4096 <= _memSize;
+            ulong* entries = (ulong*)(_mem + _physBase + table);
+            for (int word = 0; word < 8; word++)
+            {
+                for (ulong left = wanted[word]; left != 0; left &= left - 1)
+                {
+                    int i = word << 6 | BitOperations.TrailingZeroCount(left);
+                    ulong pte = there ? entries[i] : 0, page = _physBase + (((pte >> 10) & PpnMask) << 12);
+                    bool any = (pte & (PteV | PteU | PteA)) == (PteV | PteU | PteA) && (pte & (PteR | PteX)) != 0 && (pte & (PteR | PteW)) != PteW && page + 4096 <= _memSize;
+                    pages[i] = !any ? 0 : (ulong)(_mem + page) | ((pte & PteR) != 0 ? (ulong)PageRights.Read : 0)
+                        | ((pte & (PteW | PteD)) == (PteW | PteD) ? (ulong)PageRights.Write : 0) | ((pte & PteX) != 0 ? (ulong)PageRights.Execute : 0);
+                }
+            }
+        }
+
         public byte* ResolveExec(ulong vpage) => Walk(vpage, PteX | PteU | PteA);
 
         public byte* ResolveData(ulong vpage, bool write) => Walk(vpage, write ? PteW | PteU | PteA | PteD : PteR | PteU | PteA);
@@ -1005,7 +1049,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
             {
                 // The entry allows the access and lacks only the accessed bit, or a store's dirty bit, and the
                 // guest makes the access now: the CPU sets the bit, as hardware that keeps them does (the
-                // contract's version 5), where the kernel would set it at a fault and send the guest back.
+                // contract, Rulidot's version 1), where the kernel would set it at a fault and send the guest back.
                 // Atomically: with several CPUs another's kernel may change the entry meanwhile, and then the
                 // fault's way decides.
                 ulong missing = need & ~pte;

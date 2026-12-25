@@ -5,32 +5,45 @@ Subject: [PATCH] kw_emu.h: a CPU's block of one page, for a CPU outside the
  kernel's module
 
 Rulidot's kernel has no kwemu: its CPU for guest code is kernel/cpu, which
-the kernel calls through kernel/cpu/kw_emu.c and which keeps its TLBs and its
-code outside the kernel's memory. Of a CPU's block it uses the public fields
-of struct kw_cpu and 72 bytes behind them (144 bytes in all), so the 9 MiB
-that kwemu needs for each CPU are the guest's again: one page is reserved.
+the kernel calls through the imports that eng/kernel-modules generates and
+which keeps its TLBs and its code outside the kernel's memory. Of a CPU's
+block it uses the public fields of struct kw_cpu and two words behind them
+(144 bytes in all), so the 9 to 24 MiB that kwemu takes for each CPU are
+the guest's again: one page is reserved, and since the largest size is the
+smallest the kernel has no reserve to lend (kw.cache=).
 ---
- include/kw_emu.h | 9 ++++++---
- 1 file changed, 6 insertions(+), 3 deletions(-)
+ include/kw_emu.h | 20 ++++++++++++--------
+ 1 file changed, 12 insertions(+), 8 deletions(-)
 
 diff --git a/include/kw_emu.h b/include/kw_emu.h
-index 7db6791..7b7d30e 100644
+index ea39eec..5e41308 100644
 --- a/include/kw_emu.h
 +++ b/include/kw_emu.h
-@@ -136,10 +136,13 @@ struct kw_event {
+@@ -138,15 +138,19 @@ struct kw_event {
  };
  
  /*
-- * Bytes the kernel must reserve for a struct kw_cpu (8-byte aligned): TLBs,
-- * the decoded-block cache and its op arena, JIT bookkeeping.
-+ * Bytes the kernel must reserve for a struct kw_cpu (8-byte aligned). The
-+ * CPU of this kernel is not in the kernel's module (Rulidot's kernel/cpu,
-+ * reached through kernel/cpu/kw_emu.c): it keeps its TLBs and its code
-+ * outside the kernel's memory, and in this block only the public fields and
-+ * a few words behind them. kwemu, which keeps everything here, needs 9 MiB.
+- * Bytes the kernel reserves for a struct kw_cpu (8-byte aligned): TLBs, the
+- * decoded-block cache and its op arena, JIT bookkeeping. The kernel chooses
+- * the size, a multiple of 1 MiB from KW_CPU_SIZE (the smallest) to
+- * KW_CPU_SIZE_MAX: what is beyond KW_CPU_SIZE goes to the caches of
+- * decoded and compiled code (the block table, the op arena and the JIT's
+- * slots); the TLBs keep their size.
++ * Bytes the kernel reserves for a struct kw_cpu (8-byte aligned). The CPU
++ * of this kernel is not in the kernel's module (Rulidot's kernel/cpu,
++ * reached through the imports that eng/kernel-modules generates): it keeps
++ * its TLBs and its code outside the kernel's memory, and in this block only
++ * the public fields and a few words behind them. kwemu, which keeps
++ * everything here, needs 9 MiB and has the kernel choose a size of up to
++ * 24 MiB (KW_CPU_SIZE_MAX), of which what is beyond KW_CPU_SIZE goes to its
++ * caches of decoded and compiled code. This CPU has no use for more than
++ * the page: the largest size is the smallest, so the kernel has nothing to
++ * choose (kw.cache=) and nothing to lend.
   */
 -#define KW_CPU_SIZE (9 * 1024 * 1024)
+-#define KW_CPU_SIZE_MAX (24 * 1024 * 1024)
 +#define KW_CPU_SIZE 4096
++#define KW_CPU_SIZE_MAX KW_CPU_SIZE
  
  /*
-  * Only the leading fields are public. The rest of the KW_CPU_SIZE bytes
+  * Only the leading fields are public. The rest of the bytes (TLBs,

@@ -31,8 +31,11 @@ public sealed unsafe partial class CpuEngine
 {
     private IlTranslator? _il;
 
-    /// <summary>Blocks made as CIL: the pairs of SHA256H and SHA256H2 made as one (IlTranslator.Sha256Pair; for the tests).</summary>
-    internal long IlSha256Pairs => _il?.Sha256Pairs ?? 0;
+    /// <summary>
+    /// The pairs of SHA256H and SHA256H2 made as one (IlTranslator.Sha256Pair; for the tests): in blocks made as CIL,
+    /// and in x64 code for a host without the SHA extension.
+    /// </summary>
+    internal long Sha256Pairs => _il?.Sha256Pairs ?? _classes?.Sha256Pairs ?? 0;
 
     /// <summary>A jump of a block made as CIL: where it leads and its cell.</summary>
     internal readonly record struct IlSite(ulong Target, nint Cell, bool Across);
@@ -563,7 +566,7 @@ public sealed unsafe partial class CpuEngine
     {
         ulong pageStart = address & ~0xFFFUL;
         ulong low = Math.Clamp(address - Math.Min(address - pageStart, (ulong)BounceBefore), pageStart, pageStart + 4096 - BounceBytes);
-        byte* first = address >> 48 == 0 ? _pages.ResolveData(address >> 12, write) : null;
+        byte* first = DataAddress(address) >> 48 == 0 ? _pages.ResolveData(DataAddress(address) >> 12, write) : null;
         if (first == null) return 0;
         PageCode? page = PageAt(pc >> 12);
         if (page is null) return 0;
@@ -719,7 +722,7 @@ public sealed unsafe partial class CpuEngine
                         _lastMissPc = ulong.MaxValue;
                         if (onePage && _noPage)
                         {
-                            FaultAddress = address;
+                            FaultAddress = DataAddress(address);
                             FaultWrite = write;
                             FaultExec = false;
                             _faults++;

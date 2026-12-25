@@ -2,7 +2,7 @@ namespace Rulidot.Test;
 
 /// <summary>
 /// A machine booted to the shell prompt. Compiling and booting takes seconds, so a test class shares one.
-/// Tests are skipped when unkernel.wasm is missing (outside the repository, which carries it in kernel/).
+/// Tests are skipped when there is no kernel (outside the repository, which carries it in kernel/).
 /// </summary>
 public sealed class BootedMachine : IAsyncLifetime
 {
@@ -16,10 +16,11 @@ public sealed class BootedMachine : IAsyncLifetime
 
     public static LinuxMachine CreateOrSkip(Func<LinuxMachineOptions, LinuxMachineOptions>? configure = null)
     {
-        string? kernel = LinuxMachine.FindKernel();
-        Assert.SkipWhen(kernel is null, "unkernel.wasm was not found (the repository's kernel/unkernel.wasm)");
-        var options = new LinuxMachineOptions { KernelPath = kernel, MemoryMiB = 128 };
-        return LinuxMachine.Create(configure?.Invoke(options) ?? options);
+        var options = new LinuxMachineOptions { KernelPath = TestKernels.FindOrSkip(), MemoryMiB = 128 };
+        options = configure?.Invoke(options) ?? options;
+        // (a kernel that is to be compiled when it starts)
+        if (!options.UseKernelAssembly || !options.GuardedMemory) TestKernels.WasmOrSkip();
+        return LinuxMachine.Create(options);
     }
 
     /// <summary>
@@ -59,7 +60,7 @@ public sealed class BootedMachine : IAsyncLifetime
     /// </summary>
     public async Task<string> RunAsync(string command)
     {
-        Assert.SkipWhen(_machine is null, "artifacts/unkernel.wasm was not found");
+        Assert.SkipWhen(_machine is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
         Machine.SkipConsoleOutput();
         Machine.SendConsoleInput($"{command}; echo __DO\"\"NE__\r");
         string output = await Machine.WaitForConsoleOutputAsync("__DONE__", CommandTimeout, TestContext.Current.CancellationToken);
