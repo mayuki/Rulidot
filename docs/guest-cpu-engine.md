@@ -95,7 +95,7 @@ host's side kwemu's JIT, which the comparisons are with.
 ## The engine as built
 
 ```text
-kernel (Wasm → CIL)                               the kernel's CPU (kernel/cpu, C#)
+kernel (compiled to CIL)                          the kernel's CPU (kernel/cpu, C#)
   user_mode_loop()
     └─ kw_run(cpu, regs) ──► tier.run, rewritten ─► KernelCpu.Run:    machine code for regs.pc? made if not
          ▲                                            │
@@ -2949,8 +2949,8 @@ the signal trampoline stays the page of its own.
 
 ## The kernel's CRC-32C
 
-The kernel is Wasm compiled to CIL. unkernel builds it without Wasm's SIMD, and Wasm has no instruction for a
-checksum or a cipher, so where another architecture gives Linux its processor's instructions (the CRC32C and AES
+The kernel is built for WebAssembly and compiled to CIL. unkernel builds it without Wasm's SIMD, and Wasm has no
+instruction for a checksum or a cipher, so where another architecture gives Linux its processor's instructions (the CRC32C and AES
 instructions, a carry-less multiply, vectors for a checksum or for decompression), this kernel runs Linux's generic
 C. Whether that costs anything was the first thing to measure, on the workloads at hand, by sampling the host
 (`perf record -e cpu-clock` with `DOTNET_PerfMapEnabled=1`, where the kernel's functions have their own names;
@@ -3856,7 +3856,7 @@ the guest's code is not translated at all: it runs as it is, at EL0 of a virtual
 (`kernel/cpu/AppleHypervisor.cs`, `AppleProcessor.cs`, `AppleProcessor.Code.cs`, `CpuEngine.Unchanged.cs`), off unless
 it is asked for, by the same two choices as on x64 (Asking for it, above). It goes with `--cpu-engine jit` and with
 none named; where the process can have no machine code of the engine's it can have a virtual machine all the same. The
-kernel stays where it is, WebAssembly compiled to CIL: the machine holds the guest's user space and nothing else.
+kernel stays where it is, compiled to CIL: the machine holds the guest's user space and nothing else.
 
 **Not Virtualization.framework.** That one starts a whole machine: it is given a kernel's image, memory and devices,
 and has no call for a processor's registers, for a page of its memory or for what ends a run. A kernel outside the
