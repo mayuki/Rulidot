@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Mayuki Sawatari
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;

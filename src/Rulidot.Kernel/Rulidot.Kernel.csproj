@@ -5,7 +5,7 @@
     assemblies and the GPL's text), and its CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial providers, all
     under kernel/ in the package. buildTransitive/Rulidot.Kernel.targets lays them beside the application that
     references the package, directly or through Rulidot. It is the kernel's package and under the kernel's license
-    (GPL-2.0-only as a whole, the CPU GPL-2.0-or-later: kernel/SOURCE.md, THIRD-PARTY.md), apart from the host's
+    (GPL-2.0-only as a whole, the CPU by itself MIT: kernel/SOURCE.md, THIRD-PARTY.md), apart from the host's
     packages (MIT), which reference nothing of it.
 
     The project has no code of its own. Rulidot references it so that the package is a dependency of Rulidot's; the
@@ -18,7 +18,7 @@
     <!-- Its (empty) assembly is not named Rulidot.Kernel.*.dll, which the host takes for a part of the kernel's side -->
     <AssemblyName>Rulidot.KernelPackage</AssemblyName>
     <Description>The Linux kernel that Rulidot runs: upstream unkernel's kernel built without kwemu, compiled to CIL by Rilica, with C# CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial modules. Laid beside the application on build and publish (kernel/unkernel.cil.dll). GPL-2.0.</Description>
-    <PackageLicenseExpression>GPL-2.0-only AND GPL-2.0-or-later</PackageLicenseExpression>
+    <PackageLicenseExpression>GPL-2.0-only AND MIT</PackageLicenseExpression>
     <PackageTags>$(PackageTags);gpl</PackageTags>
     <Copyright>Linux kernel and unkernel authors; Mayuki Sawatari (kernel/cpu). GPL-2.0</Copyright>
     <EnableDefaultItems>false</EnableDefaultItems>
@@ -41,7 +41,7 @@
     <None Include="$(_RulidotKernelDirectory)unkernel.cil.dll;$(_RulidotKernelDirectory)unkernel.smp.cil.dll;$(_RulidotKernelDirectory)COPYING;$(_RulidotKernelDirectory)SOURCE.md"
           Pack="true" PackagePath="kernel/" Visible="false" />
     <None Include="../../upstream/manifest.json" Pack="true" PackagePath="kernel/upstream-manifest.json" Visible="false" />
-    <None Include="../../THIRD-PARTY.md" Pack="true" PackagePath="/" Visible="false" />
+    <None Include="../../LICENSE;../../THIRD-PARTY.md" Pack="true" PackagePath="/" Visible="false" />
     <None Include="buildTransitive/Rulidot.Kernel.targets" Pack="true" PackagePath="buildTransitive/" />
   </ItemGroup>
 

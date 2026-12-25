@@ -218,7 +218,7 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 | Package | Description | License |
 |---|---|---|
 | `Rulidot` | `LinuxMachine` public API (depends on `Rulidot.Kernel`) | MIT |
-| `Rulidot.Kernel` | Linux kernel (CIL assemblies) and AArch64 CPU engine | GPL-2.0 |
+| `Rulidot.Kernel` | Linux kernel (CIL assemblies) and AArch64 CPU engine | GPL-2.0 (the CPU engine by itself: MIT) |
 | `Rulidot.Host` | Kernel host: WASI, task switcher, devices (block, vsock, 9P, net, gpu, balloon, rlcdev, sound) | MIT |
 | `Rulidot.Runtime` | WebAssembly-to-CIL compiler and linear memory runtime | MIT |
 | `Rulidot.Audio` | The host's speakers and microphone for the guest's sound card (WASAPI, AudioQueue, PulseAudio, ALSA) | MIT |
@@ -269,7 +269,8 @@ Rulidot, go-linux and cs-linux on the same x64 host with the same `linux/arm64` 
 Rulidot's own code is licensed under the [MIT License](LICENSE). Third-party components retain their upstream licenses (see [THIRD-PARTY.md](THIRD-PARTY.md)):
 
 - Parts of the host are ports of upstream `unkernel`'s JavaScript SDK (MIT, © Pooya Parsa).
-- The Linux kernel and base initramfs in `kernel/` (`unkernel.link`, `unkernel.cil.dll`, `unkernel.smp.cil.dll`) are **GPL-2.0-only**, and the guest CPU engine in `kernel/cpu/` is **GPL-2.0-or-later** (see [kernel/SOURCE.md](kernel/SOURCE.md) and [kernel/COPYING](kernel/COPYING)).
+- The Linux kernel and base initramfs in `kernel/` (`unkernel.link`, `unkernel.cil.dll`, `unkernel.smp.cil.dll`) are **GPL-2.0-only** (see [kernel/SOURCE.md](kernel/SOURCE.md) and [kernel/COPYING](kernel/COPYING)).
+- The guest CPU engine in `kernel/cpu/` is Rulidot's own code and **MIT**. The kernel assemblies have it linked in and are GPL-2.0-only as a whole.
 - Distro images, `crossgen2`, and `virglrenderer` are downloaded on demand under their own licenses and are not included in this repository.
 
 ### Does GPL affect my application?

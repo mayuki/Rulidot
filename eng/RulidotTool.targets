@@ -11,7 +11,7 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackAsTool>true</PackAsTool>
-    <PackageLicenseExpression>MIT AND GPL-2.0-only AND GPL-2.0-or-later</PackageLicenseExpression>
+    <PackageLicenseExpression>MIT AND GPL-2.0-only</PackageLicenseExpression>
   </PropertyGroup>
 
   <!--
@@ -136,7 +136,7 @@
   <Import Project="../src/Rulidot.Kernel/buildTransitive/Rulidot.Kernel.targets" />
 
   <ItemGroup>
-    <None Include="$(MSBuildThisFileDirectory)../THIRD-PARTY.md" Pack="true" PackagePath="/" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)../LICENSE;$(MSBuildThisFileDirectory)../THIRD-PARTY.md" Pack="true" PackagePath="/" Visible="false" />
   </ItemGroup>
 
 </Project>

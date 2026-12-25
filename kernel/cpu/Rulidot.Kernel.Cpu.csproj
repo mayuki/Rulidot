@@ -3,16 +3,15 @@
   <!--
     The kernel's CPU for guest code (docs/guest-cpu-engine.md): the kernel's contract with its CPU answered by an
     engine that translates the guest's AArch64 code to the host's machine code or to CIL, and interprets what is
-    left. A part of the kernel, under its license (GPL-2.0-or-later: ../COPYING, ../../THIRD-PARTY.md), and not of
-    the host: nothing of the host is referenced here, and the host has no reference to this assembly.
+    left. A part of the kernel and not of the host, under the MIT license as the host (../../LICENSE,
+    ../../THIRD-PARTY.md; a kernel's assembly that has it in it is GPL-2.0-only, as the kernel): nothing of the
+    host is referenced here, and the host has no reference to this assembly.
     eng/update-kernel puts it into the kernel's saved assemblies, where the host finds its type; it is also laid
     beside the application, for a kernel that is compiled when the machine starts.
   -->
   <PropertyGroup>
     <AssemblyName>Rulidot.Kernel.Cpu</AssemblyName>
     <RootNamespace>Rulidot.GuestCpu</RootNamespace>
-    <Copyright>Mayuki Sawatari. GPL-2.0-or-later</Copyright>
-    <PackageLicenseExpression>GPL-2.0-or-later</PackageLicenseExpression>
   </PropertyGroup>
 
   <!-- What a host finds this assembly's part of the kernel by, where it lies beside an application: the import

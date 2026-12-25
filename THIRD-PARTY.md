@@ -9,10 +9,10 @@ downloads, and under which license each is.
 | `src/`, `tests/`, `eng/`, `docs/`, the build files | Rulidot's own code, except as below: the host, the runtime the kernel's CIL runs on, the tools | MIT ([LICENSE](LICENSE)) |
 | `src/Rulidot.Host`, `src/Rulidot` (the parts listed [below](#ports-of-unkernels-javascript-sdk)) | Ports of upstream unkernel's JavaScript SDK to C# | MIT: Rulidot's and unkernel's notices ([below](#ports-of-unkernels-javascript-sdk)) |
 | `kernel/unkernel.link` | The upstream unkernel kernel for one CPU and for several, built from source as LLVM bitcode without its emulator of the guest's CPU (kwemu), with imports of the `rulidot_cpu`, `rulidot_input`, `rulidot_net`, `rulidot_vsock`, `rulidot_virtio`, `rulidot_snd`, `rulidot_shm`, `rulidot_fb`, `rulidot_usb`, `rulidot_bt`, `rulidot_cam`, `rulidot_blk`, `rulidot_serial` and `rulidot_modules` modules | GPL-2.0-only as a whole ([kernel/COPYING](kernel/COPYING)) |
-| `kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll` | The two kernels of `kernel/unkernel.link`, compiled to CIL by [Rilica](https://github.com/mayuki/Rilica), each with the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial modules and the helpers of Rilica's runtime in the same assembly | GPL-2.0-only, as the kernels they are translated from (the CPU's part GPL-2.0-or-later, Rilica's runtime MIT, © Mayuki Sawatari) |
+| `kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll` | The two kernels of `kernel/unkernel.link`, compiled to CIL by [Rilica](https://github.com/mayuki/Rilica), each with the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial modules and the helpers of Rilica's runtime in the same assembly | GPL-2.0-only, as the kernels they are translated from (the CPU's part and Rilica's runtime are MIT by themselves, © Mayuki Sawatari) |
 | `eng/kernel-modules/`, `kernel/modules/`, `kernel/samples/` | The tool that compiles the kernel with its modules, C# callback API, built-in drivers and example module | GPL-2.0-only |
 | `kernel/patches/` | Rulidot's changes to unkernel's sources, as patches: the contract's header (`include/kw_emu.h`), and patches added to unkernel's Linux series ([kernel/SOURCE.md](kernel/SOURCE.md)) | GPL-2.0-or-later, as the file of unkernel it changes; the patches for Linux GPL-2.0-only, as Linux |
-| `kernel/cpu/` | The kernel's CPU for guest code: Rulidot's engine in kwemu's place (docs/guest-cpu-engine.md), built as `Rulidot.Kernel.Cpu.dll` and linked into the saved kernels | GPL-2.0-or-later ([kernel/COPYING](kernel/COPYING)): a part of the kernel, © Mayuki Sawatari |
+| `kernel/cpu/` | The kernel's CPU for guest code: Rulidot's engine in kwemu's place (docs/guest-cpu-engine.md), built as `Rulidot.Kernel.Cpu.dll` and linked into the saved kernels | MIT ([LICENSE](LICENSE)), © Mayuki Sawatari; the saved kernels that hold it are GPL-2.0-only as a whole ([below](#the-kernels-cpu-kernelcpu)) |
 | `upstream/manifest.json` | The upstream commit and release the kernel is built from, and hashes | Facts about upstream; MIT as the rest |
 | `eng/a64x/bench/kb.c` | Micro-benchmarks for the translator prototype; four of its kernels are from upstream unkernel's `test/guest/kbench.c` and one from `test/guest/a64/bench.c` | GPL-2.0-or-later, as the files they come from |
 
@@ -66,22 +66,28 @@ The host communicates with the kernel's drivers (`arch/wasm`, `drivers/block/rul
 and the guest's tools (`guest/src/kwtty.c`) through the interfaces they define. Those components are GPL upstream.
 Rulidot implements the interfaces and copies none of their code.
 
-`kernel/cpu`, the engine that runs the guest's code (docs/guest-cpu-engine.md), is a part of the kernel and not of
-its host: it stands where kwemu stands in the kernel, answers kwemu's contract with the kernel (upstream's
-`include/kw_emu.h`) and reads the kernel's structures, and it is under the kernel's license, GPL-2.0-or-later
-(each of its files says so). The host (MIT) has no reference to its assembly. The saved kernel contains the module. The host also
-finds it beside the application when compiling the Wasm at startup. The engine's unit tests
-(`tests/Rulidot.GuestCpu.Test`) and its harness (`eng/a64x`) are Rulidot's own code under MIT, and programs
-that are linked with the engine.
+`src/Rulidot.Wayland` is the other end of the guest's Wayland relay, wlandr from wland
+(<https://github.com/pithings/wland>): it implements the link protocol wland documents (`protocol/STREAM.md`, MIT, ©
+Pooya Parsa) and the Wayland protocols, and copies no code of wland's compositor or relay (MPL-2.0).
+
+## The kernel's CPU (`kernel/cpu`)
+
+`kernel/cpu`, the engine that runs the guest's code (docs/guest-cpu-engine.md), is Rulidot's own code under the MIT
+license ([LICENSE](LICENSE); each of its files says so). It is linked into the kernel and not into its host: it
+stands where kwemu stands in the kernel, answers kwemu's contract with the kernel (upstream's `include/kw_emu.h`) and
+reads the kernel's structures. The MIT license is compatible with the GPL, so the two can be one work, and that work
+is under the kernel's license: a saved kernel (`kernel/unkernel*.cil.dll`) and whatever has one in it are
+GPL-2.0-only as a whole, with the engine. The engine's sources, and an assembly built from them alone, are under
+the MIT license. (Until December 2026 they were GPL-2.0-or-later.)
+
+The host has no reference to the engine's assembly. The saved kernel contains the module. The host also finds it beside
+the application when compiling the Wasm at startup. The engine's unit tests (`tests/Rulidot.GuestCpu.Test`) and its
+harness (`eng/a64x`) are Rulidot's own code under MIT too, and programs that are linked with the engine.
 
 The engine's translators, its interpreter of the whole instruction set and its floating-point arithmetic are
 written from the architecture's description (the Arm ARM); none of kwemu's code was read for them or copied. What
 the guest's CPU says of itself (the values of the ID registers, the counter) is what kwemu's says, found by
 running a program in a guest that reads them.
-
-`src/Rulidot.Wayland` is the other end of the guest's Wayland relay, wlandr from wland
-(<https://github.com/pithings/wland>): it implements the link protocol wland documents (`protocol/STREAM.md`, MIT, ©
-Pooya Parsa) and the Wayland protocols, and copies no code of wland's compositor or relay (MPL-2.0).
 
 ## The kernel (`kernel/`)
 
@@ -137,8 +143,9 @@ its kernel:
 `kernel/unkernel.cil.dll` is that kernel for one CPU compiled to CIL (a .NET assembly) by
 [Rilica](https://github.com/mayuki/Rilica), and `kernel/unkernel.smp.cil.dll` the one for several CPUs. They are what a
 machine runs. A mechanical translation is still the same work: they are under the kernel's license, GPL-2.0-only, like
-`unkernel.link`. Each also holds Rilica's runtime (`Rilica.Runtime`), the helpers that the generated code calls: MIT,
-Copyright (c) 2026 Mayuki Sawatari, the same terms as [LICENSE](LICENSE).
+`unkernel.link`. Each also holds the kernel's CPU ([above](#the-kernels-cpu-kernelcpu)) and Rilica's runtime
+(`Rilica.Runtime`), the helpers that the generated code calls: both MIT, Copyright (c) 2026 Mayuki Sawatari, under the
+terms in [LICENSE](LICENSE).
 
 Where the corresponding source of all three is, and how to get it, is in [kernel/SOURCE.md](kernel/SOURCE.md).
 The GPL-2.0 text is [kernel/COPYING](kernel/COPYING).

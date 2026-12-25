@@ -4,5 +4,5 @@
 #   pwsh eng/gen-arm64-shim.ps1
 
 $cpu = Join-Path $PSScriptRoot '../kernel/cpu'
-$header = "// SPDX-License-Identifier: GPL-2.0-or-later`n// Copyright (C) 2026 Mayuki Sawatari"
+$header = "// SPDX-License-Identifier: MIT`n// Copyright (C) 2026 Mayuki Sawatari"
 & (Join-Path $PSScriptRoot 'armasm.ps1') -Source (Join-Path $cpu 'Arm64Shim.asm') -Output (Join-Path $cpu 'Arm64Shim.g.cs') -Namespace Rulidot.GuestCpu -Class Arm64Shim -Header $header

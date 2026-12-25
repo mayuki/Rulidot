@@ -2086,8 +2086,9 @@ at its budget now, as kwemu's does. A fault's address is some byte of the page t
 contract says, and need not be the byte kwemu names.
 
 **A part of the kernel.** The engine stands where kwemu stands in the kernel and reads the kernel's structures:
-it is the kernel's, not the host's, and is under the kernel's license (GPL-2.0-or-later, as kwemu and its
-contract are). Its sources are in `kernel/cpu`: the engine, and with it what was the host's glue (`KernelCpu`: the
+it is the kernel's, not the host's. (It was put under the kernel's license with that, GPL-2.0-or-later as kwemu and
+its contract are. It is MIT since, being Rulidot's own code, and the kernel with it in it is GPL-2.0-only as a whole:
+THIRD-PARTY.md.) Its sources are in `kernel/cpu`: the engine, and with it what was the host's glue (`KernelCpu`: the
 CPU's structure, the page tables' walk, the events; `KernelCpuHooks`: the kernel's functions rewritten to come
 here). The host has no reference to its assembly (`Rulidot.Kernel.Cpu.dll`). It finds the type by name
 (`KernelSideCpu` in Rulidot.Host: already in the process, or in that file beside the application), hands it the

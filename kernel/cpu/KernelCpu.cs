@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Mayuki Sawatari
 using System.Diagnostics;
 using System.Globalization;
@@ -27,12 +27,11 @@ public sealed record GuestCpuStatistics(CpuEngineStatistics Engine, long Runs, l
 /// <remarks>
 /// <para>
 /// This is a part of the kernel, not of its host: it reads the kernel's structures (<c>struct kw_cpu</c>,
-/// <c>struct kw_regs</c>, the page tables), and it is under the kernel's license. A host has no reference to this
-/// assembly, and says nothing to it but through the kernel: what a machine was asked for goes to it and what it
-/// reports comes from it as words in a page of the kernel's memory, by exports of the kernel
-/// (<see cref="Seat.Option"/>, <see cref="Seat.Text"/>, <see cref="Seat.Close"/>). Every instance opens its
-/// own <see cref="Seat"/> and attaches its memory. The saved kernel calls the methods of this object
-/// directly. A kernel compiled at startup uses the same methods through <see cref="Seat.Imports"/>.
+/// <c>struct kw_regs</c>, the page tables). A host has no reference to this assembly, and says nothing to it but
+/// through the kernel: what a machine was asked for goes to it and what it reports comes from it as words in a page
+/// of the kernel's memory, by exports of the kernel (<see cref="Seat.Option"/>, <see cref="Seat.Text"/>,
+/// <see cref="Seat.Close"/>). Every instance opens its own <see cref="Seat"/> and attaches its memory. The saved
+/// kernel calls the methods of this object directly. A kernel compiled at startup uses the same methods through <see cref="Seat.Imports"/>.
 /// </para>
 /// <para>
 /// The engine reads the guest's page tables itself (the Sv48 layout of include/kw_emu.h: it never writes an entry,

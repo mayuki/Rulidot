@@ -1,4 +1,4 @@
-; SPDX-License-Identifier: GPL-2.0-or-later
+; SPDX-License-Identifier: MIT
 ; Copyright (C) 2026 Mayuki Sawatari
 ;
 ; What runs at EL1 in the virtual machine that the guest's own code runs in at EL0, on an arm64 host (Arm64Machine.cs,
