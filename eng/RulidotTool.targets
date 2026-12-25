@@ -5,8 +5,8 @@
 
     A tool is one framework-dependent package for every machine (RollForward=LatestMajor, as the repository's
     builds). It carries the kernel (the repository's kernel/, laid as kernel/ beside it by
-    src/Rulidot.Kernel/buildTransitive, on publish only: a build in the repository finds the repository's kernel) and
-    the kernel's CPU (through Rulidot.Host), so it is under the host's license and the kernel's.
+    src/Rulidot.Kernel/buildTransitive, on publish only: a build in the repository finds the repository's kernel), so
+    it is under the host's license and the kernel's.
   -->
   <PropertyGroup>
     <IsPackable>true</IsPackable>
@@ -17,7 +17,7 @@
   <!--
     A single file (eng/publish-binary.sh with SINGLE_FILE=1, where Native AOT is not to be had, as osx-x64): dotnet publish
     -r RID -p:RulidotSingleFile=true. Self-contained,
-    with the kernel in it. The host reads the kernel, the kernel's CPU and, for the precompiled kernel, the runtime's
+    with the kernel in it. The host reads the kernel and, for the precompiled kernel, the runtime's
     assemblies as files, so the file extracts all of its content when it first starts (IncludeAllContentForSelfExtract:
     under ~/.net, %TEMP%\.net on Windows, or DOTNET_BUNDLE_EXTRACT_BASE_DIR) and runs from there.
 
@@ -36,19 +36,24 @@
   </PropertyGroup>
 
   <!--
-    The kernel's CPU (Rulidot.Kernel.Cpu.dll) is a file beside the application, not a reference, so the publish
-    precompiled nothing of it. The kernel runs the copy of it that is in the kernel's own image, but that code uses
-    lists, dictionaries and sets of tuples and integers, whose code is the framework's: an instantiation of it over
-    such types belongs to no image unless one asked for it, and the runtime compiled some 190 of their methods as
-    every process's guest booted. With the CPU's assembly among those the single file precompiles, the composite
-    image has them, for whichever copy of the CPU asks.
+    The kernel's CPU and drivers in C# are in the kernel's assembly, a file that the publish precompiles nothing of.
+    The kernel runs that copy of them, but its code uses lists, dictionaries and sets of tuples and integers, whose
+    code is the framework's: an instantiation of it over such types belongs to no image unless one asked for it, and
+    the runtime compiled some 190 of their methods as every process's guest booted. With the parts' own assemblies
+    among those the single file precompiles, the composite image has them, for whichever copy asks. Nothing loads
+    these assemblies.
   -->
-  <Target Name="RulidotPrecompileKernelCpu" BeforeTargets="_PrepareForReadyToRunCompilation"
-          Condition="'$(RulidotSingleFile)' == 'true' and '$(PublishReadyToRun)' == 'true'">
+  <PropertyGroup Condition="'$(RulidotSingleFile)' == 'true' and '$(PublishReadyToRun)' == 'true'">
+    <_RulidotPrecompileKernelParts>true</_RulidotPrecompileKernelParts>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(_RulidotPrecompileKernelParts)' == 'true'">
+    <ProjectReference Include="$(MSBuildThisFileDirectory)../kernel/cpu/Rulidot.Kernel.Cpu.csproj;$(MSBuildThisFileDirectory)../kernel/modules/Rulidot.Kernel.Modules.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="_RulidotKernelPart" Private="false" />
+  </ItemGroup>
+  <Target Name="RulidotPrecompileKernelParts" BeforeTargets="_PrepareForReadyToRunCompilation" DependsOnTargets="ResolveProjectReferences"
+          Condition="'$(_RulidotPrecompileKernelParts)' == 'true'">
     <ItemGroup>
-      <ResolvedFileToPublish Condition="'%(Filename)%(Extension)' == 'Rulidot.Kernel.Cpu.dll' or '%(Filename)%(Extension)' == 'Rulidot.Kernel.Modules.dll'">
-        <PostprocessAssembly>true</PostprocessAssembly>
-      </ResolvedFileToPublish>
+      <ResolvedFileToPublish Include="@(_RulidotKernelPart)" RelativePath="%(Filename)%(Extension)" PostprocessAssembly="true" />
     </ItemGroup>
   </Target>
 
@@ -84,7 +89,7 @@
 
   <!--
     dotnet publish -p:PublishAot=true (with or without -r) is a Native AOT executable too, and is given the kernel
-    linked in: a Native AOT process can neither load nor compile a kernel, so without it the executable runs no
+    linked in: a Native AOT process can load no kernel, so without it the executable runs no
     machine (and a bundle made of it, none either). The runtime identifier may not be known yet here (the SDK infers
     it after the project's own properties), and none is needed: LinkedKernel.targets takes the SDK's where there is
     none. RulidotAot=true is not implied: it is also how the tool's packages are packed (above).
@@ -108,11 +113,10 @@
           Link="kernel/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" Pack="false" Visible="false" />
   </ItemGroup>
 
-  <!-- Of what the references publish, only the executable is wanted: not the kernel's CPU (Rulidot.Host lays it beside
-       the application, for a kernel compiled at start-up, which this one cannot do) nor the libraries' symbols -->
+  <!-- Of what the references publish, only the executable is wanted: not the libraries' symbols -->
   <Target Name="RulidotAotPublishFiles" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(_RulidotAotExecutable)' == 'true'">
     <ItemGroup>
-      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Filename)%(Extension)' == 'Rulidot.Kernel.Cpu.dll' or '%(Filename)%(Extension)' == 'Rulidot.Kernel.Modules.dll' or '%(Extension)' == '.pdb'" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb'" />
     </ItemGroup>
   </Target>
 

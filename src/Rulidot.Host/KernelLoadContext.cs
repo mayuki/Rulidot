@@ -1,20 +1,20 @@
 using System.Reflection;
 using System.Reflection.PortableExecutable;
 using System.Runtime.Loader;
-using Rulidot.Runtime.Compilation;
+using Rulidot.Runtime.Execution;
 using Rulidot.Runtime.Wasm;
 
 namespace Rulidot.Host;
 
 /// <summary>
-/// The load context of a kernel assembly saved by <see cref="WasmCompiler.Save"/>. The generated code keeps its state in
+/// The load context of a kernel's assembly (<see cref="SavedAssembly"/>). The UP kernel's code keeps its state in
 /// static fields, so every instance needs its own copy of the assembly: one context per instance. (An SMP
-/// kernel's code takes its state as an object, <see cref="WasmStateMode.Argument"/>: a machine's CPUs are instances
+/// kernel's code takes its state as an object, <see cref="CompiledModule.HasStateObject"/>: a machine's CPUs are instances
 /// of one load, and a load is still one machine's at a time.)
 /// </summary>
 /// <remarks>
 /// The context is not collectible: the runtime ignores ReadyToRun code in collectible contexts and would JIT-compile
-/// the whole kernel instead (with the huge functions unoptimized).
+/// the whole kernel instead.
 /// <para>
 /// It does the same to every load of an image but the first, whatever the context: an image's precompiled code
 /// belongs to one module (the runtime's AcquireImage: "module already loaded in another assembly load context"), and
@@ -30,14 +30,13 @@ namespace Rulidot.Host;
 /// hands its assembly back (<see cref="Return"/>), with its instance's static fields cleared, and the next machine of
 /// the process that loads the same file takes it again instead of loading another copy: its code is compiled already
 /// (and, being hot, recompiled at tier 1), and the process does not grow by a copy of the kernel's code per machine.
-/// What is handed back is the compiled module, bound to its assembly as it is: a machine of the same parsed kernel
-/// (a kernel file is parsed once for the process) takes it as it stands, and only one of another parse of the
-/// file binds the assembly anew.
+/// What is handed back is the compiled module, bound to its assembly as it is: a machine of the same module (a file's
+/// is opened once for the process) takes it as it stands, and only one of another opening of it binds the assembly anew.
 /// </para>
 /// </remarks>
 internal sealed class KernelLoadContext : AssemblyLoadContext
 {
-    private static readonly Assembly s_runtime = typeof(WasmCompiler).Assembly;
+    private static readonly Assembly s_runtime = typeof(SavedAssembly).Assembly;
     private static readonly Dictionary<string, int> s_loads = new(StringComparer.OrdinalIgnoreCase);
     // Per file: the compiled modules of instances that have been released, for the next instances
     private static readonly Dictionary<string, Stack<CompiledModule>> s_released = new(StringComparer.OrdinalIgnoreCase);
@@ -79,12 +78,7 @@ internal sealed class KernelLoadContext : AssemblyLoadContext
             {
                 try
                 {
-                    var compiled = LoadNew(module, path);
-                    lock (s_released)
-                    {
-                        if (!s_released.TryGetValue(path, out var kept)) s_released[path] = kept = new();
-                        kept.Push(compiled);
-                    }
+                    Keep(Bind(module, LoadAssembly(path), path), path);
                 }
                 catch (Exception ex) when (ex is IOException or InvalidDataException or BadImageFormatException or UnauthorizedAccessException)
                 {
@@ -100,58 +94,49 @@ internal sealed class KernelLoadContext : AssemblyLoadContext
         }
     }
 
-    // Per file as it is (its path, length and time): the module it keeps, null for one that keeps none
-    private static readonly Dictionary<string, WasmModule?> s_kept = new(StringComparer.OrdinalIgnoreCase);
+    // Per file as it is (its path, length and time): its module
+    private static readonly Dictionary<string, WasmModule> s_modules = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The module that the kernel assembly at <paramref name="path"/> keeps
-    /// (<see cref="WasmCompilerOptions.KeepModule"/>), for a machine to run the assembly with and no kernel file
-    /// read. The assembly is loaded for it, as the machine's start would load it, bound to the module and kept as
-    /// one that was handed back: the start takes it loaded. Null for an assembly that keeps no module (it is kept
-    /// too, for a start to bind to its kernel file's module) or that this build of the compiler did not save.
+    /// The module of the kernel assembly at <paramref name="path"/>. The assembly is loaded for it, as the machine's
+    /// start would load it, bound to the module and kept as one that was handed back: the start takes it loaded.
     /// </summary>
-    public static WasmModule? KeptModuleOf(string path)
+    /// <exception cref="InvalidDataException">The file is not a saved assembly, or not one for this build of Rulidot.</exception>
+    public static WasmModule OpenModule(string path)
     {
         path = Path.GetFullPath(path);
         var file = new FileInfo(path);
-        if (!file.Exists) return null;
+        if (!file.Exists) throw new FileNotFoundException($"the kernel's assembly {path} was not found", path);
         string key = $"{path}|{file.Length}|{file.LastWriteTimeUtc.Ticks}";
-        lock (s_kept)
+        lock (s_modules)
         {
-            if (s_kept.TryGetValue(key, out var known)) return known;
-            WasmModule? kept = null;
+            if (s_modules.TryGetValue(key, out var known)) return known;
+            CompiledModule compiled;
             try
             {
-                Assembly assembly;
-                lock (s_released) assembly = (s_released.TryGetValue(path, out var stack) && stack.TryPeek(out var returned) ? returned.StateType.Assembly : null)!;
-                bool loaded = assembly is null;
-                assembly ??= LoadAssembly(path);
-                kept = WasmCompiler.OpenKeptModule(assembly);
-                if (loaded)
-                {
-                    if (kept is null) lock (s_released) s_unbound[path] = assembly;
-                    else
-                    {
-                        var compiled = WasmCompiler.Load(kept, assembly);
-                        lock (s_released)
-                        {
-                            if (!s_released.TryGetValue(path, out var stack)) s_released[path] = stack = new();
-                            stack.Push(compiled);
-                        }
-                    }
-                }
+                var assembly = LoadAssembly(path);
+                var module = SavedAssembly.OpenModule(assembly) ?? throw new InvalidDataException($"{path} is not a kernel's saved assembly");
+                compiled = Bind(module, assembly, path);
             }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or BadImageFormatException or UnauthorizedAccessException)
+            catch (BadImageFormatException ex)
             {
-                kept = null; // (the start says what is wrong with the file)
+                throw new InvalidDataException($"{path} is not a kernel's saved assembly ({ex.Message})", ex);
             }
-            if (s_kept.Count >= 16) s_kept.Clear();
-            return s_kept[key] = kept;
+            Keep(compiled, path);
+            if (s_modules.Count >= 16) s_modules.Clear();
+            return s_modules[key] = compiled.Module;
         }
     }
 
-    // Per file: an assembly that was loaded to ask for its module and has none, for the load that binds it
-    private static readonly Dictionary<string, Assembly> s_unbound = new(StringComparer.OrdinalIgnoreCase);
+    // One more compiled module of the file for the next machine
+    private static void Keep(CompiledModule compiled, string path)
+    {
+        lock (s_released)
+        {
+            if (!s_released.TryGetValue(path, out var stack)) s_released[path] = stack = new();
+            stack.Push(compiled);
+        }
+    }
 
     /// <exception cref="InvalidDataException">The assembly was not compiled from this kernel by this build of Rulidot.</exception>
     public static CompiledModule Load(WasmModule module, string path)
@@ -170,23 +155,32 @@ internal sealed class KernelLoadContext : AssemblyLoadContext
             }
             try
             {
-                var reused = WasmCompiler.Load(module, returned.StateType.Assembly);
+                var reused = SavedAssembly.Load(module, returned.StateType.Assembly);
                 Interlocked.Increment(ref s_reused);
                 return reused;
             }
             catch (InvalidDataException)
             {
-                // Of another kernel or compiler (the file was replaced since it was loaded): not taken, nor kept
+                // Of another kernel (the file was replaced since it was loaded): not taken, nor kept
             }
         }
-        return LoadNew(module, path);
+        return Bind(module, LoadAssembly(path), path);
     }
 
-    private static CompiledModule LoadNew(WasmModule module, string path)
+    private static CompiledModule Bind(WasmModule module, Assembly assembly, string path)
     {
-        Assembly? unbound;
-        lock (s_released) s_unbound.Remove(path, out unbound);
-        return WasmCompiler.Load(module, unbound ?? LoadAssembly(path));
+        CompiledModule compiled;
+        try
+        {
+            compiled = SavedAssembly.Load(module, assembly);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new InvalidDataException($"the kernel's assembly {path} cannot be run: {ex.Message} (eng/update-kernel makes the kernel's assemblies again)", ex);
+        }
+        // (its code calls the parts that are in it, which are not the ones that somebody has the sources of since)
+        if (KernelSources.WhyStale(compiled) is { } stale) throw new InvalidDataException($"the kernel's assembly {path} cannot be run: {stale}");
+        return compiled;
     }
 
     private static Assembly LoadAssembly(string path)
@@ -201,14 +195,14 @@ internal sealed class KernelLoadContext : AssemblyLoadContext
     }
 
     /// <summary>
-    /// Takes back a compiled module that <see cref="Load"/> made from <paramref name="path"/>, for the next instance.
+    /// Takes back a compiled module that <see cref="Load(WasmModule, string)"/> made from <paramref name="path"/>, for the next instance.
     /// Its instance must be released (<see cref="KernelHost.ReleaseState"/>) and no thread may run its code; a
     /// module of another origin is ignored.
     /// </summary>
     public static void Return(CompiledModule compiled, string path)
     {
         var assembly = compiled.StateType.Assembly;
-        if (assembly.IsDynamic || GetLoadContext(assembly) is not KernelLoadContext) return;
+        if (GetLoadContext(assembly) is not KernelLoadContext) return;
         path = Path.GetFullPath(path);
         lock (s_released)
         {
@@ -272,7 +266,7 @@ internal sealed class KernelLoadContext : AssemblyLoadContext
         }
     }
 
-    // The generated code calls Rulidot.Runtime's helpers: bind it to the copy the host uses, whatever context that is in
+    // The kernel's code calls Rulidot.Runtime's helpers: bind it to the copy the host uses, whatever context that is in
     protected override Assembly? Load(AssemblyName assemblyName)
         => AssemblyName.ReferenceMatchesDefinition(assemblyName, s_runtime.GetName()) ? s_runtime : null;
 }

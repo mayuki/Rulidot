@@ -2,20 +2,17 @@
 
   <!--
     The Rulidot.Kernel package: the kernel the host runs, as the repository carries it (kernel/: its saved
-    assemblies and the GPL's text), and its CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial providers, all
-    under kernel/ in the package. buildTransitive/Rulidot.Kernel.targets lays them beside the application that
+    assemblies, which hold its CPU and drivers in C#, and the GPL's text), under kernel/ in the package. buildTransitive/Rulidot.Kernel.targets lays them beside the application that
     references the package, directly or through Rulidot. It is the kernel's package and under the kernel's license
     (GPL-2.0-only as a whole, the CPU GPL-2.0-or-later: kernel/SOURCE.md, THIRD-PARTY.md), apart from the host's
     packages (MIT), which reference nothing of it.
 
     The project has no code of its own. Rulidot references it so that the package is a dependency of Rulidot's; the
-    package has no lib/, and in the repository the kernel is found in kernel/ (LinuxMachine.FindKernel) and the providers
-    beside the application (Rulidot.Host).
+    package has no lib/, and in the repository the kernel is found in kernel/ (LinuxMachine.FindKernel).
   -->
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>Rulidot.Kernel</PackageId>
-    <!-- Its (empty) assembly is not named Rulidot.Kernel.*.dll, which the host takes for a part of the kernel's side -->
     <AssemblyName>Rulidot.KernelPackage</AssemblyName>
     <Description>The Linux kernel that Rulidot runs: upstream unkernel's kernel built without kwemu, compiled to CIL by Rilica, with C# CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial modules. Laid beside the application on build and publish (kernel/unkernel.cil.dll). GPL-2.0.</Description>
     <PackageLicenseExpression>GPL-2.0-only AND GPL-2.0-or-later</PackageLicenseExpression>
@@ -28,14 +25,8 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <!-- NU5100: the assemblies are files the host loads by path, not references. NU5128: no lib/ on purpose. -->
     <NoWarn>$(NoWarn);NU5100;NU5128</NoWarn>
-    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);AddRulidotKernelPartsToPackage</TargetsForTfmSpecificContentInPackage>
     <_RulidotKernelDirectory>$(MSBuildThisFileDirectory)../../kernel/</_RulidotKernelDirectory>
   </PropertyGroup>
-
-  <ItemGroup>
-    <ProjectReference Include="../../kernel/cpu/Rulidot.Kernel.Cpu.csproj" ReferenceOutputAssembly="false" OutputItemType="RulidotKernelParts" Private="false" />
-    <ProjectReference Include="../../kernel/modules/Rulidot.Kernel.Modules.csproj" ReferenceOutputAssembly="false" OutputItemType="RulidotKernelParts" Private="false" />
-  </ItemGroup>
 
   <ItemGroup>
     <None Include="$(_RulidotKernelDirectory)unkernel.cil.dll;$(_RulidotKernelDirectory)unkernel.smp.cil.dll;$(_RulidotKernelDirectory)COPYING;$(_RulidotKernelDirectory)SOURCE.md"
@@ -44,11 +35,5 @@
     <None Include="../../THIRD-PARTY.md" Pack="true" PackagePath="/" Visible="false" />
     <None Include="buildTransitive/Rulidot.Kernel.targets" Pack="true" PackagePath="buildTransitive/" />
   </ItemGroup>
-
-  <Target Name="AddRulidotKernelPartsToPackage" DependsOnTargets="ResolveProjectReferences">
-    <ItemGroup>
-      <TfmSpecificPackageFile Include="@(RulidotKernelParts)" PackagePath="kernel/" />
-    </ItemGroup>
-  </Target>
 
 </Project>

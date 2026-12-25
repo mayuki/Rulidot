@@ -114,13 +114,11 @@ public class BluetoothTests
     }
 
     [Theory]
-    [InlineData(1, true)]
-    [InlineData(2, true)]
-    [InlineData(1, false)]
-    [InlineData(2, false)]
-    public async Task TheGuestSetsUpAnAttachedControllerAndFollowsItsReplacement(int cpus, bool saved)
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task TheGuestSetsUpAnAttachedControllerAndFollowsItsReplacement(int cpus)
     {
-        await using var machine = BootedMachine.CreateOrSkip(o => o with { EnableBluetooth = true, Cpus = cpus, UseKernelAssembly = saved });
+        await using var machine = BootedMachine.CreateOrSkip(o => o with { EnableBluetooth = true, Cpus = cpus });
         var bluetooth = Assert.IsType<BluetoothHost>(machine.Bluetooth);
         var first = new Adapter();
         bluetooth.Attach(first); // There at boot, as a dongle that was plugged in before.

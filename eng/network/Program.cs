@@ -18,14 +18,13 @@ var start = Stopwatch.GetTimestamp();
 await using var machine = LinuxMachine.Create(new LinuxMachineOptions
 {
     Network = network, Cpus = cpus, MemoryMiB = 192,
-    UseKernelAssembly = true, KernelPath = "kernel/unkernel.wasm",
 });
 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
 await machine.StartAsync(timeout.Token);
 var ready = await machine.ExecuteAsync("true", cancellationToken: timeout.Token);
 double boot = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-if (ready.ExitCode != 0 || machine.CpusStarted != cpus || !machine.GuestCpuIsOfTheKernelsAssembly)
-    throw new Exception("Unexpected CPU count or kernel loading mode");
+if (ready.ExitCode != 0 || machine.CpusStarted != cpus)
+    throw new Exception("Unexpected exit or CPU count");
 Console.WriteLine($"boot,0,{boot:F4},0,0,0");
 if (repeats == 0) return;
 if (backend is null)

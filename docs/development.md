@@ -14,10 +14,10 @@
 
 | Project | Description |
 |---|---|
-| `src/Rulidot.Runtime` | WebAssembly parser, Wasm-to-CIL compiler (`Reflection.Emit`, dynamic or saved assemblies), linear memory, instantiation |
+| `src/Rulidot.Runtime` | What runs the kernel's CIL: the assemblies that Rilica compiles, the description of the module in them, instantiation, linear memory, function table, waits |
 | `src/Rulidot.Host` | Kernel host: WASI, `unkernel` imports, task switching, IRQs, console, devices (block, vsock, 9P, network, shm, virtio-gpu, virtio-balloon, rlcdev) |
 | `src/Rulidot` | Public API: `LinuxMachine`, guest processes, port forwarding, mounts, host commands, distro images, kernel precompiler |
-| `src/Rulidot.Kernel` | NuGet packaging project for `kernel/` (the kernel's CIL assemblies) and both standalone kernel providers (`buildTransitive`) |
+| `src/Rulidot.Kernel` | NuGet packaging project for `kernel/` (the kernel's CIL assemblies, `buildTransitive`) |
 | `kernel/cpu` | Guest AArch64 CPU engine (`Rulidot.Kernel.Cpu.dll`, GPL-2.0-or-later) as the standard CPU module |
 | `kernel/modules` | Input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial drivers and public C# module API (`Rulidot.Kernel.Modules.dll`, GPL-2.0-only) |
 | `src/Rulidot.Cli` | The `rulidot` console CLI |
@@ -30,13 +30,12 @@
 | `src/Rulidot.Wayland` | Platform-independent Wayland compositor over vsock + `kwshm` |
 | `src/Rulidot.Desktop.Windows` | Windows WPF desktop host for Linux GUI apps |
 | `src/Rulidot.Desktop.Avalonia` | Cross-platform Avalonia desktop host for Linux GUI apps (Windows, Linux, macOS) |
-| `src/Rulidot.Tools.Inspect` | Prints Wasm imports, exports, and instruction statistics as JSON |
 
 ### Tests, Samples & Tooling
 
 | Path | Description |
 |---|---|
-| `tests/Rulidot.Runtime.Test` | Wasm-to-CIL compiler unit tests |
+| `tests/Rulidot.Runtime.Test` | Unit tests of loading and instantiating saved assemblies, module descriptions, guarded memory, function table and waits |
 | `tests/Rulidot.GuestCpu.Test` | Guest CPU engine unit tests and Unicorn-recorded golden fuzz tests |
 | `tests/Rulidot.Host.Test` | Task switcher, devices, 9P, managed filesystems, network stack, virtio, GPU, and snapshot unit tests |
 | `tests/Rulidot.Test` | End-to-end kernel boot, SMP, snapshots, devices, host commands, and guest .NET integration tests |
@@ -117,12 +116,12 @@ Version defaults to `VersionPrefix` in `Directory.Build.props` (override with `-
 | Package | Project | License | Notes |
 |---|---|---|---|
 | `Rulidot.Runtime`, `Rulidot.Host`, `Rulidot`, `Rulidot.Containers`, `Rulidot.Containers.DockerApi` | `src/` | MIT | Core libraries (`Rulidot` depends on `Rulidot.Kernel`) |
-| `Rulidot.Kernel` | `src/Rulidot.Kernel` | GPL-2.0-only (CPU: GPL-2.0-or-later) | Places `kernel/` and both standalone kernel providers beside apps via `buildTransitive` (`RulidotKernelFiles=false` / `RulidotKernelCpuBeside=false` opt out) |
+| `Rulidot.Kernel` | `src/Rulidot.Kernel` | GPL-2.0-only (CPU: GPL-2.0-or-later) | Places `kernel/` beside apps via `buildTransitive` (`RulidotKernelFiles=false` opts out) |
 | `Rulidot.Cli` (`rulidot`), `rulic` | `src/Rulidot.Cli`, `src/Rulidot.Containers.Cli` | MIT + GPL-2.0 | RID-specific .NET tools (`eng/RulidotTool.targets`): Native AOT executables with the kernel linked in (`<id>.<rid>`) and a framework-dependent fallback bundling the kernel (`<id>.any`); see below |
 | `Rulidot.Aspire.Hosting` | `src/Rulidot.Aspire.Hosting` | MIT | Includes framework-dependent and per-RID Native AOT `docker` shims (`eng/build-docker-cli.sh`) |
 | `Rulidot.Testcontainers` | `src/Rulidot.Testcontainers` | MIT | Includes auto-start module initializer (`RulidotTestcontainersAutoStart=false` opts out); requires Testcontainers 4.14.0+ |
 
-`Rulidot.Wayland`, `Rulidot.Desktop.Windows`, `Rulidot.Desktop.Avalonia`, and `Rulidot.Tools.Inspect` are not packed.
+`Rulidot.Wayland`, `Rulidot.Desktop.Windows` and `Rulidot.Desktop.Avalonia` are not packed.
 
 ### Native AOT Tools & Binaries
 
@@ -136,7 +135,7 @@ eng/pack-native-tool.sh linux-x64 artifacts/packages -p:Version=0.1.0
 # eng/pack.sh packs the pointer packages (Rulidot.Cli, rulic) and the framework-dependent fallbacks (<id>.any)
 ```
 
-A plain `dotnet publish -p:PublishAot=true src/Rulidot.Containers.Cli` (with or without `-r`) links the kernel in as well: a Native AOT process can neither load nor compile a kernel, so a `rulic` or `rulidot` without it would run no machine, and a bundle made of it none either (`rulic bundle` refuses such a `rulic`).
+A plain `dotnet publish -p:PublishAot=true src/Rulidot.Containers.Cli` (with or without `-r`) links the kernel in as well: a Native AOT process can load no kernel, so a `rulic` or `rulidot` without it would run no machine, and a bundle made of it none either (`rulic bundle` refuses such a `rulic`).
 
 The RIDs are `linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` and `win-arm64` (`RulidotAotRuntimeIdentifiers`). `dotnet tool install` (.NET SDK 10+) picks the package of the machine's RID and falls back to `<id>.any` (framework-dependent, with the kernel as files) elsewhere, e.g. `osx-x64`, where the CPU engine makes no machine code and needs the runtime's JIT. `RULIDOT_AOT=false eng/pack.sh` packs the tools as one framework-dependent package each, as before.
 

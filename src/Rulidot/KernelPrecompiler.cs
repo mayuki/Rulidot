@@ -7,16 +7,14 @@ using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using Rulidot.Runtime.Compilation;
 using Rulidot.Runtime.Execution;
-using Rulidot.Runtime.Wasm;
 
 namespace Rulidot;
 
 /// <summary>What <see cref="KernelPrecompiler.PrecompileAsync"/> is doing.</summary>
 /// <param name="Stage">
 /// <c>download</c> (fetching crossgen2; <paramref name="Loaded"/> and <paramref name="Total"/> are bytes),
-/// <c>compile</c> (the kernel to an assembly), <c>crossgen2</c> (precompiling it to native code) or <c>done</c>.
+/// <c>crossgen2</c> (precompiling the kernel to native code) or <c>done</c>.
 /// </param>
 public sealed record KernelPrecompileProgress(string Stage, long Loaded = 0, long? Total = null);
 
@@ -35,42 +33,23 @@ public sealed record KernelPrecompilerOptions
     public string? PackageSource { get; init; }
     /// <summary>crossgen2's compiler threads.</summary>
     public int Parallelism { get; init; } = Environment.ProcessorCount;
-    /// <summary>
-    /// Build the image for a guarded memory (no bounds checks, see <see cref="Host.KernelOptions.GuardedMemory"/>), where
-    /// this process can have one; false builds one that checks every access. <see cref="LinuxMachine"/> sets it from
-    /// <see cref="LinuxMachineOptions.GuardedMemory"/>.
-    /// </summary>
-    public bool GuardedMemory { get; init; } = true;
-    /// <summary>
-    /// A saved assembly of the kernel (<see cref="KernelAssembly"/>, such as the repository's
-    /// <c>kernel/unkernel.cil.dll</c>) to precompile instead of compiling the kernel again. Ignored unless it is
-    /// current (<see cref="KernelAssembly.Check"/>) and holds the kernel's functions whole
-    /// (<see cref="KernelAssembly.IsSplit"/>): split for the JIT, as it is saved by default, the kernel would run a
-    /// tenth slower precompiled. <see cref="LinuxMachine"/> sets it to the kernel's own.
-    /// </summary>
-    public string? KernelAssemblyPath { get; init; }
     public Action<KernelPrecompileProgress>? Progress { get; init; }
     public HttpClient? HttpClient { get; init; }
 }
 
 /// <summary>
-/// Precompiles a kernel to native code ahead of time (ReadyToRun) and keeps the result in a cache directory.
+/// Precompiles a kernel's saved assembly (<see cref="KernelAssembly"/>) to native code ahead of time (ReadyToRun) and
+/// keeps the result in a cache directory.
 /// </summary>
 /// <remarks>
 /// <para>
-/// A kernel compiled at start-up is a dynamic assembly, which the runtime JIT-compiles function by function. CoreCLR's
-/// JIT does not optimize huge methods at run time (it falls back to MinOpts past about 60 KB of IL), and the functions
-/// largest of the kernel are huge (process creation, the device ioctls). For the JIT they are split into
-/// several methods (<see cref="KernelOptions.SplitKernelFunctions"/>); precompiled code is optimized whatever the
-/// size, so here they stay whole, which is a little faster still, and the kernel needs neither compilation at
-/// start-up nor the JIT while the first programs run.
+/// The runtime JIT-compiles the saved assembly function by function, as the kernel first calls them, and again when they
+/// are hot. Precompiled, the kernel needs no JIT while it boots and the first programs run.
 /// </para>
 /// <para>
-/// The kernel is saved as an assembly with whole functions (<see cref="KernelAssembly"/>; the saved one of
-/// <see cref="KernelPrecompilerOptions.KernelAssemblyPath"/> when it is current and whole) and compiled by crossgen2, the SDK's
-/// ReadyToRun compiler, of the running runtime's version, against the running runtime's own assemblies. The image
-/// is named after the kernel, this build of Rulidot, the runtime version, the compiler options and whether it is
-/// for a guarded memory, so a change of any of them builds a new one. Images are about 28 MB (55 MB with bounds checks); nothing deletes old ones.
+/// The assembly is compiled by crossgen2, the SDK's ReadyToRun compiler, of the running runtime's version, against the
+/// running runtime's own assemblies. The image is named after the kernel, this build of Rulidot, the runtime version and
+/// the compiler options, so a change of any of them builds a new one. Images are about 28 MB; nothing deletes old ones.
 /// </para>
 /// </remarks>
 public static class KernelPrecompiler
@@ -84,7 +63,8 @@ public static class KernelPrecompiler
     // 3: the compilation ID names the compiler's source, not its build: the build's MVID is in the key
     // 4: the functions that a saved assembly has the JIT optimize at once are in the image too
     // 5: but not the methods that say they are the JIT's alone (JitOnlyAttribute: the interpreter's forms)
-    private const int Format = 5;
+    // 6: the key has nothing of the memory: an image is for a guarded one, as the saved assembly is
+    private const int Format = 6;
     private const string DefaultPackageSource = "https://api.nuget.org/v3-flatcontainer/";
 
     private static readonly SemaphoreSlim s_lock = new(1, 1);
@@ -100,81 +80,59 @@ public static class KernelPrecompiler
     /// <summary>The runtime identifier of the crossgen2 package for this machine, or null when there is none.</summary>
     public static string? RuntimeIdentifier { get; } = GetRuntimeIdentifier();
 
-    /// <summary>Where the precompiled image of <paramref name="kernel"/> is (or would be) cached.</summary>
-    public static string GetImagePath(WasmModule kernel, KernelPrecompilerOptions? options = null) => GetImagePath(WasmCompiler.GetCompilationId(kernel), options);
+    /// <summary>Where the precompiled image of the kernel in a saved assembly is (or would be) cached.</summary>
+    /// <exception cref="InvalidDataException">The file is not a kernel's saved assembly.</exception>
+    public static string GetImagePath(string kernelAssemblyPath, KernelPrecompilerOptions? options = null)
+        => ImagePathOf(kernelAssemblyPath, options) ?? throw new InvalidDataException($"{kernelAssemblyPath} is not a kernel's saved assembly");
 
-    // (by the kernel's compilation ID, which is all of the kernel that names its image)
-    internal static string GetImagePath(string compilationId, KernelPrecompilerOptions? options)
+    private static string? ImagePathOf(string kernelAssemblyPath, KernelPrecompilerOptions? options)
     {
-        string? saved = FromSaved(compilationId, options);
+        if (KernelAssembly.IdOf(kernelAssemblyPath) is not { } kernel) return null;
         var key = new StringBuilder()
             .Append("format=").Append(Format).Append('\n')
-            .Append("compilation=").Append(compilationId).Append('\n')
+            .Append("compilation=").Append(kernel).Append('\n')
             // The image inlines Rulidot.Runtime's helpers (--opt-cross-module): it is for this very build of it
-            .Append("runtimeBuild=").Append(typeof(WasmCompiler).Module.ModuleVersionId.ToString("N")).Append('\n')
+            .Append("runtimeBuild=").Append(typeof(SavedAssembly).Module.ModuleVersionId.ToString("N")).Append('\n')
             .Append("runtime=").Append(RuntimeVersion).Append('\n')
             .Append("rid=").Append(RuntimeIdentifier).Append('\n')
             .Append("codegen=").AppendJoin(' ', s_codegenOptions).Append('\n')
-            .Append("memory=").Append(Guarded(options) ? "guarded" : "checked").Append('\n')
-            // The saved assembly can change independently of Linux when a built-in module changes.
-            .Append("cpu=").Append(saved is null ? null : KernelAssembly.CpuSources(saved)).Append('\n')
-            .Append("modules=").Append(saved is null ? null : KernelAssembly.ModuleSources(saved)).Append('\n');
+            // The kernel's C# parts can change independently of Linux
+            .Append("cpu=").Append(KernelAssembly.CpuSources(kernelAssemblyPath)).Append('\n')
+            .Append("modules=").Append(KernelAssembly.ModuleSources(kernelAssemblyPath)).Append('\n');
         string id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToString())))[..32];
         return Path.Combine(CacheRoot(options), "kernels", $"kernel-{id}.dll");
     }
 
-    /// <summary>
-    /// The saved assembly the image is made of, where it is not compiled from the kernel's module again: one that
-    /// is current and has the kernel's functions whole, which crossgen2 compiles best; or one that holds the
-    /// kernel's CPU for guest code (eng/update-kernel), although its functions are split: the image then has the
-    /// CPU in it as the saved assembly has, and the kernel's code calls it there. Null: compiled from the module.
-    /// </summary>
-    private static string? FromSaved(WasmModule kernel, KernelPrecompilerOptions? options) => FromSaved(WasmCompiler.GetCompilationId(kernel), options);
-
-    internal static string? FromSaved(string compilationId, KernelPrecompilerOptions? options)
-    {
-        if (options?.KernelAssemblyPath is not { } saved || KernelAssembly.Check(compilationId, saved, Guarded(options)) != KernelAssemblyStatus.Current) return null;
-        return !KernelAssembly.IsSplit(saved) || KernelAssembly.CpuSources(saved) is not null ? saved : null;
-    }
-
-    /// <summary>The cached precompiled image of <paramref name="kernel"/>, or null when it has not been built.</summary>
-    public static string? FindCached(WasmModule kernel, KernelPrecompilerOptions? options = null)
-    {
-        string path = GetImagePath(kernel, options);
-        return File.Exists(path) ? path : null;
-    }
-
-    internal static string? FindCached(string compilationId, KernelPrecompilerOptions? options)
-    {
-        string path = GetImagePath(compilationId, options);
-        return File.Exists(path) ? path : null;
-    }
+    /// <summary>The cached precompiled image of the kernel in a saved assembly, or null when it has not been built (or the file is no saved assembly).</summary>
+    public static string? FindCached(string kernelAssemblyPath, KernelPrecompilerOptions? options = null)
+        => ImagePathOf(kernelAssemblyPath, options) is { } path && File.Exists(path) ? path : null;
 
     /// <summary>
-    /// The precompiled image of <paramref name="kernel"/>, building it first when it is not in the cache (about ten
+    /// The precompiled image of the kernel in a saved assembly, building it first when it is not in the cache (about ten
     /// seconds on four cores, plus crossgen2's download the first time). Pass the path to
     /// <see cref="Host.KernelHost.StartAsync"/>, or let <see cref="LinuxMachine"/> do all this (<see cref="LinuxMachineOptions.Precompile"/>).
     /// </summary>
+    /// <exception cref="InvalidDataException">The file is not a kernel's saved assembly.</exception>
     /// <exception cref="PlatformNotSupportedException">There is no crossgen2 for this machine, Rulidot.Runtime has no file (a single-file app), or this process can load no assembly (Native AOT).</exception>
     /// <exception cref="InvalidOperationException">crossgen2 failed.</exception>
-    public static Task<string> PrecompileAsync(WasmModule kernel, KernelPrecompilerOptions? options = null, CancellationToken cancellationToken = default)
+    public static Task<string> PrecompileAsync(string kernelAssemblyPath, KernelPrecompilerOptions? options = null, CancellationToken cancellationToken = default)
         // A process that can load no assembly has no use for the image and no way to build it: it runs the kernel
         // that is linked into it. Told here, outside the async method, for Native AOT's compiler to leave the build
-        // out of the executable, and with it the kernel's compiler that saves the assembly: in an async method, the
-        // code after such a test is still reached from where the method resumes after an await
+        // out of the executable: in an async method, the code after such a test is still reached from where the
+        // method resumes after an await
         => System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported
-            ? GetOrBuildAsync(kernel, options, cancellationToken)
-            : Task.FromException<string>(new PlatformNotSupportedException("this process can neither load nor compile a kernel (Native AOT): it runs the one linked into it, and has no use for a precompiled image"));
+            ? GetOrBuildAsync(kernelAssemblyPath, options, cancellationToken)
+            : Task.FromException<string>(new PlatformNotSupportedException("this process can load no kernel (Native AOT): it runs the one linked into it, and has no use for a precompiled image"));
 
-    private static async Task<string> GetOrBuildAsync(WasmModule kernel, KernelPrecompilerOptions? options, CancellationToken cancellationToken)
+    private static async Task<string> GetOrBuildAsync(string kernelAssemblyPath, KernelPrecompilerOptions? options, CancellationToken cancellationToken)
     {
-        string image = GetImagePath(kernel, options);
+        string image = GetImagePath(kernelAssemblyPath, options);
         if (File.Exists(image)) return image;
         await s_lock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (File.Exists(image)) return image;
-            string runtimeAssembly = typeof(WasmCompiler).Assembly.Location;
+            string runtimeAssembly = typeof(SavedAssembly).Assembly.Location;
             if (runtimeAssembly.Length == 0)
                 throw new PlatformNotSupportedException("Rulidot.Runtime is not a file (a single-file app?): crossgen2 needs it as a reference");
             string crossgen2 = await GetCrossgen2Async(options, cancellationToken).ConfigureAwait(false);
@@ -185,18 +143,8 @@ public static class KernelPrecompiler
             string il = temp + ".il.dll", output = temp + ".tmp";
             try
             {
-                if (FromSaved(kernel, options) is { } saved)
-                {
-                    // The kernel is already compiled to CIL: its functions whole, or its CPU for guest code in it
-                    File.Copy(saved, il);
-                    ClearAggressiveOptimization(il);
-                }
-                else
-                {
-                    // Whole functions: crossgen2 optimizes them whatever their size, and a split costs calls
-                    options?.Progress?.Invoke(new KernelPrecompileProgress("compile"));
-                    await KernelAssembly.SaveAsync(kernel, il, Guarded(options), splitFunctions: false, cancellationToken).ConfigureAwait(false);
-                }
+                File.Copy(kernelAssemblyPath, il);
+                ClearAggressiveOptimization(il);
 
                 options?.Progress?.Invoke(new KernelPrecompileProgress("crossgen2"));
                 string framework = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
@@ -208,8 +156,8 @@ public static class KernelPrecompiler
                     "-r", Path.Combine(framework, "*.dll"),
                     "-r", runtimeAssembly,
                     "--parallelism", Math.Max(1, options?.Parallelism ?? Environment.ProcessorCount).ToString(),
-                    // Let the compiler inline Rulidot.Runtime's code (WasmOps: select, bit counts, rotations...),
-                    // which is outside the image's version bubble. Otherwise each use is a call through an import
+                    // Let the compiler inline Rulidot.Runtime's code (WasmOps), which is outside the image's version
+                    // bubble. Otherwise each use is a call through an import
                     // cell and the runtime's stub for the method, in code that is rarely recompiled: the kernel's
                     // hot loops stay in the image's code for good. The runtime checks the helpers' IL against
                     // what was inlined when it loads a method; the image is built for this build of Rulidot.Runtime
@@ -253,14 +201,11 @@ public static class KernelPrecompiler
 
     /// <summary>
     /// Clears <see cref="MethodImplAttributes.AggressiveOptimization"/> on every method of the
-    /// assembly file that crossgen2 is about to compile. A saved assembly asks for it on the kernel's functions that
-    /// are split for the JIT and on their parts (process creation, the kernel's entry, the device ioctls, the zstd
-    /// decoder), and so does the CPU engine's loop that runs without blocks: the JIT then compiles them once, with
-    /// every optimization, in place of going through its tiers. crossgen2 compiles no method that asks for it, so
-    /// the image had none of these, and every process compiled them when they were first called, each of 20 KB of
-    /// machine code: a tenth of a second of a machine's start, most of it before the first program ran. Without
-    /// the flag they are in the image like every other function, and tiered up like them when they are hot (the
-    /// parts are within what the JIT optimizes).
+    /// assembly file that crossgen2 is about to compile. A saved assembly can ask for it on functions that the JIT is to
+    /// compile once, with every optimization, in place of going through its tiers (the CPU engine's loop that runs
+    /// without blocks does). crossgen2 compiles no method that asks for it, so the image would have none of these, and
+    /// every process would compile them when they are first called, some of 20 KB of machine code. Without
+    /// the flag they are in the image like every other function, and tiered up like them when they are hot.
     /// A method that says it is the JIT's alone (an attribute named <see cref="JitOnly"/>, which the kernel's
     /// CPU puts on the interpreter's forms: their code in an image is slower, and stays) keeps the flag, and is not
     /// in the image.
@@ -429,9 +374,6 @@ public static class KernelPrecompiler
         if (process.ExitCode != 0)
             throw new InvalidOperationException($"crossgen2 failed with exit code {process.ExitCode}: {(output.Length > 2000 ? output[^2000..] : output)}");
     }
-
-    /// <summary>An image for a guarded memory is of no use where the process cannot have one.</summary>
-    private static bool Guarded(KernelPrecompilerOptions? options) => (options?.GuardedMemory ?? true) && LinearMemory.IsGuardSupported;
 
     internal static string CacheRoot(KernelPrecompilerOptions? options) => options?.CacheDirectory ?? DistroImages.DefaultCacheDirectory;
 

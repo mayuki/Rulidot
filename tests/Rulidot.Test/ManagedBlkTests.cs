@@ -112,7 +112,6 @@ public class ManagedBlkTests
         await using (var machine = LinuxMachine.Create(options with { Disks = [direct, deferred] }))
         {
             await machine.StartAsync(Token);
-            Assert.True(machine.GuestCpuIsOfTheKernelsAssembly);
             string said = await Run(machine, $$"""
                 grep -F 'rulidot-blk' /proc/interrupts > /dev/null
                 grep -F 'rulidot-blk' /proc/devices > /dev/null

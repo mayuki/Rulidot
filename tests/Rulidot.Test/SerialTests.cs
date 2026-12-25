@@ -88,7 +88,6 @@ public class SerialTests
     {
         await using var machine = LinuxMachine.Create(new LinuxMachineOptions { Cpus = cpus, MemoryMiB = 128, SerialPorts = 2 });
         await machine.StartAsync(Token);
-        Assert.True(machine.GuestCpuIsOfTheKernelsAssembly);
         Assert.Equal(2, machine.SerialPorts.Count);
         var (other, port) = (machine.SerialPorts[0], machine.SerialPorts[1]);
         Assert.Equal("/dev/ttyACM1", port.DevicePath);

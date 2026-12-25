@@ -1,14 +1,11 @@
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
-using System.Text;
 using Rulidot.Host;
-using Rulidot.Runtime.Execution;
-using Rulidot.Runtime.Wasm;
 
 namespace Rulidot.Test;
 
-/// <summary>The kernel precompiled to native code (ReadyToRun) and the kernel compiled to CIL at start-up.</summary>
+/// <summary>The kernel's saved assembly precompiled to native code (ReadyToRun).</summary>
 public class PrecompiledKernelTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -17,11 +14,11 @@ public class PrecompiledKernelTests
     private const string Workload = "seq 1 3000 | awk '{ s += $1 * $1 } END { print s }'; uname -m; echo $(( 123456789 * 987 % 1000003 ))";
 
     /// <summary>The precompiled image, built when it is not cached; skips when crossgen2 cannot be had here.</summary>
-    private static async Task<string> PrecompileOrSkipAsync(WasmModule kernel, KernelPrecompilerOptions? options = null)
+    private static async Task<string> PrecompileOrSkipAsync(string assembly)
     {
         try
         {
-            return await KernelPrecompiler.PrecompileAsync(kernel, options, Token);
+            return await KernelPrecompiler.PrecompileAsync(assembly, cancellationToken: Token);
         }
         catch (Exception ex) when (ex is HttpRequestException or PlatformNotSupportedException or FileNotFoundException)
         {
@@ -30,28 +27,16 @@ public class PrecompiledKernelTests
         }
     }
 
-    private static async Task<(string Output, BootTimings Timings)> RunAsync(bool precompile)
-    {
-        await using var m = BootedMachine.CreateOrSkip(o => o with { Precompile = precompile, UseKernelAssembly = false, CpuEngine = GuestCpuEngine.Interpreter });
-        if (precompile) await PrecompileOrSkipAsync(WasmModule.Parse(File.ReadAllBytes(m.KernelPath)));
-        await m.StartAsync(Token);
-        var r = await m.ExecuteAsync("sh", ["-c", Workload], new GuestProcessOptions { Timeout = TimeSpan.FromMinutes(3) }, Token);
-        Assert.Equal(0, r.ExitCode);
-        return (r.StandardOutput, m.Timings!);
-    }
-
     /// <summary>
-    /// crossgen2 compiles no method that asks for aggressive optimization, and a saved assembly asks for it on the
-    /// functions it splits for the JIT: the copy that is precompiled asks for it on none of them, and is otherwise
+    /// crossgen2 compiles no method that asks for aggressive optimization, and a saved assembly can ask for it on
+    /// functions that are the JIT's to compile once: the copy that is precompiled asks for it on none of them, and is otherwise
     /// the same file. It still asks for it on the methods that say they are the JIT's alone (the interpreter's forms,
     /// whose code in an image is slower and stays: KernelPrecompiler.JitOnly), which are then not in the image.
     /// </summary>
     [Fact]
     public void TheCopyThatIsPrecompiledAsksForNoAggressiveOptimization()
     {
-        string kernel = TestKernels.FindOrSkip();
-        string saved = KernelAssembly.GetPath(kernel);
-        Assert.SkipWhen(!File.Exists(saved), $"{saved} is missing");
+        string saved = KernelAssembly.GetPath(TestKernels.FindOrSkip());
         string copy = Path.Combine(Path.GetTempPath(), $"rulidot-test-{Guid.NewGuid():N}.dll");
         try
         {
@@ -78,12 +63,6 @@ public class PrecompiledKernelTests
             }
             var before = Asking(copy);
             var kept = JitOnly(copy);
-            // (of a kernel that Rulidot's compiler saved, the kernel's entry and process creation are split, whatever else is)
-            if (KernelAssembly.IsSplit(saved))
-            {
-                Assert.Contains("_start", before);
-                Assert.Contains("kernel_clone", before);
-            }
             // (the repository's saved assembly holds the kernel's CPU, and its interpreter's forms)
             Assert.Contains("Form_Ld64", kept);
             Assert.Contains("GoOn", kept);
@@ -105,153 +84,77 @@ public class PrecompiledKernelTests
     }
 
     [Fact]
-    public async Task PrecompiledKernelComputesWhatTheCompiledKernelComputes()
+    public async Task ThePrecompiledKernelComputesWhatTheSavedOneComputes()
     {
-        var compiled = await RunAsync(precompile: false);
-        Assert.False(compiled.Timings.Precompiled);
-
-        var precompiled = await RunAsync(precompile: true);
-        Assert.True(precompiled.Timings.Precompiled);
-        Assert.Equal("9004500500\naarch64\n485190\n", precompiled.Output);
-        Assert.Equal(compiled.Output, precompiled.Output);
-    }
-
-    [Fact]
-    public async Task ThePrecompiledKernelHasTheRuntimesHelpersInlined()
-    {
-        var kernel = WasmModule.Parse(File.ReadAllBytes(TestKernels.WasmOrSkip()));
-        string image = await PrecompileOrSkipAsync(kernel);
-        var called = ReadyToRunImports.CalledMethods(image);
-        string ops = typeof(WasmOps).FullName!;
-
-        // The reader sees the calls into Rulidot.Runtime: the helper that makes an indirect call's trap is one (of a
-        // table64's i64 index, in the kernel as upstream builds it)
-        Assert.Contains((ops, kernel.IsTable64 ? nameof(WasmOps.IndirectCallTrap64) : nameof(WasmOps.IndirectCallTrap)), called);
-
-        // The small helpers (select, bit counts, rotations, reinterpretations) are part of the kernel's code: a
-        // call would go through an import cell and the runtime's stub for the method, every time
-        var inlinable = typeof(WasmOps).GetMethods(BindingFlags.Public | BindingFlags.Static)
-            .Where(m => m.MethodImplementationFlags.HasFlag(MethodImplAttributes.AggressiveInlining))
-            .Select(m => m.Name).ToHashSet();
-        Assert.Contains(nameof(WasmOps.SelectI64), inlinable);
-        Assert.Empty(called.Where(c => c.Type == ops && inlinable.Contains(c.Method)).Select(c => c.Method).Order());
-    }
-
-    [Fact]
-    public async Task APrecompiledKernelHasItsFunctionsWhole()
-    {
-        var kernel = WasmModule.Parse(File.ReadAllBytes(TestKernels.WasmOrSkip()));
-        string crossgen2;
-        try
+        string assembly = KernelAssembly.GetPath(TestKernels.FindOrSkip());
+        string image = await PrecompileOrSkipAsync(assembly);
+        foreach (string loaded in new[] { assembly, image })
         {
-            crossgen2 = await KernelPrecompiler.GetCrossgen2Async(cancellationToken: Token);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or PlatformNotSupportedException or FileNotFoundException)
-        {
-            Assert.Skip($"the kernel cannot be precompiled here: {ex.Message}");
-            throw;
-        }
-        string dir = Path.Combine(Path.GetTempPath(), $"rulidot-test-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        try
-        {
-            // The kernel's assembly as it is saved for the JIT: with the functions that are too large for it split
-            string saved = Path.Combine(dir, "unkernel.cil.dll");
-            await KernelAssembly.SaveAsync(kernel, saved, cancellationToken: Token);
-            Assert.True(KernelAssembly.IsSplit(saved));
-
-            // crossgen2 is not given that one: it optimizes whole functions whatever their size, and a split costs calls
-            string image = await KernelPrecompiler.PrecompileAsync(kernel,
-                new KernelPrecompilerOptions { CacheDirectory = dir, Crossgen2Path = crossgen2, KernelAssemblyPath = saved }, Token);
-            Assert.False(KernelAssembly.IsSplit(image));
-            using var pe = new PEReader(File.OpenRead(image));
-            var md = pe.GetMetadataReader();
-            var names = md.MethodDefinitions.Select(h => md.GetString(md.GetMethodDefinition(h).Name)).ToHashSet();
-            Assert.Contains("ZSTD_decompressBlock_internal", names);
-            Assert.DoesNotContain(names, n => n.Contains("$region", StringComparison.Ordinal));
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
+            await using var m = BootedMachine.CreateOrSkip(o => o with { Precompile = loaded == image, CpuEngine = GuestCpuEngine.Interpreter });
+            Assert.Contains(AppDomain.CurrentDomain.GetAssemblies(), a => !a.IsDynamic && a.Location == loaded);
+            await m.StartAsync(Token);
+            var r = await m.ExecuteAsync("sh", ["-c", Workload], new GuestProcessOptions { Timeout = TimeSpan.FromMinutes(3) }, Token);
+            Assert.Equal((0, "9004500500\naarch64\n485190\n"), (r.ExitCode, r.StandardOutput));
         }
     }
 
     [Fact]
     public async Task ImagesAreCachedPerKernel()
     {
-        var kernel = WasmModule.Parse(File.ReadAllBytes(TestKernels.WasmOrSkip()));
-        string image = await PrecompileOrSkipAsync(kernel);
+        string assembly = KernelAssembly.GetPath(TestKernels.FindOrSkip());
+        string image = await PrecompileOrSkipAsync(assembly);
 
-        Assert.Equal(image, KernelPrecompiler.GetImagePath(kernel));
-        Assert.Equal(image, KernelPrecompiler.FindCached(kernel));
-        Assert.Equal(image, await KernelPrecompiler.PrecompileAsync(kernel, cancellationToken: Token)); // cached: no rebuild
-        string empty = Path.Combine(Path.GetTempPath(), $"rulidot-test-{Guid.NewGuid():N}");
-        Assert.Null(KernelPrecompiler.FindCached(kernel, new KernelPrecompilerOptions { CacheDirectory = empty }));
-        Assert.StartsWith(Path.Combine(empty, "kernels"), KernelPrecompiler.GetImagePath(kernel, new KernelPrecompilerOptions { CacheDirectory = empty }));
-        // An image that checks memory accesses is another one than an image for a guarded memory
-        if (LinearMemory.IsGuardSupported)
-            Assert.NotEqual(image, KernelPrecompiler.GetImagePath(kernel, new KernelPrecompilerOptions { GuardedMemory = false }));
+        Assert.Equal(image, KernelPrecompiler.GetImagePath(assembly));
+        Assert.Equal(image, KernelPrecompiler.FindCached(assembly));
+        Assert.Equal(image, await KernelPrecompiler.PrecompileAsync(assembly, cancellationToken: Token)); // cached: no rebuild
+        var elsewhere = new KernelPrecompilerOptions { CacheDirectory = Path.Combine(Path.GetTempPath(), $"rulidot-test-{Guid.NewGuid():N}") };
+        Assert.Null(KernelPrecompiler.FindCached(assembly, elsewhere));
+        Assert.StartsWith(Path.Combine(elsewhere.CacheDirectory, "kernels"), KernelPrecompiler.GetImagePath(assembly, elsewhere));
+        string smp = KernelAssembly.GetSmpPath(assembly);
+        if (File.Exists(smp)) Assert.NotEqual(image, KernelPrecompiler.GetImagePath(smp));
     }
 
     [Fact]
-    public async Task AnImageForAGuardedMemoryIsNotUsedOnACheckedOne()
+    public async Task AFileThatIsNoKernelsAssemblyHasNoImage()
     {
-        Assert.SkipUnless(LinearMemory.IsGuardSupported, "address space cannot be reserved here");
-        string kernel = TestKernels.WasmOrSkip();
-        string image = await PrecompileOrSkipAsync(WasmModule.Parse(File.ReadAllBytes(kernel)));
-        var log = new List<string>();
-        using var host = KernelHost.Load(kernel, new KernelOptions
-        {
-            MemoryMiB = 128,
-            EnableVsock = false,
-            GuardedMemory = false,
-            Log = m => { lock (log) log.Add(m); },
-        });
-        var exited = host.StartAsync(image);
-
-        Assert.False(host.GuardedMemory);
-        Assert.False(host.Timings!.Precompiled);
-        lock (log) Assert.Contains(log, m => m.Contains("needs a guarded memory"));
-        host.Stop();
-        await exited.WaitAsync(BootedMachine.BootTimeout, Token);
-    }
-
-    [Fact]
-    public async Task UnusableImageFallsBackToCompiling()
-    {
-        string kernel = TestKernels.WasmOrSkip();
-        string bogus = Path.Combine(Path.GetTempPath(), $"rulidot-test-{Guid.NewGuid():N}.dll");
+        string bogus = Path.Combine(Path.GetTempPath(), $"rulidot-test-{Guid.NewGuid():N}.cil.dll");
         await File.WriteAllTextAsync(bogus, "not an assembly", Token);
-        var log = new List<string>();
-        var console = new StringBuilder();
         try
         {
-            using var host = KernelHost.Load(kernel, new KernelOptions
-            {
-                MemoryMiB = 128,
-                EnableVsock = false,
-                Log = m => { lock (log) log.Add(m); },
-                ConsoleOutput = data => { lock (console) console.Append(Encoding.UTF8.GetString(data)); },
-            });
-            var exited = host.StartAsync(bogus);
-
-            Assert.False(host.Timings!.Precompiled);
-            lock (log) Assert.Contains(log, m => m.Contains("cannot be used"));
-            // and the compiled kernel boots
-            var deadline = DateTime.UtcNow + BootedMachine.BootTimeout;
-            while (!Booted() && DateTime.UtcNow < deadline && !exited.IsCompleted) await Task.Delay(100, Token);
-            Assert.True(Booted(), "the kernel did not boot");
-            host.Stop();
-            await exited.WaitAsync(BootedMachine.BootTimeout, Token);
+            Assert.Null(KernelPrecompiler.FindCached(bogus));
+            Assert.Throws<InvalidDataException>(() => KernelPrecompiler.GetImagePath(bogus));
+            await Assert.ThrowsAsync<InvalidDataException>(() => KernelPrecompiler.PrecompileAsync(bogus, cancellationToken: Token));
         }
         finally
         {
             File.Delete(bogus);
         }
+    }
 
-        bool Booted()
+    [Fact]
+    public async Task AnUnusableImageGivesWayToTheSavedAssembly()
+    {
+        string assembly = KernelAssembly.GetPath(TestKernels.FindOrSkip());
+        var cache = Directory.CreateTempSubdirectory("rulidot-test-");
+        try
         {
-            lock (console) return console.ToString().Contains("Run /init as init process");
+            var options = new KernelPrecompilerOptions { CacheDirectory = cache.FullName };
+            string image = KernelPrecompiler.GetImagePath(assembly, options);
+            Directory.CreateDirectory(Path.GetDirectoryName(image)!);
+            await File.WriteAllTextAsync(image, "not an assembly", Token);
+            var log = new List<string>();
+            await using var m = LinuxMachine.Create(new LinuxMachineOptions
+            {
+                KernelPath = assembly, MemoryMiB = 128, Precompile = true, PrecompilerOptions = options,
+                Log = message => { lock (log) log.Add(message); },
+            });
+            lock (log) Assert.Contains(log, message => message.Contains("cannot be used"));
+            await m.StartAsync(Token);
+            Assert.Equal(0, (await m.ExecuteAsync("true", cancellationToken: Token)).ExitCode);
+        }
+        finally
+        {
+            cache.Delete(recursive: true);
         }
     }
 }

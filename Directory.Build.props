@@ -14,12 +14,11 @@
     <Copyright>Mayuki Sawatari</Copyright>
   </PropertyGroup>
 
-  <!-- Module kernels include all built-in providers. The CLI can omit their standalone assemblies
-       and the stock kernel package. Keep cpu-only for older build scripts. -->
+  <!-- A build for a kernel with C# modules (eng/kernel-modules), which the CLI carries in place of the stock kernel's
+       package. Keep cpu-only for older build scripts. -->
   <PropertyGroup Condition="'$(RulidotKernelModules)' == 'true' or '$(RulidotKernelModules)' == 'standard' or '$(RulidotKernelModules)' == 'cpu-only'">
     <_RulidotModuleDirectory>kernel-modules</_RulidotModuleDirectory>
     <_RulidotModuleDirectory Condition="'$(RulidotKernelModules)' != 'true'">kernel-modules/$(RulidotKernelModules)</_RulidotModuleDirectory>
-    <RulidotKernelCpuBeside>false</RulidotKernelCpuBeside>
   </PropertyGroup>
 
   <!--
@@ -36,7 +35,7 @@
     <RepositoryType>git</RepositoryType>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageTags>linux;kernel;virtual-machine;sandbox;webassembly;wasm;emulator;aarch64</PackageTags>
+    <PackageTags>linux;kernel;virtual-machine;sandbox;emulator;aarch64</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
@@ -45,12 +44,12 @@
   </PropertyGroup>
 
   <!--
-    Rulidot.Runtime's package properties are here and not in its project: the compiler's source hash, by which the
-    repository's saved kernel assemblies are identified, covers that project file (src/Rulidot.Runtime).
+    Rulidot.Runtime's package properties are here and not in its project: the source hash that the repository's saved
+    kernel assemblies are compiled for covers that project file (src/Rulidot.Runtime).
   -->
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Rulidot.Runtime'">
     <IsPackable>true</IsPackable>
-    <Description>The runtime of Rulidot: what the Linux kernel runs on as CIL (memory, tables, imports, saved and precompiled assemblies), and a WebAssembly-to-CIL compiler for kernels given as WebAssembly.</Description>
+    <Description>The runtime of Rulidot: what the Linux kernel runs on as CIL (memory, tables, imports, and the kernel's saved and precompiled assemblies).</Description>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(IsPackable)' == 'true'">

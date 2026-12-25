@@ -7,35 +7,34 @@ using System.Text;
 namespace Rulidot.Runtime.Execution;
 
 /// <summary>
-/// A fixed-size Wasm linear memory. It lives in native memory, and every host access is bounds-checked.
-/// Wasm addresses are not CLR pointers, so host functions always read and write through this class.
+/// The linear memory of a compiled module: a fixed size of native memory, in which every host access is bounds-checked.
+/// The module's addresses are not CLR pointers, so host functions always read and write through this class.
 /// </summary>
 /// <remarks>
-/// A guarded memory (<see cref="TryAllocateGuarded"/>) has inaccessible address space reserved behind it, as far as a
-/// memory access can reach. Code compiled for one (<see cref="Compilation.WasmCompilerOptions.GuardedMemory"/>)
-/// forms its addresses without checking them: an access out of bounds lands in the reservation and faults, which
-/// stops the process (the runtime reports an access violation; it is not a trap that can be caught). A 32-bit
-/// access reaches 4 GiB of index and 4 GiB of offset past the base. A memory64 access would reach anywhere, so its
-/// index is masked to <see cref="AddressSpan"/> first (<see cref="AddressMask"/>): an address past the memory's
-/// size and inside the span faults, and one past the span wraps around inside it, as the 32-bit memory's
-/// truncation of the kernel's 64-bit addresses did.
+/// A guarded memory (<see cref="TryAllocateGuarded"/>), which is the one that compiled code runs on, has inaccessible
+/// address space reserved behind it, as far as a memory access can reach. The code forms its addresses without
+/// checking them: an access out of bounds lands in the reservation and faults, which stops the process (the runtime
+/// reports an access violation; it is not a trap that can be caught). A 64-bit address would reach anywhere, so it is
+/// masked to <see cref="AddressSpan"/> first (<see cref="AddressMask"/>), and the instruction's offset, of up to
+/// 4 GiB, is added to that: an address past the memory's size and inside the span faults, and one past the span wraps
+/// around inside it.
 /// </remarks>
 public sealed unsafe class LinearMemory : IDisposable
 {
     public const ulong PageSize = 65536;
 
     /// <summary>
-    /// The address space of a guarded memory of at most 4 GiB: every address a 32-bit index plus a 32-bit offset can
+    /// The address space of a guarded memory of at most 4 GiB: every address a masked index plus a 32-bit offset can
     /// form, and the bytes an access reads or writes there. A larger memory reserves more (<see cref="GuardedReservationOf"/>).
     /// </summary>
     public const ulong GuardedReservation = (1UL << 33) + PageSize;
 
-    /// <summary>The least <see cref="AddressSpan"/> of a guarded memory: what a 32-bit index can reach.</summary>
+    /// <summary>The least <see cref="AddressSpan"/> of a guarded memory.</summary>
     public const ulong MinimumAddressSpan = 1UL << 32;
 
     /// <summary>
-    /// The span that a guarded memory of <paramref name="size"/> bytes masks a memory64 index to: the power of two
-    /// that holds the memory, and at least <see cref="MinimumAddressSpan"/>, so that a 32-bit index stays inside it too.
+    /// The span that a guarded memory of <paramref name="size"/> bytes masks an address to: the power of two that holds
+    /// the memory, and at least <see cref="MinimumAddressSpan"/>.
     /// </summary>
     public static ulong AddressSpanOf(ulong size) => size <= MinimumAddressSpan ? MinimumAddressSpan : BitOperations.RoundUpToPowerOf2(size);
 
@@ -67,7 +66,10 @@ public sealed unsafe class LinearMemory : IDisposable
         Size = size;
     }
 
-    /// <summary>Allocates zero-initialized memory.</summary>
+    /// <summary>
+    /// Allocates zero-initialized memory without guards: for host code alone (a device's test, a snapshot read to be
+    /// looked at). Compiled code does not run on it (<see cref="TryAllocateGuarded"/>).
+    /// </summary>
     public static LinearMemory Allocate(ulong pages)
     {
         if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException("big-endian hosts are not supported");
@@ -109,16 +111,16 @@ public sealed unsafe class LinearMemory : IDisposable
     /// </summary>
     public const ulong MaximumPages = (1UL << 48) / PageSize;
 
-    /// <summary>Whether the memory has guard pages behind it: only then may code compiled for a guarded memory run on it.</summary>
+    /// <summary>Whether the memory has guard pages behind it: only then may compiled code run on it.</summary>
     public bool IsGuarded => _reserved != 0;
 
     /// <summary>
-    /// What code compiled for a guarded memory64 masks its index to (<see cref="AddressSpanOf"/>): the reservation
-    /// holds this much and a 32-bit offset past it. 0 for a memory without guards.
+    /// What compiled code masks an address to (<see cref="AddressSpanOf"/>): the reservation holds this much and a
+    /// 32-bit offset past it. 0 for a memory without guards.
     /// </summary>
     public ulong AddressSpan => _reserved != 0 ? AddressSpanOf(Size) : 0;
 
-    /// <summary>The mask of a memory64 index on a guarded memory (<see cref="AddressSpan"/> − 1); all ones for a memory without guards.</summary>
+    /// <summary>The mask of an address on a guarded memory (<see cref="AddressSpan"/> − 1); all ones for a memory without guards.</summary>
     public ulong AddressMask => _reserved != 0 ? AddressSpan - 1 : ulong.MaxValue;
 
     public byte* Pointer

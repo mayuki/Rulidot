@@ -34,9 +34,9 @@ public class CameraTests
         }
     }
 
-    private static async Task<LinuxMachine> BootAsync(ICameraSource? source, int cpus = 1, bool saved = true)
+    private static async Task<LinuxMachine> BootAsync(ICameraSource? source, int cpus = 1)
     {
-        var machine = BootedMachine.CreateOrSkip(o => o with { Cpus = cpus, Camera = source, UseKernelAssembly = saved });
+        var machine = BootedMachine.CreateOrSkip(o => o with { Cpus = cpus, Camera = source });
         await machine.StartAsync(Token);
         return machine;
     }
@@ -70,16 +70,13 @@ public class CameraTests
         Assert.Null(machine.Camera);
     }
 
-    // (saved: the kernel's saved assembly, or the kernel compiled at startup with the modules beside the application)
     [Theory]
-    [InlineData(1, true)]
-    [InlineData(2, true)]
-    [InlineData(1, false)]
-    [InlineData(2, false)]
-    public async Task AProgramReadsTheSourcesFramesInOrder(int cpus, bool saved)
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task AProgramReadsTheSourcesFramesInOrder(int cpus)
     {
         var source = new NumberedSource();
-        await using var machine = await BootAsync(source, cpus, saved);
+        await using var machine = await BootAsync(source, cpus);
         var started = Stopwatch.StartNew();
         var r = await ReadFramesAsync(machine, 4);
         Assert.True(r.ExitCode == 0, r.StandardError);

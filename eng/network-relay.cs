@@ -7,14 +7,13 @@
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using Rulidot.Runtime.Compilation;
 using Rulidot.Runtime.Execution;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 if (args.Length != 1) throw new ArgumentException("Expected the path to a saved kernel with the Wasm relay");
 var assembly = Assembly.LoadFrom(args[0]);
-var module = WasmCompiler.OpenKeptModule(assembly) ?? throw new InvalidDataException("No kept module");
-var compiled = WasmCompiler.Load(module, assembly);
+var module = SavedAssembly.OpenModule(assembly) ?? throw new InvalidDataException("No kept module");
+var compiled = SavedAssembly.Load(module, assembly);
 using var memory = LinearMemory.TryAllocateGuarded(192 * 16) ?? throw new PlatformNotSupportedException();
 var imports = new WasmImports { Memory = memory };
 foreach (var f in module.FunctionImports) imports.AddTrap(f.Module, f.Name);

@@ -9,14 +9,18 @@
     <ProjectReference Include="..\Rulidot.Runtime\Rulidot.Runtime.csproj" />
   </ItemGroup>
 
-  <!-- Saved kernels include the CPU, input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, camera, block and serial providers. Compiling Wasm at startup requires
-       both assemblies beside the application, where KernelPart discovers them by name.
-       RulidotKernelCpuBeside=false omits both for applications that use only saved kernels.
-       Rulidot.Kernel packages these GPL components separately from the host. -->
-  <ItemGroup Condition="'$(RulidotKernelCpuBeside)' != 'false'">
-    <ProjectReference Include="..\..\kernel\cpu\Rulidot.Kernel.Cpu.csproj" ReferenceOutputAssembly="false" OutputItemType="Content" CopyToOutputDirectory="PreserveNewest" Pack="false" />
-    <ProjectReference Include="..\..\kernel\modules\Rulidot.Kernel.Modules.csproj" ReferenceOutputAssembly="false" OutputItemType="Content" CopyToOutputDirectory="PreserveNewest" Pack="false" />
-  </ItemGroup>
+  <!-- KernelSources: which sources of the kernel's C# parts this build of the host goes with (kernel/SourceHash.targets).
+       Nothing of those projects is referenced: the parts are in the kernel's saved assemblies, under its license -->
+  <Import Project="../../kernel/SourceHash.targets" />
+
+  <Target Name="AddKernelSourceHashes" BeforeTargets="CoreCompile" DependsOnTargets="HashKernelSources">
+    <WriteLinesToFile File="$(IntermediateOutputPath)KernelSources.g.cs" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="namespace Rulidot.Host%3B;internal static partial class KernelSources { public const string Cpu = &quot;$(KernelCpuSourceHash)&quot;, Modules = &quot;$(KernelModulesSourceHash)&quot;%3B }" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)KernelSources.g.cs" />
+      <FileWrites Include="$(IntermediateOutputPath)KernelSources.g.cs" />
+    </ItemGroup>
+  </Target>
 
   <!-- Guest GL's native libraries, once fetched (eng/fetch-virglrenderer.*): beside the application, where the
        virtio-gpu device looks for them, for each architecture of Windows the application may run on -->

@@ -6,7 +6,7 @@
 //
 // For the Native AOT configuration the same Program was published as a Native AOT project that imports
 // eng/LinkedKernel.targets (see README.md, Measuring), without --precompile. PublishAot=false is needed here: a
-// file-based app is Native AOT by default, and a process that is cannot load or compile a kernel.
+// file-based app is Native AOT by default, and a process that is can load no kernel.
 #:project ../../../src/Rulidot
 #:property PublishAot=false
 #:property TieredPGO=false
@@ -14,7 +14,7 @@ using System.Diagnostics;
 using Rulidot;
 using Rulidot.Host;
 
-string Kernel = Path.GetFullPath(Path.Combine(AppContext.GetData("EntryPointFileDirectoryPath") as string ?? ".", "../../../kernel/unkernel.wasm"));
+string Kernel = Path.GetFullPath(Path.Combine(AppContext.GetData("EntryPointFileDirectoryPath") as string ?? ".", "../../../kernel/unkernel.cil.dll"));
 bool pre = args.Contains("--precompile");
 var total = Stopwatch.StartNew();
 for (int m = 0; m < 4; m++)

@@ -34,7 +34,7 @@ eng/fetch-unkernel.sh "$out/release.wasm"
 eng/build-kwbox.sh "$src" "$release" "$out/kwbox"
 eng/build-kwbox.sh "$src" "$release" "$out/kwbox.base" --baseline
 python3 eng/guest-init/prepare.py "$out/release.wasm" "$out/kwbox" "$out/images" --baseline "$out/kwbox.base"
-dotnet publish eng/guest-init/GuestInitBench.csproj -c Release -r linux-x64 -p:RulidotAot=true -p:RulidotKernelFiles=false -p:RulidotKernelCpuBeside=false -o "$out/native"
+dotnet publish eng/guest-init/GuestInitBench.csproj -c Release -r linux-x64 -p:RulidotAot=true -p:RulidotKernelFiles=false -o "$out/native"
 bench="$out/native/GuestInitBench"
 python3 eng/guest-init/check.py "$bench" "$out/images"
 python3 eng/guest-init/run.py "$bench" "$out/images" "$out/boot.csv" --rounds 64 --cpus 1 2

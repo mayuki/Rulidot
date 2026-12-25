@@ -3,8 +3,7 @@ using System.Text.RegularExpressions;
 namespace Rulidot.Test;
 
 /// <summary>
-/// More than 4 GiB of memory, which only a kernel whose memory is a memory64 one can have: the kernel as it is built,
-/// before upstream lowers it to a 32-bit memory (vmlinux32.wasm).
+/// More than 4 GiB of memory, which the kernel can have as its memory is a memory64 one.
 /// </summary>
 public partial class LargeMemoryTests
 {
@@ -16,9 +15,7 @@ public partial class LargeMemoryTests
     [Fact]
     public async Task AMachineOfMoreThan4GiBHasItAll()
     {
-        string kernel = TestKernels.FindOrSkip();
         Assert.SkipUnless(Environment.Is64BitProcess, "a 32-bit process cannot have the memory");
-        Assert.SkipUnless(TestKernels.Module(kernel).IsMemory64, "the kernel's memory is a 32-bit one");
         await using var m = BootedMachine.CreateOrSkip(o => o with { MemoryMiB = MemoryMiB });
         await m.StartAsync(Token);
 
@@ -30,16 +27,6 @@ public partial class LargeMemoryTests
             .Select(z => long.Parse(z.Groups[1].Value) + long.Parse(z.Groups[2].Value))
             .DefaultIfEmpty(0).Max();
         Assert.True(end > 1L << 20, $"the zones end at page {end}");
-    }
-
-    [Fact]
-    public async Task AKernelOfA32BitMemoryIsRefusedMoreThan4GiB()
-    {
-        string kernel = TestKernels.FindOrSkip();
-        Assert.SkipWhen(TestKernels.Module(kernel).IsMemory64, "the kernel's memory is a memory64 one");
-        await using var m = BootedMachine.CreateOrSkip(o => o with { MemoryMiB = MemoryMiB });
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() => m.StartAsync(Token));
-        Assert.Contains("memory64", ex.Message);
     }
 
     [GeneratedRegex(@"MemTotal:\s+(\d+) kB")]

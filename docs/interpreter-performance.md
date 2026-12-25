@@ -617,9 +617,9 @@ For the five scripts we started a fresh pair of processes and single-CPU guests 
 to logical CPUs 1 and 2, then exchanged CPUs in round two. The workload and host order also reversed.
 The processes shared host resources. Load and clock frequency could change when one finished first.
 
-For example, to run the Node.js workload once from a checkout, set `NODE_ARM64` to the directory
+For example, to run the Node.js workload once from a checkout of that time (up to commit `8d2691d`), set `NODE_ARM64` to the directory
 containing the unpacked Linux arm64 distribution and have the Debian image available locally.
-The kernel was a WebAssembly file then, which the repository's history has, and the separate copy keeps the JIT run
+The kernel was a WebAssembly file then, which the repository's history has and only such a checkout runs, and the separate copy keeps the JIT run
 from picking up a saved assembly beside it.
 
 ```sh

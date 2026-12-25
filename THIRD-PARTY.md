@@ -23,8 +23,7 @@ The host of the kernel is a C# rewrite of the host in upstream unkernel's JavaSc
 their documentation comments:
 
 - `src/Rulidot.Host/WasiHost.cs` (`js/core/wasi.ts`), `KernelHost.cs` and `KernelTypes.cs` (`js/core/kernel.ts`),
-  `SecondaryCpu.cs` (`js/core/cpu.ts`), `KernelPatch.cs` (`js/core/kpatch.ts`,
-  `js/core/kremap.ts`)
+  `SecondaryCpu.cs` (`js/core/cpu.ts`)
 - `src/Rulidot.Host/Devices/`: `BlockHost.cs` (`js/core/block.ts`), `VsockHost.cs`, `VsockDevice.cs`
   (`js/core/vsock.ts`), `P9Server.cs` (`js/core/9p.ts`), `P9FileSystem.cs` (the SDK's `node/nodefs.ts`),
   `VirtualInput.cs` (`js/core/input.ts`), `VirtualFramebuffer.cs` (`js/core/display.ts`), `VirtualSerialPort.cs` (`js/core/serial.ts`), `BluetoothHost.cs` (the transport of `js/core/bluetooth.ts`), `KwsparseImage.cs` (upstream's kwsparse format), `ShmDevice.cs` (`js/core/shm.ts`), `VirtioHost.cs`
@@ -69,8 +68,8 @@ Rulidot implements the interfaces and copies none of their code.
 `kernel/cpu`, the engine that runs the guest's code (docs/guest-cpu-engine.md), is a part of the kernel and not of
 its host: it stands where kwemu stands in the kernel, answers kwemu's contract with the kernel (upstream's
 `include/kw_emu.h`) and reads the kernel's structures, and it is under the kernel's license, GPL-2.0-or-later
-(each of its files says so). The host (MIT) has no reference to its assembly. The saved kernel contains the module. The host also
-finds it beside the application when compiling the Wasm at startup. The engine's unit tests
+(each of its files says so). The host (MIT) has no reference to its assembly: the engine is in the kernel's
+assembly, which the host loads. The engine's unit tests
 (`tests/Rulidot.GuestCpu.Test`) and its harness (`eng/a64x`) are Rulidot's own code under MIT, and programs
 that are linked with the engine.
 

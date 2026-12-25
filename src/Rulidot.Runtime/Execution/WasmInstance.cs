@@ -1,4 +1,3 @@
-using Rulidot.Runtime.Compilation;
 using Rulidot.Runtime.Wasm;
 
 namespace Rulidot.Runtime.Execution;
@@ -44,13 +43,13 @@ public sealed class WasmImports
     internal bool TryGetStub(string module, string name, out (long Value, bool Returns, string? Message) stub) => _stubs.TryGetValue((module, name), out stub);
 }
 
-/// <summary>An instance of a module that has been compiled to CIL.</summary>
+/// <summary>An instance of a compiled module (<see cref="SavedAssembly"/>).</summary>
 public sealed unsafe class WasmInstance
 {
     private readonly CompiledModule _compiled;
     private readonly WasmBinding _binding;
 
-    /// <summary>The state object of the generated code (null: its state is static fields, <see cref="WasmStateMode.Static"/>).</summary>
+    /// <summary>The state object of the code (null: its state is static fields, <see cref="CompiledModule.HasStateObject"/>).</summary>
     private readonly object? _state;
     private readonly Dictionary<string, object> _staticImports;
 
@@ -69,14 +68,14 @@ public sealed unsafe class WasmInstance
     /// <summary>The compiled module.</summary>
     public CompiledModule Compiled => _compiled;
 
-    /// <summary>The function table (call_indirect calls its entry points with calli); entries may be replaced.</summary>
+    /// <summary>The function table (an indirect call calls its entry points with calli); entries may be replaced.</summary>
     public FunctionTable Table { get; }
 
     public LinearMemory Memory { get; }
     public int TableSize => Table.Length;
 
     /// <summary>
-    /// Instantiates the compiled module: its memory, imports, globals, function table and data, by the generated code's
+    /// Instantiates the compiled module: its memory, imports, globals, function table and data, by the assembly's
     /// binding (<see cref="CompiledModule.Binding"/>), then its start function.
     /// </summary>
     public static WasmInstance Instantiate(CompiledModule compiled, WasmImports imports)
@@ -94,16 +93,14 @@ public sealed unsafe class WasmInstance
             var lim = memImport.Memory!.Limits;
             if (memory.Pages < lim.Min || (lim.Max is { } max && memory.Pages > max))
                 throw new InvalidOperationException($"memory of {memory.Pages} pages does not match the import limits ({lim.Min}..{lim.Max})");
-            if (compiled.GuardedMemory && !memory.IsGuarded)
+            if (!memory.IsGuarded)
                 throw new InvalidOperationException("the module was compiled for a guarded memory (its accesses are not bounds-checked), but the memory provided is not guarded");
         }
         else
         {
             ulong pages = module.Memories.Count > 0 ? module.Memories[0].Limits.Min : 0;
-            memory = !compiled.GuardedMemory
-                ? LinearMemory.Allocate(pages)
-                : LinearMemory.TryAllocateGuarded(pages)
-                    ?? throw new PlatformNotSupportedException("the module was compiled for a guarded memory, but the address space for one cannot be reserved");
+            memory = LinearMemory.TryAllocateGuarded(pages)
+                ?? throw new PlatformNotSupportedException("the module was compiled for a guarded memory, but the address space for one cannot be reserved");
         }
 
         object? state = binding.NewState();
@@ -241,7 +238,7 @@ public sealed unsafe class WasmInstance
 
     /// <summary>
     /// This instance's object of the functions of an import module that was bound when the module was compiled
-    /// (<see cref="WasmCompilerOptions.StaticImports"/>). Returns null for static method calls and unbound modules.
+    /// (<see cref="CompiledModule.StaticImports"/>). Returns null for static method calls and unbound modules.
     /// </summary>
     public object? GetStaticImports(string module) => _staticImports.GetValueOrDefault(module);
 

@@ -3,13 +3,11 @@ using System.Reflection;
 using System.Text;
 using Rulidot.Devices;
 using Rulidot.Networking;
-using Rulidot.Runtime.Compilation;
 using Rulidot.Runtime.Execution;
 using Rulidot.Runtime.Wasm;
 
 namespace Rulidot.Host;
 
-/// <summary>Kernel start-up options.</summary>
 /// <summary>
 /// How the kernel's CPU engine runs the guest's AArch64 code. The engine has an interpreter of every instruction,
 /// and by default makes code for what runs often, of the best kind the process can have.
@@ -70,9 +68,10 @@ public enum GuestCpuHypervisorMode
     Efficiency,
 }
 
+/// <summary>Kernel start-up options.</summary>
 public sealed record KernelOptions
 {
-    /// <summary>Guest memory in MiB: the size of the whole Wasm memory, from which the kernel sizes its RAM.</summary>
+    /// <summary>Guest memory in MiB: the size of the kernel's whole memory, from which the kernel sizes its RAM.</summary>
     public int MemoryMiB { get; init; } = 256;
     /// <summary>The kernel command line. When null, the bundled one is used.</summary>
     public string? CommandLine { get; init; }
@@ -103,21 +102,10 @@ public sealed record KernelOptions
     /// <summary>
     /// The CPUs an SMP kernel is offered (at most <see cref="KernelHost.MaxCpus"/>): each is an instance of the kernel
     /// on one shared memory, with threads of its own, and guest programs run on them at the same time. A UP kernel
-    /// has one CPU whatever this says. The SMP kernel is another build than the UP one (a bundle carries it as a
-    /// patch: <see cref="KernelPatch.SmpKernelFromBundle"/>), with atomic instructions where the UP kernel has plain
-    /// ones, so one CPU is best served by the UP kernel.
+    /// has one CPU whatever this says. The SMP kernel is another build than the UP one, with atomic instructions where
+    /// the UP kernel has plain ones, so one CPU is best served by the UP kernel.
     /// </summary>
     public int Cpus { get; init; } = 1;
-    /// <summary>CIL compiler options (when the kernel is compiled at start-up).</summary>
-    public WasmCompilerOptions? CompilerOptions { get; init; }
-    /// <summary>
-    /// When the kernel is compiled at start-up: split its functions that are past the limits of CoreCLR's JIT, which
-    /// run unoptimized whole: process creation and the device ioctls are among them (<see cref="FunctionSplitOptions"/>;
-    /// the parts outside loops move out first). <see cref="CompilerOptions"/> with
-    /// <see cref="WasmCompilerOptions.SplitFunctions"/> set goes before this. A saved or precompiled kernel runs as it
-    /// was saved. On by default.
-    /// </summary>
-    public bool SplitKernelFunctions { get; init; } = true;
     /// <summary>The disks of rulidot-blk: /dev/wda, /dev/wdb, ... in this order (at most 16).</summary>
     public IReadOnlyList<IBlockDevice> Disks { get; init; } = [];
     /// <summary>Offer the vsock device (host CID 2, guest CID 3) to run guest programs from the host.</summary>
@@ -197,13 +185,6 @@ public sealed record KernelOptions
     /// <summary>With <see cref="Hypervisor"/>: latency (a core beside the kernel's, no exits) or efficiency (exits). Default: RULIDOT_HYPERVISOR_MODE, else latency.</summary>
     public GuestCpuHypervisorMode HypervisorMode { get; init; }
     /// <summary>
-    /// Give the guest a guarded memory (<see cref="LinearMemory.TryAllocateGuarded"/>): the kernel's code then
-    /// accesses it without bounds checks, which is markedly faster. An access out of bounds (a bug in the
-    /// kernel or in generated code) then stops the process with an access violation instead of a trap this host
-    /// reports. False, or where the address space cannot be reserved: every access is checked.
-    /// </summary>
-    public bool GuardedMemory { get; init; } = true;
-    /// <summary>
     /// Resume this snapshot (<see cref="KernelHost.SnapshotAsync"/>) instead of booting: the same kernel build, the same
     /// disks unchanged (<see cref="DiskSnapshots.Mismatch"/>), the same devices configured (vsock, network with the same
     /// MAC, shm, a sound card with or without capture; no graphics card, no managed devices) and the same number of CPUs. The memory size, command line and
@@ -222,13 +203,14 @@ public sealed record KernelOptions
 }
 
 /// <summary>The time spent in each start-up phase.</summary>
-/// <param name="Compile">Compiling the kernel to CIL, or loading the precompiled kernel.</param>
-/// <param name="Precompiled">The kernel runs from a precompiled assembly.</param>
-public sealed record BootTimings(TimeSpan Parse, TimeSpan Compile, TimeSpan Instantiate, bool Precompiled = false);
+/// <param name="Prepare">What comes before the kernel's assembly: the snapshot's checks and the guest's memory.</param>
+/// <param name="Load">Loading the kernel's assembly, or taking the one that a machine before left.</param>
+/// <param name="Instantiate">The kernel's imports, its data and its parts.</param>
+public sealed record BootTimings(TimeSpan Prepare, TimeSpan Load, TimeSpan Instantiate);
 
 /// <summary>
-/// One Linux kernel instance (the counterpart of Kernel in upstream js/core/kernel.ts).
-/// Compiles the kernel Wasm to CIL and runs it with the WASI and unkernel imports.
+/// One Linux kernel instance (the counterpart of Kernel in upstream js/core/kernel.ts): the kernel's assembly, which
+/// Rilica compiled (<see cref="SavedAssembly"/>), run with the WASI and unkernel imports.
 /// </summary>
 public sealed class KernelHost : IDisposable
 {
@@ -286,14 +268,13 @@ public sealed class KernelHost : IDisposable
     private readonly List<KernelPart> _parts = [];
     private readonly Dictionary<string, string> _partOptions = [];
     private readonly KernelHostServices _hostServices = new();
-    // An SMP kernel (it imports wasm_cpu_start, and its memory is shared): the CPUs it is offered, the other CPUs it
-    // has started, and their copies of the compiled kernel
+    // An SMP kernel (it imports wasm_cpu_start, and its memory is shared): the CPUs it is offered, and the other CPUs
+    // it has started, which are instances of the one compiled kernel
     private readonly bool _smp;
     // The machine's threads come from the process's that wait for work and go back there (TaskThreadPool)
     private readonly bool _shareThreads;
     private readonly List<SecondaryCpu> _secondaries = [];
     private readonly Lock _consoleLock = new();
-    private Task<CompiledModule>[] _kernelCopies = [];
     // Snapshots: the one asked for, until the kernel's consistent point; one in progress (until it ends); whether this
     // kernel was started from a snapshot (its other CPUs then resume rather than start)
     private SnapshotWaiter? _snapshotWaiter;
@@ -303,8 +284,8 @@ public sealed class KernelHost : IDisposable
     private readonly Lock _fileServerLock = new();
     private P9Server? _fileServer;
     private readonly List<P9Export> _restoredMounts = [];
-    // CPU 0's compiled kernel, and the file it was loaded from (null when it was compiled here): at a tear-down the
-    // file's assemblies go back for the next machine of the process
+    // The compiled kernel, and the file it was loaded from (null for one that is linked in): at a tear-down the file's
+    // assembly goes back for the next machine of the process
     private CompiledModule? _compiled;
     private string? _kernelAssemblyPath;
     // The kernel is the one linked into the application (LinkedKernel), which the next machine takes after this one
@@ -364,10 +345,8 @@ public sealed class KernelHost : IDisposable
             _balloon = new VirtioBalloon(() => Memory);
             _balloonIndex = _virtio.Add(_balloon);
         }
-        // What the kernel's side brings of the kernel (KernelPart; the repository's kernel has its CPU for guest code
-        // so). Those of assemblies beside the application are found here, for the kernel's imports; the kernel's
-        // own assembly may hold a part, and then that is the one (TakePartsOf). What the machine was asked for is
-        // said to a part through the kernel, when the kernel is instantiated (StartParts)
+        // What the machine was asked for is said to the parts of the kernel's side (KernelPart: its CPU for guest code
+        // and its drivers) through the kernel, when the kernel is instantiated (StartParts)
         _partOptions["instances"] = Cpus.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (options.CpuEngine != GuestCpuEngine.Default)
             _partOptions["engine"] = options.CpuEngine switch { GuestCpuEngine.Interpreter => "interpreter", GuestCpuEngine.IL => "il", _ => "jit" };
@@ -375,15 +354,10 @@ public sealed class KernelHost : IDisposable
             _partOptions["hypervisor"] = options.Hypervisor switch { GuestCpuHypervisor.Auto => "auto", GuestCpuHypervisor.Required => "required", _ => "off" };
         if (options.HypervisorMode != GuestCpuHypervisorMode.Default)
             _partOptions["hypervisor_mode"] = options.HypervisorMode == GuestCpuHypervisorMode.Efficiency ? "efficiency" : "latency";
-        foreach (var (name, provider) in KernelPart.Beside)
-        {
-            if (!module.FunctionImports.Any(f => f.Module == name) || !KernelPart.IsSupported(provider)) continue;
-            _parts.Add(new KernelPart(name, provider, inKernel: false));
-        }
         if (module.FunctionImports.Any(f => f.Module == "unkernel" && f.Name.StartsWith("kw_host_jit_", StringComparison.Ordinal)))
         {
             throw new InvalidOperationException("this kernel has kwemu in it, upstream's emulator of the guest's CPU, with its JIT, which this host does not serve: "
-                + "it runs kernels whose CPU is outside their file, a part that the kernel's side brings (the repository's kernel/unkernel.cil.dll, built by eng/build-kernel.sh and eng/update-kernel)");
+                + "it runs kernels whose CPU is a part that the kernel's side brings (the repository's kernel/unkernel.cil.dll, built by eng/build-kernel.sh and eng/update-kernel)");
         }
         if (options.EnableVsock)
         {
@@ -414,61 +388,18 @@ public sealed class KernelHost : IDisposable
     public static bool IsSmpKernel(WasmModule kernel) => kernel.Imports.Any(i => i.Module == "unkernel" && i.Name == "wasm_cpu_start");
 
     /// <summary>
-    /// Where a kernel's compiled code keeps its instance's state. An SMP kernel is an instance per CPU, so its
-    /// code takes the state as an object (<see cref="WasmStateMode.Argument"/>): every CPU runs the one compiled
-    /// module, which is compiled, loaded and optimized by the JIT once. A kernel of one CPU has one instance and
-    /// keeps the state in static fields, where its code reaches it fastest.
+    /// The parts that the kernel's assembly holds, for an instance of it: its code calls them there
+    /// (<see cref="CompiledModule.StaticImports"/>), and each CPU's instance has its own.
     /// </summary>
-    public static WasmStateMode StateModeOf(WasmModule kernel) => IsSmpKernel(kernel) ? WasmStateMode.Argument : WasmStateMode.Static;
-
-    /// <summary>
-    /// How much of its memory's start a kernel never accesses, for the compiler of its code
-    /// (<see cref="WasmCompilerOptions.UnusedLowMemory"/>, which makes its accesses of a structure's fields cheaper
-    /// with it). The kernel is linked at CONFIG_KERNEL_START (arch/wasm; 64 KiB unless configured otherwise: "to
-    /// leave a small area at the beginning of the memory to avoid dangling NULL pointers wreaking too much
-    /// havoc"), and that address is also where its memory begins for it (memory_start, from which the allocators
-    /// have it): nothing of the kernel is below. The module says where that is by where its data begins. At most
-    /// 64 KiB are taken for it, and none of a kernel whose data begins in the first 4 KiB or is not placed by
-    /// constants (<see cref="WasmModule.GetLowestDataAddress"/>).
-    /// </summary>
-    public static long UnusedLowMemoryOf(WasmModule kernel)
-        => kernel.GetLowestDataAddress() is { } lowest and >= 4096 ? (long)Math.Min(lowest, 65536) : 0;
-
-    /// <summary>
-    /// The kernel's function that multiplies two 128-bit integers, for the compiler of its code
-    /// (<see cref="WasmCompilerOptions.Multiply128Function"/>): compiler-rt's <c>__multi3</c>, by its name and its
-    /// signature, which the kernel's compiler calls wherever the kernel multiplies into an <c>__int128</c>; -1
-    /// where the kernel has none. The scheduler does that for every task it picks, queues and takes off its queue
-    /// (the keys of its entities by their weights), so a switch between two tasks makes about a dozen calls.
-    /// </summary>
-    public static int Multiply128FunctionOf(WasmModule kernel)
+    internal static List<KernelPart> PartsOf(CompiledModule kernel)
     {
-        var address = kernel.IsMemory64 ? ValType.I64 : ValType.I32;
-        foreach (var (index, name) in kernel.FunctionNames)
-        {
-            if (name != "__multi3" || index < kernel.ImportedFunctionCount || index >= kernel.TotalFunctionCount) continue;
-            var type = kernel.GetFunctionType(index);
-            if (type.Results.Length == 0 && type.Params.Length == 5 && type.Params[0] == address && !type.Params.AsSpan(1).ContainsAnyExcept(ValType.I64)) return index;
-        }
-        return -1;
-    }
-
-    /// <summary>Whether the kernel's CPU for guest code is the one in the kernel's own assembly, and not of an assembly beside it (once the kernel has started).</summary>
-    public bool GuestCpuIsOfTheKernelsAssembly => _parts.Count > 0 && _parts.All(p => p.InTheKernelsAssembly);
-
-    /// <summary>
-    /// The parts that the kernel's own assembly holds: its code calls them there (CompiledModule.StaticImports), and
-    /// each takes the place of the one an assembly beside the application brought for the same imports, which
-    /// nothing has run yet.
-    /// </summary>
-    private void TakePartsOf(CompiledModule kernel)
-    {
+        List<KernelPart> parts = [];
         foreach (var (name, provider) in kernel.StaticImports)
         {
             if (!KernelPart.IsSupported(provider)) throw new InvalidOperationException($"the kernel's part for its imports of \"{name}\" cannot run in this process: {KernelPart.Unsupported(provider)}");
-            _parts.RemoveAll(p => p.Module == name);
-            _parts.Add(new KernelPart(name, provider, inKernel: true));
+            parts.Add(new KernelPart(name));
         }
+        return parts;
     }
 
     /// <summary>
@@ -486,23 +417,6 @@ public sealed class KernelHost : IDisposable
                 foreach (var (name, count) in part.Counters) all[name] = all.GetValueOrDefault(name) + count;
             return all;
         }
-    }
-
-    /// <summary>
-    /// The parts for one more CPU's kernel: each of the kind that CPU 0's instance has (of the kernel's own
-    /// assembly, which this CPU has loaded for itself, or of the assembly beside the application), opened with what
-    /// CPU 0's shares.
-    /// </summary>
-    internal List<KernelPart> PartsFor(CompiledModule kernel)
-    {
-        List<KernelPart> own = [];
-        foreach (KernelPart first in _parts)
-        {
-            bool inKernel = kernel.StaticImports.TryGetValue(first.Module, out Type? provider);
-            if (!inKernel && !KernelPart.Beside.TryGetValue(first.Module, out provider)) continue;
-            own.Add(new KernelPart(first.Module, provider!, inKernel));
-        }
-        return own;
     }
 
     /// <summary>
@@ -531,13 +445,6 @@ public sealed class KernelHost : IDisposable
             foreach (string note in part.Notes) Log($"[host] {note}");
         }
     }
-
-    /// <summary>
-    /// The types whose static methods are a kernel's imports of the parts that assemblies beside the application
-    /// bring, by the imports' modules: what a kernel's assembly is saved with when those assemblies are put into it
-    /// afterwards (WasmCompilerOptions.StaticImports, eng/update-kernel). Null: no such assembly.
-    /// </summary>
-    public static IReadOnlyDictionary<string, Type>? GuestCpuStaticImports => KernelPart.Beside.Count > 0 ? KernelPart.Beside : null;
 
     /// <summary>What the kernel's CPU engine did, as its side words it for a log.</summary>
     public IReadOnlyList<string>? GuestCpuReport
@@ -608,13 +515,12 @@ public sealed class KernelHost : IDisposable
     /// <summary>The kernel has rulidot-virtio and asked for the host's virtio devices.</summary>
     internal bool VirtioProbed => _virtio.Probed;
 
-    /// <summary>Loads a kernel Wasm (unkernel.wasm, vmlinux, or the vmlinux32.wasm that upstream lowers it to).</summary>
-    public static KernelHost Load(string path, KernelOptions options)
-        => new(WasmModule.OpenFile(path), options);
+    /// <summary>The kernel of a saved assembly (<c>kernel/unkernel.cil.dll</c>), or of one precompiled from it: <see cref="StartAsync"/> runs that file unless it is given another.</summary>
+    /// <exception cref="InvalidDataException">The file is not a kernel's saved assembly, or it is one for other sources of Rulidot.Runtime than this build's.</exception>
+    public static KernelHost Load(string kernelAssemblyPath, KernelOptions options)
+        => new(OpenModule(kernelAssemblyPath), options) { _kernelAssemblyPath = kernelAssemblyPath };
 
     public LinearMemory Memory => _memory ?? throw new InvalidOperationException("the kernel has not been instantiated");
-    /// <summary>Whether the started kernel runs on a guarded memory, without bounds checks (<see cref="KernelOptions.GuardedMemory"/>).</summary>
-    public bool GuardedMemory => _memory?.IsGuarded ?? false;
     public Task<ExitResult> Exited => _exited.Task;
     public ExitResult? Result => Volatile.Read(ref _result);
     public BootTimings? Timings { get; private set; }
@@ -699,23 +605,21 @@ public sealed class KernelHost : IDisposable
         return $"{idle} {cmdline}";
     }
 
-    /// <summary>The module that the kernel linked into the application keeps, when it was saved from the kernel of this length and these digests (<see cref="LinkedKernel.KeptModule"/>).</summary>
-    public static WasmModule? LinkedModule(long length, string pieceDigests) => LinkedKernel.KeptModule(length, pieceDigests);
+    /// <summary>The module of the kernel that is linked into the application (Native AOT); null where the process loads its kernel, or has none.</summary>
+    public static WasmModule? LinkedModule() => LinkedKernel.Module();
 
-    /// <summary>The module that the kernel linked into the application keeps, for a process that has no kernel file (<see cref="LinkedKernel.KeptModule()"/>).</summary>
-    public static WasmModule? LinkedModule() => LinkedKernel.KeptModule();
-
-    /// <summary>The module that the SMP kernel linked into the application beside the kernel keeps, for machines of more than one CPU (<see cref="LinkedKernel.KeptSmpModule"/>).</summary>
-    public static WasmModule? LinkedSmpModule() => LinkedKernel.KeptSmpModule();
+    /// <summary>The module of the SMP kernel that is linked into the application beside the kernel, for machines of more than one CPU; null: there is none.</summary>
+    public static WasmModule? LinkedSmpModule() => LinkedKernel.SmpModule();
 
     /// <summary>
-    /// The module that the kernel assembly at <paramref name="kernelAssemblyPath"/> keeps
-    /// (<see cref="WasmCompilerOptions.KeepModule"/>): the assembly is loaded for it and kept for the machine's
-    /// start, as <see cref="PreloadAsync"/> keeps one. Null for an assembly that keeps none, and in a process
-    /// that loads no assemblies.
+    /// The module of the kernel assembly at <paramref name="kernelAssemblyPath"/>, a saved one or one precompiled from
+    /// it: the assembly is loaded for it and kept for the machine's start, as <see cref="PreloadAsync"/> keeps one.
     /// </summary>
-    public static WasmModule? KeptModule(string kernelAssemblyPath)
-        => LinkedKernel.IsTheOnlyWay ? null : KernelLoadContext.KeptModuleOf(kernelAssemblyPath);
+    /// <exception cref="InvalidDataException">The file is not a kernel's saved assembly, or it is one for other sources of Rulidot.Runtime than this build's.</exception>
+    /// <exception cref="PlatformNotSupportedException">The process loads no assemblies (Native AOT): it runs the kernel that is linked into it (<see cref="LinkedModule"/>).</exception>
+    public static WasmModule OpenModule(string kernelAssemblyPath)
+        => !LinkedKernel.IsTheOnlyWay ? KernelLoadContext.OpenModule(kernelAssemblyPath)
+            : throw new PlatformNotSupportedException($"this process loads no assembly (Native AOT), {kernelAssemblyPath} neither: it runs the kernel that is linked into it");
 
     /// <summary>The bundled data disk template (a gzipped kwsparse image), if the kernel has one.</summary>
     public static byte[]? GetBundledDataDiskTemplate(WasmModule module)
@@ -724,16 +628,17 @@ public sealed class KernelHost : IDisposable
     /// <summary>The kernel module.</summary>
     public WasmModule Module => _module;
 
-    /// <summary>Compiles and instantiates the kernel and starts it. The task completes when the kernel exits.</summary>
-    /// <param name="precompiledKernelPath">
-    /// An assembly of this kernel saved by <see cref="WasmCompiler.Save"/>, normally precompiled to native code
-    /// (ReadyToRun; see Rulidot's KernelPrecompiler), to run instead of compiling the kernel to a dynamic assembly.
-    /// When it cannot be loaded (another kernel, another build of Rulidot), the kernel is compiled after all.
-    /// The assembly goes into a load context of its own that is never unloaded (the runtime ignores precompiled code
-    /// in collectible contexts): each instance started this way stays loaded until the process exits, though its code
-    /// pages are mapped from the file and shared.
+    /// <summary>Loads and instantiates the kernel and starts it. The task completes when the kernel exits.</summary>
+    /// <param name="kernelAssemblyPath">
+    /// The assembly to run: the kernel's saved one or, precompiled to native code from it, a ReadyToRun image (Rulidot's
+    /// KernelPrecompiler). Null: the file given to <see cref="Load"/>. (Native AOT runs the kernel that is linked into
+    /// the application, whatever this says.) It goes into a load context of its own that is never unloaded (the runtime
+    /// ignores precompiled code in collectible contexts): each stays loaded until the process exits, for one machine
+    /// after another, though its code pages are mapped from the file and shared.
     /// </param>
-    public Task<ExitResult> StartAsync(string? precompiledKernelPath = null)
+    /// <exception cref="InvalidDataException">The assembly is not this kernel's, or it was made of other sources than this build of Rulidot.</exception>
+    /// <exception cref="PlatformNotSupportedException">The process cannot reserve the address space of the guest's memory.</exception>
+    public Task<ExitResult> StartAsync(string? kernelAssemblyPath = null)
     {
         var sw = Stopwatch.StartNew();
         var restore = _options.Restore;
@@ -747,113 +652,38 @@ public sealed class KernelHost : IDisposable
             ?? throw new InvalidOperationException("vmlinux must import its memory");
         var limits = memImport.Memory!.Limits;
 
-        // The memory first: whether it is guarded decides how the kernel is compiled. A kernel lowered to a 32-bit
-        // memory (vmlinux32.wasm, upstream's bundle) has at most 4 GiB; the memory64 kernel as much as the host gives
         ulong pages = restore is not null ? (ulong)restore.Memory.Size / LinearMemory.PageSize : (ulong)_options.MemoryMiB * 1024 * 1024 / LinearMemory.PageSize;
         if (pages < limits.Min || (limits.Max is { } max && pages > max))
-            throw new InvalidOperationException(!limits.Is64 && pages > 65536
-                ? $"{pages * LinearMemory.PageSize >> 20} MiB of memory is more than the 4 GiB this kernel can have: its memory is a 32-bit one (more needs the memory64 kernel)"
-                : $"this kernel has from {limits.Min * LinearMemory.PageSize >> 20} MiB to {(limits.Max is { } most ? $"{most * LinearMemory.PageSize >> 20} MiB" : "any amount")} of memory, not {pages * LinearMemory.PageSize >> 20} MiB");
-        if (_options.GuardedMemory)
-        {
-            _memory = LinearMemory.TryAllocateGuarded(pages);
-            if (_memory is null) Trace("[host] no address space for a guarded memory: memory accesses are bounds-checked");
-        }
-        _memory ??= LinearMemory.Allocate(pages);
+            throw new InvalidOperationException($"this kernel has from {limits.Min * LinearMemory.PageSize >> 20} MiB to {(limits.Max is { } most ? $"{most * LinearMemory.PageSize >> 20} MiB" : "any amount")} of memory, not {pages * LinearMemory.PageSize >> 20} MiB");
+        // The kernel's code does not check its accesses: what is past the memory's end is reserved and inaccessible
+        _memory = LinearMemory.TryAllocateGuarded(pages)
+            ?? throw new PlatformNotSupportedException($"the kernel's memory of {pages * LinearMemory.PageSize >> 20} MiB is not to be had: with it goes the address space that its code can reach, "
+                + $"{LinearMemory.GuardedReservationOf(pages * LinearMemory.PageSize) >> 30} GiB, which this process cannot reserve (a 32-bit process, or a limit on its address space)");
 
-        var parse = sw.Elapsed;
+        var prepare = sw.Elapsed;
         StartTrace.Mark("kernel: memory allocated");
-        CompiledModule? compiled = null;
-        string? unusable = null; // why the saved assembly given is not run
+        CompiledModule compiled;
         if (LinkedKernel.IsTheOnlyWay)
         {
-            // Nothing can be loaded or compiled in this process: the kernel is the one linked into the application
             // (the SMP kernel's, for an SMP kernel: LinuxMachine gives its module for more than one CPU)
             compiled = LinkedKernel.Take(_module);
-            if (Cpus > 1 && compiled.StateMode != WasmStateMode.Argument)
-            {
-                LinkedKernel.Return(compiled);
-                throw new NotSupportedException("the kernel linked into this application keeps its state in static fields, of which there is one instance: it runs machines of one CPU");
-            }
             _linked = true;
-            if (compiled.GuardedMemory && !_memory.IsGuarded)
-            {
-                LinkedKernel.Return(compiled);
-                throw new PlatformNotSupportedException("the linked kernel needs a guarded memory, which this process cannot reserve the address space for");
-            }
-        }
-        else if (precompiledKernelPath is not null)
-        {
-            try
-            {
-                compiled = KernelLoadContext.Load(_module, precompiledKernelPath);
-                if (compiled.StaticImports.FirstOrDefault(p => KernelPart.IsOlder(p.Key, p.Value)) is { Key: not null } older)
-                {
-                    // (its code calls the part that is in it, which is not the one somebody has built since)
-                    KernelLoadContext.Return(compiled, precompiledKernelPath);
-                    compiled = null;
-                    unusable = $"{precompiledKernelPath} holds the kernel's part for \"{older.Key}\" as of other sources than the assembly beside the application has it (eng/update-kernel puts the two together again)";
-                }
-                else if (compiled.GuardedMemory && !_memory.IsGuarded)
-                {
-                    KernelLoadContext.Return(compiled, precompiledKernelPath); // never instantiated: as good as new for the next machine
-                    compiled = null;
-                    unusable = $"the precompiled kernel {precompiledKernelPath} needs a guarded memory";
-                }
-            }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or BadImageFormatException or UnauthorizedAccessException)
-            {
-                unusable = $"the precompiled kernel {precompiledKernelPath} cannot be used ({ex.Message})";
-            }
-            if (unusable is not null && _module.HasCode) Log($"[host] {unusable}; compiling the kernel instead");
-        }
-        bool precompiled = compiled is not null;
-        // (a module that an assembly keeps has no code to compile: the kernel file has it, where there is one)
-        if (!precompiled && !_module.HasCode)
-            throw new InvalidOperationException($"the kernel cannot run: {unusable ?? "its saved assembly is not what the machine's options run"}. There is no WebAssembly file of it to compile instead");
-        // The other CPUs' instances. An SMP kernel's code takes its state as an object (StateModeOf), and every
-        // CPU runs CPU 0's compiled module. Code that keeps its state in static fields backs one instance (an
-        // SMP kernel's assembly saved so, by another's hand): every CPU then needs its own copy, another load of
-        // the image, made while CPU 0 boots
-        Func<CompiledModule> another;
-        if (_linked)
-        {
-            // (a linked SMP kernel's CPUs run CPU 0's compiled module, as a loaded one's do)
-            var first = compiled!;
-            another = () => first;
-        }
-        else if (compiled is not null)
-        {
-            _kernelAssemblyPath = precompiledKernelPath;
-            another = () => KernelLoadContext.Load(_module, precompiledKernelPath!);
-            if (compiled.StateMode == WasmStateMode.Argument)
-            {
-                var first = compiled;
-                another = () => first;
-            }
         }
         else
         {
-            // (a process that can compile nothing runs the linked kernel, above, and never gets here. The test tells
-            // Native AOT's compiler so, which then leaves the kernel's compiler out of the executable: the types it
-            // keeps are data that the executable rehydrates at every start, before Main)
-            if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
-                throw new PlatformNotSupportedException("this process can neither load nor compile a kernel (Native AOT): it runs the one linked into it");
-            var compilerOptions = (_options.CompilerOptions ?? new WasmCompilerOptions()) with { GuardedMemory = _memory.IsGuarded, StateMode = StateModeOf(_module), UnusedLowMemory = UnusedLowMemoryOf(_module), Multiply128Function = Multiply128FunctionOf(_module) };
-            if (_options.SplitKernelFunctions) compilerOptions = compilerOptions with { SplitFunctions = compilerOptions.SplitFunctions ?? FunctionSplitOptions.OutsideLoops };
-            another = () => WasmCompiler.Compile(_module, compilerOptions);
-            if (compilerOptions.StateMode == WasmStateMode.Argument)
-            {
-                // (one compile, by whichever CPU asks first)
-                var once = new Lazy<CompiledModule>(another);
-                another = () => once.Value;
-            }
+            _kernelAssemblyPath = kernelAssemblyPath ?? _kernelAssemblyPath
+                ?? throw new ArgumentNullException(nameof(kernelAssemblyPath), "the kernel's assembly is neither given here nor to Load");
+            compiled = KernelLoadContext.Load(_module, _kernelAssemblyPath);
         }
-        _kernelCopies = [.. Enumerable.Range(1, Cpus - 1).Select(_ => Task.Run(another))];
-        _compiled = compiled ??= another();
-        TakePartsOf(compiled);
-        var compile = sw.Elapsed - parse;
-        StartTrace.Mark(precompiled ? "kernel: assembly loaded" : "kernel: compiled");
+        _compiled = compiled;
+        if (Cpus > 1 && !compiled.HasStateObject)
+        {
+            ReturnKernel();
+            throw new NotSupportedException("the kernel's code keeps its state in static fields, of which there is one instance: it runs machines of one CPU");
+        }
+        _parts.AddRange(PartsOf(compiled));
+        var load = sw.Elapsed - prepare;
+        StartTrace.Mark("kernel: assembly loaded");
 
         string cmdline = BootCommandLine(_options, bundled.CommandLine, Cpus);
         var args = string.IsNullOrEmpty(cmdline) ? new[] { "vmlinux" } : ["vmlinux", cmdline];
@@ -896,7 +726,7 @@ public sealed class KernelHost : IDisposable
         // A restored snapshot enters at kw_resume: CPU 0's idle task on a fresh stack
         string entry = restore is null ? "_start" : "kw_resume";
         var start0 = _instance.GetFunction<Action>(entry);
-        Timings = new BootTimings(parse, compile, sw.Elapsed - parse - compile, precompiled);
+        Timings = new BootTimings(prepare, load, sw.Elapsed - prepare - load);
 
         if (!_threads.TryEnter()) return _exited.Task; // stopped while it started
         void Enter()
@@ -975,7 +805,7 @@ public sealed class KernelHost : IDisposable
         if (ex is StackDroppedException) return;
         if (Result is not null) return; // ignore exceptions after the kernel stopped
         WasmTrapException.TryTranslate(ex, out var trap);
-        Log($"[host] wasm trap: {(trap ?? ex).Message}");
+        Log($"[host] trap: {(trap ?? ex).Message}");
         Log(ex.ToString());
         Exit(new ExitResult(ExitResult.CodeTrap, (trap ?? ex).Message, ExitKind.Trap, ex));
     }
@@ -1457,7 +1287,6 @@ public sealed class KernelHost : IDisposable
         imports.AddFunction(M, "wasm_sync_end", new Action(static () => { }));
 
         // The kernel's CPU for guest code: the kernel calls it by imports of its own (KernelPart)
-        foreach (KernelPart part in _parts) part.AddImports(imports);
 
         // Only CPU 0 serves device imports. With no input, StubMissingImports supplies -ENODEV.
         if (Input is { } input)
@@ -1481,8 +1310,8 @@ public sealed class KernelHost : IDisposable
         => _instance is { } instance && instance.HasExport("__wasm_init_memory_flag") ? Convert.ToInt64(instance.GetGlobal("__wasm_init_memory_flag")) : 0;
 
     /// <summary>
-    /// unkernel.wasm_cpu_start(cpu, idle): starts a secondary CPU, which enters the kernel with its idle task once
-    /// the kernel's code is there for it (CPU 0's, or for code with static state a copy of its own). The kernel waits for it to come online.
+    /// unkernel.wasm_cpu_start(cpu, idle): starts a secondary CPU, another instance of the compiled kernel, which enters
+    /// the kernel with its idle task. The kernel waits for it to come online.
     /// </summary>
     private int StartCpu(int cpu, long idle)
     {
@@ -1491,7 +1320,7 @@ public sealed class KernelHost : IDisposable
         var secondary = new SecondaryCpu(this, _wasi!, _options, cpu, idle, _threads, _shareThreads);
         lock (_secondaries) _secondaries.Add(secondary);
         // A restored kernel starts its CPUs only to resume them (__kw_resume)
-        secondary.Start(_kernelCopies[cpu - 1], InitFlag(), resume: _restored);
+        secondary.Start(_compiled!, InitFlag(), resume: _restored);
         return 0;
     }
 
@@ -1503,18 +1332,17 @@ public sealed class KernelHost : IDisposable
     {
         var stubbed = new List<string>();
         // (an import module of which the host serves nothing at all is no device's: a part of the kernel's side
-        // answers it, and without the part the kernel cannot run)
+        // answers it, in the kernel's assembly, and without the part the kernel cannot run)
         foreach (string module in _module.FunctionImports.Select(f => f.Module).Distinct())
         {
             if (_compiled!.StaticImports.ContainsKey(module) || _module.FunctionImports.Any(f => f.Module == module && imports.TryGetFunction(f.Module, f.Name, out _))) continue;
             throw new InvalidOperationException($"the kernel imports the functions of \"{module}\", which are no device's of the host's: a part of the kernel's side answers them, "
-                + $"and none is in the kernel's assembly or beside the application ({KernelPart.BesidePattern})"
-                + (KernelPart.Beside.TryGetValue(module, out Type? there) ? $": {KernelPart.Unsupported(there)}" : ""));
+                + "and none is in the kernel's assembly (eng/update-kernel puts them there)");
         }
         foreach (var imp in _module.FunctionImports)
         {
             if (imports.TryGetFunction(imp.Module, imp.Name, out _)) continue;
-            // (the generated code's binding makes the stubs: WasmBinding.SetImportStub)
+            // (the assembly's binding makes the stubs: WasmBinding.SetImportStub)
             bool isProbe = imp.Module == "unkernel" && imp.Name.StartsWith("wasm_driver_", StringComparison.Ordinal) && imp.Name.EndsWith("_init", StringComparison.Ordinal);
             if (isProbe) imports.AddConstant(imp.Module, imp.Name, -ENODEV);
             else
@@ -1623,20 +1451,14 @@ public sealed class KernelHost : IDisposable
             if (Left() == TimeSpan.Zero) return Gave($"{_block.InFlight} block requests are still in flight");
             await Task.Delay(5).ConfigureAwait(false);
         }
-        foreach (var copy in _kernelCopies)
-            if (await Task.WhenAny(copy, Task.Delay(Left())).ConfigureAwait(false) != copy) return Gave("a copy of the kernel is still being loaded");
 
         // Nothing runs the kernel's code any more, on any CPU. The parts of the kernel's side let go while the
         // kernel is still there to say it to them
         foreach (KernelPart part in Secondaries.SelectMany(s => s.Parts).Concat(_parts)) part.Close();
-        var kernels = new List<CompiledModule>();
-        if (_compiled is not null) kernels.Add(_compiled);
-        kernels.AddRange(_kernelCopies.Where(copy => copy.IsCompletedSuccessfully).Select(copy => copy.Result));
-        foreach (var kernel in kernels.Distinct())
+        if (_compiled is { } kernel)
         {
             ReleaseState(kernel);
-            if (_linked) LinkedKernel.Return(kernel);
-            else if (_kernelAssemblyPath is { } path) KernelLoadContext.Return(kernel, path);
+            ReturnKernel();
         }
         if (Gpu is null && !_shm.Enabled)
         {
@@ -1701,13 +1523,21 @@ public sealed class KernelHost : IDisposable
     }
 
     /// <summary>
-    /// Clears the static fields that a compiled module's generated code keeps its instance's state in (the memory's
+    /// Clears the static fields that a compiled module's code keeps its instance's state in (the memory's
     /// address and size, the imports, the table, the globals), by its binding (<see cref="WasmBinding.Clear"/>): what the
-    /// imports reach can then be collected, and the module can be bound for another instance
-    /// (<see cref="WasmCompiler.Load"/>; instantiation sets every one of them again). No thread may run the module's
+    /// imports reach can then be collected, and the module can be instantiated again (which sets every one of them
+    /// again). No thread may run the module's
     /// code. (A module whose state is an object per instance has nothing static to clear.)
     /// </summary>
     internal static void ReleaseState(CompiledModule compiled) => compiled.Binding.Clear(null);
+
+    /// <summary>Leaves the compiled kernel, with no instance (any more), for the next machine of the process.</summary>
+    private void ReturnKernel()
+    {
+        if (Interlocked.Exchange(ref _compiled, null) is not { } kernel) return;
+        if (_linked) LinkedKernel.Return(kernel);
+        else KernelLoadContext.Return(kernel, _kernelAssemblyPath!);
+    }
 
     public void Dispose()
     {

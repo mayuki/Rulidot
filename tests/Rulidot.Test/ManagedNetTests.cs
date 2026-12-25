@@ -32,7 +32,6 @@ public class ManagedNetTests
         await using (var machine = LinuxMachine.Create(options with { Network = network }))
         {
             await machine.StartAsync(Token);
-            Assert.True(machine.GuestCpuIsOfTheKernelsAssembly);
             await Run(machine, """
                 grep -F 'rulidot-net' /proc/interrupts
                 ip link set eth0 down

@@ -14,7 +14,6 @@ var options = new LinuxMachineOptions
 {
     Initrd = File.ReadAllBytes(args[0]),
     Network = network, MemoryMiB = 192, Cpus = cpus,
-    UseKernelAssembly = true, KernelPath = "kernel/unkernel.wasm",
     DistroImage = Option("DISTRO"), DataDiskPath = Option("DATA"),
     ExtraCommandLine = Option("APPEND"),
 };
@@ -27,8 +26,8 @@ try
     await machine.StartAsync(token);
     var first = await machine.ExecuteAsync("true", cancellationToken: token);
     double ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-    if (first.ExitCode != 0 || machine.CpusStarted != cpus || !machine.GuestCpuIsOfTheKernelsAssembly)
-        throw new InvalidOperationException("Unexpected exit, CPU count or kernel loading mode");
+    if (first.ExitCode != 0 || machine.CpusStarted != cpus)
+        throw new InvalidOperationException("Unexpected exit or CPU count");
     var stats = machine.GuestCpuCounters!;
     Console.WriteLine($"{ms:F4},{stats["instructions"]},{stats["blocks"]},{stats["translateMilliseconds"]}");
     var count = await machine.ExecuteAsync("nproc", cancellationToken: token);

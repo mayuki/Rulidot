@@ -1,47 +1,41 @@
-using Rulidot.Runtime.Compilation;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using Rulidot.Host;
 using Rulidot.Runtime.Execution;
-using Rulidot.Runtime.Wasm;
 
 namespace Rulidot;
 
-/// <summary>Whether a kernel assembly can stand in for compiling the kernel (<see cref="KernelAssembly.Check"/>).</summary>
+/// <summary>Whether a kernel's assembly can be run (<see cref="KernelAssembly.Check"/>).</summary>
 public enum KernelAssemblyStatus
 {
-    /// <summary>It was saved from this kernel by this compiler, for the memory asked for.</summary>
+    /// <summary>It was made of the sources of this build of Rulidot.</summary>
     Current,
     /// <summary>There is no such file.</summary>
     Missing,
-    /// <summary>The file is not an assembly saved by <see cref="WasmCompiler.Save"/>.</summary>
+    /// <summary>The file is not a kernel's saved assembly.</summary>
     Invalid,
-    /// <summary>It was saved from another kernel, or by a compiler of another source: it needs to be saved again.</summary>
+    /// <summary>It was made of other sources of Rulidot.Runtime, or of the kernel's CPU or drivers in C#: eng/update-kernel makes it again.</summary>
     Stale,
-    /// <summary>It was saved for the other kind of memory (guarded or checked).</summary>
-    OtherMemory,
 }
 
 /// <summary>
-/// The kernel compiled to CIL and saved as an assembly. The repository's kernel is one: <c>kernel/unkernel.cil.dll</c>,
-/// which Rilica compiles from LLVM bitcode (<c>eng/update-kernel</c>), and which keeps all that a start takes of a
-/// kernel beside its code (<see cref="Host.KernelHost.KeptModule"/>). Beside a kernel's WebAssembly file, an assembly
-/// saved from it (<see cref="SaveAsync"/>) spares the compilation at start-up (about two seconds):
-/// <see cref="LinuxMachine"/> runs it when it is current and compiles the kernel otherwise. The kernel for several
-/// CPUs (<see cref="LinuxMachineOptions.Cpus"/>) is another module and has an assembly of its own
-/// (<c>kernel/unkernel.smp.cil.dll</c>; a WebAssembly file carries its module as a patch). Its code takes
-/// its instance's state as an object (<see cref="Host.KernelHost.StateModeOf"/>): every CPU is an instance of the
-/// kernel, and all of a machine's CPUs run the one load of the assembly.
+/// The kernel as a machine runs it: the CIL that Rilica compiles Linux to from LLVM bitcode (<c>eng/update-kernel</c>),
+/// in an assembly with the kernel's C# parts (its CPU for guest code, its drivers) and all that a start takes of a kernel
+/// beside its code: the initramfs, the command line, the data disk's template. The repository's is
+/// <c>kernel/unkernel.cil.dll</c>. The kernel for several CPUs (<see cref="LinuxMachineOptions.Cpus"/>) has an assembly
+/// of its own, <c>kernel/unkernel.smp.cil.dll</c>, whose code takes its instance's state as an object: every CPU is an
+/// instance of the kernel, and all of a machine's CPUs run the one load of the assembly.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The assembly is identified by <see cref="WasmCompiler.GetCompilationId"/>: the kernel and the source of
-/// Rulidot.Runtime, the compiler and the helpers the generated code calls. Any change to that source makes the
-/// assembly stale until it is saved again; until then a kernel that has its WebAssembly file is compiled at start-up
-/// as without it, and one that is an assembly alone does not start.
+/// The assembly is made for the sources of Rulidot.Runtime, which its code is written against
+/// (<see cref="Runtime.Execution.SavedAssembly.RuntimeSourceHash"/>), and holds the C# parts as of their sources
+/// (<see cref="CpuSources"/>). A change to any of these makes the assembly stale, and a stale one is not run:
+/// eng/update-kernel makes it again.
 /// </para>
 /// <para>
 /// It is the CIL only, portable across operating systems, architectures and runtime versions; the native code of
-/// <see cref="KernelPrecompiler"/> is built from it on the machine that runs it. It is compiled for a guarded memory
-/// (the default, <see cref="LinuxMachineOptions.GuardedMemory"/>); with checked memory the kernel is compiled from its
-/// WebAssembly file.
+/// <see cref="KernelPrecompiler"/> is built from it on the machine that runs it.
 /// </para>
 /// <para>
 /// The assembly is a translation of the kernel (Linux, the base initramfs): it is under the kernel's license,
@@ -50,64 +44,51 @@ public enum KernelAssemblyStatus
 /// </remarks>
 public static class KernelAssembly
 {
-    /// <summary>The name of saved kernel assemblies.</summary>
-    public const string AssemblyName = "Rulidot.Kernel";
+    /// <summary>What the name of a kernel's assembly ends with.</summary>
+    public const string Extension = ".cil.dll";
 
-    /// <summary>Where the assembly of a kernel file is kept: next to it, <c>unkernel.wasm</c> → <c>unkernel.cil.dll</c>.</summary>
-    public static string GetPath(string kernelPath) => Path.ChangeExtension(kernelPath, ".cil.dll");
+    /// <summary>What the name of an SMP kernel's assembly ends with, beside the kernel's.</summary>
+    public const string SmpExtension = ".smp" + Extension;
 
-    /// <summary>
-    /// Where the assembly of the SMP kernel that a kernel file carries is kept: next to the file too,
-    /// <c>unkernel.wasm</c> → <c>unkernel.smp.cil.dll</c>. (A kernel file that is an SMP kernel itself has its
-    /// assembly at <see cref="GetPath"/>.)
-    /// </summary>
-    public static string GetSmpPath(string kernelPath) => Path.ChangeExtension(kernelPath, ".smp.cil.dll");
+    internal const string DefaultFileName = "unkernel" + Extension;
 
-    /// <summary>Whether the assembly at <paramref name="assemblyPath"/> was saved from <paramref name="kernel"/> by this compiler for the memory asked for.</summary>
-    /// <param name="guardedMemory">For a guarded memory; false for checked memory. A process that cannot have a guarded memory has checked memory whatever is asked.</param>
-    public static KernelAssemblyStatus Check(WasmModule kernel, string assemblyPath, bool guardedMemory = true)
-        => File.Exists(assemblyPath) ? Check(WasmCompiler.GetCompilationId(kernel), assemblyPath, guardedMemory) : KernelAssemblyStatus.Missing;
+    internal static bool IsWebAssembly(string kernelPath) => kernelPath.EndsWith(".wasm", StringComparison.OrdinalIgnoreCase);
 
-    // (by the kernel's compilation ID, for somebody who knows the kernel by that alone: a note of its file, or its own saved assembly)
-    internal static KernelAssemblyStatus Check(string compilationId, string assemblyPath, bool guardedMemory)
+    /// <summary>The assembly of a kernel (<see cref="LinuxMachineOptions.KernelPath"/>): the path itself, or with <see cref="Extension"/> where it has none (<c>kernel/unkernel</c>).</summary>
+    /// <exception cref="NotSupportedException">The path is a WebAssembly file's.</exception>
+    public static string GetPath(string kernelPath)
+        => IsWebAssembly(kernelPath)
+            ? throw new NotSupportedException($"{kernelPath} is a WebAssembly file, which Rulidot does not run: a kernel is an assembly that Rilica compiled (kernel/{DefaultFileName}; eng/build-kernel.sh and eng/update-kernel make one)")
+            : kernelPath.EndsWith(Extension, StringComparison.OrdinalIgnoreCase) ? kernelPath : kernelPath + Extension;
+
+    /// <summary>The assembly of the SMP kernel beside a kernel: <c>kernel/unkernel.cil.dll</c> → <c>kernel/unkernel.smp.cil.dll</c>.</summary>
+    /// <exception cref="NotSupportedException">The path is a WebAssembly file's.</exception>
+    public static string GetSmpPath(string kernelPath) => GetPath(kernelPath)[..^Extension.Length] + SmpExtension;
+
+    /// <summary>Whether the assembly at <paramref name="assemblyPath"/> can be run by this build of Rulidot.</summary>
+    public static KernelAssemblyStatus Check(string assemblyPath)
     {
         if (!File.Exists(assemblyPath)) return KernelAssemblyStatus.Missing;
-        var info = Read(assemblyPath).Info;
-        if (info is null) return KernelAssemblyStatus.Invalid;
-        if (info.CompilationId != compilationId) return KernelAssemblyStatus.Stale;
-        return info.GuardedMemory == Guarded(guardedMemory) ? KernelAssemblyStatus.Current : KernelAssemblyStatus.OtherMemory;
+        var read = Read(assemblyPath);
+        return read.Info is not { } info ? KernelAssemblyStatus.Invalid
+            : info.IsCurrent && KernelSources.WhyStale(read.CpuSources, read.ModuleSources) is null ? KernelAssemblyStatus.Current
+            : KernelAssemblyStatus.Stale;
     }
 
-    /// <summary>The compilation ID that the saved assembly at <paramref name="assemblyPath"/> says it was saved with; null for a file that is no saved assembly.</summary>
-    internal static string? CompilationIdOf(string assemblyPath) => Read(assemblyPath).Info?.CompilationId;
-
-    // The first use of the PE metadata reader can take as long as opening the
-    // Wasm file. Read the candidate in parallel with that open. Start still
-    // checks the file key, compilation ID, memory mode and split functions.
-    internal static Thread? ReadAhead(string assemblyPath)
-    {
-        if (!File.Exists(assemblyPath)) return null;
-        var reader = new Thread(() =>
-        {
-            try { Read(assemblyPath); }
-            catch (Exception)
-            {
-                // Speculative reads must never take down the process. A start
-                // that actually needs this file retries and reports any error.
-            }
-        }) { IsBackground = true, Name = "Rulidot kernel metadata" };
-        reader.Start();
-        return reader;
-    }
+    /// <summary>What identifies the kernel in the assembly at <paramref name="assemblyPath"/> and the runtime it was made for (<see cref="SavedAssembly.GetId"/>); null for a file that is no saved assembly.</summary>
+    internal static string? IdOf(string assemblyPath) => Read(assemblyPath).Info?.Id;
 
     /// <summary>
-    /// Whether the saved assembly at <paramref name="assemblyPath"/> holds the kernel with its huge functions split
-    /// (<see cref="SaveAsync"/>): what the JIT needs, and not what crossgen2 compiles best.
+    /// The kernel's CPU for guest code in a kernel's assembly: the hash of the sources it was built from (kernel/cpu; the
+    /// constant <c>SourceHash</c> of its type), read without loading the file. Null: the assembly holds none.
     /// </summary>
-    public static bool IsSplit(string assemblyPath) => Read(assemblyPath).Info?.SplitFunctions ?? false;
+    public static string? CpuSources(string assemblyPath) => Read(assemblyPath).CpuSources;
+
+    /// <summary>The same of the kernel's drivers (kernel/modules).</summary>
+    internal static string? ModuleSources(string assemblyPath) => Read(assemblyPath).ModuleSources;
 
     // What a saved assembly's metadata says, by the file as it is (its path, length and time): a machine's start
-    // asks three times over, and a process starts machine after machine of one file
+    // asks several times over, and a process starts machine after machine of one file
     private readonly record struct Metadata(SavedAssemblyInfo? Info, string? CpuSources, string? ModuleSources);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Metadata> s_read = new();
 
@@ -118,7 +99,7 @@ public static class KernelAssembly
         string key = KeyOf(file);
         if (s_read.TryGetValue(key, out var read)) return read;
         var (cpu, modules) = ReadSources(assemblyPath);
-        read = new Metadata(WasmCompiler.ReadSavedAssemblyInfo(assemblyPath), cpu, modules);
+        read = new Metadata(SavedAssembly.ReadInfo(assemblyPath), cpu, modules);
         return Remember(key, read);
     }
 
@@ -134,11 +115,11 @@ public static class KernelAssembly
     /// What the saved assembly's metadata says, taken from a note in <paramref name="directory"/> where an earlier
     /// process left one for the file as it is (its path, length and time), and left there for the next process where
     /// it has to be read. A process that runs the precompiled kernel asks what the saved assembly says only to
-    /// name the image (is it this kernel's, which modules are in it), and reading that from a 12 MB assembly's metadata is
+    /// name the image (which kernel is it, which modules are in it), and reading that from a 12 MB assembly's metadata is
     /// the first use of the metadata reader in the process: 25 to 40 ms of a start that takes 250, for a few values.
     /// The note is trusted as the process's own memory of the file is: by the file's path, length and time. An
-    /// image that was found by a note that is wrong is still not loaded for another kernel: it carries the ID it
-    /// was compiled with (<see cref="WasmCompiler.Load"/>).
+    /// image that was found by a note that is wrong is still not run for another runtime: it carries what it
+    /// was compiled for (<see cref="SavedAssembly.Load"/>).
     /// </summary>
     internal static void Prime(string assemblyPath, string directory)
     {
@@ -149,11 +130,10 @@ public static class KernelAssembly
         string note = Path.Combine(directory, $"saved-{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..32]}.txt");
         try
         {
-            // The key in full, then the ID, the memory, the split and the providers' sources ("" for none)
-            if (File.Exists(note) && File.ReadAllLines(note) is [NoteVersion, var noted, { Length: > 0 } id, var guarded and ("0" or "1"), var split and ("0" or "1"), var cpu, var modules] && noted == key)
+            // The key in full, then the ID, the runtime it is for and the parts' sources ("" for none)
+            if (File.Exists(note) && File.ReadAllLines(note) is [NoteVersion, var noted, { Length: > 0 } id, { Length: > 0 } runtime, var cpu, var modules] && noted == key)
             {
-                Remember(key, new Metadata(new SavedAssemblyInfo(id, guarded == "1", split == "1"),
-                    cpu.Length > 0 ? cpu : null, modules.Length > 0 ? modules : null));
+                Remember(key, new Metadata(new SavedAssemblyInfo(id, runtime), cpu.Length > 0 ? cpu : null, modules.Length > 0 ? modules : null));
                 return;
             }
         }
@@ -166,7 +146,7 @@ public static class KernelAssembly
         {
             Directory.CreateDirectory(directory);
             string temp = $"{note}.{Environment.ProcessId}.tmp";
-            File.WriteAllLines(temp, [NoteVersion, key, info.CompilationId, info.GuardedMemory ? "1" : "0", info.SplitFunctions ? "1" : "0", read.CpuSources ?? "", read.ModuleSources ?? ""]);
+            File.WriteAllLines(temp, [NoteVersion, key, info.Id, info.RuntimeSourceHash, read.CpuSources ?? "", read.ModuleSources ?? ""]);
             File.Move(temp, note, overwrite: true);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -174,37 +154,26 @@ public static class KernelAssembly
         }
     }
 
-    private const string NoteVersion = "rulidot saved assembly 3";
-
-    /// <summary>
-    /// The kernel's CPU for guest code in a saved assembly, where the two are one file (eng/update-kernel puts the
-    /// CPU's assembly, kernel/cpu, into the kernel's): the hash of the sources it was built from (the constant
-    /// <c>SourceHash</c> that a part of a kernel's side has in its types, and nothing of the kernel's code or of
-    /// the runtime's), read without loading the file. Null: the assembly holds none.
-    /// </summary>
-    public static string? CpuSources(string assemblyPath) => Read(assemblyPath).CpuSources;
-
-    internal static string? ModuleSources(string assemblyPath) => Read(assemblyPath).ModuleSources;
+    private const string NoteVersion = "rulidot saved assembly 4";
 
     private static (string? Cpu, string? Modules) ReadSources(string assemblyPath)
     {
         try
         {
             using var file = File.OpenRead(assemblyPath);
-            using var pe = new System.Reflection.PortableExecutable.PEReader(file);
+            using var pe = new PEReader(file);
             if (!pe.HasMetadata) return default;
-            var md = System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader(pe);
+            var md = pe.GetMetadataReader();
             string? cpu = null, modules = null;
             foreach (var handle in md.TypeDefinitions)
             {
                 var type = md.GetTypeDefinition(handle);
-                bool isCpu = md.StringComparer.Equals(type.Name, "KernelCpu") && md.StringComparer.Equals(type.Namespace, "Rulidot.GuestCpu");
-                if (!isCpu && !(md.StringComparer.Equals(type.Name, "ModuleSources") && md.StringComparer.Equals(type.Namespace, "Rulidot.Kernel.Modules")))
-                    continue;
+                bool isCpu = Is(type, KernelSources.CpuType);
+                if (!isCpu && !Is(type, KernelSources.ModulesType)) continue;
                 foreach (var fieldHandle in type.GetFields())
                 {
                     var field = md.GetFieldDefinition(fieldHandle);
-                    if (!md.StringComparer.Equals(field.Name, "SourceHash") || field.GetDefaultValue().IsNil) continue;
+                    if (!md.StringComparer.Equals(field.Name, KernelSources.HashField) || field.GetDefaultValue().IsNil) continue;
                     var blob = md.GetBlobReader(md.GetConstant(field.GetDefaultValue()).Value);
                     if (isCpu) cpu = blob.ReadUTF16(blob.Length);
                     else modules = blob.ReadUTF16(blob.Length);
@@ -212,73 +181,16 @@ public static class KernelAssembly
                 }
             }
             return (cpu, modules);
+
+            bool Is(TypeDefinition type, string fullName)
+            {
+                int dot = fullName.LastIndexOf('.');
+                return md.StringComparer.Equals(type.Name, fullName[(dot + 1)..]) && md.StringComparer.Equals(type.Namespace, fullName[..dot]);
+            }
         }
         catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException)
         {
             return default;
         }
     }
-
-    /// <summary>The assembly next to <paramref name="kernelPath"/> (<see cref="GetPath"/>) when it is current, else null.</summary>
-    public static string? Find(WasmModule kernel, string kernelPath, bool guardedMemory = true)
-    {
-        string path = GetPath(kernelPath);
-        return Check(kernel, path, guardedMemory) == KernelAssemblyStatus.Current ? path : null;
-    }
-
-    /// <summary>
-    /// Compiles <paramref name="kernel"/> to CIL and saves it at <paramref name="assemblyPath"/> (replacing the file
-    /// only once it is complete).
-    /// </summary>
-    /// <param name="guardedMemory">For a guarded memory (the default), else with every memory access checked.</param>
-    /// <param name="splitFunctions">
-    /// The kernel's functions that are too large for CoreCLR's JIT to optimize are compiled in several methods, as in
-    /// a kernel compiled at start-up (<see cref="KernelOptions.SplitKernelFunctions"/>): the JIT compiles this
-    /// assembly's methods. False keeps every function whole, which is what <see cref="KernelPrecompiler"/> hands to
-    /// crossgen2: that has no such limits, and whole functions are faster then.
-    /// </param>
-    /// <param name="cpuInAssembly">
-    /// The kernel's code calls its CPU for guest code (the imports of "rulidot_cpu") as methods of the kernel side's type
-    /// with nothing in between. The saved assembly then is of use only once that type's assembly has been put into
-    /// it (eng/update-kernel does both); until then it does not load, and the kernel is compiled instead.
-    /// </param>
-    public static async Task SaveAsync(WasmModule kernel, string assemblyPath, bool guardedMemory = true, bool splitFunctions = true,
-        CancellationToken cancellationToken = default, bool cpuInAssembly = false)
-    {
-        var staticImports = cpuInAssembly
-            ? Host.KernelHost.GuestCpuStaticImports ?? throw new InvalidOperationException("the kernel's CPU for guest code is not beside the application: there is nothing for the kernel's code to call")
-            : null;
-        string full = Path.GetFullPath(assemblyPath);
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        string temp = $"{full}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            await Task.Run(() =>
-            {
-                using var file = File.Create(temp);
-                WasmCompiler.Save(kernel, file, new WasmCompilerOptions
-                {
-                    AssemblyName = AssemblyName,
-                    GuardedMemory = guardedMemory,
-                    SplitFunctions = splitFunctions ? FunctionSplitOptions.OutsideLoops : null,
-                    StaticImports = staticImports,
-                    StateMode = Host.KernelHost.StateModeOf(kernel),
-                    UnusedLowMemory = Host.KernelHost.UnusedLowMemoryOf(kernel),
-                    Multiply128Function = Host.KernelHost.Multiply128FunctionOf(kernel),
-                    OpenImportProviders = cpuInAssembly,
-                    // (the assembly is all a start takes of the kernel; the SMP kernel's patch is of no use to it)
-                    KeepModule = true,
-                    KeepCustomSection = static name => name != Host.KernelPatch.SmpPatchSection,
-                });
-            }, cancellationToken).ConfigureAwait(false);
-            File.Move(temp, full, overwrite: true);
-        }
-        finally
-        {
-            File.Delete(temp);
-        }
-    }
-
-    /// <summary>An assembly for a guarded memory is of no use where the process cannot have one.</summary>
-    internal static bool Guarded(bool guardedMemory) => guardedMemory && LinearMemory.IsGuardSupported;
 }

@@ -6,43 +6,25 @@ using Rulidot.Devices;
 using Rulidot.Host;
 using Rulidot.Networking;
 
-// Rulidot CLI: runs the unkernel Linux kernel (Wasm) compiled to CIL (or precompiled to native code with
+// Rulidot CLI: runs the unkernel Linux kernel compiled to CIL (or precompiled to native code with
 // --precompile), boots it and attaches the console.
 var opts = CliOptions.Parse(args, out int usageExit);
 if (opts is null) return usageExit;
 
-// (a process that has the kernel linked into it with its module needs no file, nor does a kernel whose saved
-// assembly is beside where the file would be: FindKernel names where the file would be)
+// (a process that has the kernel linked into it needs no file: FindKernel names where one would be)
 string? kernelPath = opts.KernelPath ?? LinuxMachine.FindKernel();
+if (kernelPath is not null && kernelPath.EndsWith(".wasm", StringComparison.OrdinalIgnoreCase))
+{
+    Console.Error.WriteLine($"[host] {kernelPath} is a WebAssembly file, which Rulidot does not run: a kernel is an assembly, NAME.cil.dll (kernel/unkernel.cil.dll)");
+    return 2;
+}
 if (kernelPath is null || !LinuxMachine.IsKernelThere(kernelPath))
 {
     Console.Error.WriteLine("[host] kernel not found: pass --kernel PATH, set RULIDOT_KERNEL, or run from the repository (kernel/unkernel.cil.dll)");
     return 2;
 }
-
-// --save-assembly PATH: compile a WebAssembly kernel to CIL, save it (KernelAssembly.GetPath is where it is looked for) and exit. With
-// --cpus above 1: the SMP kernel that the kernel file carries
-if (opts.SaveAssembly is not null)
-{
-    var saveTime = Stopwatch.StartNew();
-    if (!File.Exists(kernelPath))
-    {
-        Console.Error.WriteLine($"[host] {kernelPath} is not there: an assembly is saved of a kernel's WebAssembly file (--kernel PATH)");
-        return 1;
-    }
-    byte[] bytes = File.ReadAllBytes(kernelPath);
-    if (opts.Cpus > 1 && Rulidot.Host.KernelPatch.SmpKernelFromBundle(bytes) is { } smp) bytes = smp;
-    var kernel = Rulidot.Runtime.Wasm.WasmModule.Parse(bytes);
-    if (opts.Cpus > 1 && !kernel.Imports.Any(i => i.Module == "unkernel" && i.Name == "wasm_cpu_start"))
-    {
-        // Neither a bundle with the SMP kernel as a patch nor an SMP kernel itself
-        Console.Error.WriteLine($"[host] {kernelPath} has no SMP kernel to save an assembly of");
-        return 1;
-    }
-    await KernelAssembly.SaveAsync(kernel, opts.SaveAssembly, guardedMemory: !opts.CheckedMemory, splitFunctions: !opts.NoKernelSplit, cpuInAssembly: opts.CpuInAssembly);
-    Console.Error.WriteLine($"[host] saved {opts.SaveAssembly} ({new FileInfo(opts.SaveAssembly).Length / 1048576.0:F1} MiB, {saveTime.Elapsed.TotalSeconds:F1} s)");
-    return 0;
-}
+if (opts.KernelPath is not null && KernelHost.LinkedModule() is not null)
+    Console.Error.WriteLine($"[host] this executable runs the kernel that is linked into it, not {opts.KernelPath}");
 
 // --restore FILE: resume a snapshot instead of booting
 KernelSnapshot? restore = null;
@@ -281,10 +263,8 @@ var machineOptions = new LinuxMachineOptions
     Hypervisor = opts.Hypervisor,
     HypervisorMode = opts.HypervisorMode,
     Cpus = opts.Cpus,
-    SplitKernelFunctions = !opts.NoKernelSplit,
     Precompile = opts.Precompile,
     PrecompilerOptions = new KernelPrecompilerOptions { Progress = PrecompileProgress() },
-    GuardedMemory = !opts.CheckedMemory,
     Network = network,
     Sound = sound,
     Camera = opts.Camera ? CameraSources.TestPattern() : null,
@@ -323,7 +303,7 @@ if (opts.Verbose && machine.Timings is { } t)
 {
     Console.Error.WriteLine($"[host] {machine.Banner}");
     Console.Error.WriteLine($"[host] guest code: {machine.GuestCodeRunner}");
-    Console.Error.WriteLine($"[host] parse {t.Parse.TotalMilliseconds:F0} ms, {(t.Precompiled ? "load the precompiled kernel" : "compile")} {t.Compile.TotalMilliseconds:F0} ms, instantiate {t.Instantiate.TotalMilliseconds:F0} ms");
+    Console.Error.WriteLine($"[host] prepare {t.Prepare.TotalMilliseconds:F0} ms, load the kernel {t.Load.TotalMilliseconds:F0} ms, instantiate {t.Instantiate.TotalMilliseconds:F0} ms");
 }
 
 var forwards = new List<IDisposable>();
@@ -498,7 +478,7 @@ static Action<KernelPrecompileProgress> PrecompileProgress()
                 Console.Error.Write($"\r[host] downloading crossgen2: {percent}% of {p.Total.Value / 1048576.0:F1} MiB");
                 if (p.Loaded == p.Total) Console.Error.WriteLine();
                 break;
-            case "compile":
+            case "crossgen2":
                 sw.Start();
                 Console.Error.WriteLine("[host] precompiling the kernel to native code (once per kernel and Rulidot build)");
                 break;
@@ -553,24 +533,19 @@ internal sealed record CliOptions
     public GuestCpuHypervisor Hypervisor { get; init; }
     public GuestCpuHypervisorMode HypervisorMode { get; init; }
     public int Cpus { get; init; } = 1;
-    public bool NoKernelSplit { get; init; }
     public bool Precompile { get; init; }
-    public bool CheckedMemory { get; init; }
     public int? NetMtu { get; init; }
     public IReadOnlyList<string> Forwards { get; init; } = [];
     public IReadOnlyList<string> Mounts { get; init; } = [];
     public IReadOnlyList<string> Commands { get; init; } = [];
-    public string? SaveAssembly { get; init; }
-    public bool CpuInAssembly { get; init; }
     public string? Restore { get; init; }
     public bool CpusGiven { get; init; }
 
     public const string Usage = """
         usage: rulidot [options]
-          --kernel PATH      the kernel: PATH without an extension for PATH.cil.dll, or a WebAssembly file, which is
-                             compiled at the start (default: RULIDOT_KERNEL, else kernel/unkernel beside the tool
-                             or in the repository)
-          --mem MiB          guest memory (default 256; up to 1 TiB, 4 GiB with a vmlinux32.wasm)
+          --kernel PATH      the kernel: NAME.cil.dll, or NAME for it (default: RULIDOT_KERNEL, else
+                             kernel/unkernel.cil.dll beside the tool or in the repository)
+          --mem MiB          guest memory (default 256; up to 1 TiB)
           --append "ARGS"    kernel command line (default: the bundled one)
           --initrd FILE|none initramfs (default: the bundled one)
           --distro NAME|FILE|none
@@ -626,18 +601,12 @@ internal sealed record CliOptions
                              Windows the code between system calls that come close together has none of: it
                              runs outside the virtual machine).
                              Default: RULIDOT_HYPERVISOR_MODE, else latency
-          --cpus N           the guest's CPUs (default 1; at most 16). More than one run the bundle's SMP kernel, a
-                             CPU on threads of its own each: guest programs run at the same time
-          --no-kernel-split  compile every function of the kernel in one method: the JIT then leaves the largest
-                             unoptimized, process creation among them (by default they are split; a precompiled
-                             kernel has them whole either way, crossgen2 optimizes them whatever their size)
+          --cpus N           the guest's CPUs (default 1; at most 16). More than one run the SMP kernel beside the
+                             kernel (NAME.smp.cil.dll), a CPU on threads of its own each: guest programs run at the
+                             same time
           --precompile       run the kernel precompiled to native code by crossgen2 (faster guest code and boot;
                              the first run builds the image, about 10 s, and downloads crossgen2 once; the image
                              is cached per kernel)
-          --checked-memory   check every guest memory access against the bounds (slower). By default 8 GiB of
-                             address space is reserved behind the guest memory and accesses are unchecked: one out
-                             of bounds (a kernel or JIT bug) then ends the process with an access violation
-                             instead of the "trap" exit
           --no-net           no network (by default a user-mode NAT of TCP and UDP over host sockets:
                              the guest is 10.0.2.15, the gateway 10.0.2.2 is the host's 127.0.0.1, DNS 10.0.2.3)
           --net-mtu N        the MTU handed out by DHCP
@@ -664,13 +633,6 @@ internal sealed record CliOptions
                              --append do not apply
           --timeout SECONDS  stop after SECONDS (exit code 124)
           -v, --verbose      timings and statistics
-          --save-assembly PATH
-                             compile the kernel to CIL, save it as an assembly and exit (kernel/unkernel.cil.dll:
-                             eng/update-kernel does it); with --checked-memory, for checked memory; with
-                             --no-kernel-split, with every function whole; with --cpus above 1, the SMP kernel
-                             (kernel/unkernel.smp.cil.dll); with --cpu-in-assembly, with the kernel's code
-                             calling its CPU for guest code as methods of its own assembly, which the CPU's
-                             assembly is put into afterwards (the saved file does not load before that)
         Interactive when stdin is a terminal; Ctrl-] quits.
         Snapshots: a writable --disk or --data image gets an IMAGE.kwsnap with its write generation when a snapshot
         first includes it; a restore refuses an image written after the snapshot, and the first write after a restore
@@ -746,15 +708,11 @@ internal sealed record CliOptions
                         },
                     },
                     "--cpus" => o with { Cpus = int.Parse(Next()), CpusGiven = true },
-                    "--no-kernel-split" => o with { NoKernelSplit = true },
                     "--precompile" => o with { Precompile = true },
-                    "--checked-memory" => o with { CheckedMemory = true },
                     "--net-mtu" => o with { NetMtu = int.Parse(Next()) },
                     "--forward" => o with { Forwards = [.. o.Forwards, Next()] },
                     "--mount" => o with { Mounts = [.. o.Mounts, Next()] },
                     "--command" => o with { Commands = [.. o.Commands, Next()] },
-                    "--save-assembly" => o with { SaveAssembly = Next() },
-                    "--cpu-in-assembly" => o with { CpuInAssembly = true },
                     "--restore" => o with { Restore = Next() },
                     "-h" or "--help" => throw new OperationCanceledException(),
                     var a => throw new ArgumentException($"unknown option {a}"),
