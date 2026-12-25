@@ -241,10 +241,28 @@ public sealed unsafe partial class CpuEngine
             if (left == Left.Fault) _faults++;
             if (left == Left.NotOwn) _handBacks++;
         }
+        // (the first access at a tagged address that the machine could not make, _tagged: code made from now on can)
+        if (_tagged && !TakesTagsOff)
+        {
+            TakesTagsOff = true;
+            FlushCode();
+        }
         // (the kernel makes the page, and it is mapped before the instruction runs again: EnterVm)
         if (exit == CpuExit.Fault && FaultAddress >> 48 == 0) { _vmLastFault = FaultAddress; _vmLastFaultWrite = FaultWrite; }
         return on;
     }
+
+    /// <summary>
+    /// Whether code made for the machine takes the tag off a data address (<see cref="DataAddress"/>) before it makes
+    /// the access. The machine's processor does not ignore the byte: a tagged address is a general protection fault
+    /// there. The AND is up to a tenth of the time of code that does little else than load, and few programs have
+    /// tags. So code is made without it until an access at a tagged address comes here (and is made by the
+    /// interpreter, <see cref="VmGuestFault"/>), and all of it anew, with the AND, from then on.
+    /// </summary>
+    internal bool TakesTagsOff { get; private set; }
+
+    // An access at a tagged address has found its page (FillTlb)
+    private bool _tagged;
 
     private string Where(ulong rip)
     {
@@ -266,11 +284,11 @@ public sealed unsafe partial class CpuEngine
         else _vm?.ClearGuest();
     }
 
-    /// <summary>The machine's page tables as the TLB is, before the machine runs.</summary>
+    /// <summary>The machine's page tables as the TLB is, before the machine runs (and what they had of the address space before, <see cref="VmSpaces"/>).</summary>
     private void VmCatchUp()
     {
         _vmBehind = false;
-        _vm!.ClearGuest();
+        SwitchVm(_space);
         Take(STlbR, _filledRead, write: false);
         Take(STlbW, _filledWrite, write: true);
 
@@ -288,8 +306,39 @@ public sealed unsafe partial class CpuEngine
 
     private bool _vmBehind;
 
-    /// <summary>A TLB entry was set: the page is mapped in the machine too, until a flush.</summary>
-    private void VmMap(ulong vpage, byte* page, bool write) => _vm!.MapGuest(vpage, page, write);
+    // RULIDOT_CPU_WHP_SPACES, RULIDOT_CPU_KVM_SPACES; negative: not set
+    private static readonly int s_vmSpaces = int.TryParse(Hypervisor.Setting("_SPACES"), out int spaces) ? Math.Max(0, spaces) : -1;
+    private const int VmSpacesKept = 64;
+    private long _vmSwitchTicks;
+
+    /// <summary>
+    /// The address spaces, the CPU's among them, whose pages the machine keeps in tables of their own while another is
+    /// the CPU's; 0: none, and each begins its turn with nothing mapped but what the TLB brings back. (Android has
+    /// some dozens of processes that take turns.) Where code runs outside the machine too, few turns enter it and
+    /// what they save by this has not been measured: none there, unless the setting says so.
+    /// </summary>
+    private int VmSpaces => Opt.Spaces <= 0 || _pages is null ? 0 : s_vmSpaces >= 0 ? s_vmSpaces : StretchesOnHost ? 0 : VmSpacesKept;
+
+    /// <summary>Another address space is the CPU's.</summary>
+    private void VmSwitch(ulong key)
+    {
+        if (StretchesOnHost) _vmBehind = true; // (VmCatchUp)
+        else SwitchVm(key);
+    }
+
+    /// <summary>The machine's page tables are the address space's: what they had of it when it left is checked, not mapped again by page faults.</summary>
+    private void SwitchVm(ulong key)
+    {
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (_vm!.SwitchGuest(key, VmSpaces)) _vm.Recheck(this);
+        _vmSwitchTicks += System.Diagnostics.Stopwatch.GetTimestamp() - start;
+    }
+
+    /// <summary>The guest's pages, for the machine's look at them (<see cref="Hypervisor.Recheck"/>).</summary>
+    internal IGuestPages Pages => _pages;
+
+    /// <summary>A TLB entry was set: the page is mapped in the machine too, until a flush; once, at its address without a tag.</summary>
+    private void VmMap(ulong vpage, byte* page, bool write) => _vm!.MapGuest(DataAddress(vpage << 12) >> 12, page, write);
 
     /// <summary>
     /// Pages after one that was just mapped for a page fault, as the guest's page tables have them: a page fault of
@@ -305,7 +354,7 @@ public sealed unsafe partial class CpuEngine
             if (vm.IsGuestMapped(v, write: false)) continue;
             byte* page = _pages.ResolveData(v, write: false);
             if (page == null) break;
-            vm.MapGuest(v, page, write: _pages.ResolveData(v, write: true) == page && !IsCodeSource(page));
+            vm.MapGuest(v, page, write: _pages.ResolveData(v, write: true) == page && !IsCodeSource(page), ahead: true);
             _vmAround++;
         }
     }
@@ -320,7 +369,7 @@ public sealed unsafe partial class CpuEngine
     public string? HypervisorReport => RunsUnchanged ? UnchangedReport : _vm is null
         ? _vmRefused is null ? null : $"[host] cpu: no virtual machine for generated code, which runs as ever: {_vmRefused}"
         : _vm.Report() + $"; {_vmGuestFaults:N0} guest faults, {_vmPrefilled:N0} of their pages mapped before the guest ran again, {_vmAround:N0} pages mapped around page faults; "
-            + $"the host answered the machine's page faults in {System.Diagnostics.Stopwatch.GetElapsedTime(0, _vmAnswerTicks).TotalMilliseconds:F0} ms"
+            + $"the host answered the machine's page faults in {System.Diagnostics.Stopwatch.GetElapsedTime(0, _vmAnswerTicks).TotalMilliseconds:F0} ms and changed its address space in {System.Diagnostics.Stopwatch.GetElapsedTime(0, _vmSwitchTicks).TotalMilliseconds:F0} ms"
             + StretchReport
             + (_vm.PlatformCounts() is { } counts ? "\n" + counts : "");
 }

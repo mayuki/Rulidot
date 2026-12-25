@@ -54,9 +54,10 @@ public sealed unsafe partial class CpuEngine
     private Second* _second;                 // s_second of reads, then as many of writes
     private bool _secondRead, _secondWrite;  // any put there since the kind's were emptied
 
+    // (by the page's number without a tag, bits 44 to 51 of it: a flush, which names none, finds what has one)
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Second* SecondOf(bool write, ulong vpage)
-        => _second + (write ? s_second : 0) + (int)((vpage * 0x9E3779B97F4A7C15) >> 40 & (ulong)(s_second - 1));
+        => _second + (write ? s_second : 0) + (int)((vpage << 20 >> 20) * 0x9E3779B97F4A7C15 >> 40 & (ulong)(s_second - 1));
 
     private void StartSecond()
     {
@@ -124,6 +125,13 @@ public sealed unsafe partial class CpuEngine
         if (s->Tag == vpage << 12) s->Tag = ulong.MaxValue;
     }
 
+    /// <summary>The page's mapping may have changed: no entry is kept for it, of either kind and with whatever tag.</summary>
+    private void FlushSecond(ulong vpage)
+    {
+        if (_secondRead && SecondOf(false, vpage) is var r && DataAddress(r->Tag) == vpage << 12) r->Tag = ulong.MaxValue;
+        if (_secondWrite && SecondOf(true, vpage) is var w && DataAddress(w->Tag) == vpage << 12) w->Tag = ulong.MaxValue;
+    }
+
     /// <summary>The kept entries of a kind go (with the TLB's): to an address space's memory first, where there is one.</summary>
     private void ClearSecond(bool write, List<ulong>? list = null)
     {
@@ -131,7 +139,7 @@ public sealed unsafe partial class CpuEngine
         Second* s = _second + (write ? s_second : 0);
         if (list is not null)
             for (int i = 0; i < s_second; i++)
-                if (s[i].Tag != ulong.MaxValue && s[i].Age.Age < s[i].Age.Life && list.Count < SpaceEntries)
+                if (s[i].Tag >> 48 == 0 && s[i].Age.Age < s[i].Age.Life && list.Count < SpaceEntries) // (neither empty nor of a tagged address: Leave)
                     list.Add(s[i].Tag >> 12 << 16 | (ulong)s[i].Age.Life << 8 | s[i].Age.Age);
         new Span<byte>(s, s_second * sizeof(Second)).Fill(0xFF);
         if (write) _secondWrite = false; else _secondRead = false;

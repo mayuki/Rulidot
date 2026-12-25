@@ -349,7 +349,8 @@ public sealed unsafe partial class CpuEngine
             if (kind is ClassInstructionAbort or ClassDataAbort && status < 0x10)
             {
                 _unchangedFaults++;
-                ulong address = apple.Address;
+                // FAR_EL1 may retain the tag. Shadow tables and Linux both use the untagged address.
+                ulong address = kind == ClassDataAbort ? DataAddress(apple.Address) : apple.Address;
                 // (cache maintenance is said to write, and asks for a page that may be read)
                 PageRights need = kind == ClassInstructionAbort ? PageRights.Execute
                     : (syndrome & (AbortWrite | AbortCacheMaintenance)) == AbortWrite ? PageRights.Write : PageRights.Read;

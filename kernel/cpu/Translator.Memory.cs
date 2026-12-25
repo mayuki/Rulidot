@@ -10,7 +10,8 @@ internal unsafe sealed partial class Translator
     /// <summary>Loads and stores: what one does to the flags, or that it has no translation.</summary>
     private Fc ClassifyMemory(uint w)
     {
-        Fc mem = _soft ? Fc.Clob : Fc.None;
+        // (a look into the TLB, or the AND that takes a tag off)
+        Fc mem = _soft || Untags((int)(w >> 5) & 31) ? Fc.Clob : Fc.None;
         bool vec = ((w >> 26) & 1) != 0, load = ((w >> 22) & 1) != 0;
         uint cls = (w >> 28) & 3, size = w >> 30;
         if (cls == 0)
@@ -30,7 +31,7 @@ internal unsafe sealed partial class Translator
         if (cls == 1)
         {
             if (((w >> 24) & 1) != 0) return Fc.Unknown;
-            return vec && size == 3 ? Fc.Unknown : mem;
+            return vec && size == 3 ? Fc.Unknown : _soft ? Fc.Clob : Fc.None; // (a literal's address has no tag)
         }
         if (cls == 2)
         {
@@ -70,19 +71,36 @@ internal unsafe sealed partial class Translator
         if (b != RAX || disp != 0) a.Lea(true, RAX, b, disp);
     }
 
-    /// <summary>RAX = a guest address; gives the host operand (base and index) of the bytes there. See <see cref="Probe"/> for a miss.</summary>
-    private (int Bas, int Idx) Access(int bytes, bool write, ulong pc)
+    /// <summary>
+    /// Whether an access through the base register rn, without the TLB, takes the tag off its address
+    /// (<see cref="CpuEngine.TakesTagsOff"/>): not one through SP, where Linux wants none. Should SP have a tag all
+    /// the same, the machine faults and the interpreter makes the access.
+    /// </summary>
+    private bool Untags(int rn) => rn != 31 && _e.TakesTagsOff;
+
+    /// <summary>
+    /// RAX = the guest address that it has, without its top byte (TBI). Any of bits 55 to 48 still makes the access
+    /// a fault: with the base of a virtual machine the address is not canonical. The flags go.
+    /// </summary>
+    private void Untag() => a.AluRM(AND, true, RAX, R13, _e.Constant(CpuEngine.DataAddressBits, 0));
+
+    /// <summary>RAX = a guest address, by the register rn; gives the host operand (base and index) of the bytes there. See <see cref="Probe"/> for a miss.</summary>
+    private (int Bas, int Idx) Access(int bytes, bool write, ulong pc, int rn)
     {
-        if (!_soft) return (R15, RAX);
+        if (!_soft)
+        {
+            if (Untags(rn)) Untag();
+            return (R15, RAX);
+        }
         Probe(bytes, write, pc);
         return (RAX, -1);
     }
 
     /// <summary>As <see cref="Access"/>, with the host address in RAX.</summary>
-    private void AccessToRax(int bytes, bool write, ulong pc)
+    private void AccessToRax(int bytes, bool write, ulong pc, int rn)
     {
-        if (_soft) Probe(bytes, write, pc);
-        else a.LeaIdx(true, RAX, R15, RAX, 0, 0);
+        var (bas, idx) = Access(bytes, write, pc, rn);
+        if (idx >= 0) a.LeaIdx(true, RAX, bas, idx, 0, 0);
     }
 
     /// <summary>The instruction at pc is the interpreter's when the condition holds. Nothing of it may have happened yet.</summary>
@@ -135,7 +153,7 @@ internal unsafe sealed partial class Translator
             int t = SrcZ(rt, RAX);
             if (t != RAX) a.MovRR(true, RAX, t);
             a.AluI(AND, true, RAX, -64);
-            var (bas, idx) = Access(64, true, pc);
+            var (bas, idx) = Access(64, true, pc, rt);
             a.V(P66, M0F, 0xEF, 0, 0, 0);
             for (int i = 0; i < 4; i++) a.VM(PF3, M0F, 0x7F, 0, 0, bas, idx, 16 * i);
         }
@@ -275,13 +293,13 @@ internal unsafe sealed partial class Translator
             RequireAligned(bytes, pc);
             if (!load && _shared)
             {
-                AccessToRax(bytes, true, pc);
+                AccessToRax(bytes, true, pc, rn);
                 int t = SrcZ(rt, RCX);
                 if (t != RCX) a.MovRR(true, RCX, t);
                 a.Xchg(size, RAX, 0, RCX);
                 return;
             }
-            var (bas, idx) = Access(bytes, !load, pc);
+            var (bas, idx) = Access(bytes, !load, pc, rn);
             if (load) { int d = DstZ(rt, RCX); a.Load(size, false, false, d, bas, idx, 0); CommitZ(rt, d); }
             else a.Store(size, SrcZ(rt, RCX), bas, idx, 0);
             return;
@@ -294,7 +312,7 @@ internal unsafe sealed partial class Translator
             // the access for the engine, has then left the engine's monitor as its own.
             a.MovMR(true, R13, CpuEngine.SExclAddr, RAX);
             a.MovMI32(false, R13, CpuEngine.SExclSize, bytes);
-            var (bas, idx) = Access(bytes, false, pc);
+            var (bas, idx) = Access(bytes, false, pc, rn);
             int d = DstZ(rt, RCX);
             a.Load(size, false, false, d, bas, idx, 0);
             if (_shared) a.MovMR(true, R13, CpuEngine.SExclValue, d); // what the store-exclusive must still find
@@ -308,7 +326,7 @@ internal unsafe sealed partial class Translator
         byte* otherSize = a.Jcc(CcNE);
         if (_shared)
         {
-            AccessToRax(bytes, true, pc);
+            AccessToRax(bytes, true, pc, rn);
             a.MovRR(true, RDX, RAX);
             a.MovRM(true, RAX, R13, CpuEngine.SExclValue);
             a.LockCmpxchg(size, RDX, SrcZ(rt, RCX));
@@ -317,7 +335,7 @@ internal unsafe sealed partial class Translator
         }
         else
         {
-            var (bas, idx) = Access(bytes, true, pc);
+            var (bas, idx) = Access(bytes, true, pc, rn);
             a.Store(size, SrcZ(rt, RCX), bas, idx, 0);
             a.MovRI(RCX, 0);
         }
@@ -334,7 +352,7 @@ internal unsafe sealed partial class Translator
         int size = (int)(w >> 30), rs = (int)(w >> 16) & 31, rn = (int)(w >> 5) & 31, rt = (int)w & 31;
         BaseToRax(rn);
         RequireAligned(1 << size, pc);
-        AccessToRax(1 << size, true, pc);
+        AccessToRax(1 << size, true, pc, rn);
         if (_shared)
         {
             a.MovRR(true, RDX, RAX);
@@ -369,7 +387,7 @@ internal unsafe sealed partial class Translator
             // LDAPR: a load-acquire
             BaseToRax(rn);
             RequireAligned(1 << size, pc);
-            var (bas, idx) = Access(1 << size, false, pc);
+            var (bas, idx) = Access(1 << size, false, pc, rn);
             int d = DstZ(rt, RCX);
             a.Load(size, false, false, d, bas, idx, 0);
             CommitZ(rt, d);
@@ -378,7 +396,7 @@ internal unsafe sealed partial class Translator
         int op = ((w >> 15) & 1) != 0 ? 8 : (int)(w >> 12) & 7;
         BaseToRax(rn);
         RequireAligned(1 << size, pc);
-        AccessToRax(1 << size, true, pc);
+        AccessToRax(1 << size, true, pc, rn);
         if (_shared)
         {
             SharedAtomicOp(op, size, rs, rt);
@@ -538,7 +556,7 @@ internal unsafe sealed partial class Translator
         {
             int scale = 2 + (int)(w >> 30);
             a.MovRI(RAX, pc + (ulong)(Sext((w >> 5) & 0x7FFFF, 19) << 2));
-            var (bas, idx) = Access(1 << scale, false, pc);
+            var (bas, idx) = Access(1 << scale, false, pc, 31); // (made from the pc: no tag, as SP)
             VLoad(scale, rt, bas, idx, 0);
             return;
         }
@@ -549,6 +567,7 @@ internal unsafe sealed partial class Translator
             BaseToRax(rn, mode == 1 ? 0 : disp);
             if (!_soft)
             {
+                if (Untags(rn)) Untag();
                 One(rt, R15, RAX, 0); One(rt2, R15, RAX, bytes);
                 WriteBack(rn, mode is 1 or 3 ? disp : null);
                 return;
@@ -582,7 +601,7 @@ internal unsafe sealed partial class Translator
         {
             int scale = ((w >> 23) & 1) != 0 ? 4 : (int)(w >> 30);
             int? writeBack = SingleAddress(w, scale);
-            var (bas, idx) = Access(1 << scale, !load, pc);
+            var (bas, idx) = Access(1 << scale, !load, pc, rn);
             if (load) VLoad(scale, rt, bas, idx, 0); else VStore(scale, rt, bas, idx, 0);
             WriteBack(rn, writeBack);
         }
@@ -637,7 +656,7 @@ internal unsafe sealed partial class Translator
         }
         if (!emit) return Fc.Clob;
         BaseToRax(rn);
-        var (bas, idx) = Access(regs << scale, !load, pc);
+        var (bas, idx) = Access(regs << scale, !load, pc, rn);
         if (replicate)
         {
             a.VM(P66, M38, scale switch { 0 => 0x78, 1 => 0x79, 2 => 0x58, _ => 0x59 }, X0, 0, bas, idx, 0);
@@ -670,7 +689,7 @@ internal unsafe sealed partial class Translator
         int rm = (int)(w >> 16) & 31, rn = (int)(w >> 5) & 31, rt = (int)w & 31;
         int scale = q ? 4 : 3, each = 1 << scale, total = regs * each;
         BaseToRax(rn);
-        var (bas, idx) = Access(total, !load, pc);
+        var (bas, idx) = Access(total, !load, pc, rn);
         if (inTurn) InTurn(load, q, (int)(w >> 10) & 3, regs, rt, bas, idx);
         else
         {

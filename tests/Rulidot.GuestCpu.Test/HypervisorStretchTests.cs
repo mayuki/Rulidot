@@ -285,6 +285,36 @@ public unsafe class HypervisorStretchTests
         }
     }
 
+    /// <summary>What a stretch found by an address with a tag, the machine has at the address without one when it runs next.</summary>
+    [Fact]
+    public void WhatAStretchFoundByATaggedAddressIsInTheMachineToo()
+    {
+        const ulong Tag = 0xB4UL << 56;
+        // LDR X0, [X1]; ADD X0, X0, #1; STR X0, [X1]; SVC; B .
+        using var m = NewMachine(4096, 0xF9400020, 0x91000400, 0xF9000020, Svc, Self);
+        ulong* page = (ulong*)m.Page(TestMachine.SparePage + 1);
+        m.Map(Written, TestMachine.SparePage + 1, write: true);
+        for (ulong round = 0; round < 40; round++)
+        {
+            m.Pc = At + 12;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            m.Engine.SwitchSpace(round % 2 + 1); // (the machine's page tables are behind the TLB from here on)
+            long stretches = m.Engine.StretchCounts.Run;
+            m.Pc = At; m.X(1) = Written | Tag;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            Assert.Equal((stretches + 1, round * 3 + 1), (m.Engine.StretchCounts.Run, page[0]));
+            for (ulong n = 0; n < 2; n++)
+            {
+                EndSlice(m, At + 16);
+                long entries = m.Engine.MachineEntries;
+                m.Pc = At; m.X(1) = Written | (n == 0 ? Tag : 0);
+                Assert.Equal(CpuExit.Syscall, m.Run(out _));
+                Assert.True(m.Engine.MachineEntries > entries);
+                Assert.Equal(round * 3 + 2 + n, page[0]);
+            }
+        }
+    }
+
     [Fact]
     public void CallsThatNeverReturnGoAsDeepInTheMachineAsItsStackIs()
     {

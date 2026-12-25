@@ -29,6 +29,20 @@ public unsafe interface IGuestPages
     }
 
     /// <summary>
+    /// <see cref="Resolve"/> of many of the 512 virtual pages from first (a multiple of 512), those with a bit in
+    /// wanted: each page's host address with its rights in the low bits, or 0, at its place in pages.
+    /// </summary>
+    void ResolveTable(ulong first, ReadOnlySpan<ulong> wanted, ulong* pages)
+    {
+        for (int i = 0; i < 512; i++)
+        {
+            if ((wanted[i >> 6] >> (i & 63) & 1) == 0) continue;
+            byte* page = Resolve(first + (ulong)i, out PageRights rights);
+            pages[i] = page == null ? 0 : (ulong)page | (ulong)rights;
+        }
+    }
+
+    /// <summary>
     /// The guest's memory, where it is one range of the host's: every page above is in it, and so are the registers
     /// that <see cref="CpuEngine.Run"/> is given. What a virtual machine needs to know that runs the guest's code
     /// unchanged (<see cref="CpuEngineOptions.Hypervisor"/> on macOS): whole pages of the host's (16 KiB there).
@@ -1812,7 +1826,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
                         {
                             // One page, and the guest may not access it so: a fault, which needs no interpreter.
                             // (A group's range is checked by an instruction that makes such an access itself.)
-                            FaultAddress = address;
+                            FaultAddress = DataAddress(address);
                             FaultWrite = write;
                             FaultExec = false;
                             _faults++;
@@ -1931,9 +1945,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
         ulong low = address - BounceBefore, boundary = (address | 0xFFF) + 1;
         if (address + (ulong)size <= boundary || low >> 12 != address >> 12) return 0;
         _pages.Accessing = true;
-        byte* first = address >> 48 == 0 ? _pages.ResolveData(address >> 12, write) : null;
+        byte* first = DataAddress(address) >> 48 == 0 ? _pages.ResolveData(DataAddress(address) >> 12, write) : null;
         _pages.Accessing = true;
-        byte* second = boundary >> 48 == 0 ? _pages.ResolveData(boundary >> 12, write) : null;
+        byte* second = DataAddress(boundary) >> 48 == 0 ? _pages.ResolveData(DataAddress(boundary) >> 12, write) : null;
         _pages.Accessing = false;
         if (first == null || second == null) return 0;
         PageCode? page = PageAt(pc >> 12);
@@ -2644,21 +2658,32 @@ public sealed unsafe partial class CpuEngine : IDisposable
 
     // ---- what the guest's page tables say, and when they change ----
 
+    // Linux on arm64 has the processor ignore the top byte of a data address of a program's (TBI0: Android's heap,
+    // HWASan and others keep a tag there). Bits 55 to 48 are part of the address still, and so is all of a pc.
+    internal const ulong DataAddressBits = 0x00FF_FFFF_FFFF_FFFFUL;
+
+    /// <summary>A data address without its tag: what the page tables are asked for, and what the kernel is told of a fault.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong DataAddress(ulong address) => address & DataAddressBits;
+
     private bool FillTlb(ulong address, bool write)
     {
-        ulong vpage = address >> 12;
+        // The TLB is looked into with the address as it is, so an entry's page has the tag, and what is added to it
+        // takes the tag off. The guest's page tables, and what is known of the page, go by the address without it.
+        ulong vpage = address >> 12, untagged = DataAddress(address) >> 12;
         // (put out of its place by another page, and nothing else since: in again, without a walk)
         if (s_second != 0 && BackIn(vpage, write)) return true;
         _pages.Accessing = true;
-        byte* page = vpage >> 36 == 0 ? _pages.ResolveData(vpage, write) : null;
+        byte* page = untagged >> 36 == 0 ? _pages.ResolveData(untagged, write) : null;
         _pages.Accessing = false;
         if (page == null) { _noPage = true; return false; }
+        if (vpage != untagged) _tagged = true;
         if (write && IsCodeSource(page)) Unprotect(page);
-        byte life = _lives.Ask(vpage);
+        byte life = _lives.Ask(untagged);
         SetEntry(write, vpage, page, 0, life);
         // The other kind of access to the page is likely to follow
         if (write) SetEntry(false, vpage, page, 0, life);
-        else if (_pages.ResolveData(vpage, write: true) == page && !IsCodeSource(page)) SetEntry(true, vpage, page, 0, life);
+        else if (_pages.ResolveData(untagged, write: true) == page && !IsCodeSource(page)) SetEntry(true, vpage, page, 0, life);
         _tlbFills++;
         return true;
     }
@@ -2741,7 +2766,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
 
     private static int Bit(byte* page) => (int)((nuint)page >> 12) & (WriteChains - 1);
 
-    private bool IsCodeSource(byte* page) => (_codeHas[Bit(page) >> 6] & 1UL << (Bit(page) & 63)) != 0 && _codeSources.Contains((nint)page);
+    internal bool IsCodeSource(byte* page) => (_codeHas[Bit(page) >> 6] & 1UL << (Bit(page) & 63)) != 0 && _codeSources.Contains((nint)page);
 
     /// <summary>From now on stores into the page that this code was made from come by the engine; false: they did already.</summary>
     private bool AddCodeSource(PageCode page)
@@ -2950,8 +2975,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// </remarks>
     public void SwitchSpace(ulong key)
     {
-        // (the machine's page tables are of one address space: what comes back is mapped again as it is brought back)
-        VmClear();
+        // (the machine's page tables are kept for each address space, and looked up again now: Hypervisor.Recheck)
+        if (_vm is not null) VmSwitch(key);
         if (RunsUnchanged) SwitchUnchanged(key);
         if (StretchesOnHost) SwitchStretches(key);
         _switches++;
@@ -3006,12 +3031,15 @@ public sealed unsafe partial class CpuEngine : IDisposable
             space.LeftAt = _flushClock;
             _spaces[_space] = space;
         }
+        // (code in a machine that keeps its page tables does not use the TLBs: the interpreter alone does, which fills them
+        // as it goes, without a way out of the machine)
+        Space? pages = _vm is null || StretchesOnHost || VmSpaces == 0 ? space : null;
         // (the pages put out by another come back first, and are put out again by the same)
-        if (s_second != 0) ClearSecond(false, space?.Read);
-        Take(STlbR, _filledRead, ReadAges, space?.Read);
+        if (s_second != 0) ClearSecond(false, pages?.Read);
+        Take(STlbR, _filledRead, ReadAges, pages?.Read);
         Unchain();
-        if (s_second != 0) ClearSecond(true, space?.Write);
-        Take(STlbW, _filledWrite, WriteAges, space?.Write);
+        if (s_second != 0) ClearSecond(true, pages?.Write);
+        Take(STlbW, _filledWrite, WriteAges, pages?.Write);
         foreach (CodeSide side in _sides)
         {
             foreach (int index in side.FilledSlots)
@@ -3038,7 +3066,8 @@ public sealed unsafe partial class CpuEngine : IDisposable
                 if (list is not null)
                 {
                     TlbAge a = ages[i];
-                    if (a.Age < a.Life && list.Count < SpaceEntries) list.Add(entry[0] >> 12 << 16 | (ulong)a.Life << 8 | a.Age);
+                    // (a list's entry has no room for a tag: such a page is asked for again)
+                    if (entry[0] >> 48 == 0 && a.Age < a.Life && list.Count < SpaceEntries) list.Add(entry[0] >> 12 << 16 | (ulong)a.Life << 8 | a.Age);
                 }
                 entry[0] = ulong.MaxValue;
             }
@@ -3140,9 +3169,9 @@ public sealed unsafe partial class CpuEngine : IDisposable
             _flushedAt[vpage & 0xFFFF] = now;
             long i = (long)(vpage & (ulong)(Opt.TlbEntries - 1));
             // (they stay in the lists of filled entries, where one more index does no harm)
-            if (*(ulong*)(_state + STlbR + i * 16) == vpage << 12) *(ulong*)(_state + STlbR + i * 16) = ulong.MaxValue;
-            if (*(ulong*)(_state + STlbW + i * 16) == vpage << 12) *(ulong*)(_state + STlbW + i * 16) = ulong.MaxValue;
-            if (s_second != 0) { DropSecond(false, vpage); DropSecond(true, vpage); }
+            if (DataAddress(*(ulong*)(_state + STlbR + i * 16)) == vpage << 12) *(ulong*)(_state + STlbR + i * 16) = ulong.MaxValue;
+            if (DataAddress(*(ulong*)(_state + STlbW + i * 16)) == vpage << 12) *(ulong*)(_state + STlbW + i * 16) = ulong.MaxValue;
+            if (s_second != 0) FlushSecond(vpage);
             if (!_vmBehind) _vm?.UnmapGuest(vpage);
             int index = (int)(vpage & (SlotCount - 1));
             foreach (CodeSide side in _sides)
@@ -3159,7 +3188,7 @@ public sealed unsafe partial class CpuEngine : IDisposable
     /// <summary>IC IVAU: the guest announces new code at this address, to every CPU.</summary>
     public void CodeChanged(ulong address)
     {
-        ulong vpage = address >> 12;
+        ulong vpage = DataAddress(address) >> 12; // (cache maintenance is by data address)
         byte* page = vpage >> 36 == 0 ? _pages.ResolveExec(vpage) : null;
         if (page != null)
         {

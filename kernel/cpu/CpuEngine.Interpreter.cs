@@ -346,7 +346,7 @@ public sealed unsafe partial class CpuEngine
         _noPage = false;
         if (!FillTlb(ea, write))
         {
-            FaultAddress = ea;
+            FaultAddress = DataAddress(ea);
             FaultWrite = write;
             FaultExec = false;
             _left = Left.Fault;
