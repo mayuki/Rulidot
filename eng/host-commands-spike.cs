@@ -21,7 +21,7 @@ using Rulidot.Host;
 using Rulidot.Runtime.Wasm;
 
 string? distro = args.FirstOrDefault();
-string kernel = LinuxMachine.FindKernel() ?? throw new InvalidOperationException("no kernel (kernel/unkernel.wasm)");
+string kernel = LinuxMachine.FindKernel() ?? throw new InvalidOperationException("no kernel (kernel/unkernel.cil.dll)");
 byte[] bundled = KernelHost.GetBundledBoot(WasmModule.Parse(File.ReadAllBytes(kernel))).Initrd!;
 byte[] links = Cpio.Build(
     ("usr/local", 0x41ED, null), ("usr/local/bin", 0x41ED, null),

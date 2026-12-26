@@ -23,7 +23,11 @@ public sealed unsafe partial class CpuEngine
         _machine = new Arm64Machine(Opt.Peers?.Machine, Opt.HypervisorProcessors, Opt.HypervisorEfficiency, (byte*)memory.Address, memory.Bytes, trapsCacheMaintenance);
         _cachePoll = _machine.CachePoll;
         if (_pages.Tables is { } tables) _machine.Space(tables.Root, tables.PhysicalBase);
+        if (Opt.Peers is null) _machine.SetClock(_clock);
     }
+
+    /// <summary>Reads of the guest's counter, where it is a clock, that the machine answered itself (Arm64Machine.SetClock).</summary>
+    internal long MachineClockReads => _machine?.ClockReadsInMachine ?? 0;
 
     private int* _cachePoll;
     internal bool PollShim => _cachePoll != null;
@@ -91,7 +95,8 @@ public sealed unsafe partial class CpuEngine
             {
                 // ESR_EL1, as in RunUnchanged: cache maintenance is said to write, and asks for a page that may be read
                 uint syndrome = (uint)machine.Syndrome;
-                FaultAddress = machine.Address;
+                // (FAR_EL1 has a data address's tag. Linux looks for the address without it; a pc's top byte is part of it.)
+                FaultAddress = syndrome >> 26 == ClassInstructionAbort ? machine.Address : DataAddress(machine.Address);
                 FaultExec = syndrome >> 26 == ClassInstructionAbort;
                 FaultWrite = !FaultExec && (syndrome & (AbortWrite | AbortCacheMaintenance)) == AbortWrite;
                 _faults++;

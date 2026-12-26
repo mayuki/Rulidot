@@ -36,7 +36,7 @@ public sealed class RulidotTestcontainersTests
     [Fact]
     public async Task Runs_Testcontainers_containers_in_this_process()
     {
-        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "unkernel.wasm was not found (kernel/unkernel.wasm, or run eng/fetch-unkernel)");
+        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
         var cancellationToken = TestContext.Current.CancellationToken;
         (await TestImage.BuildAsync()).Push(TestStore.Registry, "test/busybox", "1");
 

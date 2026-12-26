@@ -23,7 +23,9 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
           --host-loopback[=PORT,...] Enable networking and map 10.0.2.2 to the host's
                                      127.0.0.1 (TCP/UDP, all ports if omitted)
           --adb                    Enable the authenticated localhost bridge
-          --gpu | --gpu-canvas | --virgl
+          --gpu                    Compose compatible display layers on the host
+          --gpu-canvas             Add GPU Canvas masks on Windows (ANGLE) or macOS (Metal)
+          --virgl                  Run guest OpenGL ES on the host GPU
           --persist                Keep the user disk, discard any suspended session
           --snapshot               Keep the disk and suspend on close
           --drop-apk               Test an APK drop with --live-test and persistent storage
@@ -31,7 +33,7 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
           --components             Choose WebView, Chromium and optional VirGL in desktop setup
           --no-webview             Use the stock SDK provider, skip Chromium downloads
           --accept-sdk-license     Accept https://developer.android.com/studio/terms for this download
-          --check                  Verify local files offline. Add --virgl to test host OpenGL
+          --check                  Verify local files offline. Add --gpu-canvas or --virgl to test the GPU
 
         Virtual devices
           --devices                Open the device manager
@@ -183,6 +185,7 @@ internal sealed record AndroidLauncher(string Mode, string? App, string? Rendere
         var assets = ResolveAssets();
         var web = assets.CanvasBenchmark ? WebComponents.None : SelectComponents(Live ? assets.ReadComponents() : null);
         if (Check && Renderer == "--virgl") VirglSetup.Check(Console.WriteLine);
+        if (Check && Renderer == "--gpu-canvas") CanvasRasterizer.Check();
         Prepare(assets, web);
         if (Check || Setup)
         {

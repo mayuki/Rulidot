@@ -1,19 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 namespace Rulidot.Kernel.Modules.Net;
 
-internal readonly struct Exports(Func<string, Delegate>? resolve, Action<string, Type>? check)
-{
-    public T Get<T>(string name) where T : Delegate
-    {
-        string symbol = NetProvider.ImportModule + "_" + name;
-        if (resolve is not null) return (T)resolve(symbol);
-        check!(symbol, typeof(T));
-        return null!; // link-time signature check only
-    }
-}
-
 // Cached delegates to this CPU's Linux exports. No name lookup in packet loops.
-internal sealed class Linux(Exports exports)
+internal sealed class Linux(LinuxExports exports)
 {
     internal readonly Func<long> Alloc = exports.Get<Func<long>>("alloc");
     internal readonly Func<long, int, int> Buffer = exports.Get<Func<long, int, int>>("buffer");

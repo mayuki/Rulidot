@@ -62,7 +62,7 @@ On the repository's kernel with Alpine (`--user root --exec`), then on the base 
 | Namespaces | `cgroup ipc mnt net pid time user uts` in `/proc/self/ns`; `unshare -m -u -i -n -p -f --mount-proc` gives PID 1, its own hostname and its own loopback; `unshare -U -r` maps root |
 | cgroups | cgroup v2 mounted by the base's `rc`; controllers: `pids` only; `cgroup.freeze`, `cgroup.kill`, PSI files |
 | File systems | `overlay erofs ext2/3/4 squashfs 9p fuse tmpfs vfat exfat iso9660` (`/proc/filesystems`) |
-| Block | kwblk disks (`/dev/wd*`, at most 16, attached at boot only: the driver has no hot-plug), `/dev/loop-control` and `losetup` |
+| Block | rulidot-blk disks (`/dev/wd*`, at most 16, attached at boot only: the driver has no hot-plug), `/dev/loop-control` and `losetup` |
 | Network devices | `veth`, `bridge`, `dummy` created with `ip link add`; `/dev/net/tun`; `ip_forward`; no IPv6; `/proc/net/ip_tables_names` absent |
 | Security | seccomp filters (`kill_process ... user_notif ... allow`), full capabilities as root |
 | Root | an overlay of the distro image with `pivot_root` working (Alpine); the base shell's root is the initramfs (rootfs), out of which `pivot_root` fails with EINVAL, as on any Linux, so a container root there is moved in place with `mount --move` and entered with `chroot` |

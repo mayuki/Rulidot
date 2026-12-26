@@ -57,6 +57,17 @@ public sealed record WasmCompilerOptions
     /// </summary>
     public long UnusedLowMemory { get; init; }
     /// <summary>
+    /// The index of the module's function that multiplies two 128-bit integers as compiler-rt's <c>__multi3</c>
+    /// does (-1, the default: none is known). WebAssembly has no instruction for the high half of a product, so a
+    /// C compiler calls that function for <c>(__int128)a * b</c>: the result's address first, then the low and the
+    /// high half of each factor, and the low 128 bits of the product stored there, little-endian. Its code makes
+    /// the product of 32-bit pieces. A call of the function named here is compiled as the processor's own
+    /// multiplication in the caller (<see cref="Execution.WasmOps.Multiply128"/>) and a store of the two halves;
+    /// the function itself is compiled as it is, for whatever else reaches it (an indirect call, a tail call).
+    /// The function is to have that signature, or the module is not compiled.
+    /// </summary>
+    public int Multiply128Function { get; init; } = -1;
+    /// <summary>
     /// Import modules that are not bound when the module is instantiated but when it is compiled: by the module's
     /// name, a type whose public static methods are the module's functions, each of the import's name and of its
     /// signature (i32: int, i64: long, f32: float, f64: double). The compiled code calls them with nothing in
@@ -108,6 +119,22 @@ public static partial class WasmCompiler
     public const string StaticImportsFieldName = "StaticImports";
     private static readonly IReadOnlyDictionary<string, Type> EmptyStaticImports = new Dictionary<string, Type>();
     public const string FillMethodName = "__fill";
+    /// <summary>
+    /// <see cref="WasmCompilerOptions.Multiply128Function"/>, checked: a function of the module's own that takes an
+    /// address and four i64 and gives nothing.
+    /// </summary>
+    private static int Multiply128FunctionOf(WasmModule module, int index)
+    {
+        if (index < 0) return -1;
+        if (index < module.ImportedFunctionCount || index >= module.TotalFunctionCount)
+            throw new WasmCompileException($"the function that multiplies 128-bit integers, {index}, is not one of the module's own");
+        var type = module.GetFunctionType(index);
+        var address = module.IsMemory64 ? ValType.I64 : ValType.I32;
+        if (type.Results.Length != 0 || type.Params.Length != 5 || type.Params[0] != address || type.Params.AsSpan(1).ContainsAnyExcept(ValType.I64))
+            throw new WasmCompileException($"{module.GetFunctionName(index)} does not take the address of a 128-bit product and the halves of its two factors");
+        return index;
+    }
+
     /// <summary>The literal field of <see cref="StateTypeName"/> in a saved assembly that holds <see cref="GetCompilationId"/>.</summary>
     public const string CompilationIdFieldName = "__compilation";
     /// <summary>The literal field of <see cref="StateTypeName"/> in a saved assembly that holds <see cref="WasmCompilerOptions.GuardedMemory"/>.</summary>
@@ -563,6 +590,7 @@ public static partial class WasmCompiler
             MemLimitFields = limits,
             MemMaskField = memMaskField,
             UnusedLowMemory = Math.Max(0, options.UnusedLowMemory),
+            Multiply128Function = Multiply128FunctionOf(module, options.Multiply128Function),
             TableField = table,
             TableSize = module.Tables.Count > 0 ? checked((int)module.Tables[0].Limits.Min) : 0,
             PassiveDataField = passiveData,

@@ -6,20 +6,24 @@ This document describes the implementation of milestones M0–M7 (and the precom
 ## Overview
 
 ```text
-unkernel.wasm (kernel/unkernel.wasm: upstream's kernel, built without kwemu and with kernel/patches)
-  │  WasmModule.Parse              … sections, names, custom sections
+clang                              … Linux, upstream's, without kwemu and with kernel/patches, as LLVM bitcode (eng/build-kernel.sh)
+  │  rilica ld                     … kernel/unkernel.link: the bitcode of the UP and the SMP kernel, linked
   ▼
-WasmCompiler.Compile               … every function to CIL with Reflection.Emit (about 2 s), or
-KernelPrecompiler                  … once per kernel: WasmCompiler.Save to an assembly, crossgen2 to native code (ReadyToRun),
-  │                                   cached; each start loads the image into a load context of its own (WasmCompiler.Load)
+rilica compile                     … to CIL (eng/update-kernel): kernel/unkernel.cil.dll and unkernel.smp.cil.dll, which keep
+  │                                   the kernel's module without its code; what a checkout and the packages have
+  ▼
+WasmCompiler.Load                  … into a load context of its own at each start, or
+KernelPrecompiler                  … once per kernel: crossgen2 to native code (ReadyToRun), cached; each start loads that image
+  │                                   (a kernel given as WebAssembly: WasmModule.Parse and WasmCompiler.Compile, about 2 s)
   ▼
 WasmInstance.Instantiate           … host-allocated memory, imports, table, data
   │
   ▼
 KernelHost                         … runs _start on a dedicated thread; WASI and unkernel imports in C#
   │                                   every wasm_switch_to wakes a task thread and parks the caller
-  │                                   devices: kwblk (BlockHost), kwvsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice),
-  │                                   kwshm (ShmDevice), kwvirtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
+  │                                   devices: rulidot-blk (BlockHost), rulidot-vsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice), rulidot-serial (SerialDevice),
+  │                                   rulidot-shm (ShmDevice), rulidot-virtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
+  │                                   rulidot-usb (UsbController) with devices in C# (UsbDevice)
   │                                   the kernel's CPU for guest code (KernelPart → kernel/cpu): the imports of rulidot_cpu
   ▼
 LinuxMachine / Rulidot.Cli       … lifecycle, console, guest programs (kwtty), port forwarding, mounts, distro images
@@ -27,42 +31,47 @@ LinuxMachine / Rulidot.Cli       … lifecycle, console, guest programs (kwtty),
 
 ## Upstream artifacts
 
-`upstream/manifest.json` pins two things, with their SHA-256: the upstream commit the kernel is built from
-(`kernel.commit`, `8a09fc1`), and the upstream release whose base initramfs, command line and data disk template the
+`upstream/manifest.json` pins the upstream commit the kernel is built from
+(`kernel.commit`, `5c62e13`), the commit of [Rilica](https://github.com/mayuki/Rilica) that links and compiles it
+(`rilica.commit`), and the upstream release whose base initramfs, command line and data disk template the
 kernel file carries and whose distro images go with them (`release`: the npm package
-`unkernel@0.3.0-261207-8a09fc1`, upstream commit `8a09fc1`, the same).
-The repository carries the kernel as `kernel/unkernel.wasm`, with its CIL (see
-[The saved kernel assembly](#the-saved-kernel-assembly)). `eng/build-kernel.sh` builds it with upstream's own
+`unkernel@0.3.0-261207-8a09fc1`, upstream commit `8a09fc1`, an earlier one: the kernel is newer than the release).
+The repository carries the kernel twice: as its two assemblies, which are all that a machine needs (see
+[The saved kernel assembly](#the-saved-kernel-assembly)), and as `kernel/unkernel.link`, the linked LLVM bitcode
+that they are compiled from. `eng/build-kernel.sh` builds the latter with upstream's own
 `kernel/build.sh` from that commit, without kwemu, the emulator of the guest's CPU that upstream links into its
-kernel. [The module linker](kernel-modules.md) generates imports of `rulidot_cpu` for the CPU
+kernel. [The kernel's tool](kernel-modules.md) generates imports of `rulidot_cpu` for the CPU
 of `kernel/cpu` ([guest-cpu-engine.md](guest-cpu-engine.md)). `kernel/patches/` has the one change of upstream that this needs: a CPU's block in the kernel's memory, which
 kwemu fills with its tables (9 MiB), is one page. What this document says of kwemu (its interpreter, the kernel's
 functions that were too large because of it, its JIT) was written and measured when the kernel had kwemu in it and
 the host served its JIT: Performance and Next steps above all, which are left as they were measured. `kernel/SOURCE.md` says where the GPL source is and how
-the file is built. It has the layout of upstream's `dist/unkernel.wasm`, but where upstream's has the UP
-`vmlinux32.wasm` (the kernel lowered to a 32-bit memory and table, i64 pointers in the code) it has the UP `vmlinux`
-as upstream builds it, a wasm64 module of a memory64 and a table64, which can be given more than 4 GiB (up to 1 TiB,
-`kernel/patches/0016`; see Guarded memory for what its addresses cost), with these custom sections:
+the file is built.
+
+The kernel is one of LLVM's target `wasm64`, and the module that an assembly keeps is a WebAssembly module without its
+code: a memory64 and a table64, which can be given more than 4 GiB (up to 1 TiB; see Guarded memory for what its
+addresses cost). It has these custom sections, the first three as upstream's bundle of the release has them:
 
 | Custom section | Contents |
 |---|---|
-| `unkernel.initrd` | The base initramfs (BusyBox), the release's |
+| `unkernel.initrd` | The release's base initramfs (BusyBox) with Rulidot's X.Org input identifiers, rebuilt `kwbox` and updated `/init` and `rc` |
 | `unkernel.cmdline` | The kernel command line, the release's |
 | `unkernel.datadisk` | The data disk template (a gzipped kwsparse image), the release's |
-| `unkernel.kernel.smp.kwpatch` | The patch to the SMP kernel of the same build (applied for more than one CPU: see Several CPUs) |
+| `rulidot.link` | What linked the kernel: the build of Rilica, which chose the addresses of its data, and the C# libraries whose hooks it has. A snapshot fits only a kernel of the same link and the same banner |
 
-The release's bundle has the same four. Its patch fits only the kernel it was made from, so the repository's kernel
-carries one of its own: `eng/build-kernel.sh` builds the SMP kernel from the same patched tree, and upstream's
-bundler (`kernel/tools/bundle.mjs`) makes the patch from the two. Upstream's own bundle, whose kernel has kwemu in
+Until Rilica built it, the kernel was a WebAssembly file, `kernel/unkernel.wasm`: linked by upstream's patched
+`wasm-ld`, optimized by `wasm-opt -O2` and compiled to CIL by this repository's `WasmCompiler`, with the SMP kernel as
+a patch in it (`unkernel.kernel.smp.kwpatch`). The host still runs a kernel of that kind which is given to it
+(`RULIDOT_KERNEL`, `--kernel`, `LinuxMachineOptions.KernelPath`): it compiles it at start-up or runs an assembly saved
+from it. Upstream's own bundle, whose kernel has kwemu in
 it, does not run on this host (`eng/fetch-unkernel` downloads it for the parts of it that the build takes).
 
-`Rulidot.Tools.Inspect` reports 15,398 defined functions, 83 imported functions plus the memory, 369 types, a table of 8,615 elements and 7.0 MB of code.
+Of an early file of that kind, `Rulidot.Tools.Inspect` reported 15,398 defined functions, 83 imported functions plus the memory, 369 types, a table of 8,615 elements and 7.0 MB of code.
 The code uses the MVP instructions, sign extension, non-trapping float-to-int conversions and bulk memory (`memory.copy` / `memory.fill`).
 It uses no SIMD, no atomics, no multi-value functions and no block types given by type index (`target_features` declares multivalue and
 reference-types, but the code does not use them). The largest functions belong to kwemu: `.La64.decode.exec` (47 KB),
 `.La64.jit.emit.emitOp` (46 KB) and `.La64.jit.vec.emit` (35 KB). In upstream's own build, where the Wasm optimizer
 inlines kwemu's single-caller functions, they are `emitOp` (123 KB), `decode.exec` (61 KB) and the interpreter's
-`kw_run` (36 KB); see `kernel/SOURCE.md` for the difference.
+`kw_run` (36 KB).
 
 ## Wasm-to-CIL compiler (a departure from the plan)
 
@@ -119,6 +128,19 @@ WACS and the other existing compilers were not evaluated. They remain candidates
   the 64 KiB below its load address, `KernelHost.UnusedLowMemoryOf`) that is added to an address becomes the
   access's offset: `(p & mask) + 8` for `(p + 8) & mask`. Nothing is emitted for such a constant or its add; the
   access that takes the value is found by reading ahead through straight code.
+- A call of the kernel's `__multi3` is a multiplication in the caller (`WasmCompilerOptions.Multiply128Function`;
+  for a kernel `KernelHost.Multiply128FunctionOf`, which finds compiler-rt's function by its name and signature).
+  WebAssembly has no instruction for the high half of a product, so the kernel's compiler calls that function
+  for every product into an `__int128`: it makes the product of 32-bit pieces and stores it through a pointer.
+  The scheduler multiplies so for every task it picks, queues and takes off its queue (`pick_next_entity`,
+  `entity_eligible`: an entity's key by its weight), a dozen calls for a switch between two tasks, and in a
+  profile of a round trip between two processes the function was an eighth of the samples in the kernel's code.
+  The call is compiled as `WasmOps.Multiply128` (the processor's multiplication with its high half, UMULH on
+  arm64, and two more multiplications) and a store of 16 bytes, checked as one; the function itself is compiled
+  as it is, for a tail call or an indirect one. Measured beside a reference loop
+  ([process-start-performance.md](process-start-performance.md), The memory64 kernel's system calls; one x64
+  host, the kernel compiled at the start, five boots of each): a byte to another process and back took 4.5 µs
+  for 5.1, `fork` with exit and `wait` 32.1 µs for 33.7, and the calls of one process what they took.
 - The function table (`FunctionTable`) is an array of 16-byte entries on the pinned object heap, aligned to their
   size: a function's entry point and, beside it, its canonical type ID (structurally equal function types share an ID; an empty entry has
   −1). `call_indirect` checks the index against the table's length, which is a constant in the code (the table does
@@ -363,26 +385,41 @@ forward):
 
 ### The saved kernel assembly
 
-The CIL `WasmCompiler.Save` writes depends only on the kernel and on the source of `Rulidot.Runtime`, not on the
-machine, so the repository carries it: `kernel/unkernel.cil.dll`, saved by `eng/update-kernel` (CLI
-`--save-assembly`) for a guarded memory. `LinuxMachine` loads it like a precompiled image (`KernelAssembly`) and the
-runtime JIT-compiles its methods as it would a dynamic assembly's, without the 2 s of compilation at start-up.
-It holds the kernel as the JIT needs it, with the huge functions split, and says so in a literal field
-(`SavedAssemblyInfo.SplitFunctions`, `KernelAssembly.IsSplit`): the precompiler does not take such an assembly for
-its input, and a machine asked for whole functions (`SplitKernelFunctions = false`) compiles the kernel instead.
+The kernel's CIL does not depend on the machine it runs on, so the repository carries it, for a guarded memory:
+`kernel/unkernel.cil.dll`, and `kernel/unkernel.smp.cil.dll` for several CPUs. `eng/update-kernel` makes them of
+`kernel/unkernel.link` with [Rilica](https://github.com/mayuki/Rilica), which optimizes the kernel's LLVM bitcode as one
+module and compiles it to CIL directly. What it writes is what `WasmCompiler.Save` writes of a WebAssembly file: the same
+state, imports, table and memory accesses, marked with the same literal fields (`WasmCompiler.ReadSavedAssemblyInfo`),
+bound to this build of `Rulidot.Runtime`. `LinuxMachine` loads it like a precompiled image (`KernelAssembly`), and the
+runtime JIT-compiles its methods as it would a dynamic assembly's.
 
-The assembly keeps the kernel's module too, without its code (`WasmCompilerOptions.KeepModule`,
+A kernel's functions have to stay within what CoreCLR's JIT optimizes. `WasmCompiler` splits the huge ones, and says so in
+a literal field (`SavedAssemblyInfo.SplitFunctions`, `KernelAssembly.IsSplit`): the precompiler does not take such an
+assembly for its input unless it holds the kernel's CPU, and a machine asked for whole functions
+(`SplitKernelFunctions = false`) compiles its WebAssembly file instead. Rilica's assemblies hold every function whole, and
+none is past the JIT's limits, so they serve both.
+
+An assembly keeps the kernel's module, without its code (`WasmCompilerOptions.KeepModule`,
 `WasmModule.WithoutCode`: a manifest resource, `Wasm.Module`): the types, imports, exports, elements, data and
-custom sections, which are what running the compiled code takes of the kernel file, with the length of the file it
+custom sections, which are what running the compiled code takes of a kernel, with the length of the module it
 was saved from, the digests of its mebibytes and the compiler's source hash in literal fields.
 `WasmCompiler.OpenKeptModule` opens it where the assembly has it (the mapped file, or the application the assembly
 is linked into: nothing is read or copied) and knows it for the module it was saved from, so that `WasmCompiler.Load`
 takes it as that module; its ID is the assembly's own where this build of the compiler saved it, and nothing is
-hashed for it. The SMP kernel's patch is left out (`KernelPatch.SmpPatchSection`: 2 MB that only the making of the
-SMP kernel reads, from the file). The UP assembly is 15.6 MB with it where it was 12.1.
+hashed for it. (Saved from a WebAssembly file, it leaves the SMP kernel's patch out, `KernelPatch.SmpPatchSection`: only
+the making of the SMP kernel reads it, from the file.)
 
-A machine takes the kept module in place of the kernel file's in two cases (`LinuxMachine`'s `ParsedKernel`):
+A machine takes the kept module in two cases (`LinuxMachine`'s `ParsedKernel`):
 
+- **There is no kernel file**, as with the repository's kernel and the packages'. `LinuxMachine.FindKernel` gives the
+  name a WebAssembly file would have (`kernel/unkernel.wasm`; a file is preferred, wherever one is found),
+  `LinuxMachine.IsKernelThere` says whether a machine can be made of a path, and a machine of a path without a file runs
+  with the assembly beside it alone (`FromAssemblyAlone`; `unkernel.smp.cil.dll` for more CPUs than one), or with the
+  kernel that is linked into the application, which then needs no file anywhere. What cannot be without a file is
+  whatever compiles the kernel's code at start-up: an assembly of another build of `Rulidot.Runtime` or of other sources
+  of the CPU and the modules (`eng/update-kernel` saves it again), a checked memory (`GuardedMemory = false`, or a
+  process that cannot reserve the address space), a machine without `UseKernelAssembly`. Such a machine is refused with
+  the reason (`AMachineRunsWithItsSavedAssemblyAloneWhereThereIsNoKernelFile`).
 - **The kernel file is noted as the one the assembly was saved from** (Start-up, The kernel file is not read): a
   process that has the kernel linked into it, and one that runs the precompiled kernel (`Precompile`), which keep
   such notes. The assembly a start would load without building anything is found by the kernel's compilation ID
@@ -390,23 +427,15 @@ A machine takes the kept module in place of the kernel file's in two cases (`Lin
   (`KernelLoadContext.KeptModuleOf`, which keeps it for the start as a load ahead of it does), and its module
   taken when its digests are the note's. The SMP kernel is found the same way, by its own assembly, and the
   kernel file is neither read nor patched for it.
-- **There is no kernel file.** `LinuxMachine.FindKernel` gives the kernel file's name where only its saved
-  assembly is there (a file is preferred, wherever one is found), `LinuxMachine.IsKernelThere` says whether a
-  machine can be made of a path, and a machine of a path without a file runs with the assembly beside it alone
-  (`FromAssemblyAlone`; `unkernel.smp.cil.dll` for more CPUs than one), or with the kernel that is linked into
-  the application, which then needs no file anywhere. What cannot be without the file is whatever compiles the
-  kernel's code: an assembly of another build of the compiler, a kernel with its functions whole where the
-  assembly has them split, a machine without `UseKernelAssembly`. Such a machine's start says that the kernel file
-  is needed (`AMachineRunsWithItsSavedAssemblyAloneWhereThereIsNoKernelFile`).
 
 A process that neither precompiles nor has the kernel linked in keeps no notes, and opens the kernel file when
 there is one. When it can use a saved assembly and has at least two host processors, it reads the
 candidate assembly's metadata alongside the first parse of the Wasm file. The start checks the
 file key again and validates the compilation ID and memory mode before using the assembly.
 
-The SMP kernel that the kernel file carries as a patch (see Several CPUs) is another module, so it has an assembly
+The SMP kernel (see Several CPUs) is another module, so it has an assembly
 of its own beside the UP kernel's: `kernel/unkernel.smp.cil.dll` (`KernelAssembly.GetSmpPath`; `eng/update-kernel`
-saves both, the CLI with `--cpus 2 --save-assembly`). The SMP kernel's code takes its state as an object
+makes both; of a WebAssembly file the CLI saves them, with `--save-assembly` and `--cpus 2 --save-assembly`). The SMP kernel's code takes its state as an object
 (`WasmStateMode.Argument`, see Several CPUs), so the file is loaded once and every CPU runs that load. (While
 every CPU ran a copy of the kernel, each a load of the file in a load context of its own, booting to the shell's
 prompt and off again took 2.6 s on two CPUs where it took 5.0 s without the file, and 4.1 s on four where it took
@@ -415,16 +444,17 @@ prompt and off again took 2.6 s on two CPUs where it took 5.0 s without the file
 - The compilation ID hashes `WasmCompiler.CompilerSourceHash`, a SHA-256 of `Rulidot.Runtime`'s C# sources and
   project file computed by its build (an inline MSBuild task, line endings normalized), rather than the assembly's
   MVID, which changes with the Roslyn version, the paths and the line endings of a checkout. Any change to the
-  runtime's source therefore makes the saved assembly stale, and the kernel is compiled at start-up as without it;
-  nothing can load generated code that calls helpers which have changed.
+  runtime's source therefore makes the saved assembly stale: a WebAssembly file beside it is compiled at start-up as
+  without it, and the repository's kernel does not start until `eng/update-kernel` has run. Nothing can load generated
+  code that calls helpers which have changed.
 - `KernelAssembly.Check` reads the ID and the memory kind from the file's metadata (`WasmCompiler.ReadSavedAssemblyInfo`)
   without loading it. With checked memory (`--checked-memory`, or where address space cannot be reserved) the
-  guarded assembly does not fit, and the kernel is compiled.
+  guarded assembly does not fit, and only a WebAssembly kernel can run, compiled at start-up.
 - Only the CIL is carried: native images depend on the runtime version and the platform and stay in the local cache.
-- It is saved again for releases and kernel updates, not for every change to the runtime: each version is about the
-  size of the kernel, and stays in the history. The integration test `TheRepositorysKernelAssemblyIsCurrent` reports a
+- It is saved again with a change that makes it stale, once for a branch and not for every commit: each version is about
+  the size of the kernel, and stays in the history. The integration test `TheRepositorysKernelAssemblyIsCurrent` reports a
   stale one as skipped.
-- It is the kernel translated, GPL-2.0 like `unkernel.wasm` (THIRD-PARTY.md).
+- It is the kernel translated, GPL-2.0 like Linux (THIRD-PARTY.md).
 
 Tiered compilation stays on. Hot precompiled methods are recompiled at tier 1 like any others (better code for small
 methods: statics and calls without indirections); for `kw_run` and the decoder that recompilation switches to MinOpts,
@@ -528,18 +558,17 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_driver_console_size` | The terminal size (rows << 16 \| columns) |
 | `wasm_dump_stacktrace` | The CLR stack trace (generated method names = kernel function names) |
 | `wasm_snapshot_point` | A snapshot's consistent point: the host copies the memory there (see Snapshots) |
-| `wasm_driver_block_*` | kwblk: `BlockHost` (below) |
-| `wasm_driver_vsock_*` | kwvsock: `VsockDevice` (below) |
-| `wasm_driver_shm_*` | kwshm: `ShmDevice` (below; offered with `EnableShm`) |
-| `wasm_driver_virtio_*` | kwvirtio: `VirtioHost` (below; its one device is the graphics card of `Gpu`) |
-| `wasm_driver_sound_*` | kwsnd, with `Sound`: `SoundDevice` ([sound.md](sound.md)); without it the probe answers `-ENODEV` |
 | `wasm_driver_input_*` | [VirtualInput](kernel-modules.md#use-virtual-input) with `EnableInput`. The managed `rulidot_input` driver registers Linux evdev devices. |
-| Other `wasm_driver_*_init` | No device (`-ENODEV`): display, camera, serial, USB, Bluetooth |
+| `rulidot_fb` services | [VirtualFramebuffer](kernel-modules.md#use-the-framebuffer) with `Framebuffer`. The managed `rulidot_fb` driver registers `/dev/fb0`; without a display it registers nothing. |
+| `rulidot_usb` host services | [UsbController](kernel-modules.md#use-usb) with `UsbPorts`: the ports of the managed `rulidot_usb` driver's root hubs and the transfers of their devices. Without ports the driver registers nothing. |
+| `rulidot_bt` | The managed Bluetooth transport ([bluetooth.md](bluetooth.md)): its host services are `BluetoothHost`'s, offered with `EnableBluetooth`. Without it the probe answers `-ENODEV` |
+| `rulidot_cam` host services | [CameraDevice](kernel-modules.md#use-the-camera) with `Camera`: the frames and H.264 chunks of the managed `rulidot_cam` driver's stream. Without a source the driver registers nothing. |
+| `rulidot_serial` services | [VirtualSerialPort](kernel-modules.md#use-serial-ports) with `SerialPorts`. The managed `rulidot_serial` driver registers `/dev/ttyACM0` to `ttyACM3`; without ports it registers nothing. |
 | Everything else | Stubs that trap when called (none is called during boot) |
 
 ### IRQs and console input
 
-The kernel takes pending IRQs from a 32-bit word at `wasm_host_irqs` (bit 1 console, 2 net, 3 block, 4 sync, 5 input, 6 vsock, 7 shm, 8 snapshot, 10 virtio, 11 drop caches).
+The kernel takes pending IRQs from a 32-bit word at `wasm_host_irqs` (bit 1 console, 2 net, 3 block, 4 sync, 5 input, 6 vsock, 7 shm, 8 snapshot, 10 virtio, 11 drop caches, 12 serial, 13 USB, 14 Bluetooth).
 The UP kernel reads and writes the word non-atomically, so writing it from a host thread could lose updates.
 The host keeps its own pending bits instead and copies them into the word when a kernel thread enters the host (`clock_time_get`, `sched_yield`, `poll_oneoff`).
 New input wakes a waiting `poll_oneoff` through an `AutoResetEvent`.
@@ -594,7 +623,7 @@ machine apart once nothing can touch it any more:
   (`WasmCompiler.Load`, which checks that it is of this kernel; instantiation sets every static field again) instead
   of loading another copy; disposes the guest CPU engine's code; and frees the guest's memory. A kernel compiled at
   start-up is released but not reused (its assembly is not one `WasmCompiler.Load` takes).
-- **What stays.** The memory, when the machine has a graphics card or kwshm (their host sides read it from the
+- **What stays.** The memory, when the machine has a graphics card or rulidot-shm (their host sides read it from the
   host's threads, through objects the application holds), or when a thread has not unwound within the timeout (10 s;
   reported in the trace). The machine then keeps it, as every machine did before.
 
@@ -613,14 +642,16 @@ The devices follow upstream's host (js/core/block.ts, vsock.ts, tty.ts, net.ts).
 kernel thread and they never block; host-side work (file I/O, sockets, the API) runs on other threads and reaches the
 kernel only through queues and IRQ bits, as described above.
 
-### Block devices (kwblk)
+### Block devices (rulidot-blk)
 
-The kernel describes a request in guest memory (`struct kwblk_req`: device, operation, sector, length, segments) and calls
-`wasm_driver_block_submit`. `BlockHost` wraps each segment of guest memory in a `Memory<byte>` (a `MemoryManager` over the
-native pointer) and calls the disk's `IBlockDevice` method. A request that completes synchronously returns its status
-(0 or −errno) at once; one that completes later returns 1, and on completion its status is written into the request,
-the request is queued for `wasm_driver_block_reap` and the block IRQ is raised (the request's pages stay pinned until
-the kernel reaps it, like DMA).
+The linked [C# driver](kernel-modules.md#use-block-devices) calls the machine's `BlockHost` directly on CPU 0.
+Linux describes a request in guest memory (`struct rblk_req`: disk, operation, sector, length, parts) and the
+driver passes its address to `Submit`. `BlockHost` wraps each part of guest memory in a `Memory<byte>` (a
+`MemoryManager` over the native pointer) and calls the disk's `IBlockDevice` method. A request that completes
+synchronously returns its status (0 or −errno) at once and the driver ends it. One that completes later returns 1.
+On completion the host queues the request with its status for `Reap` and raises IRQ 3, whose handler ends it
+(the request's pages stay pinned until then, like DMA). On several CPUs a request started elsewhere waits in a
+list in Linux memory for CPU 0, which submits the list in order before its own requests.
 
 `IBlockDevice` (the design document's section 9.2, with `IDisposable`):
 
@@ -637,13 +668,21 @@ initramfs finds it by label, mounts it as the lower layer of an overlay root and
 data disk's `/data/distros/NAME/` when there is one, else memory). The data disk (label `kwdata`, mounted at `/data`)
 is created on first use as a 4 GiB sparse file from the template (marked sparse on NTFS).
 
-### vsock (kwvsock) and guest programs (kwtty)
+### vsock (rulidot-vsock) and guest programs (kwtty)
 
-`VsockDevice` is the kernel's end: a packet pipe (`wasm_driver_vsock_send` copies the guest's packet out, packets for the
-guest are queued and announced with IRQ 6). `VsockHost` is the host's end of the virtio-vsock protocol (host CID 2, guest
+The linked [C# transport](kernel-modules.md#use-vsock) calls the machine's `VsockDevice` directly on CPU 0.
+It passes the header and payload as separate spans. The host queues packets for the guest and raises IRQ 6.
+The driver receives each packet into a Linux skb, checks its length and hands it to virtio-vsock.
+`VsockHost` is the host's end of the virtio-vsock protocol (host CID 2, guest
 CID 3): connections, listeners, half-close and reset, and credit flow control. The host never sends more than the guest's
 `buf_alloc - (tx_cnt - fwd_cnt)` (Linux drops data beyond it), and it gives the guest credit only as the host's reader
 consumes data, so a slow reader slows the guest's writer. `VsockConnection` exposes `ReadAsync`/`WriteAsync` and a `Stream`.
+
+The base `/init` runs `kwbox init early` to mount devtmpfs, proc, sysfs and /run. When the guest has disks,
+`kwbox init volumes` reads both possible volume labels in one operation per device. The shell still selects
+the root, sets up the overlay and handles recovery. After the root is selected, `rc` uses the base layer's
+`kwbox init devices` for cgroup2, devpts, shared memory, descriptor links, /run/lock and the hostname.
+Device-specific permissions, hotplug and binfmt_misc remain in `rc`.
 
 The guest's init starts `kwbox tty serve` on vsock port 1022. The kwtty client speaks its framed protocol: OPEN with the
 program, its arguments, environment, working directory, user and PIPES; the guest answers OPENED (pid) and then streams
@@ -691,7 +730,7 @@ bytes readable. A connection normally reuses the same read notification for succ
 A work item for each pair wakes when either socket is ready. Each direction reads up to 64 KiB at a time, as
 kwtty CONNECT does, so a bulk transfer moves in loopback segments and vsock packets of tens of KiB. With one page
 each was 4 KiB, and the relay ran at about 0.6 times kwtty's throughput. A slow receiver can leave up to 64 KiB of
-data in the relay per direction, in addition to the socket buffers. On snapshot restore, kwvsock resets
+data in the relay per direction, in addition to the socket buffers. On snapshot restore, rulidot-vsock resets
 established relay streams and the listener can accept new connections.
 
 ### Host directories and managed file systems (9P2000.L over vsock)
@@ -764,7 +803,7 @@ sync. The design, the protocol and what was verified: [host-commands.md](host-co
 ### Network (rulidot-net)
 
 [The linked C# driver](../kernel/modules/Net/RulidotNetDriver.cs) exchanges Ethernet frames with an
-`INetworkDevice` through [direct host delegates](kernel-modules.md#prototype-for-direct-host-services)
+`INetworkDevice` through [direct host delegates](kernel-modules.md#direct-host-services)
 to the machine's `NetDevice`. Each boot or restore connects them on CPU 0.
 An empty queue becoming nonempty raises IRQ 2 on CPU 0.
 A NAPI poll detaches up to 64 frames under one lock within the remaining budget. The driver
@@ -797,23 +836,38 @@ an address outside the subnet), and the guest's answers to that source come back
 each client a flow of its own, from 10.0.2.2 and a port of its own (20000–59999); the flows expire as the guest's own
 do, after 60 s idle, and share their limit (256, the oldest dropped).
 
-### Shared memory (kwshm)
+### Shared memory (rulidot-shm)
 
 The kernel runs in the direct map, so the pages of a guest shmem file (a memfd, a file in `/dev/shm`) already lie in
-the linear memory. kwshm (`drivers/misc/kwshm.c`) exports such a file, or a range of it, by id: a guest program asks
-with an ioctl on `/dev/kwshm` (the Wayland relay does for its apps' buffers), the kernel pins the pages and calls
-`wasm_driver_shm_attach` with their list, and `ShmDevice` keeps it as an `ShmExport` until `wasm_driver_shm_detach`.
+the linear memory. The linked [C# driver](kernel-modules.md#use-shared-memory) (in place of unkernel's kwshm, whose
+device node and ioctls it keeps) exports such a file, or a range of it, by id: a guest program asks
+with an ioctl on `/dev/kwshm` (the Wayland relay does for its apps' buffers), Linux pins the pages and the driver calls
+the machine's `ShmDevice` directly with their list (`Attach`, on the CPU the program runs on), which keeps it as an
+`ShmExport` until `Detach`. The list is of 64-bit linear addresses, so the pages may lie past 4 GiB.
 The host then reads and writes the file in place (`Read`, `Write`: runs of consecutive pages are copied as one).
 Ids are reused, so an export the kernel withdrew or refreshed is marked released and reads from it fail instead of
 reaching another file. The host can also open or create files in `/dev/shm` itself (`OpenAsync`, `CreateAsync`,
 `RefreshAsync`, `CloseAsync`): those requests are queued, announced with IRQ 7, taken by a kernel work item
-(`wasm_driver_shm_request`) and answered (`wasm_driver_shm_reply`). No import blocks. The device is off by default
+(`Request`, into a buffer of kernel memory) and answered (`Reply`). No call blocks. The device is off by default
 (`EnableShm`, CLI `--shm`).
 
-### virtio devices (kwvirtio)
+### Bluetooth (rulidot-bt)
 
-kwvirtio (`drivers/virtio/kwvirtio.c`) is a virtio transport whose registers are host imports. The kernel asks for
-the host's devices by number (`wasm_driver_virtio_init`: a device's virtio ID, 0 past the last, so a kernel that is
+The guest's HCI transport is the C# driver `rulidot-bt` ([kernel-modules.md](kernel-modules.md#use-bluetooth)), which
+replaces upstream's kwbt and keeps its protocol with the host. `BluetoothHost` (`LinuxMachine.Bluetooth`, with
+`EnableBluetooth`) holds at most one `IBluetoothController` of the application and gives each attach an id. The
+driver reads a status word (the id in its upper half; events for a packet waiting, room after a refused send and a
+change of controller, cleared by the read), opens and closes the controller with the adapter, sends one H4 packet a
+call (`-EAGAIN` when the controller refuses it, `-ENODEV` for an id that is no longer attached) and receives one a
+call. The host raises IRQ 14 for each event. Up to 1024 packets wait for the guest. No call blocks: the controller's
+members run on the kernel's thread and return at once, and its packets come in from any thread through a
+`BluetoothSink`. Rulidot has the transport and no controller of its own ([bluetooth.md](bluetooth.md)).
+
+### virtio devices (rulidot-virtio)
+
+The linked [C# transport](kernel-modules.md#use-virtio) is a virtio transport whose registers are
+[host services](kernel-modules.md#direct-host-services) of the machine's `VirtioHost`. The driver asks for
+the host's devices by number (`Init`: a device's virtio ID, 0 past the last, so a kernel that is
 offered none registers nothing), then for a device's features, config space, status and queues, and from then on
 notifies a queue and asks for the interrupt status. `VirtioHost` (upstream js/core/virtio.ts) is the host's side:
 split virtqueues that it reads and writes in kernel memory (the kernel runs in the direct map and the transport
@@ -822,12 +876,14 @@ VIRTIO_F_VERSION_1 and the device's own features, no indirect descriptors, no ev
 model (`IVirtioDevice`) answers the config space and serves its queues: it takes the chains the driver made available
 (`Virtqueue.Pop`) and gives each back with its answer (`Complete`).
 
-The kernel makes every import on CPU 0, and the rings and the commands are touched only inside the imports. An answer
-given during the notification is in the used ring when the import returns. A model that answers from another thread
-has its answer kept by the transport, which raises IRQ 10 (one for all devices): the kernel's handler asks for the
-interrupt status (`wasm_driver_virtio_interrupt`), and that call writes the kept answers and their used-ring entries
-first. So the UP kernel, which has no barriers of its own, never sees a ring change under it. A malformed chain (a
-loop, a descriptor outside the table, memory the kernel does not have) stops the device until the driver resets it.
+The driver calls every service on CPU 0, and the rings and the commands are touched only inside the services. Linux
+sends a call from process context on another CPU there, and the driver leaves another CPU's notification for CPU 0's
+interrupt handler. An answer given during the notification is in the used ring when the call returns. A model that
+answers from another thread has its answer kept by the transport, which raises IRQ 10 (one for all devices): the
+driver's handler asks for the interrupt status (`Interrupt`), and that call writes the kept answers and their
+used-ring entries first. So the UP kernel, which has no barriers of its own, never sees a ring change under it. A
+malformed chain (a loop, a descriptor outside the table, memory the kernel does not have) stops the device until the
+driver resets it.
 
 ### Graphics card (virtio-gpu)
 
@@ -897,7 +953,7 @@ and the `ManagedDeviceFile`s it opens. The nodes are given at boot (`ManagedDevi
 exist before init runs) or added and removed while the machine runs (`LinuxMachine.ManagedDevices`).
 
 The guest's side is a driver of the kernel Rulidot carries (`kernel/patches/0007-*`): rlcdev
-(`drivers/char/rlcdev.c`), bound to a virtio device of a private ID (`0x524c0001`) on kwvirtio. Each node is a device
+(`drivers/char/rlcdev.c`), bound to a virtio device of a private ID (`0x524c0001`) on rulidot-virtio. Each node is a device
 of the class `rlcdev` whose node devtmpfs makes with the host's mode and owner; each operation is a request on the
 device's request queue that the caller sleeps on, cancelled through a queue of its own when a signal comes; each open
 file has a readiness mask that the host sends with its answers and in events, and which `poll`, `select`, `epoll`
@@ -916,7 +972,7 @@ of the guest's memory, for as long as it ran).
 Linux has what a host needs for that, free page reporting (`mm/page_reporting.c`): the page allocator hands blocks
 of free pages to a driver that tells its host about them, and keeps them off its free lists until the host is done.
 The driver is the stock `virtio_balloon` with VIRTIO_BALLOON_F_REPORTING (`CONFIG_VIRTIO_BALLOON=y` in kw_defconfig,
-which selects `CONFIG_PAGE_REPORTING`: `kernel/patches/0008-*`), over kwvirtio. `VirtioBalloon` is the host's model
+which selects `CONFIG_PAGE_REPORTING`: `kernel/patches/0008-*`), over rulidot-virtio. `VirtioBalloon` is the host's model
 (`KernelOptions.FreePageReporting`, `LinuxMachineOptions.FreePageReporting`, on by default; CLI
 `--no-free-page-reporting`): it offers that feature alone and a balloon that never inflates (`num_pages` 0), and
 for each report, a chain of device-writable buffers that each name a range of free pages, it gives the physical
@@ -928,9 +984,15 @@ which Linux does not mind of a free page. A kernel that poisons or zeroes what i
 `page_poison`) needs the content of free pages kept: its driver turns reporting off by itself, since the device does
 not offer VIRTIO_BALLOON_F_PAGE_POISON. A kernel without the driver leaves the device alone.
 
-The kernel reports blocks of 2^`page_reporting_order` pages (its `pageblock_order` by default) once they have been
+The kernel reports blocks of 2^`page_reporting_order` pages once they have been
 free for a while (two seconds after the last report), so the process gives back what the guest has freed a few
-seconds after it did, in blocks large enough to cost nothing to find again. `LinuxMachine.FreePageReporting` counts
+seconds after it did, in blocks large enough to cost nothing to find again. The order is the largest the page
+allocator has, 10, which is 4 MiB: Linux's default is its `pageblock_order`, which was that too until upstream's
+kernel got pageblocks of 256 KiB with Linux 7.4, and the driver names the order since (`kernel/patches`, 0008).
+With blocks of 256 KiB an idle machine of 1 GiB held 150 MiB of the process for 156 to 159 MiB, and a write of
+32 MiB to a disk took 45 ms for 17 ms, on Linux 7.3.8 and on 7.4 alike: memory that was given back a moment ago
+is brought in anew, a page fault at a time. After 400 MB were allocated and freed both orders gave back as much.
+`page_reporting.page_reporting_order=6` on the kernel's command line chooses the small blocks. `LinuxMachine.FreePageReporting` counts
 the reports and the bytes given back (`-v` prints them). The measurement above again: the guest's memory held
 539 MiB of the process after the 500 MiB were written, 283 MiB two seconds after they were deleted and 35 MiB two
 seconds later, and so after each round of 300 MiB more (343, then 43 MiB). A snapshot keeps the balloon's queues
@@ -968,18 +1030,16 @@ One CPU is the default, on the UP kernel. `LinuxMachineOptions.Cpus` (`KernelOpt
 at most 16) runs the SMP kernel instead: upstream's `CONFIG_SMP` build of the same tree, an instance of the module
 per CPU on one shared memory (upstream `.agents/kernel/smp.md`, `js/core/cpu.ts`).
 
-- **The kernel.** The kernel file carries the SMP kernel as a patch to its UP kernel (the custom section
-  `unkernel.kernel.smp.kwpatch`, format KWP1): tables that renumber the UP kernel's function, global and type
+- **The kernel.** The repository's is an assembly of its own, `kernel/unkernel.smp.cil.dll` (see The saved kernel
+  assembly). A WebAssembly file, as upstream bundles it and as this repository's was until Rilica built it, carries the
+  SMP kernel as a patch to its UP kernel (the custom section `unkernel.kernel.smp.kwpatch`, format KWP1): tables that renumber the UP kernel's function, global and type
   indices and its data addresses to the SMP kernel's, so that the two code sections are the same bytes wherever
   they do the same, then a byte difference in the manner of bsdiff. `KernelPatch` applies it (a port of upstream's
   `js/core/kpatch.ts` and `kremap.ts`; 0.14 s) and checks the SHA-256 of the base and of the result against the
-  patch's. The repository's file carries the SMP build of its own patched tree (`eng/build-kernel.sh`), with the
-  same changes to kwemu; kwemu's state, 32 MiB with them, is allocated per CPU.
-  The SMP kernel has 16,573 functions, imports its memory as a shared one, has four more imports
+  patch's.
+  The SMP kernel imports its memory as a shared one, has four more imports
   (`wasm_cpu_count`, `wasm_cpu_start`, `wasm_init_flag`, `wasm_stack_drop`) and exports `kw_secondary_entry`. It is
-  another module with another compilation ID, so it has a saved assembly of its own (`kernel/unkernel.smp.cil.dll`:
-  see The saved kernel assembly) and a precompiled image of its own; without either it is compiled at start-up, once
-  per CPU.
+  another module with another compilation ID, so it has a precompiled image of its own.
 - **Atomics.** The SMP kernel has some 14,000 atomic instructions (the threads proposal, prefix 0xFE): 2,940 loads,
   2,935 16-bit additions (a ticket lock's unlock), the read-modify-writes of `atomic_t` and the bit operations,
   820 compare-exchanges, eight `memory.atomic.wait32` and two `notify`. The compiler emits each as the address of a
@@ -1017,12 +1077,19 @@ per CPU on one shared memory (upstream `.agents/kernel/smp.md`, `js/core/cpu.ts`
   (`SecondaryCpu`), which checks that the word behind `wasm_init_flag` reads 2 (the start function of an instance
   initialises the data segments unless it does), instantiates the copy on the same memory and enters
   `kw_secondary_entry(idle)`. Once init runs, the kernel asks for the other CPUs when CPU 0 expects to idle for
-  at least 20 ms. Repeated short timers can delay that request by hundreds of milliseconds. On Native AOT with
-  more than one CPU, the host supplies `kw.smp=5000000` (5 ms, in nanoseconds) to bring the CPUs up sooner.
+  at least 20 ms. Repeated short timers can delay that request by hundreds of milliseconds: in the first moments
+  after init has started the kernel's tick mostly keeps running (every 10 ms), and kwtty's own poll for the CPUs
+  is a timer of 25 ms, so an idle of 20 ms takes a tick that stops within 5 ms of kwtty's going to sleep.
+  With more than one CPU, the host therefore supplies `kw.smp=5000000` (5 ms, in nanoseconds) to bring the CPUs
+  up sooner, under the runtime's JIT as in the Native AOT executables.
   An explicit `kw.smp` takes precedence. For example, `kw.smp=20000000` selects the kernel's usual threshold
   and `kw.smp=boot` brings the CPUs up in `smp_init()`. The host skips the default if adding it would exceed
-  the kernel's 511-byte command line limit. With deferred startup, `kwtty serve` waits for all CPUs to come
-  online so that the first guest program sees them all.
+  the kernel's 511-byte command line limit. With deferred startup, `kwtty serve` checks that all CPUs are
+  online and available in its affinity mask so that the first guest program sees them all. The bundled
+  [guest patch](../kernel/guest/kwtty.patch) polls every 15 ms on two-CPU machines with `kw.smp=5000000`.
+  Other configurations keep the upstream 25 ms interval. More CPUs can require another poll at 15 ms,
+  and waking every 15 ms with the kernel's usual 20 ms threshold could keep CPU 0 from idling long
+  enough to start the other CPUs until the one-second fallback.
 - **Tasks.** Each CPU has a `TaskSwitcher`: a task's stack is a thread that runs that CPU's copy of the code, so a
   task stays on its CPU, as upstream's stays in the thread that holds its JSPI stack (`ARCH_TASKS_STAY_ON_CPU`). The
   kernel moves a task only where its stack holds nothing: it starts the task afresh on the other CPU, and the old
@@ -1084,7 +1151,7 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   threads at their park points, on SMP the other CPUs held) and calls `wasm_snapshot_point(result, blocker,
   free_map, free_bits)` on its own thread: result 0 at the consistent point, with a bitmap of the free pages (a bit
   per 4 KiB page), or an error and the name of the task that did not park. At the consistent point the host refuses
-  when requests are in flight (block requests not completed or completions not taken, a kwshm request) and answers
+  when requests are in flight (block requests not completed or completions not taken, a shared memory request) and answers
   `-EBUSY`, which unparks the kernel, and the snapshot fails with a `SnapshotException` (so do a mount that is being
   mounted, a 9p request not answered yet, and, with a mount, vsock packets queued for the guest: below). Otherwise it
   seals the disks
@@ -1108,11 +1175,13 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   CPUs with `wasm_cpu_start` as at boot, and they enter `kw_secondary_resume`. The monotonic clock goes on from the
   snapshot's (an offset in `WasiHost`, which the kernel's CPU is told again for the guest's counter), the unread console input is queued again, the console size is the
   snapshot's when the new machine has none. The kernel does the rest: its CPU for guest code starts anew (`kw_host_reset`:
-  the restored machine's engine may make other code than the saved one's did); kwvsock resets its connections; kwparkd steps the realtime clock and reseeds the random generator
+  the restored machine's engine may make other code than the saved one's did); rulidot-vsock resets its connections; rulidot-serial hangs up the ports that were open; kwparkd steps the realtime clock and reseeds the random generator
   (`random: crng reseeded due to virtual machine fork`).
 - **Devices.** `DeviceSnapshots` keeps what the kernel told a device's host side once and does not tell a restored
-  host again: kwvsock's guest CID and largest packet, rulidot-net's MAC (the network is attached to the restored device),
-  kwshm's exports with their pages (the kernel keeps the pages held), and the mounts (below). A device is in the snapshot when it was
+  host again: rulidot-vsock's guest CID and largest packet, rulidot-net's MAC (the network is attached to the restored device),
+  rulidot-shm's exports with their pages (the kernel keeps the pages held), rulidot-usb's port count and whether its driver
+  had registered the controller (no device and no transfer: the restored kernel gives its URBs back with `-ESHUTDOWN`,
+  disconnects every port and reads the ports of the new machine), and the mounts (below). A device is in the snapshot when it was
   configured, null inside when its driver had not started (it starts after the restore, as at boot); a restore needs
   the same devices configured. A 2D virtio-gpu saves both queues, pending interrupts, the display mode and
   events, resource IDs and scatter/gather lists, and the active scanout rectangle. Guest memory holds the
@@ -1197,7 +1266,7 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   before the kernel runs it takes the connection over (`VsockHost.Adopt`) and serves the session on it, its files
   opened again by path as their users (a file gone, no longer a file, or unlinked by the guest while open answers
   ESTALE; an asynchronous open goes on while the kernel runs, the file's calls waiting for it), and tells the kernel to keep exactly these
-  sockets when kwvsock's restore notifier asks (`wasm_driver_vsock_keep`); it resets every other. A mount the guest
+  sockets when the restore notifier calls `rulidot_vsock.Keep`. Linux resets every other connection. A mount the guest
   unmounted by itself is left out. The guest's attribute cache (a second) runs on the restored clock, so a file the
   host changed meanwhile shows as it does without a snapshot: at the next open, or once its attributes are a second
   old.
@@ -1205,8 +1274,13 @@ every task at a point where all of its state is in memory, so a snapshot is the 
 Departures from upstream: guest programs, port forwards and the guest's TCP connections do not survive a restore.
 Network frames, and without a mount vsock packets, queued for the guest do not make a snapshot fail as upstream's
 do: the restored machine starts without them, which is a frame lost on the network and nothing on vsock, whose
-other connections are reset. Upstream's detachable terminal sessions (`tty.ts`) and the devices
-Rulidot has no host side for (display, camera, serial, USB, Bluetooth) are not there either. The sound card's
+other connections are reset. Upstream's detachable terminal sessions (`tty.ts`) and the device
+Rulidot has no host side for (display) are not there either. A serial port's host end is not in a
+snapshot: the restored kernel hangs up the ports that were open. USB devices are C# objects
+of the application, which attaches them to the restored machine again. A Bluetooth controller is not in
+a snapshot: the restored kernel replaces its adapter by one for what the new machine has attached
+([bluetooth.md](bluetooth.md), Snapshots). The camera's stream is in the kernel's memory, and the rulidot-cam
+driver tells the restored host of it ([kernel-modules.md](kernel-modules.md#use-the-camera)). The sound card's
 streams are, as upstream's ([sound.md](sound.md), Snapshots). Virtual input saves its open mask,
 pending events and held keys and buttons. Restore delivers the queued events and releases the held codes.
 
@@ -1440,6 +1514,8 @@ app), and closing the launcher stopping the guest. Not run yet on Windows or mac
 - `PlaceTasks` (default true): see Task switching. `Statistics`: task switches, tasks started and the threads they ran on, idles.
 - Console: `SendConsoleInput`, `ConsoleText`, `WaitForConsoleOutputAsync(text, timeout)`, `SkipConsoleOutput`, `ResizeConsole`.
 - Devices: `DistroImage`, `Disks`, `DataDiskPath`, `EnableVsock`, `Network` options; `EnableShm` and `Shm` (kwshm);
+  `SerialPorts` (rulidot-serial: `/dev/ttyACM*`, each a `VirtualSerialPort`);
+  `EnableBluetooth` and `Bluetooth` (`BluetoothHost`: `Attach` an `IBluetoothController`, `Detach`; see [bluetooth.md](bluetooth.md));
   `Gpu` (`VirtioGpuOptions`: the display, `Virgl` for 3D) and the `Gpu` property (`VirtioGpu`: `Is3D` and `Renderer`,
   `ScanoutChanged`, `Flushed` and `CopyScanout` for the display's picture, `ReadResource` for a 3D resource's,
   `SetDisplaySize`, `Statistics`; `VirtioGpu.FindRenderer` for the native library).
@@ -1550,7 +1626,7 @@ API waits for the guest's kwtty server instead, which is up once the guest has b
   whose picture and flushed rectangle the host reads), and (explicit) the SDK creating, building and running an
   app. Guest OpenGL has no test that boots a guest (the image has no Mesa until it is installed on a data disk): the
   guest program's `gl` check and the apps above were run by hand.
-  It is skipped when the kernel (`kernel/unkernel.wasm`) is missing (the Alpine test also when the image cannot be downloaded).
+  It is skipped when the kernel (`kernel/unkernel.cil.dll`) is missing (the Alpine test also when the image cannot be downloaded).
 
 ## Start-up
 

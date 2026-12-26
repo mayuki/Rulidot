@@ -28,7 +28,11 @@ public enum LinuxMachineState
 
 public sealed record LinuxMachineOptions
 {
-    /// <summary>The kernel (unkernel.wasm, vmlinux, or vmlinux32.wasm of at most 4 GiB of memory). When null, <see cref="LinuxMachine.FindKernel"/> looks for one.</summary>
+    /// <summary>
+    /// The kernel: a path whose extension is replaced for its saved assemblies (<see cref="KernelAssembly.GetPath"/>:
+    /// <c>kernel/unkernel.wasm</c> or <c>kernel/unkernel</c> for <c>kernel/unkernel.cil.dll</c>), or a WebAssembly file
+    /// to compile (vmlinux, or vmlinux32.wasm of at most 4 GiB of memory). When null, <see cref="LinuxMachine.FindKernel"/> looks for one.
+    /// </summary>
     public string? KernelPath { get; init; }
     /// <summary>
     /// Guest memory in MiB: up to 1 TiB with the bundled kernel, whose memory is a memory64 one, and 4 GiB with a
@@ -90,6 +94,30 @@ public sealed record LinuxMachineOptions
     /// </summary>
     public bool EnableInput { get; init; }
     /// <summary>
+    /// Offer a USB host controller with this many ports, at most 8 (<see cref="LinuxMachine.Usb"/>): the root hub
+    /// of the guest's <c>usb1</c> and, for SuperSpeed devices, <c>usb2</c>. <see cref="UsbDevice"/>s that the
+    /// application attaches appear to the guest's drivers and usbfs programs as devices on a cable. Zero, the
+    /// default, for none.
+    /// </summary>
+    public int UsbPorts { get; init; }
+    /// <summary>
+    /// Offer a display as the guest's <c>/dev/fb0</c> (<see cref="LinuxMachine.Framebuffer"/> on the host): 32-bit
+    /// XRGB8888 pixels that the host reads in place while a guest program has the device open. Null, the default,
+    /// for none.
+    /// </summary>
+    public FramebufferOptions? Framebuffer { get; init; }
+    /// <summary>
+    /// The serial ports to offer, 0 to 4: <c>/dev/ttyACM0</c> and up in the guest. A guest program's bytes and modem
+    /// signals reach the host's code through <see cref="LinuxMachine.SerialPorts"/>. None by default.
+    /// </summary>
+    public int SerialPorts { get; init; }
+
+    /// <summary>
+    /// Offer the Bluetooth transport: the guest has <c>hci0</c> while a controller is attached with
+    /// <see cref="LinuxMachine.Bluetooth"/> (docs/bluetooth.md). Off by default.
+    /// </summary>
+    public bool EnableBluetooth { get; init; }
+    /// <summary>
     /// Offer a virtio-gpu device with this display (/dev/dri/card0 and renderD128 in the guest,
     /// <see cref="LinuxMachine.Gpu"/> on the host): KMS for the guest's programs on one scanout. The guest renders in
     /// software, or with <see cref="VirtioGpuOptions.Virgl"/>, where the host can, on the host's OpenGL. Null, the
@@ -124,6 +152,13 @@ public sealed record LinuxMachineOptions
     /// of the sink and source and disposes them.
     /// </summary>
     public SoundOptions? Sound { get; init; }
+    /// <summary>
+    /// Offer a camera (<see cref="LinuxMachine.Camera"/>): the V4L2 capture device <c>/dev/video0</c> in the guest,
+    /// whose frames come from this source, e.g. <see cref="CameraSources.TestPattern"/> or code of the
+    /// application's. An <see cref="ICameraEncoder"/> also offers its H.264 stream. Null, the default, for none.
+    /// The caller keeps ownership of the source.
+    /// </summary>
+    public ICameraSource? Camera { get; init; }
     /// <summary>
     /// How the kernel's CPU engine (kernel/cpu, docs/guest-cpu-engine.md) runs the guest's code: by its interpreter
     /// alone, with blocks of hot code as CIL, or with blocks as machine code of its own. Default: the best this
@@ -197,8 +232,8 @@ public sealed record LinuxMachineOptions
     /// Resume this snapshot (<see cref="LinuxMachine.SnapshotAsync"/>) instead of booting. It needs the same kernel, the
     /// same disks unchanged (<see cref="DistroImage"/>, <see cref="Disks"/> and <see cref="DataDiskPath"/> as they were;
     /// <see cref="KernelSnapshot.DistroDisk"/> names the distro image) and the same devices (<see cref="EnableVsock"/>,
-    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="EnableInput"/>, <see cref="FreePageReporting"/>, <see cref="Sound"/> with or
-    /// without its <see cref="SoundOptions.Input"/>; 2D <see cref="Gpu"/> only), and runs on the
+    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="EnableInput"/>, <see cref="Framebuffer"/>, <see cref="UsbPorts"/>, <see cref="EnableBluetooth"/>, <see cref="Camera"/>, <see cref="FreePageReporting"/>, <see cref="Sound"/> with or
+    /// without its <see cref="SoundOptions.Input"/>, and the same <see cref="Gpu"/> mode including VirGL recording), and runs on the
     /// snapshot's CPUs: <see cref="Cpus"/>, <see cref="MemoryMiB"/>, <see cref="CommandLine"/>,
     /// <see cref="ExtraCommandLine"/> and <see cref="Initrd"/> do not apply. <see cref="LinuxMachine.StartAsync"/> fails
     /// with a <see cref="SnapshotException"/> naming what does not match. Mounts survive, given their file systems again
@@ -338,11 +373,16 @@ public sealed class LinuxMachine : IAsyncDisposable
             EnableVsock = options.EnableVsock,
             EnableShm = options.EnableShm,
             EnableInput = options.EnableInput,
+            Framebuffer = options.Framebuffer,
+            UsbPorts = options.UsbPorts,
+            EnableBluetooth = options.EnableBluetooth,
+            SerialPorts = options.SerialPorts,
             FreePageReporting = options.FreePageReporting,
             Gpu = options.Gpu,
             ManagedDevices = options.ManagedDevices,
             Network = options.Network,
             Sound = options.Sound,
+            Camera = options.Camera,
             CpuEngine = options.CpuEngine,
             Hypervisor = options.Hypervisor,
             HypervisorMode = options.HypervisorMode,
@@ -389,22 +429,22 @@ public sealed class LinuxMachine : IAsyncDisposable
     {
         options ??= new LinuxMachineOptions();
         string path = options.KernelPath ?? FindKernel()
-            ?? throw new FileNotFoundException("unkernel.wasm was not found: set LinuxMachineOptions.KernelPath or RULIDOT_KERNEL, reference the Rulidot.Kernel package (kernel/unkernel.wasm beside the application), or run from the repository (kernel/unkernel.wasm)");
+            ?? throw new FileNotFoundException("the kernel was not found: set LinuxMachineOptions.KernelPath or RULIDOT_KERNEL, reference the Rulidot.Kernel package (kernel/unkernel.cil.dll beside the application), or run from the repository (kernel/unkernel.cil.dll)");
         return new LinuxMachine(path, options);
     }
 
     /// <summary>
-    /// Finds the default kernel: the RULIDOT_KERNEL environment variable, then kernel/unkernel.wasm (the
-    /// repository's, or the one the Rulidot.Kernel package lays beside the application) or artifacts/unkernel.wasm in
-    /// the current directory or the application directory or any of their parents. Where there is no kernel file but
-    /// the kernel's saved assembly (unkernel.cil.dll, which keeps the kernel's module), the kernel file's name
-    /// beside it: a machine of that path runs with the assembly alone (<see cref="IsKernelThere"/>). Where there is
+    /// Finds the default kernel: the RULIDOT_KERNEL environment variable, then kernel/unkernel.cil.dll (the
+    /// repository's, or the one the Rulidot.Kernel package lays beside the application) or artifacts/unkernel.cil.dll in
+    /// the current directory or the application directory or any of their parents. What is returned is the name of a
+    /// WebAssembly file beside it, unkernel.wasm, which need not be there: a machine of that path runs the assembly
+    /// (<see cref="IsKernelThere"/>), which keeps the kernel's module. Such a file is preferred where there is one. Where there is
     /// neither and the process has the kernel linked into it with its module (Native AOT), where the file would be
     /// beside the application: a machine of that path runs the linked kernel as it is.
     /// </summary>
     public static string? FindKernel()
     {
-        if (Environment.GetEnvironmentVariable("RULIDOT_KERNEL") is { Length: > 0 } env && File.Exists(env)) return env;
+        if (Environment.GetEnvironmentVariable("RULIDOT_KERNEL") is { Length: > 0 } env && (File.Exists(env) || File.Exists(KernelAssembly.GetPath(env)))) return env;
         string? alone = null;
         foreach (var baseDir in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
         {
@@ -741,7 +781,12 @@ public sealed class LinuxMachine : IAsyncDisposable
                     // (without a kernel file the kernel is its saved assembly's, or the one linked in: FromAssemblyAlone)
                     var named = file.Exists ? file : new FileInfo(smp && File.Exists(KernelAssembly.GetSmpPath(path)) ? KernelAssembly.GetSmpPath(path) : KernelAssembly.GetPath(path));
                     string key = named.Exists ? $"{named.FullName}|{named.Length}|{named.LastWriteTimeUtc.Ticks}|smp={smp}" : $"{file.FullName}|linked|smp={smp}";
-                    if (s_parsed.FindIndex(p => p.Key == key) is var found and >= 0) return s_parsed[found].Kernel;
+                    if (s_parsed.FindIndex(p => p.Key == key) is var found and >= 0)
+                    {
+                        // (an assembly alone serves only some options, and these can be others than the first machine's)
+                        if (!file.Exists && KernelHost.LinkedModule() is null) _ = AssemblyAlone(file.FullName, smp, options);
+                        return s_parsed[found].Kernel;
+                    }
                     ParsedKernel kernel;
                     // Linked and precompiled kernels have their own metadata notes.
                     var reader = notes is null && options.UseKernelAssembly && file.Exists && Environment.ProcessorCount > 1
@@ -816,6 +861,18 @@ public sealed class LinuxMachine : IAsyncDisposable
         private static ParsedKernel FromAssemblyAlone(string kernelPath, bool smp, LinuxMachineOptions options)
         {
             if (KernelHost.LinkedModule() is { } linked) return new ParsedKernel(linked, false, [], []);
+            var (saved, id, assembly) = AssemblyAlone(kernelPath, smp, options);
+            // (what was compiled for another build of Rulidot.Runtime is not bound to its module)
+            var kept = KernelHost.KeptModule(assembly) is { } module && Rulidot.Runtime.Compilation.WasmCompiler.GetCompilationId(module) == id ? module
+                : throw new InvalidDataException($"the kernel's saved assembly {saved} is of other sources of Rulidot.Runtime than this build (eng/update-kernel saves it again), and there is no WebAssembly file {kernelPath} to compile instead");
+            bool isSmp = smp && IsSmpKernel(kept);
+            return new ParsedKernel(kept, isSmp, smp && !isSmp ? [$"[host] {saved} is no SMP kernel"] : [], []);
+        }
+
+        // The saved assembly beside where the kernel file would be, the kernel it says it is, and what a start of
+        // these options loads of that kernel
+        private static (string Saved, string Id, string ToLoad) AssemblyAlone(string kernelPath, bool smp, LinuxMachineOptions options)
+        {
             bool smpAssembly = smp && File.Exists(KernelAssembly.GetSmpPath(kernelPath));
             string saved = smpAssembly ? KernelAssembly.GetSmpPath(kernelPath) : KernelAssembly.GetPath(kernelPath);
             if (!File.Exists(saved))
@@ -825,11 +882,8 @@ public sealed class LinuxMachine : IAsyncDisposable
             string id = KernelAssembly.CompilationIdOf(saved)
                 ?? throw new InvalidDataException($"{kernelPath} is not there, and {saved} is no saved kernel assembly");
             if (KernelToLoad(id, kernelPath, smpAssembly, options) is not { } assembly)
-                throw new FileNotFoundException($"{kernelPath} is not there, and its saved assembly {saved} is not what these options run (the memory, the functions' split or the use of it): the kernel's code would have to be compiled", kernelPath);
-            var kept = KernelHost.KeptModule(assembly)
-                ?? throw new FileNotFoundException($"{kernelPath} is not there, and its saved assembly {saved} keeps no module of this build's (eng/update-kernel saves it with one)", kernelPath);
-            bool isSmp = smp && IsSmpKernel(kept);
-            return new ParsedKernel(kept, isSmp, smp && !isSmp ? [$"[host] {saved} is no SMP kernel"] : [], []);
+                throw new NotSupportedException($"the kernel's saved assembly {saved} is not what these options run (it needs a guarded memory, and the use of saved assemblies), and there is no WebAssembly file {kernelPath} to compile instead");
+            return (saved, id, assembly);
         }
 
         // What a start of these options loads of the kernel of a compilation ID without building anything (as
@@ -888,6 +942,27 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// <summary>Virtual evdev devices, or null unless <see cref="LinuxMachineOptions.EnableInput"/> was set.</summary>
     public VirtualInput? Input => _host.Input;
 
+    /// <summary>The host's end of <c>/dev/fb0</c>, or null unless <see cref="LinuxMachineOptions.Framebuffer"/> was set.</summary>
+    public VirtualFramebuffer? Framebuffer => _host.Framebuffer;
+
+    /// <summary>
+    /// The host's ends of the guest's serial ports (<see cref="LinuxMachineOptions.SerialPorts"/>): the port of
+    /// index 0 is the guest's <c>/dev/ttyACM0</c>. Empty when the guest is offered none.
+    /// </summary>
+    public IReadOnlyList<VirtualSerialPort> SerialPorts => _host.SerialPorts;
+
+    /// <summary>
+    /// The ports of the USB host controller, to attach and detach devices while the machine runs, or null
+    /// without <see cref="LinuxMachineOptions.UsbPorts"/>.
+    /// </summary>
+    public UsbController? Usb => _host.Usb;
+
+    /// <summary>
+    /// The host's end of the guest's Bluetooth adapter, where a controller is attached, or null unless
+    /// <see cref="LinuxMachineOptions.EnableBluetooth"/> was set.
+    /// </summary>
+    public BluetoothHost? Bluetooth => _host.Bluetooth;
+
     /// <summary>
     /// What free page reporting gave back to the operating system so far, or null without it
     /// (<see cref="LinuxMachineOptions.FreePageReporting"/>).
@@ -902,6 +977,12 @@ public sealed class LinuxMachine : IAsyncDisposable
     /// (<see cref="LinuxMachineOptions.Sound"/>).
     /// </summary>
     public SoundDevice? Sound => _host.Sound;
+
+    /// <summary>
+    /// The host's end of the guest's camera (its running stream and counters), or null when the machine has none
+    /// (<see cref="LinuxMachineOptions.Camera"/>).
+    /// </summary>
+    public CameraDevice? Camera => _host.Camera;
 
     /// <summary>
     /// The guest's nodes served by this machine (<see cref="ManagedDeviceCollection.AddAsync(ManagedDeviceDefinition, CancellationToken)"/>

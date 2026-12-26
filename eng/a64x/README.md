@@ -42,9 +42,11 @@ test's registers, `FUZZ_TOP=n` (with `--words`) so many of the words not run as 
 `FUZZ_OWN=1` has the engine's own interpreter run each test (`CpuEngine.Interpreter.cs`: what every back end falls
 back on, and the first tier of blocks made as CIL), not a block. It has every instruction, so `FUZZ_ANY=1` makes
 any random word a test's instruction, not only one that the engine makes code for, and `FUZZ_FPCR=1` starts three
-tests in four with FPCR's rounding mode, FZ, DN and AHP at random. A word that the interpreter has for no
-instruction is given to Unicorn, which should stop at it too: the words it runs all the same are listed at the end
-(`FUZZ_TOP=n` of them), to be looked at by hand. They should all be of extensions that the guest's CPU has not and
+tests in four with FPCR's rounding mode, FZ, DN and AHP at random. `FUZZ_TAGS=1` gives half of the tests pointers
+with a tag in the top byte, on any back end (Unicorn is always told to ignore it for data, as the engine does). A
+word that the interpreter has for no instruction is given to Unicorn, which should stop at it too: the words it runs
+all the same are listed at the end (`FUZZ_TOP=n` of them), to be looked at by hand. They should all be of extensions
+that the guest's CPU has not and
 Unicorn's has (arithmetic of halves, RDM, FCMA, the dot products, SM3 and SM4, LOR, RCPC2, pointer authentication).
 
 The unit tests replay such runs without Unicorn (`tests/Rulidot.GuestCpu.Test/GoldenTests.cs`), against digests

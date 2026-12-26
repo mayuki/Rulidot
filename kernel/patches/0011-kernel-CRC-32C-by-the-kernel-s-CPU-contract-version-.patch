@@ -1,46 +1,52 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 16 Dec 2026 23:01:51 +0000
-Subject: [PATCH] kernel: CRC-32C by the kernel's CPU (contract version 7)
+Subject: [PATCH] kernel: CRC-32C by the kernel's CPU (Rulidot's contract
+ version 3)
 
 Rulidot's change to unkernel's contract with the kernel's CPU and to its
 Linux patches, for the kernel Rulidot carries.
 
-The kernel's crc32c() is Linux's generic code, a byte at a time by a
-table: Wasm has no instruction for a CRC. ext4 and jbd2 checksum every
-block of metadata with it, and where a guest makes many files on an ext4
-file system it is a fifth of the time the kernel takes.
+The kernel's crc32c() is computed by tables, eight bytes at a time in
+upstream's kernel: Wasm has no instruction for a CRC. ext4 and jbd2
+checksum every block of metadata with it, and where a guest makes many
+files on an ext4 file system it was a fifth of the time the kernel took
+when the tables gave a byte at a time.
 
-Version 7 of the contract: kw_crc32c(crc, p, len), the CRC-32C of bytes
+Version 3 of what this CPU adds to the contract
+(KW_RULIDOT_ABI_VERSION): kw_crc32c(crc, p, len), the CRC-32C of bytes
 of the kernel's memory as the CPU's CRC32C instructions compute it. The
 Linux patch added to the series
-(wasm-CRC-32C-by-the-kernel-s-CPU.patch) has crc32c() ask the CPU by
+(wasm-CRC-32C-by-the-kernel-s-CPU.patch) has crc32c() ask the CPU in
 lib/crc's hook for an architecture, as arch/arm64 uses the CPU's own
-instructions there.
+instructions there; crc32_le() stays upstream's eight bytes at a time.
 
 kwemu does not answer this version: the kernel is for a CPU that does
-(Rulidot's kernel/cpu, through kernel/cpu/kw_emu.c).
+(Rulidot's kernel/cpu, through the imports that eng/kernel-modules
+generates).
 ---
- include/kw_emu.h                              |  16 ++-
+ include/kw_emu.h                              |  17 ++-
  kernel/patches/linux/series                   |   1 +
- .../wasm-CRC-32C-by-the-kernel-s-CPU.patch    | 103 ++++++++++++++++++
- 3 files changed, 119 insertions(+), 1 deletion(-)
+ .../wasm-CRC-32C-by-the-kernel-s-CPU.patch    | 115 ++++++++++++++++++
+ 3 files changed, 132 insertions(+), 1 deletion(-)
  create mode 100644 kernel/patches/linux/wasm-CRC-32C-by-the-kernel-s-CPU.patch
 
 diff --git a/include/kw_emu.h b/include/kw_emu.h
-index 4171f95..9894418 100644
+index a8f2352..698ed76 100644
 --- a/include/kw_emu.h
 +++ b/include/kw_emu.h
-@@ -84,7 +84,7 @@
- extern "C" {
- #endif
- 
--#define KW_ABI_VERSION 6
-+#define KW_ABI_VERSION 7
+@@ -229,8 +229,9 @@ void kw_flush_tlb_range(struct kw_cpu *cpu, uint64_t start, uint64_t end);
+  * that a later version of unkernel's contract changes no number here.
+  *   1  kw_flush_icache(), and the bits A and D that the CPU may set (above)
+  *   2  kw_counter_is_clock()
++ *   3  kw_crc32c()
+  */
+-#define KW_RULIDOT_ABI_VERSION 2
++#define KW_RULIDOT_ABI_VERSION 3
  
  /*
-  * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
-@@ -273,6 +273,20 @@ void kw_host_reset(struct kw_cpu *cpu);
+  * The kernel has given the pages of memory at physical [phys, phys + size)
+@@ -322,6 +323,20 @@ void kw_host_reset(struct kw_cpu *cpu);
   */
  uint32_t kw_counter_is_clock(struct kw_cpu *cpu);
  
@@ -62,50 +68,51 @@ index 4171f95..9894418 100644
   * Optional JIT tier (-Dkwemu-jit; not part of the ABI version): hot decoded
   * blocks are compiled to wasm (src/a64/jit on the ISA-neutral core in
 diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
-index 698e6ce..5eca12c 100644
+index ad3d6b9..ae07ebf 100644
 --- a/kernel/patches/linux/series
 +++ b/kernel/patches/linux/series
-@@ -45,3 +45,4 @@ wasm-rlcdev-character-devices-served-by-the-host.patch
+@@ -67,3 +67,4 @@ wasm-rlcdev-character-devices-served-by-the-host.patch
  wasm-free-page-reporting-through-virtio_balloon.patch
  wasm-tell-the-CPU-which-pages-hold-other-code.patch
  wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
 +wasm-CRC-32C-by-the-kernel-s-CPU.patch
 diff --git a/kernel/patches/linux/wasm-CRC-32C-by-the-kernel-s-CPU.patch b/kernel/patches/linux/wasm-CRC-32C-by-the-kernel-s-CPU.patch
 new file mode 100644
-index 0000000..2b76eee
+index 0000000..97e1b3b
 --- /dev/null
 +++ b/kernel/patches/linux/wasm-CRC-32C-by-the-kernel-s-CPU.patch
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,115 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: Claude <noreply@anthropic.com>
 +Date: Wed, 16 Dec 2026 23:01:37 +0000
 +Subject: [PATCH] wasm: CRC-32C by the kernel's CPU
 +
-+crc32c() is the generic code here, a byte at a time by a table: the
-+kernel is Wasm, which has no instruction for a CRC. ext4 and jbd2 put
-+every block of metadata through it, and in work on an ext4 file system
-+that makes and renames many files it is the kernel's function with the
-+most time by far, a fifth of what the kernel takes.
++crc32c() is computed by tables here, eight bytes at a time (lib/crc/wasm,
++slicing by 8): the kernel is Wasm, which has no instruction for a CRC.
++ext4 and jbd2 put every block of metadata through it, and in work on an
++ext4 file system that makes and renames many files it was the kernel's
++function with the most time by far when it took a byte at a time, a
++fifth of what the kernel took.
 +
 +The CPU for the guest's code has the CRC32C instructions and, behind
 +them, its host's. As arch/arm64 uses the CPU's instructions for
-+crc32c(), have the kernel's CPU compute it: kw_crc32c() of the
-+contract's version 7 (asm/kw_emu.h), by lib/crc's hook for an
-+architecture (CRC32_ARCH, lib/crc/wasm/crc32.h). Fewer than 16 bytes are
-+done by the table as before, since the way to the CPU and back is a
-+call out of the kernel's module; crc32_le() and crc32_be() stay generic.
++crc32c(), have the kernel's CPU compute it: kw_crc32c() of
++KW_RULIDOT_ABI_VERSION 3 (asm/kw_emu.h), in lib/crc's hook for an
++architecture (lib/crc/wasm/crc32.h). Fewer than 16 bytes are done by
++the table a byte at a time, since the way to the CPU and back is a call
++out of the kernel's module. crc32_le() stays eight bytes at a time and
++crc32_be() generic; CRC-32C's tables for eight bytes at a time go, since
++nothing reads them now.
 +---
 + arch/wasm/kernel/kwemu_stub.c | 14 ++++++++++++++
-+ lib/crc/Kconfig               |  1 +
-+ lib/crc/wasm/crc32.h          | 35 +++++++++++++++++++++++++++++++++++
-+ 3 files changed, 50 insertions(+)
-+ create mode 100644 lib/crc/wasm/crc32.h
++ lib/crc/wasm/crc32.h          | 35 +++++++++++++++++++++++------------
++ 2 files changed, 37 insertions(+), 12 deletions(-)
 +
 +diff --git a/arch/wasm/kernel/kwemu_stub.c b/arch/wasm/kernel/kwemu_stub.c
-+index 7f938ac56..c8de97c83 100644
++index 25dd11952..8eeb048d0 100644
 +--- a/arch/wasm/kernel/kwemu_stub.c
 ++++ b/arch/wasm/kernel/kwemu_stub.c
-+@@ -50,6 +50,20 @@ uint32_t kw_counter_is_clock(struct kw_cpu *cpu)
++@@ -51,6 +51,20 @@ uint32_t kw_counter_is_clock(struct kw_cpu *cpu)
 + 	return 0;
 + }
 + 
@@ -126,56 +133,67 @@ index 0000000..2b76eee
 + u32 kw_debug_last_stop(struct kw_cpu *cpu, u64 *block)
 + {
 + 	*block = 0;
-+diff --git a/lib/crc/Kconfig b/lib/crc/Kconfig
-+index 927fc6a6b..428a49aa9 100644
-+--- a/lib/crc/Kconfig
-++++ b/lib/crc/Kconfig
-+@@ -71,6 +71,7 @@ config CRC32_ARCH
-+ 	default y if RISCV && RISCV_ISA_ZBC
-+ 	default y if S390
-+ 	default y if SPARC64
-++	default y if WASM
-+ 	default y if X86
-+ 
-+ config CRC64
 +diff --git a/lib/crc/wasm/crc32.h b/lib/crc/wasm/crc32.h
-+new file mode 100644
-+index 000000000..f06dfb4fa
-+--- /dev/null
++index b6413fa0c..eeaddb8ed 100644
++--- a/lib/crc/wasm/crc32.h
 ++++ b/lib/crc/wasm/crc32.h
-+@@ -0,0 +1,35 @@
-++/* SPDX-License-Identifier: GPL-2.0-only */
-++/*
-++ * CRC-32C by the kernel's CPU.
++@@ -1,20 +1,32 @@
++ /* SPDX-License-Identifier: GPL-2.0-only */
++ /*
++- * CRC32 (little endian) and CRC32C eight bytes at a time ("slicing by
++- * 8"): wasm has no carry-less multiply or CRC instruction, and the base
++- * loop's one table lookup per byte, with each step waiting on the last,
++- * runs at about 400 MB/s in V8 against 1.8 GB/s for this. ext4's
++- * metadata checksums and jbd2's block tags spend most of their time here.
++- * The tables (8 KiB per polynomial) are built by an early initcall, which
++- * runs before smp_init() and so before any other CPU starts: the flag
++- * needs no barrier. Until then, and for crc32_be(), the base loop.
+++ * CRC-32C by the kernel's CPU, and CRC32 (little endian) eight bytes at a
+++ * time.
 ++ *
-++ * The kernel is Wasm, which has no instruction for a CRC, and the generic
-++ * code takes a byte at a time by a table. The CPU that runs the guest's
-++ * code has the CRC32C instructions (KW_ISA_CRC32) and, behind them, its
-++ * host's: the contract's version 7 has it compute for the kernel as well,
-++ * kw_crc32c() (asm/kw_emu.h), as arch/arm64 uses the CPU's own instructions
-++ * here. ext4 and jbd2 put every block of metadata through crc32c().
+++ * The kernel is Wasm, which has no carry-less multiply or CRC instruction,
+++ * and the base loop takes a byte at a time by a table, each step waiting on
+++ * the last. The CPU that runs the guest's code has the CRC32C instructions
+++ * (KW_ISA_CRC32) and, behind them, its host's: KW_RULIDOT_ABI_VERSION 3 has
+++ * it compute for the kernel as well, kw_crc32c() (asm/kw_emu.h), as
+++ * arch/arm64 uses the CPU's own instructions here. ext4 and jbd2 put every
+++ * block of metadata through crc32c().
 ++ *
 ++ * A few bytes are done by the table: the way to the CPU and back is a call
-++ * out of the kernel's module. CRC-32 itself (crc32_le(), crc32_be()) stays
-++ * the generic code's.
-++ */
-++
+++ * out of the kernel's module. CRC-32 itself (crc32_le()) is computed eight
+++ * bytes at a time ("slicing by 8"), as upstream's kernel computes both. The
+++ * tables (8 KiB) are built by an early initcall, which runs before
+++ * smp_init() and so before any other CPU starts: the flag needs no barrier.
+++ * Until then, and for crc32_be(), the base loop.
++  */
++ 
++ #include <linux/init.h>
++ #include <linux/unaligned.h>
 ++#include <asm/kw_emu.h>
 ++
 ++/* From this many bytes on the CPU is asked. */
 ++#define KW_CRC32C_MIN_LEN	16
-++
-++#define crc32_le_arch crc32_le_base
-++#define crc32_be_arch crc32_be_base
-++
-++static inline u32 crc32c_arch(u32 crc, const u8 *p, size_t len)
-++{
++ 
++ static u32 crc32_le_s8[8][256] __ro_after_init;
++-static u32 crc32c_s8[8][256] __ro_after_init;
++ static bool crc32_s8_ready __ro_after_init;
++ 
++ #define crc32_be_arch crc32_be_base /* not implemented on this arch */
++@@ -57,15 +69,14 @@ static inline u32 crc32_le_arch(u32 crc, const u8 *p, size_t len)
++ 
++ static inline u32 crc32c_arch(u32 crc, const u8 *p, size_t len)
++ {
++-	if (len < 16 || !crc32_s8_ready)
 ++	if (len < KW_CRC32C_MIN_LEN)
-++		return crc32c_base(crc, p, len);
++ 		return crc32c_base(crc, p, len);
++-	return crc32_s8(crc32c_s8, crc, p, len);
 ++	return kw_crc32c(crc, p, len);
-++}
-++
-++static inline u32 crc32_optimizations_arch(void)
-++{
-++	return CRC32C_OPTIMIZATION;
-++}
++ }
++ 
++ static int __init crc32_s8_init(void)
++ {
++ 	crc32_s8_fill(crc32_le_s8, crc32table_le);
++-	crc32_s8_fill(crc32c_s8, crc32ctable_le);
++ 	crc32_s8_ready = true;
++ 	return 0;
++ }

@@ -109,7 +109,7 @@ public abstract class NetworkTests(bool helper) : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
-        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "unkernel.wasm was not found (kernel/unkernel.wasm, or run eng/fetch-unkernel)");
+        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
         Assert.SkipWhen(helper && !File.Exists(TestImage.Helper.FileName), $"{TestImage.Helper.FileName} was not built");
         (await TestImage.BuildAsync()).Push(_registry, "test/busybox", "1");
         _engine = await ContainerEngine.OpenAsync(new ContainerEngineOptions

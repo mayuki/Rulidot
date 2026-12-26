@@ -447,7 +447,7 @@ public sealed class ContainerBundle
                 : !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported
                     ? throw new NotSupportedException("this bundle has no kernel linked into it: it was made of a rulic published with Native AOT without the kernel "
                         + "(-p:RulidotAot=true links it in): make it again of a rulic that has it (a release's, or one published so)")
-                : LinuxMachine.FindKernel() ?? throw new FileNotFoundException("unkernel.wasm was not found, and the kernel is not linked into this program"));
+                : LinuxMachine.FindKernel() ?? throw new FileNotFoundException("the kernel was not found, and it is not linked into this program"));
             StartTrace.Mark("bundle: starting");
             sandbox = await Sandbox.BootAsync(new SandboxOptions
             {

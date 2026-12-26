@@ -38,7 +38,7 @@ public sealed class DebianDotNetMachine : IAsyncLifetime
     {
         string? kernel = LinuxMachine.FindKernel();
         string? apps = FindGuestApps();
-        if (kernel is null) { SkipReason = "artifacts/unkernel.wasm was not found"; return; }
+        if (kernel is null) { SkipReason = "the kernel was not found (the repository's kernel/unkernel.cil.dll)"; return; }
         if (apps is null) { SkipReason = "the guest programs were not built (artifacts/guest)"; return; }
         string debian;
         try
@@ -239,7 +239,7 @@ public class GuestSdkTests
     {
         var token = TestContext.Current.CancellationToken;
         string? kernel = LinuxMachine.FindKernel();
-        Assert.SkipWhen(kernel is null, "artifacts/unkernel.wasm was not found");
+        Assert.SkipWhen(kernel is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
         string? sdk = null;
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null && sdk is null; dir = dir.Parent)
             if (File.Exists(Path.Combine(dir.FullName, "artifacts", "guest-sdk", "dotnet"))) sdk = Path.Combine(dir.FullName, "artifacts", "guest-sdk");

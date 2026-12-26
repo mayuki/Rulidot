@@ -17,7 +17,7 @@ public sealed class HostCommandMachine : IAsyncLifetime
     {
         get
         {
-            Assert.SkipWhen(_machine is null, "unkernel.wasm was not found (the repository's kernel/unkernel.wasm)");
+            Assert.SkipWhen(_machine is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
             return _machine;
         }
     }

@@ -37,6 +37,8 @@ internal sealed class CompilationContext
     public required FieldInfo MemMaskField { get; init; }
     /// <summary>The bytes at the memory's start that the module never accesses (<see cref="WasmCompilerOptions.UnusedLowMemory"/>).</summary>
     public long UnusedLowMemory { get; init; }
+    /// <summary>The function whose calls are compiled as a 128-bit multiplication in place (<see cref="WasmCompilerOptions.Multiply128Function"/>); -1: none.</summary>
+    public int Multiply128Function { get; init; } = -1;
     /// <summary>The module's memory is a memory64 one: addresses are i64.</summary>
     public bool Memory64 => _memory64 ??= Module.IsMemory64;
     private bool? _memory64;

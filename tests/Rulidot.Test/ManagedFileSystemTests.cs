@@ -13,7 +13,7 @@ public class ManagedFileSystemTests(BootedMachine booted) : IClassFixture<Booted
     {
         get
         {
-            Assert.SkipWhen(LinuxMachine.FindKernel() is null, "artifacts/unkernel.wasm was not found");
+            Assert.SkipWhen(LinuxMachine.FindKernel() is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
             return booted.Machine;
         }
     }

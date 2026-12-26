@@ -193,14 +193,15 @@ jobs:
             for rid in linux-x64 linux-arm64 osx-arm64 win-x64 win-arm64; do
               unzip -p "$id.$rid.$VERSION.nupkg" "tools/any/$rid/DotnetToolSettings.xml" | grep -q 'Runner="executable"'
               unzip -l "$id.$rid.$VERSION.nupkg" | grep -q "tools/any/$rid/kernel/COPYING"
-              if unzip -l "$id.$rid.$VERSION.nupkg" | grep -Eq 'unkernel[.]wasm|Rulidot[.]Kernel[.](Cpu|Modules)[.]dll'; then
+              if unzip -l "$id.$rid.$VERSION.nupkg" | grep -Eq 'kernel/unkernel[.]|Rulidot[.]Kernel[.](Cpu|Modules)[.]dll'; then
                 echo "::error::$id.$rid carries the kernel's files beside its executable"; exit 1
               fi
             done
-            unzip -l "$id.any.$VERSION.nupkg" | grep -q 'tools/net10.0/any/kernel/unkernel.wasm'
+            unzip -l "$id.any.$VERSION.nupkg" | grep -q 'tools/net10.0/any/kernel/unkernel.cil.dll'
           done
           # The kernel's package carries the kernel; the host's (MIT) carries nothing of it
-          unzip -l "Rulidot.Kernel.$VERSION.nupkg" | grep -q 'kernel/unkernel.wasm'
+          unzip -l "Rulidot.Kernel.$VERSION.nupkg" | grep -q 'kernel/unkernel.cil.dll'
+          unzip -l "Rulidot.Kernel.$VERSION.nupkg" | grep -q 'kernel/unkernel.smp.cil.dll'
           unzip -l "Rulidot.Kernel.$VERSION.nupkg" | grep -q 'kernel/Rulidot.Kernel.Cpu.dll'
           unzip -l "Rulidot.Kernel.$VERSION.nupkg" | grep -q 'kernel/Rulidot.Kernel.Modules.dll'
           if unzip -l "Rulidot.Host.$VERSION.nupkg" | grep -Eq 'Rulidot[.]Kernel[.](Cpu|Modules)[.]dll'; then

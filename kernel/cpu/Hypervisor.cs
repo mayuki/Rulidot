@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Mayuki Sawatari
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.InteropServices;
 
 namespace Rulidot.GuestCpu;
@@ -48,8 +49,8 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     public const ulong GuestBase = 0xFFFF_8000_0000_0000;
 
     // Page table entries: the bits used, and one of the bits the processor leaves to software, which marks the
-    // engine's own pages (mapped at their host addresses)
-    private const ulong PteP = 1, PteW = 2, PteU = 4, PteA = 0x20, PteD = 0x40, PteOwn = 0x200, PteNx = 1UL << 63, PteAddress = 0x000F_FFFF_FFFF_F000;
+    // engine's own pages (mapped at their host addresses); two more count how long a guest page was not used
+    private const ulong PteP = 1, PteW = 2, PteU = 4, PteA = 0x20, PteD = 0x40, PteOwn = 0x200, PteAge = 0xC00, PteAgeOne = 0x400, PteNx = 1UL << 63, PteAddress = 0x000F_FFFF_FFFF_F000;
 
     /// <summary>The exception of a page fault.</summary>
     public const int ExceptionPageFault = 14;
@@ -110,13 +111,18 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     private readonly Stack<ulong> _freeTables = new();
     protected ulong _root;
 
-    // Which of the 512 entries of the top table hold the engine's pages, and which the guest's
-    private readonly bool[] _ownTop = new bool[512], _guestTop = new bool[512];
-    // Guest pages mapped under an entry of the top table that holds the engine's pages too
-    private readonly List<ulong> _sharedGuest = [];
-    // The linear addresses at which each page of guest memory (by its host address) is mapped writable
-    private readonly Dictionary<nint, List<ulong>> _writable = [];
-    private bool _guestMapped;
+    // The address space whose pages are in the tables now, and those that are away, by their keys (SwitchGuest)
+    private GuestSpace _guest = new();
+    private readonly Dictionary<ulong, GuestSpace> _away = [];
+    private long _spaceClock;
+    // Which entries of a last level's table of guest pages are pages: 512 bits for each table, by its number
+    private ulong[] _has = [];
+    // Tables that address spaces that are away may keep between them (64 MiB)
+    private const ulong AwayTables = 1 << 14;
+    // After so many turns of an address space each of its pages is asked whether it was used in them. One that was not
+    // goes the fourth time, but the first time where it was mapped only since it lies near another. (To look a page up
+    // again costs nanoseconds each turn, a page fault microseconds.)
+    private const int SweepTurns = 16;
     /// <summary>A mapping was changed or taken away: the processor may know the old one until its TLB is flushed.</summary>
     protected bool _flushPending;
 
@@ -146,6 +152,8 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     protected abstract int Reservations { get; }
 
     public long IoExits, PageFaults, Mapped, Unmapped, Clears, Flushes;
+    // Address spaces that came back with their pages, the pages looked up again then, those found changed, and those let go unused
+    public long Returns, Rechecked, Changed, Unused;
 
     /// <inheritdoc cref="Create"/>
     protected Hypervisor(bool spin) => Spinning = spin;
@@ -198,6 +206,9 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     /// </summary>
     public abstract ulong GpaOf(void* host);
 
+    /// <summary>The range of the host's memory that holds a byte and is one range of the machine's too, and the guest-physical address of its start.</summary>
+    protected abstract (nint Start, nint End, ulong Gpa) RangeOf(void* host);
+
     /// <summary>
     /// Memory of this engine's own (its code, its state, its stack), of so many bytes, made the machine's: taken out
     /// of the machine when the engine goes, while the machine's other CPUs go on in it (and the host may use the
@@ -228,23 +239,112 @@ internal abstract unsafe partial class Hypervisor : IDisposable
 
     private ulong* Table(ulong gpa) => (ulong*)(_tables + (gpa - _tablesGpa));
 
-    /// <summary>The last level's entry of a linear address; null where a table on the way is not there and make is false.</summary>
-    private ulong* Leaf(ulong linear, bool make)
+    /// <summary>
+    /// The pages of one of the guest's address spaces, in tables of their own as far as they can be. The tables hang
+    /// in the machine's while the address space is the CPU's (<see cref="SwitchGuest"/>), and are kept aside
+    /// while another is.
+    /// </summary>
+    private sealed class GuestSpace
+    {
+        public ulong Key = ulong.MaxValue;
+        public long Used;
+        public int Turns;
+        /// <summary>Where a table of guest pages alone hangs in one that leads to the engine's pages too: that entry, its level, and what it holds.</summary>
+        public readonly List<(nint Slot, int Level, ulong Entry)> Branches = [];
+        /// <summary>The last level's tables, each with the page number (of the linear address) of its first entry and the entry that leads to it.</summary>
+        public readonly List<(ulong Table, ulong First, nint Slot)> Leaves = [];
+        /// <summary>Guest pages in a last level's table that holds the engine's pages too: these are not kept aside.</summary>
+        public readonly List<ulong> Shared = [];
+        /// <summary>The linear addresses at which each page of guest memory (by its guest-physical address) is mapped writable.</summary>
+        public readonly Dictionary<ulong, List<ulong>> Writable = [];
+    }
+
+    /// <summary>
+    /// The last level's entry of a linear address of the engine's; null where a table on the way is not there and
+    /// make is false. The entries that lead to the engine's pages are marked as its pages are (<see cref="PteOwn"/>).
+    /// </summary>
+    private ulong* OwnLeaf(ulong linear, bool make)
     {
         ulong table = _root;
         for (int level = 3; level >= 1; level--)
         {
-            ulong* t = Table(table);
-            int index = (int)((linear >> (12 + 9 * level)) & 511);
-            ulong e = t[index];
-            if ((e & PteP) == 0)
+            ulong* slot = Table(table) + ((linear >> (12 + 9 * level)) & 511);
+            if ((*slot & PteP) != 0 && (*slot & PteOwn) == 0)
             {
                 if (!make) return null;
-                e = t[index] = NewTable() | PteP | PteW | PteU | PteA;
+                // Guest pages alone are there so far: they go, and come back beside the engine's
+                ClearGuest();
             }
-            table = e & PteAddress;
+            if ((*slot & PteP) == 0)
+            {
+                if (!make) return null;
+                *slot = NewTable() | PteP | PteW | PteU | PteA | PteOwn;
+            }
+            table = *slot & PteAddress;
         }
         return Table(table) + ((linear >> 12) & 511);
+    }
+
+    /// <summary>
+    /// The last level's entry of a linear address for a page of the guest's; null where a table on the way is not
+    /// there and make is false. Shared: its table holds pages of the engine's too.
+    /// </summary>
+    private ulong* GuestLeaf(ulong linear, bool make, out bool shared)
+    {
+        ulong table = _root;
+        shared = true;
+        for (int level = 3; level >= 1; level--)
+        {
+            ulong* slot = Table(table) + ((linear >> (12 + 9 * level)) & 511);
+            if ((*slot & PteP) == 0)
+            {
+                if (!make) return null;
+                ulong entry = NewTable() | PteP | PteW | PteU | PteA;
+                *slot = entry;
+                if (shared) _guest.Branches.Add(((nint)slot, level, entry));
+                if (level == 1)
+                {
+                    int bits = TableNumber(entry & PteAddress) * 8;
+                    if (bits + 8 > _has.Length) Array.Resize(ref _has, Math.Max(bits + 8, _has.Length * 2));
+                    _has.AsSpan(bits, 8).Clear();
+                    _guest.Leaves.Add((entry & PteAddress, linear >> 21 << 9, (nint)slot));
+                }
+            }
+            if ((*slot & PteOwn) == 0) shared = false;
+            table = *slot & PteAddress;
+        }
+        return Table(table) + ((linear >> 12) & 511);
+    }
+
+    private int TableNumber(ulong table) => (int)((table - _tablesGpa) >> 12);
+
+    /// <summary>The bit of <see cref="_has"/> for an entry of a last level's table of guest pages.</summary>
+    private ref ulong Has(ulong* leaf, out ulong bit)
+    {
+        long entry = ((byte*)leaf - _tables) >> 3;
+        bit = 1UL << (int)(entry & 63);
+        return ref _has[entry >> 6];
+    }
+
+    /// <summary>A guest page's entry is another from now on: at which addresses its page may be written is kept with it.</summary>
+    private void SetGuest(ulong* leaf, ulong linear, ulong now)
+    {
+        ulong was = *leaf;
+        bool could = (was & (PteP | PteW)) == (PteP | PteW), can = (now & (PteP | PteW)) == (PteP | PteW);
+        if (could != can || ((was ^ now) & PteAddress) != 0)
+        {
+            if (could && _guest.Writable.TryGetValue(was & PteAddress, out List<ulong>? at))
+            {
+                at.Remove(linear);
+                if (at.Count == 0) _guest.Writable.Remove(was & PteAddress);
+            }
+            if (can)
+            {
+                if (!_guest.Writable.TryGetValue(now & PteAddress, out at)) _guest.Writable[now & PteAddress] = at = new(1);
+                at.Add(linear);
+            }
+        }
+        *leaf = now;
     }
 
     /// <summary>Host memory of the engine's, at its own addresses in the machine.</summary>
@@ -253,10 +353,8 @@ internal abstract unsafe partial class Hypervisor : IDisposable
         ulong first = (ulong)start & ~0xFFFUL, end = ((ulong)start + bytes + 0xFFF) & ~0xFFFUL;
         for (ulong page = first; page < end; page += 4096)
         {
-            int top = (int)(page >> 39) & 511;
-            if (_guestTop[top]) throw new InvalidOperationException($"the engine's memory at {page:x} lies where guest pages are mapped");
-            _ownTop[top] = true;
-            ulong* leaf = Leaf(page, make: true);
+            ulong* leaf = OwnLeaf(page, make: true);
+            if ((*leaf & (PteP | PteOwn)) == PteP) { SetGuest(leaf, page, 0); FlushLater(); } // (a guest page was there)
             *leaf = GpaOf((void*)page) | PteP | PteU | PteA | PteD | PteOwn | (write ? PteW : 0) | (execute ? 0 : PteNx);
         }
     }
@@ -264,7 +362,7 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     /// <summary>Whether a page of the host's is mapped at its own address already.</summary>
     public bool IsOwnMapped(void* page)
     {
-        ulong* leaf = Leaf((ulong)page & ~0xFFFUL, make: false);
+        ulong* leaf = OwnLeaf((ulong)page & ~0xFFFUL, make: false);
         return leaf != null && (*leaf & (PteP | PteOwn)) == (PteP | PteOwn);
     }
 
@@ -272,69 +370,127 @@ internal abstract unsafe partial class Hypervisor : IDisposable
     /// A guest page (its page number) at its place, as the page of guest memory at host, writable or not: a
     /// writable mapping stays so when the page is mapped again for reads. False: the engine's own memory is there.
     /// </summary>
-    public bool MapGuest(ulong vpage, byte* host, bool write)
+    /// <param name="ahead">Nothing has asked for the page: it goes soon if nothing does (<see cref="Recheck"/>).</param>
+    public bool MapGuest(ulong vpage, byte* host, bool write, bool ahead = false)
     {
         ulong linear = GuestBase + (vpage << 12);
-        int top = (int)(linear >> 39) & 511;
-        bool shared = _ownTop[top];
-        ulong* leaf = Leaf(linear, make: true);
+        ulong* leaf = GuestLeaf(linear, make: true, out bool shared);
         ulong was = *leaf;
         if ((was & PteOwn) != 0) return false;
         ulong gpa = GpaOf(host);
         bool same = (was & PteP) != 0 && (was & PteAddress) == gpa;
         if (same && ((was & PteW) != 0 || !write)) return true;
         if ((was & PteP) != 0 && !same) FlushLater(); // (another page there: the processor may know the old one)
-        if (write || (same && (was & PteW) != 0))
-        {
-            if (!_writable.TryGetValue((nint)host, out List<ulong>? at)) _writable[(nint)host] = at = [];
-            at.Add(linear);
-        }
-        *leaf = gpa | PteP | PteU | PteA | PteD | PteNx | (write ? PteW : 0);
-        if (shared) _sharedGuest.Add(linear); else _guestTop[top] = true;
-        _guestMapped = true;
+        ulong entry = GuestEntry(gpa, write);
+        SetGuest(leaf, linear, ahead ? entry & ~PteA | PteAge : entry);
+        if (shared) _guest.Shared.Add(linear); else Has(leaf, out ulong bit) |= bit;
         Mapped++;
         return true;
     }
 
+    private static ulong GuestEntry(ulong gpa, bool write) => gpa | PteP | PteU | PteA | PteD | PteNx | (write ? PteW : 0);
+
     /// <summary>Whether a guest page is mapped, for writes too if write.</summary>
     public bool IsGuestMapped(ulong vpage, bool write)
     {
-        ulong* leaf = Leaf(GuestBase + (vpage << 12), make: false);
+        ulong* leaf = GuestLeaf(GuestBase + (vpage << 12), make: false, out _);
         return leaf != null && (*leaf & PteP) != 0 && (*leaf & PteOwn) == 0 && (!write || (*leaf & PteW) != 0);
     }
 
     /// <summary>A guest page is not mapped any more.</summary>
     public void UnmapGuest(ulong vpage)
     {
-        ulong* leaf = Leaf(GuestBase + (vpage << 12), make: false);
+        ulong linear = GuestBase + (vpage << 12);
+        ulong* leaf = GuestLeaf(linear, make: false, out bool shared);
         if (leaf == null || (*leaf & PteP) == 0 || (*leaf & PteOwn) != 0) return;
-        *leaf = 0;
+        SetGuest(leaf, linear, 0);
+        if (!shared) Has(leaf, out ulong bit) &= ~bit;
         FlushLater();
         Unmapped++;
     }
 
-    /// <summary>No guest page is mapped any more: the tables that held only guest pages go back to the pool.</summary>
+    /// <summary>
+    /// No page of the address space at hand is mapped any more: its tables go back to the pool. (The address spaces
+    /// that are away keep theirs: nothing of them is used before it is looked up again, <see cref="Recheck"/>.)
+    /// </summary>
     public void ClearGuest()
     {
-        if (!_guestMapped) return;
-        ulong* root = Table(_root);
-        for (int i = 0; i < 512; i++)
-        {
-            if (!_guestTop[i]) continue;
-            Free(root[i] & PteAddress, 2);
-            root[i] = 0;
-            _guestTop[i] = false;
-        }
-        foreach (ulong linear in _sharedGuest)
-        {
-            ulong* leaf = Leaf(linear, make: false);
-            if (leaf != null && (*leaf & PteOwn) == 0) *leaf = 0;
-        }
-        _sharedGuest.Clear();
-        _writable.Clear();
-        _guestMapped = false;
-        FlushLater();
+        if (_guest.Branches.Count == 0 && _guest.Shared.Count == 0) return;
+        ulong key = _guest.Key;
+        TakeOut(_guest);
+        Drop(_guest);
+        _guest = new GuestSpace { Key = key };
         Clears++;
+    }
+
+    /// <summary>
+    /// The guest's pages are those of another address space from now on, by its key. What is mapped for the one that
+    /// leaves is kept, in its own tables. True: this one's was kept when it left, and is in the machine's tables
+    /// again, as it was then: every page is to be looked up before the machine runs (<see cref="Recheck"/>).
+    /// </summary>
+    /// <param name="most">The address spaces to keep, this one among them; 0: none, each begins with nothing mapped.</param>
+    public bool SwitchGuest(ulong key, int most)
+    {
+        if (most <= 0)
+        {
+            ClearGuest();
+            _guest.Key = key;
+            return false;
+        }
+        if (_guest.Key == key) return true;
+        TakeOut(_guest);
+        if (_guest.Leaves.Count != 0 && _guest.Key != ulong.MaxValue)
+        {
+            _guest.Used = ++_spaceClock;
+            _away[_guest.Key] = _guest;
+        }
+        else Drop(_guest);
+        if (_away.Remove(key, out GuestSpace? back) && !PutBack(back))
+        {
+            Drop(back);
+            back = null;
+        }
+        _guest = back ?? new GuestSpace { Key = key };
+        while (_away.Count != 0 && (_away.Count >= most || _tablesUsed / 4096 - (ulong)_freeTables.Count > OwnTables + AwayTables))
+        {
+            // (room: the one that was the CPU's longest ago goes)
+            GuestSpace? oldest = null;
+            foreach (GuestSpace space in _away.Values) if (oldest is null || space.Used < oldest.Used) oldest = space;
+            _away.Remove(oldest!.Key);
+            Drop(oldest);
+        }
+        if (back is not null) Returns++;
+        return back is not null;
+    }
+
+    // (what the engine's own memory takes: its cache of code is a gigabyte)
+    private const ulong OwnTables = 1024;
+
+    /// <summary>The address space's tables hang in the machine's no more.</summary>
+    private void TakeOut(GuestSpace space)
+    {
+        foreach (ulong linear in space.Shared)
+        {
+            ulong* leaf = GuestLeaf(linear, make: false, out _);
+            if (leaf != null && (*leaf & (PteP | PteOwn)) == PteP) SetGuest(leaf, linear, 0);
+        }
+        space.Shared.Clear();
+        foreach (var (slot, _, _) in space.Branches) *(ulong*)slot = 0;
+        FlushLater();
+    }
+
+    /// <summary>They hang there again; false: the engine's own memory has come to one of the places since.</summary>
+    private bool PutBack(GuestSpace space)
+    {
+        foreach (var (slot, _, _) in space.Branches) if (*(ulong*)slot != 0) return false;
+        foreach (var (slot, _, entry) in space.Branches) *(ulong*)slot = entry;
+        return true;
+    }
+
+    /// <summary>The tables of an address space that hang nowhere go back to the pool.</summary>
+    private void Drop(GuestSpace space)
+    {
+        foreach (var (_, level, entry) in space.Branches) Free(entry & PteAddress, level - 1);
 
         void Free(ulong table, int level)
         {
@@ -347,15 +503,70 @@ internal abstract unsafe partial class Hypervisor : IDisposable
         }
     }
 
+    /// <summary>
+    /// Each page of the address space that has come back, as the guest's page tables have it now: the kernel does not
+    /// tell a CPU what it changes in an address space that is not the CPU's. A page that is another one, or is not
+    /// there, or may not be written any more, is so in the machine too. Every <see cref="SweepTurns"/> turns the
+    /// pages that are not used are found, and let go in the end: the processor sets a bit of the entry when it uses it.
+    /// </summary>
+    public void Recheck(CpuEngine engine)
+    {
+        List<(ulong Table, ulong First, nint Slot)> leaves = _guest.Leaves;
+        bool sweep = ++_guest.Turns % SweepTurns == 0;
+        FlushLater();
+        (nint Start, nint End, ulong Gpa) range = default;
+        ulong* pages = stackalloc ulong[512];
+        for (int n = leaves.Count - 1; n >= 0; n--)
+        {
+            var (table, first, slot) = leaves[n];
+            ulong* entries = Table(table);
+            Span<ulong> has = _has.AsSpan(TableNumber(table) * 8, 8);
+            ulong any = 0;
+            engine.Pages.ResolveTable(unchecked((first << 12) - GuestBase) >> 12, has, pages);
+            for (int word = 0; word < 8; word++)
+            {
+                for (ulong left = has[word]; left != 0; left &= left - 1)
+                {
+                    int index = word << 6 | BitOperations.TrailingZeroCount(left);
+                    ulong was = entries[index], now = 0;
+                    byte* page = (byte*)(pages[index] & ~0xFFFUL);
+                    Rechecked++;
+                    if ((pages[index] & (ulong)PageRights.Read) != 0)
+                    {
+                        if ((nint)page < range.Start || (nint)page >= range.End) range = RangeOf(page);
+                        // (a store into a page of code comes by the engine)
+                        now = GuestEntry(range.Gpa + (ulong)((nint)page - range.Start), (pages[index] & (ulong)PageRights.Write) != 0 && !engine.IsCodeSource(page));
+                    }
+                    if (((was ^ now) & ~(PteA | PteAge)) != 0) Changed++;
+                    else if (!sweep) continue;
+                    else if ((was & PteA) != 0) now &= ~PteA;
+                    else if ((was & PteAge) != PteAge) now = (was & ~PteA) + PteAgeOne;
+                    else { now = 0; Unused++; }
+                    SetGuest(entries + index, first + (ulong)index << 12, now);
+                    if (now == 0) has[word] &= ~(left & (0 - left));
+                }
+                any |= has[word];
+            }
+            if (any != 0) continue;
+            // (a table of none: it goes, and with it the branch that it may be)
+            *(ulong*)slot = 0;
+            _freeTables.Push(table);
+            leaves[n] = leaves[^1];
+            leaves.RemoveAt(leaves.Count - 1);
+            int branch = _guest.Branches.FindIndex(b => b.Slot == slot);
+            if (branch >= 0) _guest.Branches.RemoveAt(branch);
+        }
+    }
+
     /// <summary>A page of guest memory (its host address) is mapped writable nowhere from now on: code was made from it.</summary>
     public void WriteProtect(byte* host)
     {
-        if (!_writable.Remove((nint)host, out List<ulong>? at)) return;
         ulong gpa = GpaOf(host);
+        if (!_guest.Writable.Remove(gpa, out List<ulong>? at)) return;
         foreach (ulong linear in at)
         {
-            ulong* leaf = Leaf(linear, make: false);
-            if (leaf == null || (*leaf & (PteP | PteW)) != (PteP | PteW) || (*leaf & PteAddress) != gpa) continue;
+            ulong* leaf = GuestLeaf(linear, make: false, out _);
+            if (leaf == null || (*leaf & (PteP | PteW | PteOwn)) != (PteP | PteW) || (*leaf & PteAddress) != gpa) continue;
             *leaf &= ~PteW;
             FlushLater();
         }
@@ -403,6 +614,7 @@ internal abstract unsafe partial class Hypervisor : IDisposable
         $"[host] cpu: {PlatformName}{(Spinning ? $" without exits: {Calls:N0} calls and {SpunFaults:N0} page faults by the mailbox, {Parks:N0} times the machine's thread slept, {HostSleeps:N0} times the host's ({Wakes:N0} woken by the machine);" : Mailbox ? $" with exits: {Calls:N0} calls and {SpunFaults:N0} page faults by the mailbox;" : ":")} {Runs:N0} runs of the virtual processor in {Stopwatch.GetElapsedTime(0, Ticks).TotalMilliseconds:F0} ms "
         + $"({Stopwatch.GetElapsedTime(0, Ticks).TotalNanoseconds / Math.Max(1, Runs):F0} ns each), {IoExits:N0} ways out of generated code, {PageFaults:N0} page faults; "
         + $"{Mapped:N0} guest pages mapped, {Unmapped:N0} unmapped, {Clears:N0} times all, {Flushes:N0} flushes of the processor's TLB; "
+        + $"{Returns:N0} times an address space came back with its pages ({_away.Count:N0} are away): {Rechecked:N0} looked up again, {Changed:N0} found changed, {Unused:N0} let go unused; "
         + $"{_tablesUsed / 4096:N0} pages of page tables ({_freeTables.Count:N0} free), virtual processor {Processor} of the machine, {Reservations} ranges of the host's in use"
         + ReportPlatform();
 

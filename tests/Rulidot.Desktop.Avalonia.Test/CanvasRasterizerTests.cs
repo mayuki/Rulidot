@@ -83,11 +83,11 @@ public class CanvasRasterizerTests
     }
 
     [Fact]
-    public void MetalReturnsOnlyTheRequestedAlphaMask()
+    public void GpuReturnsOnlyTheRequestedAlphaMask()
     {
-        Assert.SkipUnless(OperatingSystem.IsMacOS(), "Requires a Metal host");
+        Assert.SkipUnless(OperatingSystem.IsMacOS() || OperatingSystem.IsWindows(), "Requires Metal or ANGLE");
         using var gpu = CanvasRasterizer.Create();
-        Assert.SkipUnless(gpu != null, "No Metal device");
+        Assert.SkipUnless(gpu != null, "No GPU device");
         Assert.True(CanvasShape.TryRead(Round(), out var circle));
         var alpha = gpu.Render(circle, []).ToArray();
         Assert.Equal(1024, alpha.Length);
@@ -96,5 +96,50 @@ public class CanvasRasterizerTests
         Assert.Contains(alpha, b => b is > 0 and < 255);
         Assert.True(CanvasShape.TryRead(Round(17, 19, 8, 9), out var oval));
         Assert.Equal(17 * 19, gpu.Render(oval, []).Length);
+    }
+
+    [Fact]
+    public async Task WindowsCanvasCanMoveBetweenVsockThreads()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows ANGLE");
+        using var angle = AngleContext.TryCreate();
+        Assert.SkipUnless(angle != null, "No D3D11 hardware device");
+        using var gpu = CanvasRasterizer.Create();
+        Assert.NotNull(gpu);
+        Assert.True(CanvasShape.TryRead(Round(), out var circle));
+        Assert.Equal(255, gpu.Render(circle, []).Span[16 * 32 + 16]);
+
+        // A new thread must be able to bind the VM's context even while a
+        // different EGL display is current. The path is deliberately asymmetric.
+        await Task.Factory.StartNew(() =>
+        {
+            using var current = angle.MakeCurrent();
+            using var context = angle.CreateContext();
+            Assert.NotNull(context);
+            var header = Round(17, 19);
+            "RCP1"u8.CopyTo(header);
+            BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(12), 4);
+            BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(16), 0);
+            Assert.True(CanvasShape.TryRead(header, out var path));
+            var body = new byte[path.Verbs * CanvasShape.VerbBytes];
+            Verb(body, 0, 0, 0, 0);
+            Verb(body, 1, 1, 17, 0);
+            Verb(body, 2, 1, 0, 19);
+            Verb(body, 3, 5);
+            var alpha = gpu.Render(path, body).Span;
+            Assert.Equal(17 * 19, alpha.Length);
+            Assert.Equal(255, alpha[17 + 1]);
+            Assert.Equal(0, alpha[17 * 17 + 15]);
+            Assert.True(gpu.Render(path, body.AsSpan(1)).IsEmpty);
+
+            // Rendering the mask must have restored the original EGL binding.
+            using var surface = SKSurface.Create(context, false, new SKImageInfo(2, 2));
+            Assert.NotNull(surface);
+            surface.Canvas.Clear(SKColors.Blue);
+            using var image = surface.Snapshot();
+            using var pixels = SKBitmap.FromImage(image);
+            Assert.Equal(SKColors.Blue, pixels.GetPixel(1, 1));
+        }, TestContext.Current.CancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Assert.Equal(0, gpu.Render(circle, []).Span[0]);
     }
 }

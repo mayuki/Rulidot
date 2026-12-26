@@ -9,7 +9,7 @@ namespace Rulidot.Host;
 /// A part of a kernel that is not in the kernel's module and not the host's either: the kernel's side brings it,
 /// and it answers one of the kernel's import modules. The host discovers parts from the kernel's files.
 /// The import module identifies the control exports and the optional host services available to the part.
-/// The standard kernel has a CPU, an input driver and a network driver.
+/// The standard kernel has a CPU and drivers for input, Ethernet, vsock, virtio, sound, shared memory, framebuffer, USB, Bluetooth, the camera, block and serial.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -98,6 +98,13 @@ internal sealed class KernelPart
     /// </summary>
     public static bool IsOlder(string module, Type inKernel)
         => Beside.TryGetValue(module, out Type? beside) && SourcesOf(beside) != SourcesOf(inKernel);
+
+    internal static bool HasDifferentCpuAbi(IReadOnlyDictionary<string, Type> providers)
+    {
+        static int? Abi(Type type) => type.GetField("AbiVersion", BindingFlags.Public | BindingFlags.Static)?.GetRawConstantValue() as int?;
+        return providers.TryGetValue("rulidot_cpu", out var embedded) && Beside.TryGetValue("rulidot_cpu", out var local)
+            && Abi(embedded) is int version && Abi(local) is int other && version != other;
+    }
 
     private const int TextDescription = 0, TextNotes = 1, TextReport = 2, TextCounters = 3;
 

@@ -149,7 +149,7 @@ public sealed unsafe partial class CpuEngine
 
     private Left Misaligned(ulong ea)
     {
-        FaultAddress = ea;
+        FaultAddress = DataAddress(ea);
         return Left.Misaligned;
     }
 
@@ -619,6 +619,9 @@ public sealed unsafe partial class CpuEngine
             // (code that was made for a counter of the other kind is not what the guest's code means any more)
             if (_isClock != (value is not null) && !_alone && _pageCodes.Count != 0) FlushCode();
             _clock = value;
+            _apple?.SetClock(value);
+            // (Windows on Arm: one CPU's reads are its machine's to answer; several would need one last read for all)
+            _machine?.SetClock(Opt.Peers is null ? value : null);
             _isClock = value is not null;
             _clockStart = value?.Start ?? 0;
             _clockOffset = value?.Offset ?? 0;
@@ -674,8 +677,12 @@ public sealed unsafe partial class CpuEngine
 
     /// <summary>What MRS CNTVCT_EL0 reads now.</summary>
     internal ulong Counter
-        => _isClock ? (ulong)(GuestClock.Nanoseconds(System.Diagnostics.Stopwatch.GetTimestamp() - _clockStart) + _clockOffset)
+        => _isClock ? CounterAfterMachine(GuestClock.Nanoseconds(System.Diagnostics.Stopwatch.GetTimestamp() - _clockStart) + _clockOffset)
             : (ulong)(CounterBase + _runBudget - _stepBudget + _ranInStep);
+
+    /// <summary>The clock as the engine reads it, where the machine of the guest's unchanged code reads it too (Windows on Arm): never behind a read there.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ulong CounterAfterMachine(long clock) => _machine is { } machine ? machine.Later(clock) : (ulong)clock;
 
     /// <summary>MRS Xt, CNTVCT_EL0, by its word.</summary>
     internal const uint MrsCounter = 0xD53BE040, MrsCounterMask = 0xFFFFFFE0;

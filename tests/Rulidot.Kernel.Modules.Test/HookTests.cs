@@ -64,7 +64,10 @@ public class HookTests
             int size = instance.Invoke(init, 0, 0);
             Assert.Equal("Rulidot C# example initialized", Encoding.UTF8.GetString(page, size));
             Assert.Equal(0, page[size]);
-            instance.Name(clock, 0);
+            // (Linux asks how many there are, and takes those of an empty name for its initialization)
+            Assert.Equal(catalog.Entries.Count, instance.Count());
+            Assert.Equal(0, instance.Name(init, 0));
+            Assert.Equal("rulidot_clock".Length, instance.Name(clock, 0));
             Assert.Equal("rulidot_clock", System.Runtime.InteropServices.Marshal.PtrToStringUTF8((nint)page));
             size = instance.Invoke(clock, 0, 42);
             Assert.Equal("monotonic_ns 42\n", Encoding.UTF8.GetString(page, size));
@@ -75,6 +78,17 @@ public class HookTests
         {
             directory.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public unsafe void AKernelWithoutLibrariesHasNoHooks()
+    {
+        var instance = ModulesProvider.Open();
+        byte* page = stackalloc byte[ModuleImports.Capacity];
+        instance.Attach((nint)page, ModuleImports.Capacity);
+        Assert.Equal(0, instance.Count());
+        // (nothing to say of them at boot either)
+        Assert.Equal(-1, instance.Text(0, 0, 0, ModuleImports.Capacity));
     }
 
     [Fact]

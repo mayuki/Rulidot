@@ -227,6 +227,12 @@ internal unsafe sealed class Asm
     public void CmpRM(bool w, int reg, int bas, int disp) { Rex(w, reg, 0, bas); B(0x3B); ModMem(reg, bas, disp); FlagsDirty = true; }
     public void Tzcnt(bool w, int dst, int src) { B(0xF3); Rex(w, dst, 0, src); B(0x0F); B(0xBC); ModRR(dst, src); FlagsDirty = true; }
     public void Popcnt(bool w, int dst, int src) { B(0xF3); Rex(w, dst, 0, src); B(0x0F); B(0xB8); ModRR(dst, src); FlagsDirty = true; }
+    /// <summary>crc32 dst, src (SSE4.2): the CRC-32C in dst goes on over the low 1 &lt;&lt; size bytes of src; the flags stay.</summary>
+    public void Crc32C(int size, int dst, int src)
+    {
+        if (size == 1) B(0x66);
+        B(0xF2); Rex(size == 3, dst, 0, src, force: size == 0 && src >= 4); B(0x0F); B(0x38); B(size == 0 ? 0xF0 : 0xF1); ModRR(dst, src);
+    }
     public void Sar1(bool w, int r) { Rex(w, 0, 0, r); B(0xD1); ModRR(SAR, r); FlagsDirty = true; }
     public void Rol16(int r, int imm) { B(0x66); Rex(false, 0, 0, r); B(0xC1); ModRR(ROL, r); B(imm); FlagsDirty = true; }
     public void MovMI64(int bas, int disp, int imm) => MovMI32(true, bas, disp, imm);
@@ -262,7 +268,7 @@ internal unsafe sealed class Asm
     public void Xchg(int size, int bas, int disp, int reg) => Locked(size, 0x86, bas, disp, reg);
 
     /// <summary>rorx dst, src, imm8 (BMI2): src turned right into dst, in one instruction and without the flags.</summary>
-    public void Rorx(int dst, int src, int imm) => VI(PF2, M3A, 0xF0, dst, 0, src, imm, w: true);
+    public void Rorx(int dst, int src, int imm, bool w = true) => VI(PF2, M3A, 0xF0, dst, 0, src, imm, w);
 
     public void Ldmxcsr(int bas, int disp) { Rex(false, 0, 0, bas); B(0x0F); B(0xAE); ModMem(2, bas, disp); }
     public void Stmxcsr(int bas, int disp) { Rex(false, 0, 0, bas); B(0x0F); B(0xAE); ModMem(3, bas, disp); }

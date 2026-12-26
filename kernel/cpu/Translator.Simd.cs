@@ -1139,7 +1139,8 @@ internal unsafe sealed partial class Translator
     /// AES and SHA by the host's own instructions for them. The two architectures cut the algorithms differently:
     /// A64's AESE is the host's last round on the state with the key already in, SHA-256's four rounds are the
     /// host's two taken twice on the state in the host's order of words, SHA-1's rounds are the host's without the
-    /// constant that the host adds and A64's caller has added already.
+    /// constant that the host adds and A64's caller has added already. SHA on a host without its extension is made
+    /// of the other instructions (Translator.Sha.cs).
     /// </summary>
     private Fc Crypto(uint w, bool emit)
     {
@@ -1197,8 +1198,8 @@ internal unsafe sealed partial class Translator
                     return Fc.None;
                 case 2:
                     // SHA256SU0
-                    if (!_sha) return Fc.Unknown;
                     if (!emit) return Fc.None;
+                    if (!_sha) { Sha256Schedule0(rd, rn); return Fc.None; }
                     Ld(X0, rd); Ld(X1, rn);
                     a.Sse38(0xCC, X0, X1);
                     St(rd, X0);
@@ -1212,7 +1213,12 @@ internal unsafe sealed partial class Translator
                 {
                     // SHA1C, SHA1P, SHA1M: four rounds on a, b, c, d (the host has a in the top word), with e and
                     // the first word of the schedule in the top word of the other operand
-                    if (!_sha) return Fc.Unknown;
+                    if (!_sha)
+                    {
+                        if (!_bmi2) return Fc.Unknown;
+                        if (emit) Sha1Rounds(opcode, rd, rn, rm);
+                        return Fc.Clob;
+                    }
                     if (!emit) return Fc.None;
                     ulong k = opcode switch { 0 => 0x5A827999, 1 => 0x6ED9EBA1, _ => 0x8F1BBCDC };
                     Ld(X1, rd);
@@ -1241,9 +1247,14 @@ internal unsafe sealed partial class Translator
                 {
                     // SHA256H, SHA256H2: a..d and e..h (one of them Vd, the other Vn) as the host's two registers
                     // (f e b a and h g d c from the bottom), four rounds, and the half that is asked for back
-                    if (!_sha) return Fc.Unknown;
-                    if (!emit) return Fc.None;
                     bool first = opcode == 4;
+                    if (!_sha)
+                    {
+                        if (!_bmi2) return Fc.Unknown;
+                        if (emit) Sha256Rounds(first ? rd : rn, first ? rn : rd, rm, first ? rd : -1, first ? -1 : rd);
+                        return Fc.Clob;
+                    }
+                    if (!emit) return Fc.None;
                     Ld(X1, first ? rd : rn); Ld(X2, first ? rn : rd);
                     a.VI(P66, M0F, 0x70, X1, 0, X1, 0x1B);
                     a.VI(P66, M0F, 0x70, X2, 0, X2, 0x1B);
@@ -1260,8 +1271,8 @@ internal unsafe sealed partial class Translator
                 }
             case 6:
                 // SHA256SU1: the host's second schedule step, on Vd plus the words of Vn and Vm that come next
-                if (!_sha) return Fc.Unknown;
                 if (!emit) return Fc.None;
+                if (!_sha) { Sha256Schedule1(rd, rn, rm); return Fc.None; }
                 Ld(X1, rm);
                 a.VMI(P66, M3A, 0x0F, X2, X1, R14, -1, Vr(rn), 4);
                 Op(P66, M0F, 0xFE, X0, X2, rd);

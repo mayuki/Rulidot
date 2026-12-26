@@ -13,7 +13,7 @@ public static class NetProvider
     public static RulidotNetDriver Open() => new();
 
     // The linker checks the same delegate signatures the driver uses at runtime.
-    public static void CheckExports(Action<string, Type> check) => _ = new Linux(new Exports(null, check));
+    public static void CheckExports(Action<string, Type> check) => _ = new Linux(new LinuxExports(ImportModule, null, check));
 }
 
 /// <summary>
@@ -31,7 +31,7 @@ public sealed class RulidotNetDriver
     private NetHost? _host;
     private NetHost Host => _host ?? throw new InvalidOperationException("Network services require a live CPU 0 binding");
     private Linux? _linux;
-    private Linux Api => _linux ??= new Linux(new Exports(_exports!, null));
+    private Linux Api => _linux ??= new Linux(new LinuxExports(NetProvider.ImportModule, _exports!, null));
 
     public IReadOnlyDictionary<string, Delegate> Imports => new Dictionary<string, Delegate>
     {

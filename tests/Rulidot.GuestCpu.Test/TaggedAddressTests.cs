@@ -1,8 +1,7 @@
-#if RULIDOT_ANDROID_CPU
 namespace Rulidot.GuestCpu.Test;
 
 /// <summary>
-/// The Android CPU (src/Rulidroid/api34/tbi.patch) ignores the top byte of a data address, as AArch64 does with TBI:
+/// The top byte of a data address is ignored, as AArch64 does with TBI and as Linux on arm64 has it for programs:
 /// on the TLB, and in a virtual machine of the host's hypervisor by exits and by the mailbox. Those need a host that
 /// has one for generated code, and are skipped elsewhere. Where the guest's code runs unchanged in the machine instead
 /// (Windows on Arm, macOS on Apple silicon), the processor ignores the byte itself (TBI0), and the machine's page
@@ -26,20 +25,9 @@ public unsafe class TaggedAddressTests
         }
         else if (way != Way.Tlb) Assert.SkipWhen(CpuEngine.HypervisorUnsupported is not null, $"generated code cannot run in a virtual machine here: {CpuEngine.HypervisorUnsupported}");
         else Assert.SkipUnless(CpuEngine.IsSupported, "no generated code on this host");
-        // (the guest's code unchanged: every run enters the machine. A stretch on the engine's code, which the efficiency
-        // mode has between the kernel's calls, is the TLB's way)
-        long stretchMost = CpuEngine.StretchMost;
-        if (unchanged) CpuEngine.StretchMost = 0;
-        TestMachine m;
-        try
-        {
-            m = new TestMachine(way == Way.Tlb ? new CpuEngineOptions { Complete = true, SvcExits = true }
-                : new CpuEngineOptions { Complete = true, SvcExits = true, Hypervisor = true, HypervisorRequired = true, HypervisorEfficiency = way is Way.Exits or Way.UnchangedExits });
-        }
-        finally
-        {
-            CpuEngine.StretchMost = stretchMost;
-        }
+        var m = way == Way.Tlb ? new TestMachine(new CpuEngineOptions { Complete = true, SvcExits = true })
+            : TestMachine.WithoutStretches(new CpuEngineOptions { Complete = true, SvcExits = true, Hypervisor = true,
+                HypervisorRequired = true, HypervisorEfficiency = way is Way.Exits or Way.UnchangedExits });
         Assert.Equal(unchanged, m.Engine.RunsUnchanged);
         Assert.Equal(way is Way.Exits or Way.Mailbox, m.Engine.InVm);
         // (the budget is time there: a run that is to end by itself gets ten seconds)
@@ -104,8 +92,8 @@ public unsafe class TaggedAddressTests
         }
         for (int i = 0; i < s_accesses.Length; i++)
             Assert.True(RunOne(i, 0)!.AsSpan().SequenceEqual(RunOne(i, Tag)), $"{s_accesses[i].Name} does something else through a tagged address");
-        // An access that leaves the machine for the interpreter costs thousands of others
-        if (way is Way.Exits or Way.Mailbox) Assert.Contains("; 0 guest faults,", m.Engine.HypervisorReport);
+        // An access that leaves the machine for the interpreter costs thousands of others: the first tagged one alone
+        if (way is Way.Exits or Way.Mailbox) Assert.Contains("; 1 guest faults,", m.Engine.HypervisorReport);
     }
 
     [Theory]
@@ -197,6 +185,77 @@ public unsafe class TaggedAddressTests
         Assert.Equal(((At + 4) | Tag, true), (m.Engine.FaultAddress, m.Engine.FaultExec));
     }
 
+    /// <summary>
+    /// Code made for a machine takes no time to take tags off before a program has one: an address that is no page's
+    /// with a tag or without (a wild pointer) does not count, and neither do untagged accesses.
+    /// </summary>
+    [Theory]
+    [InlineData(Way.Exits)]
+    [InlineData(Way.Mailbox)]
+    public void CodeTakesTagsOffOnceAProgramHasOne(Way way)
+    {
+        using var m = NewMachine(way, 0xF9400020, Svc); // LDR X0, [X1]
+        CpuExit Load(ulong address)
+        {
+            m.Pc = At; m.X(1) = address;
+            return m.Run(out _);
+        }
+        *(ulong*)m.Page(TestMachine.DataPage) = 7;
+        Assert.Equal(CpuExit.Syscall, Load(Data));
+        Assert.Equal(CpuExit.Fault, Load(0xB400_0000_7000_0010));
+        Assert.Equal(CpuExit.Fault, Load(0x0001_0000_0000_0000 | Data));
+        Assert.False(m.Engine.TakesTagsOff);
+        Assert.Equal(CpuExit.Syscall, Load(Data | Tag));
+        Assert.True(m.Engine.TakesTagsOff);
+        Assert.Equal(7UL, m.X(0));
+        m.X(0) = 0;
+        Assert.Equal(CpuExit.Syscall, Load(Data | Tag));
+        Assert.Equal(7UL, m.X(0));
+        Assert.Equal(CpuExit.Syscall, Load(Data));
+        Assert.Equal(CpuExit.Fault, Load(0xB400_0000_7000_0010));
+        Assert.Equal(0x7000_0010UL, m.Engine.FaultAddress);
+    }
+
+    /// <summary>
+    /// An entry of the TLB that another page has put out of its place is kept (CpuEngine.TlbSecond.cs), with its tag:
+    /// a flush, which names the page without one, takes it from there too.
+    /// </summary>
+    [Theory]
+    [InlineData(false, 0xF9400020u)] // LDR X0, [X1]
+    [InlineData(true, 0xF9400020u)]
+    [InlineData(false, 0xC87F1020u)] // LDXP X0, X4, [X1]
+    [InlineData(true, 0xC87F1020u)]
+    public void AFlushTakesATaggedEntryThatWasPutOut(bool alone, uint word)
+    {
+        Assert.SkipUnless(alone ? CpuEngine.AloneSupported : CpuEngine.IsSupported, "the engine does not run so on this host");
+        var options = alone ? new CpuEngineOptions { Complete = true, SvcExits = true, Backend = CpuBackend.None } : new CpuEngineOptions { Complete = true, SvcExits = true };
+        using var m = new TestMachine(options);
+        new uint[] { word, Svc }.CopyTo(new Span<uint>(m.Page(TestMachine.SparePage), 2));
+        m.Map(At, TestMachine.SparePage, execute: true);
+        ulong other = Data + (ulong)options.TlbEntries * 4096; // (the same place of the TLB)
+        *(ulong*)m.Page(TestMachine.DataPage) = 1;
+        *(ulong*)m.Page(TestMachine.SparePage + 1) = 2;
+        *(ulong*)m.Page(TestMachine.SparePage + 2) = 3;
+        m.Map(other, TestMachine.SparePage + 1, write: true);
+        ulong Load(ulong address)
+        {
+            m.Pc = At; m.X(1) = address;
+            Assert.Equal(CpuExit.Syscall, m.Run(out _));
+            return m.X(0);
+        }
+        for (int turn = 0; turn < 4; turn++)
+        {
+            m.Map(Data, turn % 2 == 0 ? TestMachine.DataPage : TestMachine.SparePage + 2, write: true);
+            m.Engine.FlushRange(Data, Data + 4096);
+            ulong expected = turn % 2 == 0 ? 1UL : 3;
+            foreach (ulong tag in (ReadOnlySpan<ulong>)[Tag, 0, Tag, 0x5AUL << 56, Tag])
+            {
+                Assert.Equal(expected, Load(Data | tag));
+                Assert.Equal(2UL, Load(other));
+            }
+        }
+    }
+
     [Theory]
     [InlineData(Way.Tlb)]
     [InlineData(Way.Exits)]
@@ -273,4 +332,3 @@ public unsafe class TaggedAddressTests
         }
     }
 }
-#endif

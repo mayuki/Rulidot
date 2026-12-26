@@ -1,0 +1,63 @@
+Subject: [PATCH] guest: probe volume labels once and skip unused overlay cleanup
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Based on unkernel, Copyright (C) 2026 Pooya Parsa.
+
+--- a/init
++++ b/init
+@@ -19,6 +19,8 @@
+ # base_shell REASON: a shell on the base itself (no distro root).
+ base_shell() {
+-	mountpoint -q /mnt && umount /mnt
+-	mountpoint -q /kw/tmp && umount /kw/tmp
++	if [ -n "$overlay_attempted" ]; then
++		mountpoint -q /mnt && umount /mnt
++		mountpoint -q /kw/tmp && umount /kw/tmp
++	fi
+ 	ut=none why=$1
+ 	state
+@@ -28,6 +30,7 @@
+ }
+ 
+-mode= aslr=0
+-for a in $(cat /proc/cmdline); do
++mode= aslr=0 overlay_attempted=
++IFS= read -r cmdline < /proc/cmdline
++for a in $cmdline; do
+ 	case $a in
+ 	kw.root=*) mode=${a#kw.root=} ;;
+@@ -46,17 +49,16 @@
+ echo $aslr > /proc/sys/kernel/randomize_va_space
+ 
+-# bylabel LABEL: the block device whose ext4 or erofs volume label is LABEL,
+-# in $found, and which of the two in $ft. Not findfs or blkid: busybox tries
+-# every format it knows, one of them (a RAID superblock) near the end of the
+-# device, and on a distro image read over HTTP that is a request of its own.
+-# Only kwblk's disks and their partitions (wd*): the host attaches no other
+-# kind.
++# Keep the shell's device order. Avoid starting a probe on diskless guests.
++volumes=
++probe() {
++	[ ! -e "$1" ] || volumes=$(/usr/bin/kwbox init volumes "$@")
++}
++probe /sys/class/block/wd*
+ bylabel() {
+-	local b
+-	for b in /sys/class/block/wd*; do
+-		[ -e "$b" ] || continue
+-		b=/dev/${b##*/}
+-		[ "$(dd if="$b" bs=8 skip=143 count=2 2>/dev/null | tr -d '\0')" = "$1" ] && { found=$b ft=ext4; return 0; }
+-		[ "$(dd if="$b" bs=8 skip=136 count=2 2>/dev/null | tr -d '\0')" = "$1" ] && { found=$b ft=erofs; return 0; }
++	local entry
++	for entry in $volumes; do
++		case $entry in
++		"$1":*) ft=${entry#*:}; found=${ft#*:}; ft=${ft%%:*}; return 0 ;;
++		esac
+ 	done
+ 	return 1
+@@ -169,4 +171,5 @@
+ 	data_upper
+ fi
++overlay_attempted=1
+ if [ -n "$upper" ]; then
+ 	if ! root "$upper" "$work"; then

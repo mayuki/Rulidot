@@ -63,7 +63,7 @@ envs = {name: dict(os.environ, **dict(pair.split('=', 1) for pair in os.environ.
 def checkout(directory):
     d = os.path.abspath(directory)
     while d != os.path.dirname(d):
-        if os.path.exists(os.path.join(d, 'kernel', 'unkernel.wasm')): return d
+        if os.path.exists(os.path.join(d, 'kernel', 'unkernel.cil.dll')): return d
         d = os.path.dirname(d)
     return None
 def program(directory):
@@ -75,7 +75,7 @@ def program(directory):
 programs = {name: program(dll) for name, dll in builds}
 checkouts = {name: checkout(dll) for name, dll in builds}
 lost = [f'{name} ({dll})' for name, dll in builds if programs[name][0] == 'dotnet' and checkouts[name] is None and 'RULIDOT_KERNEL' not in envs[name]]
-if lost and '--kernel' not in extra: sys.exit(f'abr.py: no checkout with kernel/unkernel.wasm above {", ".join(lost)}: name the kernel (-- --kernel FILE, or RULIDOT_KERNEL in $NAME_ENV)')
+if lost and '--kernel' not in extra: sys.exit(f'abr.py: no checkout with kernel/unkernel.cil.dll above {", ".join(lost)}: name the kernel (-- --kernel FILE, or RULIDOT_KERNEL in $NAME_ENV)')
 command = f'cp /b/sysr.a64 /tmp/sysr; sh /b/sysr.sh /tmp/sysr {rounds} "{modes}"'
 raw = {name: {} for name, _ in builds}
 for b in range(boots):

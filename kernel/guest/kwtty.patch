@@ -1,0 +1,67 @@
+Subject: [PATCH] guest: shorten kwtty CPU polling for Rulidot's 5 ms SMP idle
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Based on unkernel guest/src/kwtty.c, Copyright (C) 2026 Pooya Parsa.
+
+--- a/guest/src/kwtty.c
++++ b/guest/src/kwtty.c
+@@ -123,6 +123,7 @@
+  * it only from a root peer (SO_PEERCRED) and answers one byte.
+  */
+ #define _GNU_SOURCE
++#include <ctype.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <grp.h>
+@@ -284,17 +285,37 @@
+ static void wait_cpus(void)
+ {
+ 	int64_t end = now_ms() + 10000;
+-	char present[64], online[64], cmdline[4096], max[16], *t;
++	char present[64], online[64], cmdline[4096], max[16];
+ 	cpu_set_t set;
++	int short_idle = 0;
+ 	long nr;
+ 
+ 	read_line("/sys/devices/system/cpu/kernel_max", max, sizeof(max));
+ 	nr = strtol(max, NULL, 10) + 1;
+ 	read_line("/proc/cmdline", cmdline, sizeof(cmdline));
+-	for (t = strtok(cmdline, " \n"); t; t = strtok(NULL, " \n"))
++	/* Keep spaces within quoted arguments and stop before init's arguments. */
++	for (char *p = cmdline; *p;) {
++		char *t = p, *end = p;
++		int quoted = 0;
++
++		while (*p && (quoted || !isspace((unsigned char)*p))) {
++			if (*p == '"')
++				quoted = !quoted;
++			else
++				*end++ = *p;
++			p++;
++		}
++		if (*p)
++			p++;
++		*end = 0;
++		if (!strcmp(t, "--"))
++			break;
+ 		if ((!strncmp(t, "maxcpus=", 8) && strtol(t + 8, NULL, 0) != nr) || !strcmp(t, "nosmp") ||
+ 		    !strcmp(t, "kw.smp=boot"))
+ 			return;
++		if (!strncmp(t, "kw.smp=", 7))
++			short_idle = !strcmp(t + 7, "5000000");
++	}
+ 	for (;;) {
+ 		read_line("/sys/devices/system/cpu/present", present, sizeof(present));
+ 		read_line("/sys/devices/system/cpu/online", online, sizeof(online));
+@@ -302,8 +323,9 @@
+ 		if ((!strcmp(present, online) && sched_getaffinity(0, sizeof(set), &set) == 0 &&
+ 		     CPU_COUNT(&set) >= cpu_count(online)) || now_ms() > end)
+ 			return;
+-		/* Longer than the idle that brings them up (kw.smp, 20 ms). */
+-		usleep(25000);
++		/* 15 ms covers one secondary with a 5 ms idle. Keep 25 ms for
++		 * more CPUs and for the kernel's usual 20 ms idle threshold. */
++		usleep(short_idle && cpu_count(present) == 2 ? 15000 : 25000);
+ 	}
+ }
+ 

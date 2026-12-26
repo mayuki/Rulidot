@@ -405,7 +405,8 @@ public class SnapshotTests
                     ],
                 },
                 Network = new NetworkSnapshot([0x52, 0x54, 0, 0x12, 0x34, 0x56]),
-                Shm = new ShmSnapshot(true, [new ShmExportSnapshot(7, 3, 2, 8192, [0x10000, 0x11000])]),
+                Framebuffer = true,
+                Shm = new ShmSnapshot(true, [new ShmExportSnapshot(7, 3, 2, 8192, [0x10000, 0x1_2345_6000])]),
             },
         };
         var stream = new MemoryStream();
@@ -446,9 +447,10 @@ public class SnapshotTests
         Assert.Equal([new("/usr/local/bin/myapp", CommandPathKind.Boot), new CommandPathSnapshot("/opt/x/myapp", CommandPathKind.Bind)], read.Devices.Vsock.Commands[0].Paths);
         Assert.Empty(read.Devices.Vsock.Commands[1].Paths);
         Assert.Equal(snapshot.Devices.Network!.Mac, read.Devices.Network!.Mac);
+        Assert.True(read.Devices.Framebuffer);
         var export = Assert.Single(read.Devices.Shm!.Exports);
         Assert.Equal((7u, 3u, 2u, 8192UL), (export.Id, export.Flags, export.Generation, export.Size));
-        Assert.Equal([0x10000u, 0x11000u], export.Pages);
+        Assert.Equal([0x10000UL, 0x1_2345_6000], export.Pages); // a page past 4 GiB keeps its address
     }
 
     [Fact]
@@ -467,6 +469,7 @@ public class SnapshotTests
         var read = KernelSnapshot.ReadFrom(stream);
         Assert.False(read.Devices.Vsock!.Started);
         Assert.Null(read.Devices.Network!.Mac);
+        Assert.False(read.Devices.Framebuffer);
         Assert.Null(read.Devices.Shm);
         Assert.Null(read.DistroDisk);
         Assert.Equal(0, read.Memory.ChunkCount);

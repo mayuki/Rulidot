@@ -41,6 +41,7 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
 
     // The box. The words of one writer are in lines of their own (of 128 bytes, which is what two cores hand to each other)
     private const int BoxGo = 0x00, BoxRegs = 0x08, BoxSpace = 0x10, BoxSlice = 0x18, BoxStop = 0x20, BoxOps = 0x28, BoxSpin = 0x30;
+    private const int BoxClock = 0x38, BoxClockBias = 0x40;
     private const int BoxDone = 0x80, BoxKind = 0x88, BoxEsr = 0x90, BoxFar = 0x98, BoxEntered = 0xA0, BoxLeft = 0xA8, BoxEnd = 0xB0;
     private const int BoxProcessorSleeps = 0x100, BoxEngineSleeps = 0x180;
     private const int BoxAsids = 0x200, BoxPages = 0x400;
@@ -445,6 +446,15 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
         }
     }
 
+    private bool _counterUnavailable;
+
+    // Published with BoxGo. A restored snapshot may change the bias on an existing CPU.
+    public void SetClock(GuestClock? clock)
+    {
+        *(ulong*)(_box + BoxClock) = clock.HasValue && !_counterUnavailable ? 1UL : 0;
+        *(long*)(_box + BoxClockBias) = clock is { } c ? unchecked(c.Offset - c.Start) : 0;
+    }
+
     /// <summary>The processor as its code at EL1 starts: the MMU on, with the tables that it has from <see cref="High"/> on and an empty address space below.</summary>
     private void SetUp(ulong processor)
     {
@@ -457,13 +467,23 @@ internal sealed unsafe partial class AppleProcessor : IDisposable
         const ulong Walks = 1UL << 8 | 1UL << 10 | 3UL << 12;
         ulong physical = AddressBits >= 40 ? 2UL : 1;
         Set(Mair, 0xFF);
-        Set(Tcr, 16 | 16UL << 16 | Walks | Walks << 16 | 2UL << 30 | physical << 32 | 1UL << 36);
+        // Android tags user data pointers. Ignore their top byte only for TTBR0 data accesses.
+        const ulong Tbi0 = 1UL << 37, Tbid0 = 1UL << 51;
+        Set(Tcr, 16 | 16UL << 16 | Walks | Walks << 16 | 2UL << 30 | physical << 32 | 1UL << 36 | Tbi0 | Tbid0);
         Set(Ttbr1, _highRoot);
         Set(Ttbr0, SpaceOf(EmptySpace, 0));
         Set(Vbar, High + _ownAt);
         Set(Tpidr1, High + _ownAt + CodeBytes);
         Set(Cpacr, 3UL << 20);  // FP and vectors; no SVE, no SME
-        Set(CntKctl, 0);        // (the guest's counter counts its instructions: reading it is the engine's to answer)
+        // Trap EL0 reads. EL1 needs CNTVCT_EL0 in mach_absolute_time ticks.
+        Set(CntKctl, 0);
+        if (ClockScale != default && hv_vcpu_set_vtimer_offset(processor, 0) != 0)
+        {
+            // One box serves the shared processor and every lane. If any lane cannot
+            // use host ticks, handle all counter reads in the engine as before.
+            _counterUnavailable = true;
+            SetClock(null);
+        }
         Set(Tpidrro0, 0);
         Set(CntvCtl, 0);
         // The MMU, the caches; DC ZVA, CTR_EL0 and the cache maintenance of EL0 its own (but where it is the engine's to

@@ -50,6 +50,27 @@ in `efficiency` mode by default. Set `RULIDOT_HYPERVISOR_MODE=latency` to use
 the previous mode. Set `RULIDOT_HYPERVISOR=required` to fail if hardware
 virtualization is unavailable.
 
+### Windows GPU rendering
+
+The desktop prefers Avalonia's bundled ANGLE renderer and falls back to
+software. Use **GPU canvas** in the device manager or run the Counter demo
+to accelerate compatible Android Canvas shapes as well as layer composition.
+This mode uses Direct3D 11 and needs no separate renderer download.
+
+```powershell
+dotnet run --project src/Rulidroid -c Release -- --counter --gpu-canvas
+dotnet run --project src/Rulidroid -c Release -- --check --gpu-canvas
+```
+
+Look for `Using ANGLE texture uploads` for the window and
+`Android Canvas rasterizer: ANGLE` followed by the adapter name for Canvas.
+`--check --gpu-canvas` renders a test mask and reads it back before checking
+the local images. If Canvas acceleration is unavailable, normal launches
+keep drawing the shapes in Android. Use `--gpu` for layer composition alone,
+or [VirGL](#virgl-graphics) for guest OpenGL ES. See the
+[Canvas guide](api37/README.md#experimental-canvas-rasterization) for coverage
+and snapshot compatibility.
+
 ### VirGL graphics
 
 VirGL lets Android's Mesa driver submit OpenGL ES work to the host GPU.

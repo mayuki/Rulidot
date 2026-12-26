@@ -17,7 +17,12 @@
   <!-- src/Rulidroid/api34/kernel.sh prepares the Android-only copy of the CPU. -->
   <PropertyGroup Condition="'$(RulidotTestAndroidCpu)' == 'true'">
     <DefineConstants>$(DefineConstants);RULIDOT_ANDROID_CPU</DefineConstants>
+    <!-- The Binder CPU predates the release kernel's CPU ABI. Test its matching contract. -->
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
+  <ItemGroup Condition="'$(RulidotTestAndroidCpu)' == 'true'">
+    <Compile Include="../../artifacts/android/binder-sources/tests/Rulidot.GuestCpu.Test/*.cs" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Condition="'$(RulidotTestAndroidCpu)' != 'true'" Include="..\..\kernel\cpu\Rulidot.Kernel.Cpu.csproj" />
     <ProjectReference Condition="'$(RulidotTestAndroidCpu)' == 'true'" Include="..\..\artifacts\android\api34-cpu\Rulidot.Kernel.Cpu.csproj" />

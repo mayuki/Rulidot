@@ -27,14 +27,14 @@ public static class Builds
         if (build.StartsWith("dir:", StringComparison.Ordinal))
         {
             string dir = Path.GetFullPath(build[4..]);
-            if (!File.Exists(Path.Combine(dir, "kernel", "unkernel.wasm"))) throw new BenchException($"{dir} is not a checkout of Rulidot");
+            if (!File.Exists(Path.Combine(dir, "kernel", "unkernel.cil.dll"))) throw new BenchException($"{dir} is not a checkout of Rulidot");
             return (dir, await CommitAsync(dir, cancel));
         }
         if (build.StartsWith("git:", StringComparison.Ordinal))
         {
             string sha = await GitAsync(repo.Root, cancel, "rev-parse", "--verify", build[4..] + "^{commit}");
             string dir = Path.Combine(repo.Builds, sha[..12]);
-            if (!File.Exists(Path.Combine(dir, "kernel", "unkernel.wasm")))
+            if (!File.Exists(Path.Combine(dir, "kernel", "unkernel.cil.dll")))
             {
                 context.Log($"checking out {build[4..]} ({sha[..12]}) in {dir}");
                 await GitAsync(repo.Root, cancel, "worktree", "prune");

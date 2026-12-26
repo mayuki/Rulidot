@@ -41,6 +41,7 @@ internal sealed unsafe partial class WhpHypervisor : Hypervisor
     }
 
     public override ulong GpaOf(void* host) => _cpu.GpaOf(host);
+    protected override (nint Start, nint End, ulong Gpa) RangeOf(void* host) => _cpu.RangeOf(host);
 
     // (a reservation of VirtualAlloc's is mapped whole: its size is the reservation's anyway)
     public override void Private(void* host, nuint bytes) => _cpu.Private(host);

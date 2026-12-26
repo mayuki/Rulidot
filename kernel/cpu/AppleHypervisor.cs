@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Mayuki Sawatari
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace Rulidot.GuestCpu;
@@ -417,12 +418,36 @@ internal static unsafe partial class AppleHypervisor
     [LibraryImport("libc")]
     private static partial int mach_timebase_info(uint* info);
 
-    /// <summary>The nanoseconds of a tick of <see cref="mach_absolute_time"/>.</summary>
-    public static double NanosecondsPerTick { get; } = IsHost ? Timebase() : 1;
+    private static readonly (uint Numerator, uint Denominator) s_scale = IsHost ? Timebase() : default;
 
-    private static double Timebase()
+    /// <summary>The nanoseconds of a tick of <see cref="mach_absolute_time"/>.</summary>
+    public static double NanosecondsPerTick { get; } = s_scale == default ? 1 : (double)s_scale.Numerator / s_scale.Denominator;
+
+    // GuestClock is defined in Stopwatch ticks. Only use the hardware counter if conversion
+    // to nanoseconds gives the same epoch and rounding as this runtime's Stopwatch.
+    internal static (uint Numerator, uint Denominator) ClockScale { get; } = CounterScale();
+
+    private static (uint, uint) CounterScale()
+    {
+        if (s_scale == default || Stopwatch.Frequency != 1_000_000_000) return default;
+        var (numer, denom) = s_scale;
+
+        int exact = 0;
+        for (int i = 0; i < 64; i++)
+        {
+            ulong before = mach_absolute_time();
+            ulong sample = (ulong)Stopwatch.GetTimestamp();
+            ulong after = mach_absolute_time();
+            if (sample < (UInt128)before * numer / denom ||
+                sample > (UInt128)after * numer / denom) return default;
+            if (before == after) exact++;
+        }
+        return exact != 0 ? s_scale : default;
+    }
+
+    private static (uint, uint) Timebase()
     {
         uint* info = stackalloc uint[2];
-        return mach_timebase_info(info) == 0 && info[1] != 0 ? (double)info[0] / info[1] : 1;
+        return mach_timebase_info(info) == 0 && info[0] != 0 && info[1] != 0 ? (info[0], info[1]) : default;
     }
 }

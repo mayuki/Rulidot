@@ -6,7 +6,7 @@ Install the `Rulidot` NuGet package:
 dotnet add package Rulidot
 ```
 
-`Rulidot` depends on `Rulidot.Kernel`, which automatically places the Linux kernel (`kernel/unkernel.wasm`, saved CIL assemblies, `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll`) beside your application on build and publish so `LinuxMachine.FindKernel()` locates it automatically.
+`Rulidot` depends on `Rulidot.Kernel`, which automatically places the Linux kernel (`kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll`, `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll`) beside your application on build and publish so `LinuxMachine.FindKernel()` locates it automatically.
 
 ## Quick Example
 
@@ -126,7 +126,32 @@ absolute coordinates, buttons and wheel steps to guest evdev readers. Wait for t
 `KeyboardOpen`, `MouseOpen` or `TabletOpen` flag. Call `ReleaseAll()` on focus loss. Input is
 disabled by default. See [the evdev example](kernel-modules.md#use-virtual-input).
 
-### Sound Card (`kwsnd`)
+### Framebuffer (`/dev/fb0`)
+
+Set `Framebuffer = new FramebufferOptions { Width = 1024, Height = 768 }` to give the guest an fbdev display
+(`rulidot-fb`, 32-bit XRGB8888). Read the picture of the program that has it open through `machine.Framebuffer`
+(`Mode`, `ModeChanged`, `TryCopyPixels`, `TryCopyRgba`), and offer another size with `SetSize`. The framebuffer is
+off by default. See [the framebuffer example](kernel-modules.md#use-the-framebuffer).
+
+### Serial ports
+
+Set `SerialPorts` to a number from 1 to 4 to give the guest `/dev/ttyACM0` to `/dev/ttyACM3`.
+`machine.SerialPorts[n]` is the host's end of a port: `Stream` carries the bytes, `Settings` has the
+guest's termios line settings, and the modem signals are properties in both directions. `HangUp()`
+and `IsAttached = false` act as an unplugged device. A snapshot keeps nothing of a port. See
+[the serial example](kernel-modules.md#use-serial-ports).
+
+### USB devices in C#
+
+Set `UsbPorts` (1 to 8) and plug `UsbDevice` objects into `machine.Usb`, before the boot or while the machine
+runs. The guest's own drivers and usbfs programs see each one as a device on a cable. Derive from
+`StandardUsbDevice` to have enumeration answered from descriptors. A snapshot keeps no device: the restored
+machine starts with what is attached to it. See [the USB section](kernel-modules.md#use-usb).
+
+### Bluetooth (`rulidot-bt`)
+Set `EnableBluetooth = true` and call `machine.Bluetooth.Attach(controller)` to give the guest a Bluetooth adapter (`hci0`) on your `IBluetoothController`: it takes the guest's HCI packets in `Send` and gives its own to a `BluetoothSink`. Rulidot has the transport and no controller of its own. Attaching works before the start and while the machine runs; `Detach()` removes the adapter. See [Bluetooth](bluetooth.md).
+
+### Sound Card (`rulidot-snd`)
 Set `Sound = new SoundOptions { Output = ..., Input = ... }` to give the guest a sound card (ALSA `hw:0,0` and OSS `/dev/dsp`): its playback goes to an `ISoundSink` and, with `Input`, its capture comes from an `ISoundSource`, both called on the kernel's thread with spans over guest memory.
 - `Rulidot.Audio`'s `HostAudio.OpenOutput()` / `OpenInput()` give the host's default speakers and microphone (WASAPI, AudioQueue, PulseAudio or ALSA, with format conversion and drift correction); `null` where the host has no audio system.
 - `SoundSinks.Null`, `SoundSinks.Wav(path)`, `SoundSinks.Create(...)`; `SoundSources.Silence`, `Tone(...)`, `Wav(path)`, `FromSamples(...)`, and `MonoSoundSource` for float sources.
@@ -141,6 +166,12 @@ await using var machine = LinuxMachine.Create(new LinuxMachineOptions
     Sound = new SoundOptions { Output = (ISoundSink?)speakers ?? SoundSinks.Null },
 });
 ```
+
+### Camera (`rulidot-cam`)
+Set `Camera = CameraSources.TestPattern()`, or an `ICameraSource` of the application, to give the guest a V4L2 capture device (`/dev/video0`: YUV420, NV12 or YUYV at 320x240, 640x480 or 1280x720, up to 30 frames a second). The source fills the guest's buffer once per frame interval on the kernel's thread and must not block.
+- An `ICameraEncoder` also offers its H.264 stream, with the guest's bitrate, GOP size and key frame controls.
+- `machine.Camera` gives the running stream's format and counters; a snapshot keeps a running stream, and the restored machine needs a camera too.
+- Guide: [Use the camera](kernel-modules.md#use-the-camera)
 
 ### Snapshots & Restore
 `machine.SnapshotAsync(options)` captures a running machine (excluding free pages reported by the kernel):
@@ -160,9 +191,9 @@ await using var machine = LinuxMachine.Create(new LinuxMachineOptions
 
 | Setting | Default | Notes |
 |---|---|---|
-| `UseKernelAssembly` | `true` | Uses the pre-saved CIL assembly (`unkernel.cil.dll` / `unkernel.smp.cil.dll`) beside the kernel when current; set `false` to always compile at startup |
+| `UseKernelAssembly` | `true` | Uses the kernel's CIL assembly (`unkernel.cil.dll` / `unkernel.smp.cil.dll`) beside the kernel when current; set `false` to always compile at startup, which needs a WebAssembly kernel (`KernelPath`) |
 | `Precompile` | `false` | Compiles the kernel to native ReadyToRun code with `crossgen2` once and caches it (`KernelPrecompiler.PrecompileAsync` pre-builds ahead of time). Faster boot and execution |
-| `GuardedMemory` | `true` | Reserves 8 GiB of inaccessible guard address space behind guest memory to eliminate bounds checks. Set `false` for checked memory (traps instead of process access violation on bugs) |
+| `GuardedMemory` | `true` | Reserves 8 GiB of inaccessible guard address space behind guest memory to eliminate bounds checks. Set `false` for checked memory (traps instead of process access violation on bugs), which needs a WebAssembly kernel (`KernelPath`); the bundled kernel runs on a guarded memory only |
 | `FreePageReporting` | `true` | Enables `virtio_balloon` free page reporting so freed guest memory returns to the host OS (`madvise` / `DiscardVirtualMemory`) |
 | `Cpus` | `1` | Number of guest CPUs (1–16). Values > 1 use the bundled SMP kernel |
 | `CpuEngine` | Best available | `GuestCpuEngine`: `Default`, `Jit`, `Il`, or `Interpreter` |

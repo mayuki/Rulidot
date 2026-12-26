@@ -189,7 +189,7 @@ internal sealed class Sandbox : IAsyncDisposable
         try
         {
             string kernel = options.KernelPath ?? LinuxMachine.FindKernel()
-                ?? throw new FileNotFoundException("unkernel.wasm was not found: set RULIDOT_KERNEL, reference the Rulidot.Kernel package (kernel/unkernel.wasm beside the application), or run from the repository (kernel/unkernel.wasm)");
+                ?? throw new FileNotFoundException("the kernel was not found: set RULIDOT_KERNEL, reference the Rulidot.Kernel package (kernel/unkernel.cil.dll beside the application), or run from the repository (kernel/unkernel.cil.dll)");
             bool hasLayers = options.Layers.Count > 0 || options.LayersInFile is not null;
             int maxVolumes = hasLayers ? 14 : 15;
             if (options.Volumes.Count > maxVolumes)

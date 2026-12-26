@@ -20,7 +20,7 @@ public sealed class AspireTests
     {
         string? dcp = FindDcp();
         Assert.SkipWhen(dcp is null, "DCP was not found (RULIDOT_DCP_PATH, or the Aspire CLI on PATH)");
-        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "unkernel.wasm was not found (kernel/unkernel.wasm, or run eng/fetch-unkernel)");
+        Assert.SkipWhen(LinuxMachine.FindKernel() is null, "the kernel was not found (the repository's kernel/unkernel.cil.dll)");
         var cancellationToken = TestContext.Current.CancellationToken;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromMinutes(4));

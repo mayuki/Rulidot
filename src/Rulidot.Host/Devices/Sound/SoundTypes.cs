@@ -1,6 +1,6 @@
 namespace Rulidot.Devices;
 
-/// <summary>The sample formats of the guest's sound card (kwsnd offers these two; the values are SNDRV_PCM_FORMAT_*'s).</summary>
+/// <summary>The sample formats of the guest's sound card (rulidot-snd offers these two; the values are SNDRV_PCM_FORMAT_*'s).</summary>
 public enum SoundSampleFormat
 {
     /// <summary>Unsigned 8-bit, silence at 128 (SNDRV_PCM_FORMAT_U8).</summary>
@@ -86,7 +86,7 @@ public interface ISoundSource
     int Read(Span<byte> pcm, SoundFormat format);
 }
 
-/// <summary>The guest's sound card (kwsnd: ALSA card 0, <c>hw:0,0</c>, and OSS <c>/dev/dsp</c>; docs/sound.md).</summary>
+/// <summary>The guest's sound card (rulidot-snd: ALSA card 0, <c>hw:0,0</c>, and OSS <c>/dev/dsp</c>; docs/sound.md).</summary>
 public sealed record SoundOptions
 {
     /// <summary>Where playback goes (<see cref="SoundSinks"/>, or the host's speakers from Rulidot.Audio); null drops it, the card still being there.</summary>
@@ -95,7 +95,7 @@ public sealed record SoundOptions
     /// <summary>Where recording comes from (<see cref="SoundSources"/>, or the host's microphone from Rulidot.Audio); null: the card has no capture substream.</summary>
     public ISoundSource? Input { get; init; }
 
-    /// <summary>The rate in the card's long name ("unkernel host audio, N Hz preferred"); 0 takes <see cref="Output"/>'s. Programs choose any rate from 8,000 to 48,000 Hz.</summary>
+    /// <summary>The rate in the card's long name ("Rulidot host audio, N Hz preferred"); 0 takes <see cref="Output"/>'s. Programs choose any rate from 8,000 to 48,000 Hz.</summary>
     public int PreferredRate { get; init; }
 }
 

@@ -91,8 +91,28 @@ public sealed unsafe partial class CpuEngine
         forms[(int)Kind.AndsShifted64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_AndsShifted64;
         forms[(int)Kind.AndsShifted32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_AndsShifted32;
         forms[(int)Kind.Vector] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Vector;
+        forms[(int)Kind.FaddS] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_FaddS;
+        forms[(int)Kind.FsubS] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_FsubS;
+        forms[(int)Kind.FmulS] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_FmulS;
+        forms[(int)Kind.FaddD] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_FaddD;
+        forms[(int)Kind.FsubD] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_FsubD;
+        forms[(int)Kind.FmulD] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_FmulD;
+        forms[(int)Kind.Fdiv] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Fdiv;
+        forms[(int)Kind.FcmpS] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_FcmpS;
+        forms[(int)Kind.FcmpD] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_FcmpD;
+        forms[(int)Kind.FcmpZ] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_FcmpZ;
+        forms[(int)Kind.FmovImm] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_FmovImm;
+        forms[(int)Kind.FpBits] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_FpBits;
+        forms[(int)Kind.Fcsel] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Fcsel;
+        forms[(int)Kind.FmovHiX] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_FmovHiX;
+        forms[(int)Kind.Fsqrt] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Fsqrt;
+        forms[(int)Kind.Fmadd] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Fmadd;
+        forms[(int)Kind.UcvtfSS] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_UcvtfSS;
+        forms[(int)Kind.CvtIF] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_CvtIF;
+        forms[(int)Kind.Fcvtz] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Fcvtz;
         forms[(int)Kind.VecSame] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_VecSame;
         forms[(int)Kind.VecRev] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_VecRev;
+        forms[(int)Kind.VecWhole] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_VecWhole;
         forms[(int)Kind.Crypto] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Crypto;
         forms[(int)Kind.Ands64] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Ands64;
         forms[(int)Kind.Ands32] = (nint)(delegate*<Op*, Lap*, uint, int, Why>)&Form_Ands32;
@@ -329,8 +349,28 @@ public sealed unsafe partial class CpuEngine
         codes[(int)Kind.AndsShifted64] = new FormCode(Form_AndsShifted64);
         codes[(int)Kind.AndsShifted32] = new FormCode(Form_AndsShifted32);
         codes[(int)Kind.Vector] = new FormCode(Form_Vector);
+        codes[(int)Kind.FaddS] = new FormCode(Form_FaddS);
+        codes[(int)Kind.FsubS] = new FormCode(Form_FsubS);
+        codes[(int)Kind.FmulS] = new FormCode(Form_FmulS);
+        codes[(int)Kind.FaddD] = new FormCode(Form_FaddD);
+        codes[(int)Kind.FsubD] = new FormCode(Form_FsubD);
+        codes[(int)Kind.FmulD] = new FormCode(Form_FmulD);
+        codes[(int)Kind.Fdiv] = new FormCode(Form_Fdiv);
+        codes[(int)Kind.FcmpS] = new FormCode(Form_FcmpS);
+        codes[(int)Kind.FcmpD] = new FormCode(Form_FcmpD);
+        codes[(int)Kind.FcmpZ] = new FormCode(Form_FcmpZ);
+        codes[(int)Kind.FmovImm] = new FormCode(Form_FmovImm);
+        codes[(int)Kind.FpBits] = new FormCode(Form_FpBits);
+        codes[(int)Kind.Fcsel] = new FormCode(Form_Fcsel);
+        codes[(int)Kind.FmovHiX] = new FormCode(Form_FmovHiX);
+        codes[(int)Kind.Fsqrt] = new FormCode(Form_Fsqrt);
+        codes[(int)Kind.Fmadd] = new FormCode(Form_Fmadd);
+        codes[(int)Kind.UcvtfSS] = new FormCode(Form_UcvtfSS);
+        codes[(int)Kind.CvtIF] = new FormCode(Form_CvtIF);
+        codes[(int)Kind.Fcvtz] = new FormCode(Form_Fcvtz);
         codes[(int)Kind.VecSame] = new FormCode(Form_VecSame);
         codes[(int)Kind.VecRev] = new FormCode(Form_VecRev);
+        codes[(int)Kind.VecWhole] = new FormCode(Form_VecWhole);
         codes[(int)Kind.Crypto] = new FormCode(Form_Crypto);
         codes[(int)Kind.Ands64] = new FormCode(Form_Ands64);
         codes[(int)Kind.Ands32] = new FormCode(Form_Ands32);
@@ -1429,6 +1469,301 @@ public sealed unsafe partial class CpuEngine
                     f = lap->F;
                     goto next;
                 }
+
+            // ---- scalar floating point by the host's arithmetic (CpuEngine.Interpreter.FpForms.cs) ----
+            // One call for all of them here; each form as a method has its own code in the call's place
+            // (LoopSourceTests). What the host's arithmetic does not run is the Vector form's.
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_FaddS(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                if (!Fp_FaddS(op, x)) return Form_Vector(op, lap, f, left);
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_FsubS(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                if (!Fp_FsubS(op, x)) return Form_Vector(op, lap, f, left);
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_FmulS(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                if (!Fp_FmulS(op, x)) return Form_Vector(op, lap, f, left);
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_FaddD(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                if (!Fp_FaddD(op, x)) return Form_Vector(op, lap, f, left);
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_FsubD(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                if (!Fp_FsubD(op, x)) return Form_Vector(op, lap, f, left);
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_FmulD(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                if (!Fp_FmulD(op, x)) return Form_Vector(op, lap, f, left);
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_Fdiv(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                if (!Fp_Fdiv(op, x)) return Form_Vector(op, lap, f, left);
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_FcmpS(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                uint made = Fp_FcmpS(op, x);
+                if (made == 0) return Form_Vector(op, lap, f, left);
+                f = made;
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_FcmpD(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                uint made = Fp_FcmpD(op, x);
+                if (made == 0) return Form_Vector(op, lap, f, left);
+                f = made;
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_FcmpZ(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                uint made = Fp_FcmpZ(op, x);
+                if (made == 0) return Form_Vector(op, lap, f, left);
+                f = made;
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_FmovImm(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                Fp_FmovImm(op, x);
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_FpBits(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                Fp_FpBits(op, x);
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_Fcsel(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                Fp_Fcsel(op, x, f);
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_FmovHiX(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                Fp_FmovHiX(op, x);
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_Fsqrt(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                if (!Fp_Fsqrt(op, x)) return Form_Vector(op, lap, f, left);
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_Fmadd(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                if (!Fp_Fmadd(op, x)) return Form_Vector(op, lap, f, left);
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_UcvtfSS(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                if (!Fp_UcvtfSS(op, x)) return Form_Vector(op, lap, f, left);
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_CvtIF(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                if (!Fp_CvtIF(op, x)) return Form_Vector(op, lap, f, left);
+                goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_Fcvtz(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                if (!Fp_Fcvtz(op, x)) return Form_Vector(op, lap, f, left);
+                goto next;
         }
     next:
         op++;
@@ -1455,6 +1790,21 @@ public sealed unsafe partial class CpuEngine
     {
         ulong* x = lap->Regs;
         { Reversed(x, op->A, op->B, (ulong)op->Imm, op->C != 0); goto next;
+        }
+    next:
+        op++;
+        if (--left == 0) return LeftDone(op, lap, f, left);
+        return NextForm(op, lap, f, left);
+    }
+
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Why Form_VecWhole(Op* op, Lap* lap, uint f, int left)
+    {
+        ulong* x = lap->Regs;
+        {
+                if (!WholeRun(x, op)) return Form_Vector(op, lap, f, left);
+                goto next;
         }
     next:
         op++;
@@ -1843,7 +2193,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     x[op->A] = *(ulong*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
@@ -1864,7 +2214,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     x[op->A] = *(uint*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
@@ -1885,7 +2235,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     x[op->A] = *(ushort*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
@@ -1906,7 +2256,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     x[op->A] = *(byte*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
@@ -1927,7 +2277,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     x[op->A] = (ulong)(long)*(int*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
@@ -1948,7 +2298,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(ulong*)(ea + *(ulong*)(e + 8)) = x[op->A];
                     goto next;
                 }
@@ -1969,7 +2319,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(uint*)(ea + *(ulong*)(e + 8)) = (uint)x[op->A];
                     goto next;
                 }
@@ -1990,7 +2340,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(ushort*)(ea + *(ulong*)(e + 8)) = (ushort)x[op->A];
                     goto next;
                 }
@@ -2011,7 +2361,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(byte*)(ea + *(ulong*)(e + 8)) = (byte)x[op->A];
                     goto next;
                 }
@@ -2032,7 +2382,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(ulong*)(ea + *(ulong*)(e + 8)) = 0;
                     goto next;
                 }
@@ -2053,7 +2403,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(uint*)(ea + *(ulong*)(e + 8)) = 0;
                     goto next;
                 }
@@ -2074,7 +2424,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(ushort*)(ea + *(ulong*)(e + 8)) = 0;
                     goto next;
                 }
@@ -2095,7 +2445,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(byte*)(ea + *(ulong*)(e + 8)) = 0;
                     goto next;
                 }
@@ -2116,7 +2466,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     x[op->A] = *(ulong*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
@@ -2137,7 +2487,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     x[op->A] = *(uint*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
@@ -2158,7 +2508,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     x[op->A] = *(ushort*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
@@ -2179,7 +2529,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     x[op->A] = *(byte*)(ea + *(ulong*)(e + 8));
                     goto next;
                 }
@@ -2200,7 +2550,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(ulong*)(ea + *(ulong*)(e + 8)) = Zr(x, op->A);
                     goto next;
                 }
@@ -2221,7 +2571,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(uint*)(ea + *(ulong*)(e + 8)) = (uint)Zr(x, op->A);
                     goto next;
                 }
@@ -2242,7 +2592,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(ushort*)(ea + *(ulong*)(e + 8)) = (ushort)Zr(x, op->A);
                     goto next;
                 }
@@ -2263,7 +2613,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(byte*)(ea + *(ulong*)(e + 8)) = (byte)Zr(x, op->A);
                     goto next;
                 }
@@ -2286,7 +2636,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     x[op->A] = *(ulong*)(ea + *(ulong*)(e + 8));
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -2308,7 +2658,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     x[op->A] = *(uint*)(ea + *(ulong*)(e + 8));
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -2330,7 +2680,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     x[op->A] = *(ushort*)(ea + *(ulong*)(e + 8));
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -2352,7 +2702,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     x[op->A] = *(byte*)(ea + *(ulong*)(e + 8));
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -2374,7 +2724,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(ulong*)(ea + *(ulong*)(e + 8)) = Zr(x, op->A);
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -2396,7 +2746,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(uint*)(ea + *(ulong*)(e + 8)) = (uint)Zr(x, op->A);
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -2418,7 +2768,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(ushort*)(ea + *(ulong*)(e + 8)) = (ushort)Zr(x, op->A);
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -2440,7 +2790,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong b = x[op->B], ea = b + (ulong)(op->Imm & -(long)op->C);
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(byte*)(ea + *(ulong*)(e + 8)) = (byte)Zr(x, op->A);
                     x[op->B] = b + (ulong)op->Imm;
                     goto next;
@@ -2464,7 +2814,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     ulong first = h[0], second = h[1];
                     x[op->C] = second;
@@ -2488,7 +2838,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     h[0] = Zr(x, op->A);
                     h[1] = Zr(x, op->C);
@@ -2511,7 +2861,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     h[0] = 0;
                     h[1] = 0;
@@ -2534,7 +2884,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B];
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     ulong first = h[0], second = h[1];
                     x[op->C] = second;
@@ -2559,7 +2909,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B];
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     h[0] = Zr(x, op->A);
                     h[1] = Zr(x, op->C);
@@ -2583,7 +2933,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     ulong first = h[0], second = h[1];
                     x[op->C] = second;
@@ -2608,7 +2958,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     h[0] = Zr(x, op->A);
                     h[1] = Zr(x, op->C);
@@ -2634,7 +2984,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     ulong* v = x + KV / 8 + 2 * op->A;
                     v[0] = *(uint*)(ea + *(ulong*)(e + 8));
                     v[1] = 0;
@@ -2657,7 +3007,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     ulong* v = x + KV / 8 + 2 * op->A;
                     v[0] = *(ulong*)(ea + *(ulong*)(e + 8));
                     v[1] = 0;
@@ -2680,7 +3030,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8)), v = x + KV / 8 + 2 * op->A;
                     ulong low = h[0], high = h[1];
                     v[0] = low;
@@ -2704,7 +3054,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(uint*)(ea + *(ulong*)(e + 8)) = (uint)x[KV / 8 + 2 * op->A];
                     goto next;
                 }
@@ -2725,7 +3075,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     *(ulong*)(ea + *(ulong*)(e + 8)) = x[KV / 8 + 2 * op->A];
                     goto next;
                 }
@@ -2746,7 +3096,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B];
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8)), v = x + KV / 8 + 2 * op->A;
                     h[0] = v[0];
                     h[1] = v[1];
@@ -2770,7 +3120,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8)), v = x + KV / 8 + 2 * op->A;
                     h[0] = v[0];
                     h[1] = v[1];
@@ -2793,7 +3143,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8)), v = x + KV / 8 + 2 * op->A, v2 = x + KV / 8 + 2 * op->C;
                     ulong first = h[0], second = h[1];
                     v[0] = first;
@@ -2819,7 +3169,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     h[0] = x[KV / 8 + 2 * op->A];
                     h[1] = x[KV / 8 + 2 * op->C];
@@ -2843,7 +3193,7 @@ public sealed unsafe partial class CpuEngine
                     long how = op->Imm;
                     ulong ea = x[op->B], bytes = (ulong)how & 0xFF;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + bytes - 1) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + bytes - 1) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     int t = op->A, registers = (int)(how >> 8) & 7;
                     if ((how & 0x10000) != 0)
@@ -2886,7 +3236,7 @@ public sealed unsafe partial class CpuEngine
                     long how = op->Imm;
                     ulong ea = x[op->B], bytes = (ulong)how & 0xFF;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + bytes - 1) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + bytes - 1) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8));
                     int t = op->A, registers = (int)(how >> 8) & 7;
                     if ((how & 0x10000) != 0)
@@ -2922,7 +3272,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 31) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 31) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8)), v = x + KV / 8 + 2 * op->A, v2 = x + KV / 8 + 2 * op->C;
                     ulong a = h[0], b = h[1], c = h[2], d = h[3];
                     v[0] = a;
@@ -2948,7 +3298,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 31) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 31) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     ulong* h = (ulong*)(ea + *(ulong*)(e + 8)), v = x + KV / 8 + 2 * op->A, v2 = x + KV / 8 + 2 * op->C;
                     h[0] = v[0];
                     h[1] = v[1];
@@ -3346,7 +3696,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = (ulong)(PcOf(op, lap->PcBias) + (nint)op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = *(ulong*)h;
                     goto next;
@@ -3368,7 +3718,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = (ulong)(PcOf(op, lap->PcBias) + (nint)op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = *(uint*)h;
                     goto next;
@@ -3390,7 +3740,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = (ulong)(PcOf(op, lap->PcBias) + (nint)op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (ulong)(long)*(int*)h;
                     goto next;
@@ -3412,7 +3762,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (ulong)(long)*(short*)h;
                     goto next;
@@ -3434,7 +3784,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (ulong)(long)*(sbyte*)h;
                     goto next;
@@ -3456,7 +3806,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (uint)*(short*)h;
                     goto next;
@@ -3478,7 +3828,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (uint)*(sbyte*)h;
                     goto next;
@@ -3500,7 +3850,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (ulong)(long)*(int*)h;
                     goto next;
@@ -3522,7 +3872,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (ulong)(long)*(short*)h;
                     goto next;
@@ -3544,7 +3894,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (ulong)(long)*(sbyte*)h;
                     goto next;
@@ -3566,7 +3916,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 1) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (uint)*(short*)h;
                     goto next;
@@ -3588,7 +3938,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != (ea & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != (ea & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     x[op->A] = (uint)*(sbyte*)h;
                     goto next;
@@ -3610,7 +3960,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     uint first = *(uint*)h, second = *(uint*)(h + 4); x[op->C] = second; x[op->A] = first;
                     goto next;
@@ -3632,7 +3982,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + (ulong)op->Imm;
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     *(uint*)h = (uint)Zr(x, op->A); *(uint*)(h + 4) = (uint)Zr(x, op->C);
                     goto next;
@@ -3654,7 +4004,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     ulong* v = x + KV / 8 + 2 * op->A; v[0] = *(uint*)h; v[1] = 0;
                     goto next;
@@ -3676,7 +4026,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     ulong* v = x + KV / 8 + 2 * op->A; v[0] = *(ulong*)h; v[1] = 0;
                     goto next;
@@ -3698,7 +4048,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbR + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissR(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     ulong* v = x + KV / 8 + 2 * op->A; ulong low = *(ulong*)h, high = *(ulong*)(h + 8); v[0] = low; v[1] = high;
                     goto next;
@@ -3720,7 +4070,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 3) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     *(uint*)h = (uint)x[KV / 8 + 2 * op->A];
                     goto next;
@@ -3742,7 +4092,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 7) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     *(ulong*)h = x[KV / 8 + 2 * op->A];
                     goto next;
@@ -3764,7 +4114,7 @@ public sealed unsafe partial class CpuEngine
                 {
                     ulong ea = x[op->B] + Index(x[op->C], op->Imm);
                     byte* e = state + STlbW + (long)(ea >> 8 & lap->Mask);
-                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { return LeftSlow(op, lap, f, left); }
+                    if (*(ulong*)e != ((ea + 15) & ~0xFFFUL)) { lap->Miss = ea; return LeftMissW(op, lap, f, left); }
                     byte* h = (byte*)(ea + *(ulong*)(e + 8));
                     ulong* v = x + KV / 8 + 2 * op->A; *(ulong*)h = v[0]; *(ulong*)(h + 8) = v[1];
                     goto next;

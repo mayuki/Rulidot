@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using Rulidot.Runtime.Wasm;
 
 namespace Rulidot.Test;
 
@@ -14,15 +13,12 @@ public partial class LargeMemoryTests
     // 4 GiB and a quarter: the guest's pages past 4 GiB are a sixteenth of them
     private const int MemoryMiB = 4096 + 256;
 
-    private static bool IsMemory64(string kernel) => WasmModule.OpenWithoutCode(File.ReadAllBytes(kernel)).IsMemory64;
-
     [Fact]
     public async Task AMachineOfMoreThan4GiBHasItAll()
     {
-        string? kernel = LinuxMachine.FindKernel();
-        Assert.SkipWhen(kernel is null, "unkernel.wasm was not found (the repository's kernel/unkernel.wasm)");
+        string kernel = TestKernels.FindOrSkip();
         Assert.SkipUnless(Environment.Is64BitProcess, "a 32-bit process cannot have the memory");
-        Assert.SkipUnless(IsMemory64(kernel), "the kernel's memory is a 32-bit one");
+        Assert.SkipUnless(TestKernels.Module(kernel).IsMemory64, "the kernel's memory is a 32-bit one");
         await using var m = BootedMachine.CreateOrSkip(o => o with { MemoryMiB = MemoryMiB });
         await m.StartAsync(Token);
 
@@ -39,9 +35,8 @@ public partial class LargeMemoryTests
     [Fact]
     public async Task AKernelOfA32BitMemoryIsRefusedMoreThan4GiB()
     {
-        string? kernel = LinuxMachine.FindKernel();
-        Assert.SkipWhen(kernel is null, "unkernel.wasm was not found (the repository's kernel/unkernel.wasm)");
-        Assert.SkipWhen(IsMemory64(kernel), "the kernel's memory is a memory64 one");
+        string kernel = TestKernels.FindOrSkip();
+        Assert.SkipWhen(TestKernels.Module(kernel).IsMemory64, "the kernel's memory is a memory64 one");
         await using var m = BootedMachine.CreateOrSkip(o => o with { MemoryMiB = MemoryMiB });
         var ex = await Assert.ThrowsAnyAsync<Exception>(() => m.StartAsync(Token));
         Assert.Contains("memory64", ex.Message);

@@ -63,9 +63,7 @@ public unsafe class CrcTests
         {
             var f = forms[i];
             int bits = 8 << (f.How & 3);
-#if RULIDOT_ANDROID_CPU
             if (way != Way.Interpreter && System.Runtime.Intrinsics.X86.Avx2.IsSupported) Assert.True(m.Engine.CanTranslate(f.Word), $"{f.Word:x8} is the interpreter's");
-#endif
             foreach (ulong value in values)
             {
                 for (int r = 0; r < 31; r++) m.X(r) = (ulong)random.NextInt64(long.MinValue, long.MaxValue);

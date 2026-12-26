@@ -138,7 +138,9 @@ public sealed unsafe partial class CpuEngine
     /// <summary>On at an op: its form (counted from the lap's <see cref="Lap.Forms"/>, not from <see cref="s_formsBase"/>: above).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Why NextForm(Op* op, Lap* lap, uint f, int left)
-        => RawCalliHelper.Jump(lap->Forms + op->Form, op, lap, f, left);
+        // (the op's part first: the JIT of .NET 10 then adds the base from memory, `movsxd rax, [op]; add rax, [lap]`,
+        // where the other order had it load both into registers first, an instruction more at every form's end)
+        => RawCalliHelper.Jump(op->Form + lap->Forms, op, lap, f, left);
 
     /// <summary><see cref="GoOn"/>, as the forms reach it (the lap's <see cref="Lap.GoOn"/>).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -278,6 +280,72 @@ public sealed unsafe partial class CpuEngine
         lap->Left = left;
         lap->F = f;
         return Why.Slow;
+    }
+
+    /// <summary>
+    /// A load at <see cref="Lap.Miss"/> found no entry of the TLB for its bytes. Where the place holds another page
+    /// and the page asked for is among those put out by another (CpuEngine.TlbSecond.cs), the two change places
+    /// and the op runs again; anything else is <see cref="LeftSlow"/>'s, as before (an empty place, a page that
+    /// is in neither, bytes in two pages: then the place has the first byte's page already).
+    /// </summary>
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)] // (not NoInlining: the JIT ends no such method in a jump)
+    private static Why LeftMissR(Op* op, Lap* lap, uint f, int left)
+    {
+        SecondHead* head = lap->Second;
+        if (head != null)
+        {
+            ulong ea = lap->Miss, tag = ea & ~0xFFFUL;
+            long at = (long)(ea >> 8 & lap->Mask);
+            ulong* e = (ulong*)((byte*)lap - SLap + STlbR + at);
+            Second* table = (Second*)(head + 1);
+            Second* s = table + (int)((ea << 8 >> 20) * 0x9E3779B97F4A7C15 >> 40 & head->Mask);
+            ulong was = e[0];
+            if (s->Tag == tag && was != tag && was != ulong.MaxValue && (was != 0 || at == 0))
+            {
+                // (the ages as the 16 bits they are, by their addresses: a local of the struct's type is one whose address
+                // is taken, and a method with such a local ends in a call of the next form, not in a jump to it)
+                ulong addend = s->Addend;
+                ushort age = *(ushort*)&s->Age;
+                s->Tag = ulong.MaxValue;
+                Second* to = table + (int)((was << 8 >> 20) * 0x9E3779B97F4A7C15 >> 40 & head->Mask);
+                ushort* ages = (ushort*)head->ReadAges + (at >> 4);
+                to->Tag = was; to->Addend = e[1]; *(ushort*)&to->Age = *ages;
+                e[0] = tag; e[1] = addend; *ages = age;
+                return NextForm(op, lap, f, left);
+            }
+        }
+        return LeftSlow(op, lap, f, left);
+    }
+
+    /// <summary>As <see cref="LeftMissR"/>, for a store: the entry's place goes on its page's chain too (<see cref="Chain"/>).</summary>
+    [JitOnly]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)] // (not NoInlining: the JIT ends no such method in a jump)
+    private static Why LeftMissW(Op* op, Lap* lap, uint f, int left)
+    {
+        SecondHead* head = lap->Second;
+        if (head != null)
+        {
+            ulong ea = lap->Miss, tag = ea & ~0xFFFUL;
+            long at = (long)(ea >> 8 & lap->Mask);
+            ulong* e = (ulong*)((byte*)lap - SLap + STlbW + at);
+            Second* table = (Second*)(head + 1) + head->Mask + 1;
+            Second* s = table + (int)((ea << 8 >> 20) * 0x9E3779B97F4A7C15 >> 40 & head->Mask);
+            ulong was = e[0];
+            if (s->Tag == tag && was != tag && was != ulong.MaxValue && (was != 0 || at == 0))
+            {
+                ulong addend = s->Addend;
+                ushort age = *(ushort*)&s->Age;
+                s->Tag = ulong.MaxValue;
+                Second* to = table + (int)((was << 8 >> 20) * 0x9E3779B97F4A7C15 >> 40 & head->Mask);
+                ushort* ages = (ushort*)head->WriteAges + (at >> 4);
+                to->Tag = was; to->Addend = e[1]; *(ushort*)&to->Age = *ages;
+                e[0] = tag; e[1] = addend; *ages = age;
+                ChainAt(head->WriteFirst, head->WriteNext, head->WriteOn, (int)(at >> 4), Bit((byte*)(tag + addend)));
+                return NextForm(op, lap, f, left);
+            }
+        }
+        return LeftSlow(op, lap, f, left);
     }
 
     /// <summary>Back to <see cref="Interpret"/>: the instruction at op has no decoded form yet.</summary>

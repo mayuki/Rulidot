@@ -1,0 +1,376 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 04:36:35 +0000
+Subject: [PATCH] kernel: link the Rulidot C# framebuffer driver
+
+---
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -53,3 +53,3 @@
+ wasm-managed-net.patch
+-wasm-kwfb-a-lazy-framebuffer-read-by-the-JavaScript-.patch
++wasm-managed-fb.patch
+ wasm-managed-input.patch
+diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+--- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
++++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+@@ -192,5 +192,5 @@
+ +# CONFIG_HWMON is not set
+-+# kwfb: /dev/fb0 when the host has a display, no fbcon (no VT)
+++# rulidot-fb: /dev/fb0 when the host has a display, no fbcon (no VT)
+ +CONFIG_FB=y
+-+CONFIG_FB_KWFB=y
+++CONFIG_FB_RULIDOT=y
+ +# kwshm: the host reads and writes shmem files in place, /dev/kwshm
+diff --git a/kernel/patches/linux/wasm-managed-fb.patch b/kernel/patches/linux/wasm-managed-fb.patch
+new file mode 100644
+--- /dev/null
++++ b/kernel/patches/linux/wasm-managed-fb.patch
+@@ -0,0 +1,346 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Thu, 24 Dec 2026 04:36:35 +0000
++Subject: [PATCH] wasm: bind /dev/fb0 to the rulidot-fb driver
++
++---
++ drivers/video/fbdev/Kconfig      |   9 +
++ drivers/video/fbdev/Makefile     |   1 +
++ drivers/video/fbdev/rulidot_fb.c | 308 +++++++++++++++++++++++++++++++
++ 3 files changed, 318 insertions(+)
++ create mode 100644 drivers/video/fbdev/rulidot_fb.c
++
++diff --git a/drivers/video/fbdev/Kconfig b/drivers/video/fbdev/Kconfig
++--- a/drivers/video/fbdev/Kconfig
+++++ b/drivers/video/fbdev/Kconfig
++@@ -1677,2 +1677,11 @@ config FB_VIRTUAL
++ 
+++config FB_RULIDOT
+++	bool "Rulidot host display"
+++	depends on FB=y && WASM
+++	select FB_SYSMEM_FOPS
+++	help
+++	  Provide the Linux framebuffer bindings (/dev/fb0) for the linked
+++	  Rulidot C# driver. The device is registered only when the host
+++	  has a display, and its memory is allocated only while it is open.
+++
++ config XEN_FBDEV_FRONTEND
++diff --git a/drivers/video/fbdev/Makefile b/drivers/video/fbdev/Makefile
++--- a/drivers/video/fbdev/Makefile
+++++ b/drivers/video/fbdev/Makefile
++@@ -126 +126,2 @@ obj-$(CONFIG_FB_SIMPLE)           += simplefb.o
++ obj-$(CONFIG_FB_VIRTUAL)          += vfb.o
+++obj-$(CONFIG_FB_RULIDOT)          += rulidot_fb.o
++diff --git a/drivers/video/fbdev/rulidot_fb.c b/drivers/video/fbdev/rulidot_fb.c
++new file mode 100644
++--- /dev/null
+++++ b/drivers/video/fbdev/rulidot_fb.c
++@@ -0,0 +1,308 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * Linux framebuffer bindings for the Rulidot C# driver. Based on unkernel
+++ * drivers/video/fbdev/kwfb.c, Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>.
+++ * The linked driver chooses the mode, gives the display to one program at
+++ * a time, sizes the buffer and tells the host where the pixels are. Linux
+++ * owns fb_info, its platform device, the pages, the counts of what uses
+++ * them (mappings, and reads and writes under way) and the driver's state,
+++ * which a snapshot keeps.
+++ */
+++#include <linux/fb.h>
+++#include <linux/gfp.h>
+++#include <linux/init.h>
+++#include <linux/kw_park.h>
+++#include <linux/mm.h>
+++#include <linux/module.h>
+++#include <linux/notifier.h>
+++#include <linux/platform_device.h>
+++#include <asm/wasm.h>
+++
+++#define DRIVER(name) __attribute__((import_module("rulidot_fb"), import_name(#name)))
+++#define API(ret, name, ...) \
+++	ret rf_##name(__VA_ARGS__) __attribute__((export_name("rulidot_fb_" #name), used)); \
+++	ret rf_##name(__VA_ARGS__)
+++
+++/* The driver's words. It changes them under info->lock. */
+++struct rf_state {
+++	u64 pixels;		/* the buffer, 0 while no file is open */
+++	u64 size;		/* its allocation, a whole number of pages */
+++	u32 width, height;
+++	u32 mm_width, mm_height; /* the picture on the host, 0: unknown */
+++	u32 users;		/* open files */
+++	u32 claimed;		/* one of them is a program's */
+++	u32 max_bytes;		/* the largest contiguous allocation */
+++	u32 page_shift;
+++};
+++
+++int rf_driver_init(struct rf_state *) DRIVER(Init);
+++int rf_driver_open(struct rf_state *, int) DRIVER(Open);
+++int rf_driver_release(struct rf_state *, int) DRIVER(Release);
+++int rf_driver_check_var(struct rf_state *, struct fb_var_screeninfo *) DRIVER(CheckVar);
+++int rf_driver_set_par(struct rf_state *) DRIVER(SetPar);
+++int rf_driver_mmap(struct rf_state *, struct vm_area_struct *, unsigned long,
+++		   unsigned long) DRIVER(Mmap);
+++void rf_driver_restored(struct rf_state *) DRIVER(Restored);
+++
+++static struct rf_state state = {
+++	.max_bytes = PAGE_SIZE << MAX_PAGE_ORDER,
+++	.page_shift = PAGE_SHIFT,
+++};
+++static struct platform_device *pdev;
+++static struct fb_info *fb;
+++static atomic_t maps;	/* user mappings of the buffer */
+++static atomic_t io;	/* reads and writes of it under way */
+++
+++enum { RF_OPEN, RF_RELEASE, RF_SET_PAR, RF_USER = 4 };
+++
+++static long rf_call(void *arg)
+++{
+++	unsigned long call = (unsigned long)arg;
+++	int user = !!(call & RF_USER);
+++
+++	switch (call & ~RF_USER) {
+++	case RF_OPEN:
+++		return rf_driver_open(&state, user);
+++	case RF_RELEASE:
+++		return rf_driver_release(&state, user);
+++	default:
+++		return rf_driver_set_par(&state);
+++	}
+++}
+++
+++/*
+++ * The host answers on CPU 0. Open, release and a mode change come in
+++ * process context under info->lock, and run there as a whole.
+++ */
+++static int rf_host(unsigned long call, int user)
+++{
+++	void *arg = (void *)(call | (user ? RF_USER : 0));
+++
+++#ifdef CONFIG_SMP
+++	return kw_host_call(rf_call, arg);
+++#else
+++	return rf_call(arg);
+++#endif
+++}
+++
+++static int rf_open(struct fb_info *info, int user)
+++{
+++	return rf_host(RF_OPEN, user);
+++}
+++
+++static int rf_release(struct fb_info *info, int user)
+++{
+++	return rf_host(RF_RELEASE, user);
+++}
+++
+++static int rf_check_var(struct fb_var_screeninfo *var, struct fb_info *info)
+++{
+++	return rf_driver_check_var(&state, var);
+++}
+++
+++static int rf_set_par(struct fb_info *info)
+++{
+++	return rf_host(RF_SET_PAR, 0);
+++}
+++
+++/*
+++ * fbdev calls fb_read and fb_write without a lock, and their user copies may
+++ * sleep in a fault. Count them, so that no mode change frees the buffer
+++ * meanwhile. A call counts itself under mm_lock, which the mode change holds
+++ * from its check to the switch: the call then either counted first or uses
+++ * the new buffer. mm_lock is not held across the copy: it nests inside
+++ * mmap_lock (fb_mmap()), which the fault takes.
+++ */
+++static void rf_io_begin(struct fb_info *info)
+++{
+++	mutex_lock(&info->mm_lock);
+++	atomic_inc(&io);
+++	mutex_unlock(&info->mm_lock);
+++}
+++
+++static ssize_t rf_read(struct fb_info *info, char __user *buf, size_t count,
+++		       loff_t *ppos)
+++{
+++	ssize_t ret;
+++
+++	rf_io_begin(info);
+++	ret = fb_sys_read(info, buf, count, ppos);
+++	atomic_dec(&io);
+++	return ret;
+++}
+++
+++static ssize_t rf_write(struct fb_info *info, const char __user *buf,
+++			size_t count, loff_t *ppos)
+++{
+++	ssize_t ret;
+++
+++	rf_io_begin(info);
+++	ret = fb_sys_write(info, buf, count, ppos);
+++	atomic_dec(&io);
+++	return ret;
+++}
+++
+++static void rf_vm_open(struct vm_area_struct *vma)
+++{
+++	atomic_inc(&maps);
+++}
+++
+++static void rf_vm_close(struct vm_area_struct *vma)
+++{
+++	atomic_dec(&maps);
+++}
+++
+++static const struct vm_operations_struct rf_vm_ops = {
+++	.open	= rf_vm_open,
+++	.close	= rf_vm_close,
+++};
+++
+++static int rf_mmap(struct fb_info *info, struct vm_area_struct *vma)
+++{
+++	return rf_driver_mmap(&state, vma, vma->vm_pgoff,
+++			      vma->vm_end - vma->vm_start);
+++}
+++
+++static const struct fb_ops rf_ops = {
+++	.owner		= THIS_MODULE,
+++	.fb_open	= rf_open,
+++	.fb_release	= rf_release,
+++	.fb_read	= rf_read,
+++	.fb_write	= rf_write,
+++	.fb_check_var	= rf_check_var,
+++	.fb_set_par	= rf_set_par,
+++	.fb_mmap	= rf_mmap,
+++};
+++
+++/*
+++ * A parent on the platform bus: the X.Org fbdev driver skips a framebuffer
+++ * whose sysfs node has no device/subsystem link.
+++ */
+++API(int, create, void)
+++{
+++	pdev = platform_device_register_simple("rulidot-fb", -1, NULL, 0);
+++	if (IS_ERR(pdev))
+++		return PTR_ERR(pdev);
+++	fb = framebuffer_alloc(0, &pdev->dev);
+++	if (!fb) {
+++		platform_device_unregister(pdev);
+++		return -ENOMEM;
+++	}
+++	fb->fbops = &rf_ops;
+++	fb->flags = FBINFO_VIRTFB;
+++	strscpy(fb->fix.id, "rulidot-fb", sizeof(fb->fix.id));
+++	fb->fix.type = FB_TYPE_PACKED_PIXELS;
+++	fb->fix.visual = FB_VISUAL_TRUECOLOR;
+++	fb->fix.accel = FB_ACCEL_NONE;
+++	return 0;
+++}
+++
+++API(int, register_device, void)
+++{
+++	int err = register_framebuffer(fb);
+++
+++	if (!err)
+++		fb_info(fb, "rulidot-fb host display, mode chosen at open (up to %u KiB)\n",
+++			state.max_bytes / 1024);
+++	return err;
+++}
+++
+++API(void, destroy, void)
+++{
+++	framebuffer_release(fb);
+++	platform_device_unregister(pdev);
+++	fb = NULL;
+++}
+++
+++API(struct fb_var_screeninfo *, var, void)
+++{
+++	return &fb->var;
+++}
+++
+++/* Zeroed and physically contiguous: the host reads one linear range. */
+++API(void *, alloc, u64 size)
+++{
+++	return alloc_pages_exact(size, GFP_KERNEL | __GFP_ZERO | __GFP_NOWARN |
+++				 __GFP_RETRY_MAYFAIL);
+++}
+++
+++API(void, free, void *pixels, u64 size)
+++{
+++	free_pages_exact(pixels, size);
+++}
+++
+++/* What read(), write() and FBIOGET_FSCREENINFO see of the driver's buffer. */
+++API(void, install, void *pixels, u32 length, u32 line_length)
+++{
+++	fb->screen_buffer = pixels;
+++	fb->screen_size = length;
+++	fb->fix.smem_start = pixels ? virt_to_phys(pixels) : 0;
+++	fb->fix.smem_len = length;
+++	fb->fix.line_length = line_length;
+++}
+++
+++/* fb_mmap() and the count of a read or write hold mm_lock, not info->lock. */
+++API(void, lock_mm, int lock)
+++{
+++	if (lock)
+++		mutex_lock(&fb->mm_lock);
+++	else
+++		mutex_unlock(&fb->mm_lock);
+++}
+++
+++/* Under mm_lock: what uses the buffer besides the open file, so it must stay. */
+++API(int, busy, void)
+++{
+++	return atomic_read(&maps) || atomic_read(&io);
+++}
+++
+++/* The kernel runs in the direct map: the CPU walks to the same memory. */
+++API(int, remap, struct vm_area_struct *vma, void *pixels, unsigned long pgoff,
+++    unsigned long size)
+++{
+++	int err = remap_pfn_range(vma, vma->vm_start,
+++				  PHYS_PFN(virt_to_phys(pixels)) + pgoff, size,
+++				  vma->vm_page_prot);
+++
+++	if (err)
+++		return err;
+++	vma->vm_ops = &rf_vm_ops;
+++	atomic_inc(&maps);
+++	return 0;
+++}
+++
+++API(void, shrunk, u32 width, u32 height, u32 next_width, u32 next_height)
+++{
+++	fb_info(fb, "no contiguous memory for %ux%u, trying %ux%u\n", width,
+++		height, next_width, next_height);
+++}
+++
+++/* On CPU 0, before any other task resumes: the new host has no pixels yet. */
+++static int rf_restored(struct notifier_block *nb, unsigned long action,
+++		       void *data)
+++{
+++	rf_driver_restored(&state);
+++	return NOTIFY_OK;
+++}
+++
+++static struct notifier_block rf_restore_nb = { .notifier_call = rf_restored };
+++
+++static int __init rulidot_fb_init(void)
+++{
+++	int err;
+++
+++	BUILD_BUG_ON(sizeof(struct rf_state) != 48);
+++	BUILD_BUG_ON(offsetof(struct rf_state, users) != 32);
+++	BUILD_BUG_ON(sizeof(struct fb_var_screeninfo) != 160);
+++	BUILD_BUG_ON(offsetof(struct fb_var_screeninfo, pixclock) != 100);
+++	err = rf_driver_init(&state);
+++	if (err == -ENODEV) {
+++		pr_info("rulidot-fb: no host display\n");
+++		return 0;
+++	}
+++	if (err)
+++		return err;
+++	kw_park_register_restore_notifier(&rf_restore_nb);
+++	return 0;
+++}
+++device_initcall(rulidot_fb_init);

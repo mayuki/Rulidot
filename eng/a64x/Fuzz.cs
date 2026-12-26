@@ -41,9 +41,11 @@ internal sealed unsafe partial class Fuzz : IDisposable
         _cases = new FuzzCases(seed, words, single: Environment.GetEnvironmentVariable("FUZZ_SINGLE") is not null,
             vectorsOnly: Environment.GetEnvironmentVariable("FUZZ_SIMD") is not null, host: host)
         {
-            // (FUZZ_ANY=1 with FUZZ_OWN=1: every word, for the interpreter; FUZZ_FPCR=1: FPCR's modes at random)
+            // (FUZZ_ANY=1 with FUZZ_OWN=1: every word, for the interpreter; FUZZ_FPCR=1: FPCR's modes at random;
+            // FUZZ_TAGS=1: pointers with a tag)
             AnyWord = Environment.GetEnvironmentVariable("FUZZ_ANY") == "1",
             RandomFpcr = Environment.GetEnvironmentVariable("FUZZ_FPCR") == "1",
+            RandomTags = Environment.GetEnvironmentVariable("FUZZ_TAGS") == "1",
         };
         _words = words is not null; _lazyFlags = lazyFlags; _fpsr = fpsr; _mapped = mapped;
         // Unicorn's registers, each read and written at its place in an image of struct kw_regs
@@ -65,6 +67,10 @@ internal sealed unsafe partial class Fuzz : IDisposable
             var tests = _cases.NewRound(e, count - _tests);
             Check(uc_open(2, 0, out nint uc));
             Check(uc_ctl(uc, 7 | 1 << 26 | 1 << 30, 3)); // the CPU model with everything
+            // A data address's top byte is a tag, as it is to a program of Linux: Unicorn, whose MMU is off here, has pages
+            // where a hook says they are (its virtual TLB).
+            Check(uc_ctl(uc, 12 | 1 << 26 | 1 << 30, 1));
+            Check(uc_hook_add(uc, out _, 1 << 17, &Page, 0, 1, 0));
             Check(uc_mem_map(uc, FuzzCases.CodeBase, FuzzCases.CodeSize, 5));
             Check(uc_mem_write(uc, FuzzCases.CodeBase, _cases.Memory + FuzzCases.CodeBase, FuzzCases.CodeSize));
             Check(uc_mem_map(uc, DataBase, DataSize, 3));
@@ -253,6 +259,23 @@ internal sealed unsafe partial class Fuzz : IDisposable
 
     private static void Check(int err) { if (err != 0) throw new InvalidOperationException($"Unicorn error {err}"); }
 
+    /// <summary>Unicorn's <c>uc_tlb_entry</c>.</summary>
+    private struct TlbEntry { public ulong Address; public int Permissions; }
+
+    /// <summary>
+    /// Where a page (of Unicorn's, 1 KiB) is: at its own address, less the tag for data. (An instruction's address keeps its
+    /// top byte, as the engine's pc does.) What is mapped there, and how, Unicorn looks at next.
+    /// </summary>
+    [UnmanagedCallersOnly]
+    private static byte Page(nint uc, ulong page, int access, TlbEntry* entry, nint data)
+    {
+        const int Fetch = 18; // UC_MEM_FETCH
+        *entry = access == Fetch ? new() { Address = page, Permissions = 4 } : new() { Address = page & 0x00FF_FFFF_FFFF_FFFF, Permissions = 3 };
+        return 1;
+    }
+
+    [LibraryImport("libunicorn.so.2")] private static partial int uc_hook_add(nint uc, out nint hook, int type,
+        delegate* unmanaged<nint, ulong, int, TlbEntry*, nint, byte> callback, nint data, ulong begin, ulong end);
     [LibraryImport("libunicorn.so.2")] private static partial int uc_open(int arch, int mode, out nint uc);
     [LibraryImport("libunicorn.so.2")] private static partial int uc_close(nint uc);
     [LibraryImport("libunicorn.so.2")] private static partial int uc_ctl(nint uc, int control, int value);

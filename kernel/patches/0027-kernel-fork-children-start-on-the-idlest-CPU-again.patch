@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 12:00:00 +0000
+Subject: [PATCH] kernel: fork children start on the idlest CPU again
+
+Rulidot's change to unkernel's Linux patches, for the kernel Rulidot
+carries.
+
+unkernel's series for Linux 7.4 has a parameter for where a fork's child
+starts, kw_fork_local, and its default, 1, keeps a child process on its
+parent's CPU while the parent is all that CPU runs: a wakeup across CPUs
+is dear where the CPUs are workers of a JavaScript host. Rulidot's CPUs
+are threads of one process, and there the placement that Linux makes, and
+that this kernel made before the parameter was there, is the faster one:
+on two CPUs a shell that starts 600 processes one after another took
+260 ms with 0 and 350 ms with 1 (as a Native AOT executable 190 ms and
+290 ms), 300 command substitutions 240 ms and 300 ms, and pipelines of
+two or three programs the same to a tenth less. Against the kernel of
+before, with 1 the 600 processes took from an eighth to a half longer.
+
+A patch at the end of the series makes 0 the default. kw_fork_local=1 or
+2 on the kernel's command line, or written to
+/sys/module/kernel/parameters/kw_fork_local, chooses unkernel's
+placements.
+---
+ kernel/patches/linux/series                   |  1 +
+ ...ildren-start-on-the-idlest-CPU-again.patch | 54 +++++++++++++++++++
+ 2 files changed, 55 insertions(+)
+ create mode 100644 kernel/patches/linux/wasm-fork-children-start-on-the-idlest-CPU-again.patch
+
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+index ccf1b55..ac87351 100644
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -70,3 +70,4 @@ wasm-a-vDSO-the-guest-s-clocks-without-a-system-call.patch
+ wasm-CRC-32C-by-the-kernel-s-CPU.patch
+ wasm-barriers-that-the-lowering-to-a-32-bit-memory-k.patch
+ wasm-relay-host-vsock-streams-to-loopback-TCP.patch
++wasm-fork-children-start-on-the-idlest-CPU-again.patch
+diff --git a/kernel/patches/linux/wasm-fork-children-start-on-the-idlest-CPU-again.patch b/kernel/patches/linux/wasm-fork-children-start-on-the-idlest-CPU-again.patch
+new file mode 100644
+index 0000000..ba3b356
+--- /dev/null
++++ b/kernel/patches/linux/wasm-fork-children-start-on-the-idlest-CPU-again.patch
+@@ -0,0 +1,54 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Claude <noreply@anthropic.com>
++Date: Thu, 24 Dec 2026 12:00:00 +0000
++Subject: [PATCH] wasm: fork children start on the idlest CPU again
++
++kw_fork_local=1, unkernel's default since it has the parameter, starts a
++child process on its parent's CPU while the parent is all that CPU runs:
++its CPUs are workers of a JavaScript host, where a wakeup across CPUs is
++dear. The CPUs of this kernel are threads of one process (Rulidot), and
++there the child's work beside its parent is worth more than the wakeup
++costs. On two CPUs, 0 against 1: a shell that starts 600 processes one
++after another 260 ms for 350 ms, 300 command substitutions 240 ms for
++300 ms, and pipelines of two or three programs from the same to a tenth
++less; as a Native AOT executable the 600 processes 190 ms for 290 ms. On
++four CPUs the processes 320 ms for 390 ms.
++
++So 0 is the default here, which is where Linux places a child and where
++this kernel placed it before the parameter was there. kw_fork_local=1 or 2
++on the command line, or written to /sys/module/kernel/parameters, chooses
++unkernel's placements.
++---
++ kernel/sched/fair.c | 12 +++++++++---
++ 1 file changed, 9 insertions(+), 3 deletions(-)
++
++diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
++--- a/kernel/sched/fair.c
+++++ b/kernel/sched/fair.c
++@@ -9904,8 +9904,8 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu)
++ 
++ #ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
++ /*
++- * Where a fork child starts (kw_fork_local=, writable at run time): 0 the
++- * idlest CPU (SD_BALANCE_FORK, as upstream); 1, the default, a child
+++ * Where a fork child starts (kw_fork_local=, writable at run time): 0, the
+++ * default, the idlest CPU (SD_BALANCE_FORK, as upstream); 1 a child
++  * process on the parent's CPU when the parent is all it runs, so a parent
++  * that forks and waits keeps the child and the wakeup at its exit on one
++  * CPU, and the idlest CPU otherwise (also for new threads, which run
++@@ -9915,8 +9915,14 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu)
++  * far more than on hardware. A child that the parent does not wait for
++  * has not run yet when an idle CPU's balance pulls it, so it moves for
++  * free, at worst a tick later.
+++ *
+++ * unkernel's default is 1, for CPUs that are workers of a JavaScript host.
+++ * This kernel's CPUs are threads of one process (Rulidot), where a wakeup
+++ * across CPUs costs less than the child's work beside its parent saves: a
+++ * shell that starts 600 processes one after another on two CPUs took 260 ms
+++ * with 0 and 350 ms with 1.
++  */
++-static int kw_fork_local = 1;
+++static int kw_fork_local;
++ core_param(kw_fork_local, kw_fork_local, int, 0644);
++ 
++ static bool stay_fork_local(struct task_struct *p, int cpu)

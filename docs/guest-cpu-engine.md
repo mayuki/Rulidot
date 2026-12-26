@@ -95,7 +95,7 @@ host's side kwemu's JIT, which the comparisons are with.
 ## The engine as built
 
 ```text
-kernel (Wasm → CIL)                               the kernel's CPU (kernel/cpu, C#)
+kernel (compiled to CIL)                          the kernel's CPU (kernel/cpu, C#)
   user_mode_loop()
     └─ kw_run(cpu, regs) ──► tier.run, rewritten ─► KernelCpu.Run:    machine code for regs.pc? made if not
          ▲                                            │
@@ -180,7 +180,7 @@ run of the script on two CPUs both were done, and the look at every entry found 
 and `dotnet --version` runs in the guest on machine code, on two CPUs, with blocks as CIL, by the interpreter
 alone and on the arm64 back end on an emulated CPU.
 
-(Since the contract's version 5 the kernel says of a page that it wrote there itself, `kw_flush_icache`, and its
+(Since version 1 of what Rulidot's CPU adds to the contract the kernel says of a page that it wrote there itself, `kw_flush_icache`, and its
 flushes speak of mappings alone: no flush has a page compared any more. docs/process-start-performance.md, The
 kernel says which pages hold other code.)
 
@@ -291,10 +291,15 @@ Vectors of floats: arithmetic, FMLA and FMLS, maxima and minima, comparisons, FA
 instructions, the conversions to and from integers of 32 bits (of 64: SCVTF and the FCVTs; of 32 also with a
 binary point), FCVTL, FCVTN, FMUL, FMLA and FMLS by an element, FADDP of a pair, FMAXV and FMINV. FRINTA and FCVTAS round halves away from zero, for which the host has no mode: the
 value is cut off, and one added where what was cut is a half or more, both steps exact. With the host's
-extensions: AES (AES-NI), SHA-1 and SHA-256 (SHA-NI), PMULL (PCLMULQDQ). SHA-512 has none on the hosts at hand
+extensions: AES (AES-NI), SHA-1 and SHA-256 (SHA-NI; without it, by the host's other instructions:
+Node.js, below), PMULL (PCLMULQDQ). SHA-512 has none on the hosts at hand
 and is rotations and sums in the scratch registers; SHA-3's four instructions are shifts of vectors.
 
-Not yet: the pairs of exclusives and CASP, the estimates (FRECPE and kin), CRC32 and CRC32C, TBX, the saturating
+CRC32C is the host's own instruction (SSE4.2), and CRC32, which x64 has none for, is Barrett's reduction by two
+carry-less multiplications (PCLMULQDQ; a host without it leaves CRC32 to the interpreter). A loop of 200 million of
+both took 0.47 s for 8.6 to 11.1 when they were the interpreter's.
+
+Not yet: the pairs of exclusives and CASP, the estimates (FRECPE and kin), TBX, the saturating
 instructions of 64-bit elements, MRS of the ID registers and of the counter. The interpreter is called for those
 and for what is handed back: 12,000 times in the SDK script (165 instructions), 16,000 times in Node's (1,500),
 133,000 times in a Speedometer run (98,000; before FCVTZS with a binary point, FADDP of a pair, SQRDMULH, TBL of
@@ -402,6 +407,26 @@ milliseconds (`crypto-parts.js`; 8 MiB each for the hashes and ciphers):
 
 (Before `vzeroupper` at the entry of generated code, SHA-256 took 1,338 ms and SHA-1 314 ms in every process after
 the zlib step: see above.)
+
+Not every x64 host has the SHA extension (Intel's servers have it from Ice Lake on). Where it was missing, SHA-1's and
+SHA-256's instructions had no translation: each was the interpreter's, for which generated code was left and
+entered again, 48.6 M times for the 80 MiB of SHA-256 and 40 MiB of SHA-1 below, and hashing took up to
+twice as long as with the interpreter alone. Now they are made of the host's other instructions
+(`Translator.Sha.cs`): the rounds on general registers, six of which the guest's registers in them lend for the
+four rounds of an instruction, and the schedule's steps as shifts of vectors. SHA256H and SHA256H2 are the same
+four rounds, and where the words show that the two stand on the same values they are computed once, as in blocks made
+as CIL (below). `RULIDOT_CPU_SHA=0` has a host with the extension do without. 8 MiB each on one
+host (a Xeon of 2.1 GHz with the extension), in milliseconds, the third to fifth of five runs in one process:
+
+| `eng/a64x`, code as | The SHA extension | Without it, before | Without it, now | The interpreter |
+|---|---|---|---|---|
+| SHA-256, OpenSSL's | 21 to 24 | 310 to 440 | 30 to 45 | 142 to 143 |
+| SHA-256, clang's | 21 to 27 | 292 to 418 | 29 to 36 | 144 to 147 |
+| SHA-1, clang's | 14 to 15 | 181 to 182 | 16 to 26 | 104 to 121 |
+
+The SHA-256 step of `docs/perf/workloads/node-bench.js` (`rulic run`, 8 MiB, three runs each in turns) takes 0.04 to 0.07 s
+without the extension, where it took 0.48 to 0.66 s; the interpreter alone takes 0.21 to 0.26 s, and with the
+extension it is 0.03 to 0.04 s before and after.
 
 ### A browser
 
@@ -1121,6 +1146,7 @@ interpreter was called for and how often (and `file.handback`: the translated in
 before x64 code is made (0: the first time) and small pages; `RULIDOT_CPU_COUNT=1` has generated code count its host instructions (Counting host instructions,
 above) and `RULIDOT_CPU_COUNT=kinds`, on the arm64 back end, also by what they are for, with the accesses that
 were not at a multiple of their size (`RULIDOT_CPU_ALIGNED=0`: no look assumes that they are),
+`RULIDOT_CPU_SHA=0` has x64 code do without the host's SHA extension (Node.js, above),
 `RULIDOT_CPU_ADAPT=0` leaves every address space the first register map, and `RULIDOT_CPU_ADAPT_AFTER`
 and `RULIDOT_CPU_ADAPT_BLOCKS` say after how many instructions a map is looked at and how many blocks a new
 address space waits for; `RULIDOT_CPU_ARM64_REGION_KB` and `RULIDOT_CPU_ARM64_REACH_KB` give the arm64 back
@@ -1131,6 +1157,11 @@ engine on Windows, above); `RULIDOT_CPU_SPACES` how many address spaces are reme
 `RULIDOT_CPU_SPACE_FIRST` and `RULIDOT_CPU_SPACE_TURNS` for how many turns a page is brought back without
 being asked for, at first and at most, and `RULIDOT_CPU_SPACE_ENTRIES` how many pages of a kind at most.
 `RULIDOT_CPU_BACKEND=il` has the engine make its blocks as CIL for the runtime's JIT (Blocks made as CIL, below).
+`RULIDOT_CPU_FP_FORMS=0` has the interpreter run scalar floating point from its words again,
+`RULIDOT_CPU_VEC_FORMS=0` the AdvSIMD instructions that it computes on whole registers where it is
+the engine (`RULIDOT_CPU_VEC_FORMS=1` has the first tier of the other engines compute them so too), and
+`RULIDOT_CPU_TLB_SECOND` says how many pages of a kind are kept once another page has put them out of a TLB
+(256; 0: none, and every such miss walks the page tables) (Subsequent interpreter measurements, below).
 `RULIDOT_CPU_SYSCALLS=1` counts the guest's system calls by their number (`-v` prints the most frequent, and the
 counters have `systemCalls` and a `systemCall<number>` each); `RULIDOT_CPU_CLOCK=0` leaves the guest's counter a
 count of instructions whatever the host tells, so that the kernel's vDSO makes system calls for the time, and
@@ -1512,6 +1543,34 @@ checks of code, the run loop and its ways out are the engine's own; what a block
   ErrFma for a fused multiply-add, each while no product is near tiny); NaNs, infinities, overflow, underflow and
   any FPCR but the default are the interpreter's, and so is a vector instruction one of whose lanes is. So are
   the reciprocal estimates and the half-precision instructions.
+- **A scalar's FP arithmetic is in the block's own code.** What computes one FP value takes what the instruction
+  is as a number (which of FADD, FSUB, FMUL and FDIV, doubles or singles, the rounding of a conversion), and a
+  block calls it with that number a constant. Called as it was, a method of that size is not inlined, and each
+  instruction was a call that went through the method's whole `switch`. So the methods a block calls
+  (`IlTranslator.ArithIn`, `FusedIn`, `CompareIn`, `ToIntegerIn`, `IntToFp`; `OneIn` for FMAX, FMIN, FABD, FNMUL,
+  FSQRT, FRINT* and the scalar forms of the vector instructions, `ConvertIn` for FCVT between singles and
+  doubles, which were `LaneFp`'s call with the register's address) are marked `AggressiveInlining`: the JIT
+  inlines them into the block and keeps the one case the constant picks, an FADD of doubles some 35 instructions
+  of the host with no call. What such a method calls is inlined with it (`FusedError` and its `TwoSum`, which the
+  JIT finds not worth inlining there): a method that only blocks call is the JIT's first, unoptimized code until
+  the runtime compiles it again, which is seconds later while other methods are still compiled for the first
+  time. The helpers a block called were that code at first, too: the benchmark below of FMADD alone, which is
+  over in a second, takes 33 to 40 ns an instruction with the helper called (7 with `DOTNET_TieredCompilation=0`)
+  and 5.3 from its second round with it inlined. The interpreter and the helpers of a vector's lanes reach the same code through
+  `Arith`, `Fused`, `Compare`, `ToInteger` and `One`, which are `NoInlining`: a caller that inlined one of those
+  small methods would take the whole body with it at each call (`LaneFp` was eleven times its size so, in a
+  Native AOT executable), and so what the other engines run is as it was. An integer's conversion to FP tells an
+  inexact one by converting the result back, without `Int128`. One instruction at a time, sixteen copies of it in
+  a loop, ns each (.NET 11 on x64, code made already, the least of twenty rounds; `IL_SCALAR_FP=0` has the scalar
+  forms be `LaneFp`'s call again):
+
+  | | FADD d | FMUL d | FDIV d | FMADD d | FCMP d | SCVTF d, x | FCVTZS x, d | FMAX d | FSQRT d | FRINTM d | FCVT d, s |
+  |---|---|---|---|---|---|---|---|---|---|---|---|
+  | a call each | 5.7 | 4.6 | 5.5 | 6.9 | 2.8 | 7.6 | 6.5 | 15.0 | 14.9 | 16.4 | 6.3 |
+  | inlined | 3.2 | 3.6 | 4.6 | 5.1 | 1.0 | 1.5 | 3.1 | 1.3 | 3.3 | 1.1 | 0.8 |
+  | x64 machine code | 0.5 | 0.5 | 1.3 | 0.6 | 0.9 | 0.3 | 0.9 | 0.5 | 1.9 | 0.6 | 0.5 |
+
+  A vector's FP arithmetic is still `LaneFp`'s call, 40 to 60 ns an instruction of four singles.
 - **AdvSIMD's integer arithmetic** is the runtime's portable vectors (`System.Runtime.Intrinsics.Vector128`,
   `IlTranslator.Vector.cs`), which the JIT makes SSE and AVX on x64 and AdvSIMD's own on arm64: add, subtract,
   multiply and multiply-accumulate (by an element too), the compares, max and min, absolute differences and their
@@ -2049,9 +2108,12 @@ nothing that can be measured: a session of process starts and pipes has 3,830 fl
 with the rewritten functions returning after the engine's flush.) To have no kwemu, the kernel had to be built
 without it.
 
-**The kernel's end.** [The module linker](kernel-modules.md) generates calls from the Linux
-contract (`include/kw_emu.h`) to `rulidot_cpu`. It supplies the size of the CPU block and the
-contract version to `CpuInit`. The kernel checks `kw_abi_version` before setting up a CPU.
+**The kernel's end.** [The kernel's tool](kernel-modules.md) generates calls from the Linux
+contract (`include/kw_emu.h`) to `rulidot_cpu`. The kernel passes the size of the CPU block to
+`kw_cpu_init`, and the generated call adds two versions for `CpuInit` to check: that of upstream's
+contract (`KW_ABI_VERSION`) and that of what Rulidot's CPU adds to it (`KW_RULIDOT_ABI_VERSION`,
+counted apart so that a newer upstream changes no number of Rulidot's). The kernel checks
+`kw_abi_version` before setting up a CPU.
 `kw_debug_last_stop`, the profiler hook, reports no tier. The patched CPU block occupies one
 page. The engine keeps its TLBs and code outside kernel memory.
 
@@ -2126,7 +2188,7 @@ SWP are SIGILL where they were SIGBUS for their address, while LDAR, LDXR and ST
 leaves `fp asimd cpuid`.
 
 **One file with the kernel.** The kernel's saved assemblies (`kernel/unkernel.cil.dll`, and the SMP kernel's)
-hold the engine: `eng/update-kernel` saves the kernel's CIL as before and then puts the engine's assembly, as the
+hold the engine: `eng/update-kernel` compiles the kernel to CIL and then puts the engine's assembly, as the
 checkout builds it, into the same file (ILRepack, a tool of that script alone: `.config/dotnet-tools.json`). The
 host looks for the kernel side's type in the assembly that CPU 0's kernel is loaded from, and runs guest code by
 that one (`-v`: `the guest CPU engine, x64 code, in the kernel's own assembly`; `LinuxMachine.
@@ -2135,13 +2197,13 @@ GuestCpuIsOfTheKernelsAssembly`).
 - **Which sources.** The engine carries a hash of its sources (`KernelCpu.SourceHash`, made when it is built),
   which stays with the type where it goes. `Rulidot.Kernel.Cpu.dll` is still built and laid beside the
   application: where it is of other sources than the engine in the kernel's assembly, somebody is at work on
-  `kernel/cpu`. The kernel's assembly calls the engine it holds and no other, so it is left aside then: the
-  kernel is compiled when the machine starts and the assembly beside the application runs, with a line in the
-  log that says so; `eng/update-kernel` puts the two together again, and the test
-  `TheRepositorysKernelAssembliesHoldTheKernelsCpu` is skipped with that advice until then.
+  `kernel/cpu`. The kernel's assembly calls the engine it holds and no other, so it is left aside then. The
+  repository's kernel then does not start, and says why; `eng/update-kernel --no-profile` puts the two together
+  again, and the test `TheRepositorysKernelAssembliesHoldTheKernelsCpu` is skipped with that advice until then. A
+  kernel given as WebAssembly is compiled when the machine starts, and the assembly beside the application runs.
 - **Precompiled, too.** An image precompiled to native code (`--precompile`) is made of the saved assembly where
   that holds the engine, and so has the engine in it, compiled ahead with the kernel, and the calls between them.
-  Until then it was made of the kernel's module again, with every function whole, which crossgen2 compiles best,
+  Before the saved assembly had the engine it was made of the kernel's module again, with every function whole, which crossgen2 compiles best,
   and the saved assembly has the huge ones split; in the fork, pipe and yes loops of the checks the two took the
   same (0.13 and 0.14 s, 0.33 and 0.31, 1.27 and 1.27).
 - **Where the two are not one.** A kernel that is compiled when the machine starts (another kernel file, a
@@ -2149,13 +2211,12 @@ GuestCpuIsOfTheKernelsAssembly`).
   the host binds, as before. Without either the machine does not start, and says which is missing.
 - **An application without the engine's assembly.** `Rulidot.Kernel.Cpu.dll` beside the application is for
   that case alone. Built with `-p:RulidotKernelCpuBeside=false`, an application has nothing of the kernel's
-  side in it but the kernel's own files (`unkernel.wasm` and its saved assemblies), and runs them as they are:
-  one CPU and two, each engine, precompiled or not. What it cannot do is compile a kernel that has no saved
-  assembly.
+  side in it but the kernel's own files (its assemblies), and runs them as they are:
+  one CPU and two, each engine, precompiled or not. What it cannot do is compile a kernel given as WebAssembly.
 - **The kernel's code calls the engine directly.** The saved UP and SMP kernels bind
   `rulidot_cpu` to `KernelCpu` using `WasmCompilerOptions.StaticImports`. Each kernel instance
   calls `KernelCpu.Open()` for its own `Seat`. The kernel then calls methods on that instance,
-  such as `Seat.Run`. [The linker](kernel-modules.md) merges the two assemblies.
+  such as `Seat.Run`. [The tool](kernel-modules.md) merges the two assemblies.
   What the CPUs of a machine share (new code announced to all, the lock of what no instruction of the host's
   makes atomic) is made of the runtime's own types, since one load's types are not another's, and the engines
   find it themselves: the first engine of a machine keeps it for the process under the address of the kernel's
@@ -2733,6 +2794,36 @@ These small samples leave the effect on Node.js uncertain.
 dispatch, code page lookups, FP and SIMD handling, and slot bookkeeping. It compares five full guest
 scripts on the JIT and Native AOT, reports Redis and PostgreSQL separately, and revisits combining
 a compare with its branch. Its baseline already includes the allocation and dispatch changes above.
+It also covers the changes after those: scalar floating point as decoded forms of its own, the
+decoded ops in one range of large pages on Linux, and a second table for the TLB entries that
+another page puts out, with the other engines measured beside the interpreter. Its last part is
+the AdvSIMD instructions that one decoded form computes on whole registers with `Vector128`, each
+instruction timed alone before and after, and why that form is the interpreter engine's alone.
+
+## Addresses with a tag
+
+Linux on arm64 has the processor ignore the top byte of a data address of a program's (Top Byte Ignore, TCR_EL1.TBI0),
+and programs keep a tag of their own there: Android's allocator does for every block of its heap, HWASan and
+some runtimes for what they point to. Without it the first access to such a block is a fault. So it is in every engine:
+
+- **With the software TLB** (machine code on any host, CIL, the interpreter) an address is looked up as it is, and an
+  entry is of a page with its tag: what is added to the address takes the tag off. An address without a tag costs
+  what it did, and a page that is used with several tags has an entry for each. A miss asks the guest's page tables
+  without the tag, a flush of a page takes its entries with every tag, and the kernel is told of a fault at the
+  address without it, as Linux on arm64 has it.
+- **Generated code in a virtual machine on x64** does not look into the engine's TLB, and to the processor an address
+  with a tag is no address. There the code takes the top byte off before the access, by an AND, but only once a
+  program has made an access with a tag: that one leaves the machine by a fault, the engine finds that there is a
+  page, and the code made so far is thrown away and made again with the AND. (Code without tags was 0 to 11% slower
+  with it, in short runs.) An access through SP has no AND; a tag in SP works by the interpreter, slowly.
+- **The guest's code unchanged** (Apple silicon, Windows on Arm) has the processor do it (TBI0, with TBID0).
+
+Bits 55 to 48 are a part of the address still, and so is the top byte of a pc: a branch to an address with a tag is a
+fault, where Linux on arm64 takes the tag off there too. There is no memory tagging (MTE), and no system call takes
+an address with a tag (`prctl(PR_SET_TAGGED_ADDR_CTRL)`). `TaggedAddressTests` has each of these on every way the
+engine runs, and the random tests beside Unicorn give half of their tests pointers with tags with `FUZZ_TAGS=1`
+(`eng/a64x`; on an x64 host the engine, CIL, the interpreter and the arm64 back end on an emulated CPU: 1.8 million
+tests, none different).
 
 ## The guest's clocks without a system call
 
@@ -2753,7 +2844,7 @@ on every CPU of the machine (each CPU's engine is told the same two numbers). `C
 did. An engine that is told no clock counts instructions as before (`CpuEngine.Clock`; the engine's own tests and
 `eng/a64x` run so).
 
-**The contract's version 6** has the kernel ask whether that is so, `kw_counter_is_clock(cpu)`, when its CPU is made
+**Version 2 of Rulidot's additions to the contract** has the kernel ask whether that is so, `kw_counter_is_clock(cpu)`, when its CPU is made
 and again in a new instance of a snapshot, and **the kernel has arm64's vDSO** (`kernel/patches`, 0010;
 [../kernel/SOURCE.md](../kernel/SOURCE.md)): Linux's generic one, built as AArch64 code in the Wasm kernel's build,
 mapped into every process with the pages of its data (`[vvar]`, `[vdso]`, `AT_SYSINFO_EHDR`), with the names and the
@@ -2775,8 +2866,15 @@ time out of generated code and in again by way of the run loop. Where the counte
 - Other generated code leaves at the instruction with it retired (`ExitCounter`), the engine writes the register,
   and the next block is entered: arm64 code, x64 code on Windows and in a virtual machine, and blocks made as CIL.
   It is a block's end for them, as an SVC is.
-- The interpreter reads the clock itself, and so does the guest's code unchanged in a virtual machine, where the
-  read traps as it did.
+- The interpreter reads the clock itself.
+- The guest's code unchanged in a virtual machine leaves it for no read, where its machine can answer: a read traps
+  to the code at EL1, which computes the clock from the processor's own counter and goes back. On Apple silicon that
+  is so where the counter's ticks are the Stopwatch's; on Windows on Arm for a guest with one CPU, and there the
+  hypervisor does not say how the partition's counter relates to the host's clock, so the host finds it by reads
+  around calls and looks again every 16 ms (`Arm64Machine.cs`). What the guest reads is never behind the kernel's
+  clock. In the efficiency mode it was ahead in one read of forty, by 0.1 µs as a rule and 4 to 6 µs at the most; in
+  the latency mode it was not. A clock read was a quarter of all exits of an Android's boot on a Snapdragon X Elite,
+  25 µs each in the efficiency mode: the boot took 34 s for 40.5. Elsewhere the engine answers the trap as before.
 
 **Measured** (4 cores of a Xeon at 2.1 GHz, family 6 model 207, in a virtual machine; Ubuntu 24.04, .NET 11.0.1;
 a host that others share, so the least of five runs each; `eng/a64x/bench/os/clockbench.c`, a loop of a million
@@ -2828,7 +2926,7 @@ with threads against glibc on Debian and against musl on Alpine, the arm64 back 
 namespace. The engine's own tests have the counter as a clock on every back end, with NZCV kept across the read.
 Not run here, for want of the hosts: generated code in a virtual machine (KVM, the Windows Hypervisor Platform),
 Windows, an arm64 machine, and the guest's code unchanged on macOS and on Windows on Arm, where a read of the
-counter traps to the engine as it did and the engine answers with the clock.
+counter trapped to the engine then, and the engine answered with the clock.
 
 **A clock that went back, on arm64.** Run on a Mac with four CPUs, a clock read from the vDSO was now and then
 10 ms earlier than one read before it (in 9 of 20 runs). The vDSO's data is written under a sequence count with
@@ -2851,8 +2949,8 @@ the signal trampoline stays the page of its own.
 
 ## The kernel's CRC-32C
 
-The kernel is Wasm compiled to CIL. unkernel builds it without Wasm's SIMD, and Wasm has no instruction for a
-checksum or a cipher, so where another architecture gives Linux its processor's instructions (the CRC32C and AES
+The kernel is built for WebAssembly and compiled to CIL. unkernel builds it without Wasm's SIMD, and Wasm has no
+instruction for a checksum or a cipher, so where another architecture gives Linux its processor's instructions (the CRC32C and AES
 instructions, a carry-less multiply, vectors for a checksum or for decompression), this kernel runs Linux's generic
 C. Whether that costs anything was the first thing to measure, on the workloads at hand, by sampling the host
 (`perf record -e cpu-clock` with `DOTNET_PerfMapEnabled=1`, where the kernel's functions have their own names;
@@ -2892,7 +2990,7 @@ C. Whether that costs anything was the first thing to measure, on the workloads 
 So the one thing done is CRC-32C, and by the processor's instruction for it, not by SIMD: x64 has had the `CRC32`
 instruction since SSE4.2, arm64 `CRC32CX`, and both compute this polynomial.
 
-**The contract's version 7** has the kernel ask its CPU: `kw_crc32c(crc, p, len)` is the CRC-32C of `len` bytes at
+**Version 3 of Rulidot's additions to the contract** has the kernel ask its CPU: `kw_crc32c(crc, p, len)` is the CRC-32C of `len` bytes at
 `p` in the kernel's memory, continued from `crc`, with no inversion before or after, which is Linux's `crc32c()`.
 The kernel takes it by the hook every architecture with such an instruction uses (`CONFIG_CRC32_ARCH` and
 `lib/crc/wasm/crc32.h`, `kernel/patches` 0011; [../kernel/SOURCE.md](../kernel/SOURCE.md)), as arm64's kernel uses
@@ -3467,8 +3565,9 @@ says, `RULIDOT_HYPERVISOR` and `RULIDOT_HYPERVISOR_MODE`, which a container's he
 that starts it. The kernel's CPU is told them as "hypervisor" and "hypervisor_mode" (One file with the kernel,
 above), and a value it does not know is refused with why. The finer knobs stay in the environment, named for the
 platform (`RULIDOT_CPU_WHP_...` on Windows, `RULIDOT_CPU_KVM_...` on Linux): `_SPIN_US` (how long the host spins
-before it sleeps), `_AROUND` (the pages mapped after a page fault's), `_CORES` and `_PAUSE`; and KVM's `_LANES`
-(below).
+before it sleeps), `_AROUND` (the pages mapped after a page fault's), `_SPACES` (the address spaces that keep their page
+tables in the machine, 64; 0: none), `_CORES` and `_PAUSE`; KVM's `_LANES` (below);
+and WHP's `_STRETCH` and `_STRETCH_CPUS` (the efficiency mode's stretches outside the machine, below).
 
 The platform's calls are `WhpProcessor`'s and `KvmProcessor`'s, which know nothing of x64 or of the engine: the
 partition or VM that a machine's CPUs share (made by the first; with the properties its caller sets, WHP's), the
@@ -3489,10 +3588,9 @@ reading it to its caller.
   canonical addresses (the platform offers a partition no 5-level paging on the machine at hand, which would leave
   room for both).
 - The machine's page tables are filled as the TLB is: a page that the engine gives a TLB entry is mapped in the
-  machine too (the pages brought back at a change of address space as well), and the flushes, the changes of
-  address space and the pages that code is made from (never mapped writable) take mappings away. A page fault in
-  the machine is a miss of the TLB: the page is looked up as a miss would look it up, and the instruction runs
-  again. A fault costs microseconds where a fill costs a fraction of one, so the 15 pages after it are mapped with
+  machine too, and the flushes and the pages that code is made from (never mapped writable) take mappings away.
+  A page fault in the machine is a miss of the TLB: the page is looked up as a miss would look it up, and the
+  instruction runs again. A fault costs microseconds where a fill costs a fraction of one, so the 15 pages after it are mapped with
   it, and the page of a guest fault that the kernel has answered is mapped before the guest runs again. A page that
   the guest may not access so is the guest's fault: the translator notes, for each guest instruction's code, its
   pc, the instructions of its stretch to give back and whether NZCV is in the host's flags alone there, and the
@@ -3505,6 +3603,18 @@ reading it to its caller.
   the first part (a register loaded, a half stored: one x64 access after another), which the engine outside a
   machine never does; AArch64 leaves what such an instruction loads and stores UNKNOWN after its fault, and the
   kernel runs it again whole.
+- Each address space of the guest keeps its page tables in the machine while others have the CPU, up to 64 of them
+  (`_SPACES`), and a change of the address space hangs the one's in the place of the other's. The kernel does not say
+  what it changed in an address space that was not the CPU's, so each page that comes back is looked up in the
+  guest's page tables, 512 at a time (`Hypervisor.Recheck`): a fraction of what the page fault costs that it saves.
+  Pages that are not used any more would be looked up for nothing, so every 16th turn of an address space counts
+  them, by the bit that the processor sets of an entry it uses; one is let go the fourth time in a row, or the first
+  if it was mapped only as the neighbour of another. With this and CRC32 translated, Android 17's start to its
+  display in the efficiency mode of WHP took 244 and 226 s, where it had not come so far in 483. On KVM (nested, in
+  QEMU's emulator, so counts and no times) 1,500 round trips of two shells over pipes had 1,315 page faults for
+  2,470, and 3,700 pages mapped for 67,000. Where stretches run outside the machine too (the efficiency mode on
+  Windows), few turns enter the machine, and what this gives there has not been measured: none are kept unless
+  `RULIDOT_CPU_WHP_SPACES` says so.
 - Two ways back from the machine. *Exits* (`efficiency`): generated code runs at CPL 3; a way out of it returns to a
   trampoline whose `out` is an exit, and a page fault is an exception exit. *No exits* (`latency`): the virtual
   processor stays in the machine, at CPL 0, on a thread of its own. A loop there waits for a call in a page that
@@ -3523,6 +3633,15 @@ reading it to its caller.
   which generated code reads at every block, is mapped at its own address as the register files are. Without
   exits, the machine's threads keep to the first logical processor of each of the host's cores: two of them on the
   two of one core computed a third slower each.
+
+- On Windows, in the efficiency mode, what comes after a system call or a fault runs outside the machine, up to 65,536
+  instructions (`RULIDOT_CPU_WHP_STRETCH`; 0: none), and enters it only where it goes on longer
+  (`CpuEngine.HypervisorStretches.cs`). The engine makes blocks of two kinds for that, the machine's and, on the TLB,
+  the host's, each with slots and a jump cache of its own; the TLB, the flushes and the write protection of code are
+  one for both. Code that leaves the machine again and again for the engine's sake goes on outside it too. A system call
+  then costs nearly what it costs without a machine: 200,000 of them take 31 ms (33 without a machine, and 1,097 where
+  each is an exit). [hypervisor-exits.md](hypervisor-exits.md), Stretches on Windows x64, has the measurements. (The
+  tables here are from before.)
 
 **Measured** on a Ryzen 7 255 (Zen 4, 8 cores) under Windows 11 (26300) with virtualization-based security on, so
 that the hypervisor runs anyway. An exit costs 2.9 to 3.0 µs there (an `out`, in real or 64-bit mode, from the call
@@ -3576,9 +3695,9 @@ each core did. (The software TLB's two at once on four CPUs, 950 for 630, may be
 kernel's, which nothing keeps apart.)
 
 - **The exits decide.** A system call costs the kernel a quarter of a microsecond here and an exit twelve times
-  as much: with exits, whatever makes system calls or takes turns between processes is several times slower, and
-  the machine's paging wins only where the guest computes. Without them a call or a page fault is a cache line
-  handed from one core to another and back.
+  as much: with exits (and no stretches), whatever makes system calls or takes turns between processes is several
+  times slower, and the machine's paging wins only where the guest computes. Without them a call or a page fault is a
+  cache line handed from one core to another and back.
 - **The machine's paging is worth more than the third of host instructions that the looks into the TLB are**
   (Counting host instructions, above): a quarter to a half of the time of programs that compute, without exits.
   What the rest is, is not known. Generated code without the looks is a third smaller (2.0 MiB of code and 0.6 MiB
@@ -3718,8 +3837,6 @@ what the machine costs and brings on a host's own KVM is not measured yet.
 - Measure an exit once, when the machine is made: with exits, say in the log where it is dear (nested) that the
   machine is slower than none; without, spin as long as an exit and a wakeup cost before the host sleeps.
 - Measure what a call costs handed between the two threads, as the host's time with page faults is.
-- The machine's page tables for each address space, as the engine's TLB has its entries, and a change of the
-  address space a change of CR3: no emptying, no bringing back, and none of the page faults after it.
 - Fewer ways out with a machine: a linked jump into another page leaves again whenever its page's slot is empty
   after a change of the address space, and an indirect jump that the jump cache misses; both could be looked up
   in the machine.
@@ -3729,9 +3846,8 @@ what the machine costs and brings on a host's own KVM is not measured yet.
 **What it is not.** A sandbox: a guest address of 2^47 plus one of the engine's pages is that page, without
 a fault, and the engine's state and stack are writable there; without exits the code runs at CPL 0. A bound on
 the guest's addresses (two instructions an access) and the engine's state out of the machine's reach would close
-that. The machine's page tables are of one address space at a time, emptied at every change of the address space
-(what the engine brings back is mapped again). Without exits each CPU takes two of the host's threads while it
-runs, the machine's and the kernel's, which wait for each other by spinning.
+that. Without exits each CPU takes two of the host's threads while it runs, the machine's and the kernel's, which
+wait for each other by spinning.
 
 ## The guest's code unchanged on macOS
 
@@ -3740,7 +3856,7 @@ the guest's code is not translated at all: it runs as it is, at EL0 of a virtual
 (`kernel/cpu/AppleHypervisor.cs`, `AppleProcessor.cs`, `AppleProcessor.Code.cs`, `CpuEngine.Unchanged.cs`), off unless
 it is asked for, by the same two choices as on x64 (Asking for it, above). It goes with `--cpu-engine jit` and with
 none named; where the process can have no machine code of the engine's it can have a virtual machine all the same. The
-kernel stays where it is, WebAssembly compiled to CIL: the machine holds the guest's user space and nothing else.
+kernel stays where it is, compiled to CIL: the machine holds the guest's user space and nothing else.
 
 **Not Virtualization.framework.** That one starts a whole machine: it is given a kernel's image, memory and devices,
 and has no call for a processor's registers, for a page of its memory or for what ends a run. A kernel outside the
@@ -3807,7 +3923,8 @@ virtual machine, `auto` says why in the log and the engine runs as ever; `requir
   page table and the memory of one that had ended ran the other's code (a unit test does it 1,995 times in 1,999).
 - An SVC is the system call, and an abort is looked up in the guest's tables: a page for the machine's, or the guest's
   fault. Everything else is one instruction for the engine's interpreter: undefined instructions, BRK, exclusives that
-  are not aligned, the ID registers, and the guest's counter.
+  are not aligned, the ID registers, and the guest's counter where the code at EL1 cannot answer it (The guest's
+  clocks without a system call, above).
 
 **What differs from the engine's contract.** The budget of a run is in instructions, and nothing counts them here: a
 nanosecond is one. A slice of 200,000 is 200 microseconds, ended by the virtual timer. A budget under 256, such as a

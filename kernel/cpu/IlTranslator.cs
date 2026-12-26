@@ -694,7 +694,7 @@ internal sealed unsafe partial class IlTranslator
         long perInstruction = _ilInstructions > 1024 ? IlBytes * 5 / 4 / _ilInstructions : 64;
         il = dm.GetILGenerator((int)Math.Min(128 + instructions * perInstruction, 1 << 20));
         Array.Clear(_x); Array.Clear(_st);
-        _fa = _fb = _fr = _fv = null; _t0 = _t1 = _t2 = _ea = _h = _te = _ti = _h2 = _ea2 = _depth = _left = null;
+        _fa = _fb = _fr = _fv = null; _t0 = _t1 = _t2 = _ea = _h = _te = _ti = _h2 = _ea2 = _depth = _left = _made = null;
         _sha256Kept = null;
         Array.Clear(_gAdd); Array.Clear(_gOk);
         _cold.Clear(); _selfCells.Clear(); _linked.Clear(); _vtemps.Clear();

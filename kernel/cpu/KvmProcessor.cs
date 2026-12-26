@@ -280,6 +280,15 @@ internal sealed unsafe partial class KvmProcessor : IDisposable
     /// </summary>
     public ulong GpaOf(void* host) => GpaOf(host, 0, out _);
 
+    /// <summary>The range of the host's memory that holds a byte and is one range of the machine's too, and where that begins (<see cref="GpaOf"/>).</summary>
+    public (nint Start, nint End, ulong Gpa) RangeOf(void* host)
+    {
+        GpaOf(host);
+        foreach (var range in _known)
+            if ((nint)host >= range.Start && (nint)host < range.End) return (range.Start, range.End, range.Gpa);
+        throw new InvalidOperationException($"no range of the machine's memory at {(nint)host:x}");
+    }
+
     private ulong GpaOf(void* host, nuint bytes, out bool made)
     {
         made = false;

@@ -96,12 +96,8 @@ public unsafe class UnchangedTests
         {
             m.X(1) = address;
             Assert.Equal(CpuExit.Fault, m.Run(out _));
-            ulong fault = address;
-#if RULIDOT_ANDROID_CPU
-            // Android ignores the tag on data addresses. Instruction addresses keep it.
-            fault &= 0x00FF_FFFF_FFFF_FFFFUL;
-#endif
-            Assert.Equal((At, fault), (m.Pc, m.Engine.FaultAddress));
+            // (a data address's tag is not the kernel's to see; a pc's top byte is part of it, below)
+            Assert.Equal((At, CpuEngine.DataAddress(address)), (m.Pc, m.Engine.FaultAddress));
         }
         using var jumps = NewMachine(Options(), 0xD61F0020); // BR X1
         jumps.X(1) = address;
@@ -287,8 +283,7 @@ public unsafe class UnchangedTests
         }
     }
 
-#if RULIDOT_ANDROID_CPU
-    // The Android CPU's machine on Windows on Arm answers a read of the clock itself (Arm64Machine.SetClock): what the
+    // The machine on Windows on Arm answers a read of the clock itself (Arm64Machine.SetClock): what the
     // guest reads is never behind the host's clock, and ahead by no more than the way back from the machine takes.
     // That is 0.2 µs once the machine has been left a few times, and more just after a rest.
     private static long Ahead => Arm64Machine.IsHost ? 100_000 : 0;
@@ -339,9 +334,6 @@ public unsafe class UnchangedTests
         Assert.InRange((long)m.X(0), before, clock.Now);
         Assert.Equal(0, m.Engine.MachineClockReads);
     }
-#else
-    private static long Ahead => 0;
-#endif
 
     [Theory]
     [InlineData(false)]

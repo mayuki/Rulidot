@@ -1,6 +1,6 @@
 # Direct host services for rulidot-net
 
-Compare the Wasm relay at `cc0553d` with the [typed delegate prototype](../../docs/kernel-modules.md#prototype-for-direct-host-services)
+Compare the Wasm relay at `cc0553d` with the [typed delegate prototype](../../docs/kernel-modules.md#direct-host-services)
 in build `18eacb74880f`. Both use the same C# driver algorithms, batched RX,
 scatter/gather TX, NetStack, socket peer and AArch64 client.
 

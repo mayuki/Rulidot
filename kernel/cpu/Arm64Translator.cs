@@ -100,7 +100,8 @@ internal unsafe sealed class Arm64Translator : ITranslator
 
     public bool Supported(uint w)
     {
-        if (!_known.Supported(w)) return false;
+        // (CRC32 and CRC32C stay the interpreter's here)
+        if (!_known.Supported(w) || CpuEngine.IsaOf(w) == CpuEngine.IsaCrc32) return false;
         switch ((w >> 25) & 0xF)
         {
             case 4 or 6 or 12 or 14:

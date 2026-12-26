@@ -30,13 +30,6 @@ public class PrecompiledKernelTests
         }
     }
 
-    private static string KernelOrSkip()
-    {
-        string? kernel = LinuxMachine.FindKernel();
-        Assert.SkipWhen(kernel is null, "unkernel.wasm was not found (the repository's kernel/unkernel.wasm)");
-        return kernel;
-    }
-
     private static async Task<(string Output, BootTimings Timings)> RunAsync(bool precompile)
     {
         await using var m = BootedMachine.CreateOrSkip(o => o with { Precompile = precompile, UseKernelAssembly = false, CpuEngine = GuestCpuEngine.Interpreter });
@@ -56,8 +49,7 @@ public class PrecompiledKernelTests
     [Fact]
     public void TheCopyThatIsPrecompiledAsksForNoAggressiveOptimization()
     {
-        string? kernel = LinuxMachine.FindKernel();
-        Assert.SkipWhen(kernel is null, "unkernel.wasm was not found (the repository's kernel/unkernel.wasm)");
+        string kernel = TestKernels.FindOrSkip();
         string saved = KernelAssembly.GetPath(kernel);
         Assert.SkipWhen(!File.Exists(saved), $"{saved} is missing");
         string copy = Path.Combine(Path.GetTempPath(), $"rulidot-test-{Guid.NewGuid():N}.dll");
@@ -86,9 +78,12 @@ public class PrecompiledKernelTests
             }
             var before = Asking(copy);
             var kept = JitOnly(copy);
-            // (the kernel's entry and process creation are split, whatever else is)
-            Assert.Contains("_start", before);
-            Assert.Contains("kernel_clone", before);
+            // (of a kernel that Rulidot's compiler saved, the kernel's entry and process creation are split, whatever else is)
+            if (KernelAssembly.IsSplit(saved))
+            {
+                Assert.Contains("_start", before);
+                Assert.Contains("kernel_clone", before);
+            }
             // (the repository's saved assembly holds the kernel's CPU, and its interpreter's forms)
             Assert.Contains("Form_Ld64", kept);
             Assert.Contains("GoOn", kept);
@@ -124,7 +119,7 @@ public class PrecompiledKernelTests
     [Fact]
     public async Task ThePrecompiledKernelHasTheRuntimesHelpersInlined()
     {
-        var kernel = WasmModule.Parse(File.ReadAllBytes(KernelOrSkip()));
+        var kernel = WasmModule.Parse(File.ReadAllBytes(TestKernels.WasmOrSkip()));
         string image = await PrecompileOrSkipAsync(kernel);
         var called = ReadyToRunImports.CalledMethods(image);
         string ops = typeof(WasmOps).FullName!;
@@ -145,7 +140,7 @@ public class PrecompiledKernelTests
     [Fact]
     public async Task APrecompiledKernelHasItsFunctionsWhole()
     {
-        var kernel = WasmModule.Parse(File.ReadAllBytes(KernelOrSkip()));
+        var kernel = WasmModule.Parse(File.ReadAllBytes(TestKernels.WasmOrSkip()));
         string crossgen2;
         try
         {
@@ -184,7 +179,7 @@ public class PrecompiledKernelTests
     [Fact]
     public async Task ImagesAreCachedPerKernel()
     {
-        var kernel = WasmModule.Parse(File.ReadAllBytes(KernelOrSkip()));
+        var kernel = WasmModule.Parse(File.ReadAllBytes(TestKernels.WasmOrSkip()));
         string image = await PrecompileOrSkipAsync(kernel);
 
         Assert.Equal(image, KernelPrecompiler.GetImagePath(kernel));
@@ -202,7 +197,7 @@ public class PrecompiledKernelTests
     public async Task AnImageForAGuardedMemoryIsNotUsedOnACheckedOne()
     {
         Assert.SkipUnless(LinearMemory.IsGuardSupported, "address space cannot be reserved here");
-        string kernel = KernelOrSkip();
+        string kernel = TestKernels.WasmOrSkip();
         string image = await PrecompileOrSkipAsync(WasmModule.Parse(File.ReadAllBytes(kernel)));
         var log = new List<string>();
         using var host = KernelHost.Load(kernel, new KernelOptions
@@ -224,7 +219,7 @@ public class PrecompiledKernelTests
     [Fact]
     public async Task UnusableImageFallsBackToCompiling()
     {
-        string kernel = KernelOrSkip();
+        string kernel = TestKernels.WasmOrSkip();
         string bogus = Path.Combine(Path.GetTempPath(), $"rulidot-test-{Guid.NewGuid():N}.dll");
         await File.WriteAllTextAsync(bogus, "not an assembly", Token);
         var log = new List<string>();

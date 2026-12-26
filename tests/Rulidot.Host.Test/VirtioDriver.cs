@@ -4,8 +4,8 @@ using Rulidot.Runtime.Execution;
 namespace Rulidot.Host.Test;
 
 /// <summary>
-/// Drives a device of a <see cref="VirtioHost"/> the way the kernel's kwvirtio and a virtio driver do: the rings of
-/// its queues and the commands' buffers are in the guest memory, and every call is one of the transport's imports.
+/// Drives a device of a <see cref="VirtioHost"/> the way the kernel's rulidot-virtio and a virtio driver do: the rings
+/// of its queues and the commands' buffers are in the guest memory, and every call is one of the transport's services.
 /// </summary>
 internal sealed class VirtioDriver
 {

@@ -4,7 +4,7 @@ namespace Rulidot.Devices;
 
 /// <summary>
 /// The system timer's resolution while the guest's sound card has a stream running (Windows; docs/sound.md, Clocks,
-/// latency and drift). kwsnd hands over or asks for PCM every 2 to 10 ms by an hrtimer, and the kernel's idle wait,
+/// latency and drift). rulidot-snd hands over or asks for PCM every 2 to 10 ms by an hrtimer, and the kernel's idle wait,
 /// which that timer ends, has the system's resolution: typically 15.6 ms on Windows, past the 15 ms a tick may be late
 /// before the guest's stream slips behind real time. While a stream runs the process asks for 1 ms
 /// (<c>timeBeginPeriod</c>; since Windows 10 version 2004 for this process alone, and Windows 11 keeps it for a

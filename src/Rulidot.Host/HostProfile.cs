@@ -8,7 +8,7 @@ namespace Rulidot.Host;
 /// Diagnostic counters for finding where a guest's time goes, turned on with the environment variable
 /// RULIDOT_PROFILE (1: a summary when the kernel exits; N &gt; 1: also a line every N ms). They tell waiting from
 /// running: the kernel's thread is either idle in poll_oneoff (the guest waits for the host: 9p replies, block
-/// requests, timers) or running (the kernel, and the guest's code on the kernel's CPU). The 9p server and kwblk
+/// requests, timers) or running (the kernel, and the guest's code on the kernel's CPU). The 9p server and rulidot-blk
 /// report what they spent on their side. Off, every hook is a test of a static
 /// read-only field.
 /// </summary>
@@ -91,7 +91,7 @@ internal static class HostProfile
         long block = Interlocked.Read(ref s_blockSubmits);
         double span = Ms(now - s_last);
         Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
-            $"[profile] {Ms(now - s_start) / 1000,6:F1} s: idle {Ms(idle - s_lastIdle) * 100 / span,5:F1}% ({idleCount - s_lastIdleCount} waits), 9p {p9 - s_lastP9} requests ({Ms(p9Ticks - s_lastP9Ticks):F0} ms), kwblk {block - s_lastBlock}"));
+            $"[profile] {Ms(now - s_start) / 1000,6:F1} s: idle {Ms(idle - s_lastIdle) * 100 / span,5:F1}% ({idleCount - s_lastIdleCount} waits), 9p {p9 - s_lastP9} requests ({Ms(p9Ticks - s_lastP9Ticks):F0} ms), rulidot-blk {block - s_lastBlock}"));
         s_last = now;
         s_lastIdle = idle;
         s_lastIdleCount = idleCount;
@@ -130,7 +130,7 @@ internal static class HostProfile
                     sb.AppendLine(string.Create(ic, $"[profile]   {P9Name(i),-9} {s_p9Count[i],8} x {Ms(s_p9Ticks[i]) * 1000 / s_p9Count[i],7:F1} us = {Ms(s_p9Ticks[i]),7:F0} ms, {s_p9Bytes[i] / 1024,7} KiB of replies"));
         }
         if (s_blockSubmits > 0)
-            sb.AppendLine(string.Create(ic, $"[profile] kwblk: {s_blockSubmits} requests, {s_blockBytes / 1024} KiB, {s_blockAsync} completed later, {Ms(s_blockTicks):F0} ms in submit"));
+            sb.AppendLine(string.Create(ic, $"[profile] rulidot-blk: {s_blockSubmits} requests, {s_blockBytes / 1024} KiB, {s_blockAsync} completed later, {Ms(s_blockTicks):F0} ms in submit"));
         Console.Error.Write(sb.ToString());
     }
 }

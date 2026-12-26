@@ -14,7 +14,7 @@ diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
 index d28e776..e730fa3 100644
 --- a/kernel/patches/linux/series
 +++ b/kernel/patches/linux/series
-@@ -30,7 +30,7 @@ wasm-add-the-Wasm-WebAssembly-architecture.patch
+@@ -52,7 +52,7 @@ arch-wasm/add-the-hvc_wasm-console.patch
  wasm-kwblk-host-backed-block-devices.patch
  wasm-kwnet-an-Ethernet-device-backed-by-the-JavaScri.patch
  wasm-kwfb-a-lazy-framebuffer-read-by-the-JavaScript-.patch
@@ -27,7 +27,7 @@ diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/l
 index 710723b..04b75cb 100644
 --- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
 +++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
-@@ -160,11 +160,11 @@ new file mode 100644
+@@ -173,11 +173,11 @@ new file mode 100644
  +# CONFIG_ETHERNET is not set
  +# CONFIG_WLAN is not set
  +CONFIG_KWNET=y

@@ -19,9 +19,7 @@ public class KernelSplitTests
     [Fact]
     public void EveryMethodOfTheKernelIsWithinTheJitsLimits()
     {
-        string? path = LinuxMachine.FindKernel();
-        Assert.SkipWhen(path is null, "unkernel.wasm was not found (kernel/unkernel.wasm, or run eng/fetch-unkernel)");
-        var kernel = WasmModule.Parse(File.ReadAllBytes(path));
+        var kernel = WasmModule.Parse(File.ReadAllBytes(TestKernels.WasmOrSkip()));
         var compiled = WasmCompiler.Compile(kernel, new WasmCompilerOptions
         {
             AssemblyName = $"Rulidot.Test.Kernel{Guid.NewGuid():N}",
@@ -29,6 +27,7 @@ public class KernelSplitTests
             GuardedMemory = true,
             SplitFunctions = FunctionSplitOptions.OutsideLoops,
             UnusedLowMemory = Rulidot.Host.KernelHost.UnusedLowMemoryOf(kernel),
+            Multiply128Function = Rulidot.Host.KernelHost.Multiply128FunctionOf(kernel),
         });
         Assert.True(compiled.SplitRegions > 0, "nothing was split");
 

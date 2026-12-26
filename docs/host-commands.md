@@ -536,7 +536,7 @@ programs with arguments of its choosing, so it is opt-in, and the docs say so.
   resumes, the first sync replaces the snapshot's names with these, and the run-time links and bind mounts of
   commands that are gone are removed. A boot link of a command that is gone stays (it is in the initramfs's root,
   which is read-only under a distro) and answers `the host does not provide this command`, exit 127. A command
-  running at the snapshot does not survive: kwvsock resets its connection at the restore, and kwcmd then ends as it
+  running at the snapshot does not survive: rulidot-vsock resets its connection at the restore, and kwcmd then ends as it
   does when the host resets one (exit 126, `lost the connection to the host`; the reset was verified, a restore
   during a command not yet). A command writing output while the machine has a mount can make the snapshot fail
   with a `SnapshotException` (vsock packets queued for the guest), as any vsock traffic does; a retry takes it.

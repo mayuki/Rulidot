@@ -87,10 +87,10 @@ internal sealed unsafe partial class IlTranslator
             RAddr(Vreg(rd)); Ld(_sha256Kept!); il.Emit(OpCodes.Stobj, typeof(Vector128<uint>));
             return true;
         }
-        if (op is CoSha256h or CoSha256h2 && Sha256Pair(w, op, out int abcd, out int efgh))
+        if (Sha256Pair(_insn.AsSpan(0, _count), _index, out int abcd, out int efgh, out int wk))
         {
             _sha256Kept ??= il.DeclareLocal(typeof(Vector128<uint>));
-            E(OpCodes.Ldarg_0); I4(rd); I4(abcd); I4(efgh); I4(rm); I4(op == CoSha256h ? 1 : 0);
+            E(OpCodes.Ldarg_0); I4(rd); I4(abcd); I4(efgh); I4(wk); I4(op == CoSha256h ? 1 : 0);
             il.Emit(OpCodes.Ldloca, _sha256Kept); E(OpCodes.Conv_U);
             Call(s_sha256Pair);
             _sha256Second = _index + 1;
@@ -112,6 +112,7 @@ internal sealed unsafe partial class IlTranslator
     // second stores. "Show": the second's registers are the first's, or copies of them by a MOV earlier in the
     // block that nothing between has undone (OpenSSL copies abcd before SHA256H, and SHA256H2 reads the copy; clang
     // has SHA256H write the copy and SHA256H2 read the original); and none of them is the one that the first writes.
+    // (x64 code for a host without the SHA extension has the same pairs: Translator.Sha.cs.)
 
     private LocalBuilder? _sha256Kept;  // (of the method) the second's result
     private int _sha256Second = -1;     // the index of the second of a pair, whose result is kept
@@ -119,41 +120,48 @@ internal sealed unsafe partial class IlTranslator
     public long Sha256Pairs;
 
     /// <summary>
-    /// Whether the instruction being emitted, SHA256H or SHA256H2, and the next one are a pair on the same words:
-    /// then which registers the first reads abcd and efgh from.
+    /// Whether the instruction at a place of a block's words and the next one are SHA256H and SHA256H2, in either
+    /// order, and a pair on the same words: then the registers that have abcd, efgh and wk before the two. Of a
+    /// register and its copy that is the register, which its last writer's words can be read from one by one while
+    /// they are still on their way to memory (<see cref="Translator"/> reads them so).
     /// </summary>
-    private bool Sha256Pair(uint w, int op, out int abcd, out int efgh)
+    internal static bool Sha256Pair(ReadOnlySpan<uint> block, int at, out int abcd, out int efgh, out int wk)
     {
+        abcd = efgh = wk = -1;
+        if (at + 1 >= block.Length) return false;
+        uint w = block[at], w2 = block[at + 1];
+        int op = CryptoOf(w);
+        if (op is not (CoSha256h or CoSha256h2) || CryptoOf(w2) != (op == CoSha256h ? CoSha256h2 : CoSha256h)) return false;
         int d = (int)w & 31, n = (int)(w >> 5) & 31, m = (int)(w >> 16) & 31;
-        (abcd, efgh) = op == CoSha256h ? (d, n) : (n, d);
-        if (_index + 1 >= _count) return false;
-        uint w2 = _insn[_index + 1];
-        if (CryptoOf(w2) != (op == CoSha256h ? CoSha256h2 : CoSha256h)) return false;
         int d2 = (int)w2 & 31, n2 = (int)(w2 >> 5) & 31, m2 = (int)(w2 >> 16) & 31;
         // (after the first has written Qd, the second reads the other half in its Qd, the first's half as it was in its Qn, and wk)
         if (d2 == d || n2 == d || m2 == d) return false;
-        return SameBefore(d2, op == CoSha256h ? efgh : abcd, _index) && SameBefore(n2, op == CoSha256h ? abcd : efgh, _index) && SameBefore(m2, m, _index);
+        int own = SameBefore(block, n2, d, at), other = SameBefore(block, d2, n, at);
+        (abcd, efgh) = op == CoSha256h ? (own, other) : (other, own);
+        wk = SameBefore(block, m2, m, at);
+        return (abcd | efgh | wk) >= 0;
     }
 
     /// <summary>
     /// Whether V[a] and V[b] hold the same before the instruction at: the same register, or a MOV of one to the other
-    /// a few instructions earlier in the block, with nothing between that may write either.
+    /// a few instructions earlier in the block, with nothing between that may write either. Gives the register, the
+    /// one that was copied of the two, or -1.
     /// </summary>
-    private bool SameBefore(int a, int b, int at)
+    private static int SameBefore(ReadOnlySpan<uint> block, int a, int b, int at)
     {
-        if (a == b) return true;
+        if (a == b) return a;
         for (int k = at - 1; k >= 0 && k >= at - 8; k--)
         {
-            uint w = _insn[k];
+            uint w = block[k];
             if ((w & 0xFFE0FC00) == 0x4EA01C00 && ((w >> 16) & 31) == ((w >> 5) & 31))
             {
                 // MOV Vd.16B, Vn.16B (ORR of a register with itself)
                 int to = (int)w & 31, from = (int)(w >> 5) & 31;
-                if ((to == a && from == b) || (to == b && from == a)) return true;
+                if ((to == a && from == b) || (to == b && from == a)) return from;
             }
-            if (MayWriteV(w, a) || MayWriteV(w, b)) return false;
+            if (MayWriteV(w, a) || MayWriteV(w, b)) return -1;
         }
-        return false;
+        return -1;
     }
 
     /// <summary>Whether an instruction may write V[v]: any load or store of V registers, and FP's and SIMD's data processing where its Rd is v.</summary>

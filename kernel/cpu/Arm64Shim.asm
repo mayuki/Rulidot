@@ -246,7 +246,7 @@ go
         isb
 go_space
         ubfx    x2, x0, #8, #8
-        cbnz    x2, go_flush
+        cbnz    x2, go_asked
 go_flushed
         str     xzr, [x1, #B_SEEN]
         ldr     x2, [x1, #B_TICKING]
@@ -362,7 +362,7 @@ el0_not_svc
         cmp     x1, #0x20
         b.eq    el0_abort
         cmp     x1, #0x18               ; trapped MRS, MSR or system instruction
-        b.eq    el0_system
+        b.eq    el0_trapped
 el0_other
         mov     x2, #R_OTHER
 
@@ -425,7 +425,7 @@ leave_registers
         stp     q26, q27, [x2, #416]
         stp     q28, q29, [x2, #448]
         stp     q30, q31, [x2, #480]
-        ldr     x2, [x1, #B_REASON]
+leave_done ldr     x2, [x1, #B_REASON]
         ldr     x3, [x1, #B_SEEN]
         lsl     x2, x2, #8
         orr     x2, x2, x3, lsl #16
@@ -502,7 +502,7 @@ el0_abort
         stp     x12, x13, [sp, #96]
         stp     x14, x15, [sp, #112]
         str     x30, [sp, #128]
-        mrs     x4, FAR_EL1
+        bl      abort_address           ; X4: the address, a data access's without its top byte
         lsr     x5, x4, #48
         cbnz    x5, abort_kernel
         mrs     x5, TPIDR_EL1
@@ -764,7 +764,7 @@ cache_register
         movz    w2, #0xC004
         movk    w2, #0x8444, lsl #16    ; as in CpuEngine.RareSystem, neither DIC nor IDC
         str     x2, [sp, x1, lsl #3]
-        ldp     x4, x5, [sp, #32]
+cache_restore ldp     x4, x5, [sp, #32]
         ldp     x6, x7, [sp, #48]
         ldp     x8, x9, [sp, #64]
         ldp     x10, x11, [sp, #80]
@@ -835,6 +835,98 @@ cache_done
         add     x1, x1, #4
         msr     ELR_EL1, x1
         b       irq_back
+
+; ---------------------------------------------------------------------------------------------------------------
+; The address of an abort from EL0, to X4. Android tags data pointers, and TCR_EL1 has TBI0 and TBID0 for them
+; (Arm64Machine.cs): a data access of EL0's ignores the top byte of its address, and FAR_EL1 has that byte all the
+; same. The kernel's tables, this machine's and TLBI are asked without it. An instruction's address keeps its top
+; byte: nothing is mapped there, and the fault is the kernel's. X3 is what the kernel's entry must have, with PTE_X
+; for an instruction abort. (At the shim's end: the rest of its code is where it is without this.)
+abort_address
+        mrs     x4, FAR_EL1
+        tbnz    x3, #3, abort_address_kept
+        and     x4, x4, #0x00FFFFFFFFFFFFFF
+abort_address_kept
+        ret
+
+; ---------------------------------------------------------------------------------------------------------------
+; A trapped MRS, MSR or system instruction of EL0's, ESR in X0. Android reads its clock all the time, by the vDSO:
+; MRS Xt, CNTVCT_EL0. Where the guest's counter is that clock (B_CLOCK), the read is answered here, and does not
+; leave the machine: this processor's own counter as nanoseconds, and what the host found the clock to read where
+; the counter is zero. The host's clock and this counter count the same ticks, and the bias is what the host found
+; at the latest, so the clock here is never behind the kernel's. Neither is a read less than the one before it, or
+; the same: the engine reads the clock too (a stretch on its own code), by the host's clock alone.
+; (At the shim's end, as abort_address is, and the box's words for it here: the code before is where it is without
+; this, and so is every line of it.)
+
+; In the box, behind B_BAD: what the host says of the clock, and what each side says
+B_CLOCK         EQU 0x2C0   ; nonzero: a read of EL0's is answered here, by the three words behind this one
+B_CLOCK_BIAS    EQU 0x2C8   ; what the clock reads where this processor's counter is zero
+B_CLOCK_DENOM   EQU 0x2D0   ; the counter's ticks are nanoseconds times this, by the numerator behind it
+B_CLOCK_NUMER   EQU 0x2D8
+B_CLOCK_RAW     EQU 0x2E0   ; the counter as it was read last: for EL0, or as a call asked for it alone (go_asked)
+B_CLOCK_READS   EQU 0x2E8   ; reads answered here
+B_CLOCK_LAST    EQU 0x2F0   ; what the clock read last, here or in the engine: it never reads that again, or less
+
+el0_trapped
+        ubfx    x1, x0, #0, #22         ; ISS without Rt, as el0_system has it
+        bic     x1, x1, #0x3E0
+        movz    x2, #0xF801
+        movk    x2, #0x34, lsl #16
+        cmp     x1, x2                  ; MRS Xt, CNTVCT_EL0
+        b.ne    el0_system
+        mrs     x3, TPIDR_EL1
+        ldr     x2, [x3, #B_CLOCK]
+        cbz     x2, el0_system
+        stp     x4, x5, [sp, #32]       ; (as cache_register)
+        stp     x6, x7, [sp, #48]
+        stp     x8, x9, [sp, #64]
+        stp     x10, x11, [sp, #80]
+        stp     x12, x13, [sp, #96]
+        stp     x14, x15, [sp, #112]
+        stp     x16, x17, [sp, #128]
+        stp     x18, x19, [sp, #144]
+        stp     x20, x21, [sp, #160]
+        stp     x22, x23, [sp, #176]
+        stp     x24, x25, [sp, #192]
+        stp     x26, x27, [sp, #208]
+        stp     x28, x29, [sp, #224]
+        stp     x30, xzr, [sp, #240]
+        mrs     x4, CNTVCT_EL0
+        str     x4, [x3, #B_CLOCK_RAW]  ; (for the host, which reads its clock when the machine is left)
+        ldr     x5, [x3, #B_CLOCK_DENOM]
+        ldr     x6, [x3, #B_CLOCK_NUMER]
+        udiv    x7, x4, x5              ; (the whole multiples and the rest apart: nothing overflows)
+        msub    x4, x7, x5, x4
+        mul     x4, x4, x6
+        udiv    x4, x4, x5
+        madd    x4, x7, x6, x4
+        ldr     x5, [x3, #B_CLOCK_BIAS]
+        add     x4, x4, x5
+        ldr     x5, [x3, #B_CLOCK_LAST]
+        add     x5, x5, #1
+        cmp     x4, x5
+        csel    x2, x4, x5, hi
+        str     x2, [x3, #B_CLOCK_LAST]
+        ldr     x5, [x3, #B_CLOCK_READS]
+        add     x5, x5, #1
+        str     x5, [x3, #B_CLOCK_READS]
+        ubfx    x1, x0, #5, #5
+        str     x2, [sp, x1, lsl #3]
+        b       cache_restore
+
+; What a call asks for besides the guest's code (X2: bits 8 to 15 of B_STATE). 1 and 2 are flushes. 3 is this
+; processor's counter and nothing else, for the host to compare with its own clock: none of the guest's code runs,
+; and the call is done at once.
+go_asked
+        cmp     x2, #3
+        b.ne    go_flush
+        mrs     x2, CNTVCT_EL0
+        str     x2, [x1, #B_CLOCK_RAW]
+        mov     x2, #R_SLICE
+        str     x2, [x1, #B_REASON]
+        str     xzr, [x1, #B_SEEN]
+        b       leave_done
 
         EXPORT  shim_end
 shim_end

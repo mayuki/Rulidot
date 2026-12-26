@@ -5,7 +5,7 @@ namespace Rulidot.GuestCpu.Test;
 /// <summary>
 /// Address spaces that take turns on a CPU whose generated code runs in a virtual machine (<see cref="CpuEngine.SwitchSpace"/>):
 /// each reads and writes its own pages as its page tables have them now, whatever the machine's page tables kept of
-/// it. The Android CPU (src/Rulidroid/api34/spaces.patch) keeps them for each address space. The test plays
+/// it, as it keeps them for each address space (Hypervisor.SwitchGuest). The test plays
 /// the kernel, which says nothing of what it changes in an address space that is not the CPU's.
 /// </summary>
 [Collection(nameof(OneVirtualMachine))]
@@ -18,7 +18,8 @@ public unsafe class MachineAddressSpaceTests
     private static TestMachine NewMachine(bool spin)
     {
         Assert.SkipWhen(CpuEngine.HypervisorUnsupported is not null, $"generated code cannot run in a virtual machine here: {CpuEngine.HypervisorUnsupported}");
-        var m = new TestMachine(new CpuEngineOptions { Complete = true, SvcExits = true, Hypervisor = true, HypervisorRequired = true, HypervisorEfficiency = !spin });
+        var m = TestMachine.WithoutStretches(new CpuEngineOptions { Complete = true, SvcExits = true,
+            Hypervisor = true, HypervisorRequired = true, HypervisorEfficiency = !spin });
         // LDR X0, [X1]; SVC; STR X3, [X1]; SVC
         new uint[] { 0xF9400020, Svc, 0xF9000023, Svc }.CopyTo(new Span<uint>(m.Page(TestMachine.SparePage), 4));
         m.Map(At, TestMachine.SparePage, execute: true);
@@ -177,7 +178,6 @@ public unsafe class MachineAddressSpaceTests
         }
     }
 
-#if RULIDOT_ANDROID_CPU
     /// <summary>What two address spaces use turn after turn is asked for once, however many pages apart it lies.</summary>
     [Theory]
     [InlineData(false)]
@@ -226,5 +226,4 @@ public unsafe class MachineAddressSpaceTests
         Assert.Equal(CpuExit.Syscall, Access(m, Load, Once));
         Assert.Equal(fills + 1, m.Engine.Statistics.TlbFills);
     }
-#endif
 }

@@ -67,7 +67,9 @@ public partial class AndroidLiveTests
         Assert.Equal(new[] { Win32RenderingMode.AngleEgl, Win32RenderingMode.Software },
             Rulidroid.App.WindowsRenderingModes(null));
         Assert.Equal(Win32RenderingMode.AngleEgl, Assert.Single(Rulidroid.App.WindowsRenderingModes("angle")));
+        Assert.Equal(Win32RenderingMode.AngleEgl, Assert.Single(Rulidroid.App.WindowsRenderingModes("bitmap")));
         Assert.Equal(Win32RenderingMode.Software, Assert.Single(Rulidroid.App.WindowsRenderingModes("software")));
+        Assert.Throws<ArgumentException>(() => Rulidroid.App.WindowsRenderingModes("metal"));
     }
 
     private sealed class Surface(AndroidOverlay overlay) : Control
@@ -802,7 +804,8 @@ public partial class AndroidLiveTests
                     Assert.Contains(boot, s => s.StartsWith("Counter APK PID="));
                     if (layers)
                     {
-                        if (OperatingSystem.IsMacOS() && Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CANVAS") == "1")
+                        if ((OperatingSystem.IsMacOS() || OperatingSystem.IsWindows()) &&
+                            Environment.GetEnvironmentVariable("RULIDOT_ANDROID_CANVAS") == "1")
                             Assert.Contains("Android Canvas GPU coverage delivered", boot);
                         Assert.True(window.ScreenImage.LayerFrames > 0, "Expected a separate Counter surface.");
                         Assert.True(TextVisible(At(8, 4), At(62, 32), light: true), "The system clock was missing above Counter.");
